@@ -15,6 +15,9 @@
 //!
 //! `KSP_DATA` overrides where `Game/Data` is found.
 
+mod textures;
+
+use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
 
@@ -158,6 +161,7 @@ fn load_mesh(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     request: Res<Request>,
 ) {
     let bytes = match std::fs::read(&request.stash) {
@@ -174,6 +178,14 @@ fn load_mesh(
             return;
         }
     };
+
+    // A texture is usually not in the stash that references it, so index every
+    // stash. Only headers and indexes are read, so this is cheap.
+    let mut index = textures::TextureIndex::build(&data_root(), &request.stash);
+    info!(
+        "indexed {} texture assets across the data directory",
+        index.len()
+    );
 
     // Either the mesh the user named, or the largest one in the stash, which is
     // almost always the thing worth looking at.
@@ -205,6 +217,10 @@ fn load_mesh(
     let mut triangles = 0usize;
     let mut center = Vec3::ZERO;
     let mut radius = 1.0f32;
+    // Many sections share one texture — the frontend room has 95 sections over
+    // far fewer images — so cache by name rather than decoding per section.
+    let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
+    let mut missing: BTreeSet<String> = BTreeSet::new();
 
     for mesh in &file.meshes {
         center = Vec3::from(mesh.bounds.center);
@@ -216,13 +232,48 @@ fn load_mesh(
             triangles += converted.indices().map_or(0, |i| i.len()) / 3;
             sections += 1;
 
-            // Untextured for now: the DDS payloads are a separate step. Vertex
-            // colours come through, which is enough to read the shape.
-            let material = materials.add(StandardMaterial {
-                base_color: Color::srgb(0.82, 0.80, 0.78),
-                perceptual_roughness: 0.75,
-                ..default()
-            });
+            let texture = file
+                .material(section)
+                .ok()
+                .and_then(|m| m.used().next().map(|t| t.name.clone()));
+            let material = match &texture {
+                Some(name) if !name.is_empty() => match cache.get(name) {
+                    Some(handle) => handle.clone(),
+                    None => {
+                        let image = index
+                            .resolve(name)
+                            .and_then(|(bytes, label)| textures::decode(&bytes, &label))
+                            .map(|image| images.add(image));
+                        if image.is_none() {
+                            missing.insert(name.clone());
+                        }
+                        let handle = materials.add(StandardMaterial {
+                            base_color: Color::WHITE,
+                            base_color_texture: image,
+                            perceptual_roughness: 0.8,
+                            // The game is a fixed-function D3D8 title with no
+                            // specular on world geometry; leaving it on makes
+                            // everything look wet.
+                            reflectance: 0.05,
+                            ..default()
+                        });
+                        cache.insert(name.clone(), handle.clone());
+                        handle
+                    }
+                },
+                _ => cache
+                    .entry(String::new())
+                    .or_insert_with(|| {
+                        materials.add(StandardMaterial {
+                            base_color: Color::srgb(0.82, 0.80, 0.78),
+                            perceptual_roughness: 0.8,
+                            reflectance: 0.05,
+                            ..default()
+                        })
+                    })
+                    .clone(),
+            };
+
             commands.spawn((
                 Mesh3d(meshes.add(converted)),
                 MeshMaterial3d(material),
@@ -232,11 +283,26 @@ fn load_mesh(
     }
 
     info!(
-        "{}: {} mesh(es), {sections} section(s), {triangles} triangles, {} bones",
+        "{}: {} mesh(es), {sections} section(s), {triangles} triangles, {} bones, {} texture(s)",
         entry.name().unwrap_or_default(),
         file.meshes.len(),
         file.meshes.iter().map(|m| m.bone_count).sum::<usize>(),
+        cache.len(),
     );
+    if !missing.is_empty() {
+        // Named but unresolvable textures are expected for a few assets: the
+        // game prefixes some board and fin names per surfer at runtime.
+        warn!(
+            "{} texture(s) not found: {}",
+            missing.len(),
+            missing
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
 
     commands.insert_resource(Framing { center, radius });
 

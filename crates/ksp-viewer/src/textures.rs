@@ -1,0 +1,236 @@
+//! Finding and loading the texture a material names.
+//!
+//! A material slot holds an extension-less, lowercase name — `cabin_wall` —
+//! and `nglLoadTexture` resolves it by trying several extensions in turn. Two
+//! things in the shipped data make this more than a filename join.
+//!
+//! **A texture is usually not in the stash that references it.** At runtime the
+//! engine has several stashes open at once — the level's, the surfers', the
+//! shared ones — and resolves against whatever is loaded. Guessing a small
+//! fallback list resolves only about 75% of material slots, so instead this
+//! indexes every stash in the data directory. The index is built by seeking:
+//! an ST2 index is tens of kilobytes where the file can be tens of megabytes,
+//! so the whole corpus costs little, and a payload is read on demand.
+//!
+//! **`.IFL` is a list, not a pointer.** `KS_TRSO.IFL` holds `KS_T_TRSO.tga`
+//! and `KS_W_TRSO.tga` — the T-shirt and wetsuit torsos. That is the outfit
+//! mechanism, and it is what the `_T_` / `_W_` / `_P_` infixes across the
+//! surfer stashes mean. The list names authoring `.tga` files while the
+//! shipped asset is a `.DDS`, so only the stem is meaningful.
+//!
+//! Every shipped texture is an ordinary DDS — 4,813 DXT1, 2,348 DXT5, 1,097
+//! DXT3 and 181 uncompressed — so there is nothing to decode by hand: wgpu
+//! consumes the BC formats directly.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+use bevy::prelude::*;
+
+use ksp_formats::st2;
+
+/// Where one asset lives: a stash, and the byte range of its payload.
+#[derive(Debug, Clone)]
+struct Location {
+    stash: PathBuf,
+    offset: u64,
+    size: usize,
+}
+
+/// An index from `STEM.EXT` to a location, across every stash found.
+#[derive(Default)]
+pub struct TextureIndex {
+    by_key: HashMap<String, Location>,
+    /// Payloads already read, so a texture shared by many sections is read once.
+    cache: HashMap<String, Vec<u8>>,
+}
+
+impl TextureIndex {
+    /// Index every `.ST2` under `root`, reading only headers and indexes.
+    ///
+    /// `preferred` is indexed first so a stash's own art wins over a namesake
+    /// elsewhere, which matters because names like `MISC_SURFER_TRSO` recur.
+    pub fn build(root: &Path, preferred: &Path) -> Self {
+        let mut index = TextureIndex::default();
+        if preferred.is_file() {
+            index.add_stash(preferred);
+        }
+        let mut stashes = find_stashes(root);
+        stashes.sort();
+        for path in stashes {
+            if path != preferred {
+                index.add_stash(&path);
+            }
+        }
+        index
+    }
+
+    fn add_stash(&mut self, path: &Path) {
+        let Ok(entries) = read_index(path) else {
+            return;
+        };
+        for (key, location) in entries {
+            self.by_key.entry(key).or_insert(location);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    fn read(&mut self, key: &str) -> Option<&[u8]> {
+        if !self.cache.contains_key(key) {
+            let location = self.by_key.get(key)?.clone();
+            let bytes = read_at(&location)?;
+            self.cache.insert(key.to_string(), bytes);
+        }
+        self.cache.get(key).map(Vec::as_slice)
+    }
+
+    /// Every variant an `.IFL` lists, as bare stems and in file order.
+    pub fn variants(&mut self, name: &str) -> Vec<String> {
+        let key = format!("{}.IFL", name.to_ascii_uppercase());
+        let Some(bytes) = self.read(&key) else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                line.rsplit_once('.')
+                    .map(|(stem, _)| stem)
+                    .unwrap_or(line)
+                    .to_ascii_uppercase()
+            })
+            .collect()
+    }
+
+    /// Resolve a material's texture name to image bytes and a label.
+    ///
+    /// Tries the name against the extensions the engine tries, then follows an
+    /// `.IFL` to its first variant that exists.
+    pub fn resolve(&mut self, name: &str) -> Option<(Vec<u8>, String)> {
+        let stem = name.to_ascii_uppercase();
+        for ext in ["DDS", "TGA"] {
+            let key = format!("{stem}.{ext}");
+            if self.by_key.contains_key(&key) {
+                return self.read(&key).map(|b| (b.to_vec(), key));
+            }
+        }
+        for variant in self.variants(&stem) {
+            for ext in ["DDS", "TGA"] {
+                let key = format!("{variant}.{ext}");
+                if self.by_key.contains_key(&key) {
+                    return self.read(&key).map(|b| (b.to_vec(), key));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Read a stash's header and index without loading its payloads.
+fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
+    let mut file = File::open(path)?;
+    let mut header_bytes = [0u8; st2::HEADER_SIZE];
+    file.read_exact(&mut header_bytes)?;
+    let Ok(header) = st2::Header::parse(&header_bytes) else {
+        return Ok(Vec::new());
+    };
+    if header.magic != st2::MAGIC {
+        return Ok(Vec::new());
+    }
+    let count = header.index_entries as usize;
+    let mut index_bytes = vec![0u8; count * st2::ENTRY_SIZE];
+    file.seek(SeekFrom::Start(u64::from(header.index_offset)))?;
+    file.read_exact(&mut index_bytes)?;
+
+    let mut out = Vec::new();
+    for i in 0..count {
+        let raw = &index_bytes[i * st2::ENTRY_SIZE..(i + 1) * st2::ENTRY_SIZE];
+        let Ok(entry) = st2::Entry::parse(i, raw) else {
+            continue;
+        };
+        let Ok(name) = entry.name() else { continue };
+        let Some((stem, ext)) = name.rsplit_once('.') else {
+            continue;
+        };
+        if !matches!(ext, "DDS" | "TGA" | "IFL") {
+            continue;
+        }
+        let (offset, size) = entry.payload_range(&header);
+        out.push((
+            format!("{stem}.{ext}"),
+            Location {
+                stash: path.to_path_buf(),
+                offset,
+                size,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+fn read_at(location: &Location) -> Option<Vec<u8>> {
+    let mut file = File::open(&location.stash).ok()?;
+    file.seek(SeekFrom::Start(location.offset)).ok()?;
+    let mut bytes = vec![0u8; location.size];
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Every `.ST2` under `root`, recursively.
+pub fn find_stashes(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("st2"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Decode texture bytes into a Bevy image.
+///
+/// `is_srgb` is true because these are base-colour maps: the game authored them
+/// in gamma space, so telling the GPU otherwise washes the scene out.
+pub fn decode(bytes: &[u8], label: &str) -> Option<Image> {
+    let ext = Path::new(label)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("dds")
+        .to_ascii_lowercase();
+    match Image::from_buffer(
+        bytes,
+        ImageType::Extension(&ext),
+        // Every desktop GPU we target supports the BC family, which is what
+        // DXT1/3/5 decode to.
+        CompressedImageFormats::BC,
+        true,
+        ImageSampler::Default,
+        RenderAssetUsages::RENDER_WORLD,
+    ) {
+        Ok(image) => Some(image),
+        Err(err) => {
+            warn!("{label}: {err}");
+            None
+        }
+    }
+}

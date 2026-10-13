@@ -264,12 +264,42 @@ Each slot is a 40-byte record beginning with a 32-byte name, then two u32s at
 four extensions in turn, and on failure **clears the slot's flag bit** so the
 material silently renders untextured.
 
-The names are extension-less and lowercase. Cross-checking all 1,897 used slots
-against the real asset names recovered from the ST2 index: **1,885 (99.4%)
-resolve to a shipped `.DDS` or `.IFL`** — `cabin_wall` → `CABIN_WALL.DDS`,
-`desk_drawers`, `hall_floor`. The 12 that do not are generic board and fin
-names (`brdtop`, `brdbot`, `fnbld`) that the game prefixes per surfer at
-runtime; the ST2 index holds `KS_BRDBOT.IFL`, matching that reading.
+The names are extension-less and lowercase, and resolution has two wrinkles
+the shipped data forces.
+
+**A texture is usually not in the stash that references it.** At runtime the
+engine has several stashes open at once and resolves against whatever is
+loaded, so a fixed guess at a fallback list is not enough: searching a level's
+own stash plus `COMMON`/`SYSTEM`/`FRONTEND` resolves only **75.4%** of slots.
+Indexing every stash in the data directory — 2,323 distinct texture assets —
+and applying the `.IFL` rule below reaches **1,885 of 1,897 (99.37%)**.
+
+**`.IFL` is a list, not a pointer.** `KS_TRSO.IFL` contains
+
+```
+KS_T_TRSO.tga
+KS_W_TRSO.tga
+```
+
+— the T-shirt and wetsuit torsos. That is the **outfit mechanism**, and it
+explains the `_T_` / `_W_` / `_P_` infixes that run through every surfer stash
+(T-shirt, wetsuit, and the frontend "personality" models). The list names the
+authoring `.tga` while the shipped asset is a `.DDS`, so only the stem is
+meaningful and the extension search has to be re-run on it. Keeping the `.tga`
+extension is what made Kelly Slater's five body textures look missing.
+
+The remaining 12 slots are **runtime-bound rather than unresolved**, and the
+data says so clearly:
+
+* `brdtop`, `brdbot`, `fnbld`, `fnbl`, `fnwhd` are referenced only by
+  `SYSTEM.ST2!BOARD.XBMESH` and `BOARD_LO.XBMESH` — one generic surfboard
+  shared by every character, carrying no other textures. Each character then
+  supplies its own board art: **296 such entries ship**, as
+  `MISC_SURFER_BRDTOP.IFL`, `BOOGIEBOARDER1BRDTOP.DDS` and so on. The prefix
+  is not even punctuated consistently between those two, which is what you
+  would expect from a string concatenated per entity at load time.
+* `picture_image4` and `wetsuit03` are referenced by two frontend panels and
+  exist nowhere in the data, so they are supplied by the UI layer.
 
 **Only one texture slot is ever used.** Of 1,938 distinct materials, 1,897 use
 exactly slot 0 and 41 use none; slots 1–3 are unused across the entire shipped

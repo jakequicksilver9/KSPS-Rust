@@ -168,7 +168,10 @@ engine's "Skipping duplicate mesh %s found in %s" warning exists for.
   `codesiz` and a `code` list. The shipped ones are nearly empty (`codesiz 2`),
   so the scripting VM may matter very little in practice — worth confirming
   before building one.
-- `.IFL` — one line naming a `.tga`. An indirection for animated textures.
+- `.IFL` — an **image file list**: one stem per line, naming `.tga` authoring
+  files whose shipped form is `.DDS`. For characters this is the outfit
+  mechanism (`KS_TRSO.IFL` lists the T-shirt and wetsuit torsos), which is
+  where the `_T_` / `_W_` / `_P_` infixes come from. See `xbmesh-format.md` §8.
 - `.CAM` — bare number columns: a time or distance axis and tuning values.
 - `.FON` — font metrics, `;;`-commented.
 

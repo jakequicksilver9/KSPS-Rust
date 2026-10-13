@@ -67,7 +67,12 @@ pub struct Header {
 }
 
 impl Header {
-    fn parse(data: &[u8]) -> Result<Self> {
+    /// Parse a header from its 64 bytes.
+    ///
+    /// Public so a caller can read the header and index alone, by seeking,
+    /// without loading a whole stash: an index is a few tens of kilobytes
+    /// where the file can be tens of megabytes.
+    pub fn parse(data: &[u8]) -> Result<Self> {
         let w = "ST2 header";
         Ok(Header {
             index_offset: data.u32_at(0x00, w)?,
@@ -114,7 +119,8 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn parse(index: usize, raw: &[u8]) -> Result<Self> {
+    /// Parse one entry from its 64 bytes.
+    pub fn parse(index: usize, raw: &[u8]) -> Result<Self> {
         let w = "ST2 index entry";
         let key = [
             raw.u64_at(0x00, w)?,
@@ -150,6 +156,22 @@ impl Entry {
         } else {
             Region::Temp
         }
+    }
+
+    /// Where this entry's payload starts in the file, and how long it is.
+    ///
+    /// Lets a caller seek straight to one asset instead of holding the whole
+    /// stash in memory.
+    pub fn payload_range(&self, header: &Header) -> (u64, usize) {
+        let base = if self.flags & flags::ABSOLUTE != 0 {
+            0
+        } else {
+            match self.region() {
+                Region::Stored => header.stored_offset,
+                Region::Temp => header.temp_offset,
+            }
+        };
+        (u64::from(base) + u64::from(self.offset), self.size as usize)
     }
 
     /// A label for the asset class, inferred from the extensions that cluster
