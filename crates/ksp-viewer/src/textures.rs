@@ -210,23 +210,24 @@ pub fn find_stashes(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The sampler these textures need. Bevy's defaults are wrong for them twice
-/// over, and both defaults are visible on a character.
+/// The sampler the engine itself asks for.
 ///
-/// `ClampToEdge` is Bevy's default, but the art wraps: Kelly Slater's legs run
-/// to `u = -0.039 .. 1.045` and his torso to `-0.002`, and clamping holds the
-/// edge pixel there, drawing a stripe down the spine and the shoulder blades
-/// where the artist intended the texture to continue around the body.
+/// Taken from its `SetTextureStageState` calls rather than guessed. In D3D8
+/// stage-state terms the engine sets `ADDRESSU` (13) and `ADDRESSV` (14) to
+/// `3` = `D3DTADDRESS_CLAMP`, `MAGFILTER` (16) and `MINFILTER` (17) to `2` =
+/// `D3DTEXF_LINEAR`, and `MIPFILTER` (18) to `0` = `D3DTEXF_NONE`.
 ///
-/// `Nearest` is Bevy's default filter, which renders a 2003 fixed-function
-/// title's textures pixelated. The original sampled bilinearly.
+/// So clamping is correct — D3D8's own default is wrap, and the engine
+/// overrides it — and mip filtering is off, which also suits data where 7,962
+/// of 8,439 textures ship with no mip chain at all. Only Bevy's `Nearest`
+/// filter default had to change: it rendered a bilinear-era game pixelated.
 fn sampler() -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Nearest,
         ..default()
     })
 }

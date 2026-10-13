@@ -45,6 +45,44 @@ struct Framing {
 #[derive(Component)]
 struct Orbit;
 
+/// Camera state, and the display toggles.
+///
+/// The toggles exist to tell one kind of artefact from another. A line on the
+/// model could be a texture seam, a lighting seam from mismatched normals, or
+/// vertex colour; turning each contribution off in isolation answers which,
+/// which is far more reliable than reasoning about it from the data alone.
+#[derive(Resource)]
+struct View {
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    spinning: bool,
+    textured: bool,
+    unlit: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            yaw: 0.0,
+            pitch: 0.2,
+            distance: 3.0,
+            spinning: true,
+            textured: true,
+            unlit: false,
+        }
+    }
+}
+
+/// Keeps each material's texture so it can be put back after a toggle.
+#[derive(Resource, Default)]
+struct Palette {
+    materials: Vec<(Handle<StandardMaterial>, Option<Handle<Image>>)>,
+}
+
+const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, \
+                        [space] pause spin, [t] texture, [u] unlit, [r] reset";
+
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
         return PathBuf::from(p);
@@ -92,9 +130,83 @@ fn main() -> AppExit {
             brightness: 220.0,
             ..default()
         })
+        .init_resource::<View>()
+        .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
-        .add_systems(Update, orbit)
+        .add_systems(Update, (input, orbit).chain())
         .run()
+}
+
+/// Mouse and keyboard: orbit, zoom, and the display toggles.
+// A Bevy system declares every resource it touches as a parameter, so the
+// argument count reflects the framework rather than a function doing too much.
+#[allow(clippy::too_many_arguments)]
+fn input(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    mut view: ResMut<View>,
+    framing: Option<Res<Framing>>,
+    palette: Res<Palette>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if buttons.pressed(MouseButton::Left) {
+        for moved in motion.read() {
+            view.yaw -= moved.delta.x * 0.01;
+            view.pitch = (view.pitch + moved.delta.y * 0.01).clamp(-1.5, 1.5);
+            view.spinning = false;
+        }
+    } else {
+        motion.clear();
+    }
+    for scrolled in wheel.read() {
+        view.distance = (view.distance * (1.0 - scrolled.y * 0.12)).clamp(0.2, 40.0);
+    }
+
+    if keys.just_pressed(KeyCode::Space) {
+        view.spinning = !view.spinning;
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        // Reset the framing, but scaled to this model: a fixed distance would
+        // put a surfboard off screen and bury a level in the camera.
+        let spinning = view.spinning;
+        let distance = framing.map_or(3.0, |f| f.radius * 3.0);
+        *view = View {
+            spinning,
+            distance,
+            ..default()
+        };
+    }
+    let textured = keys.just_pressed(KeyCode::KeyT);
+    let unlit = keys.just_pressed(KeyCode::KeyU);
+    if textured || unlit {
+        if textured {
+            view.textured = !view.textured;
+        }
+        if unlit {
+            view.unlit = !view.unlit;
+        }
+        for (handle, texture) in &palette.materials {
+            let Some(mut material) = materials.get_mut(handle) else {
+                continue;
+            };
+            material.base_color_texture = if view.textured { texture.clone() } else { None };
+            material.unlit = view.unlit;
+            // Without a texture, white-on-white hides the geometry, so fall
+            // back to a neutral grey that still shows shading.
+            material.base_color = if view.textured {
+                Color::WHITE
+            } else {
+                Color::srgb(0.75, 0.74, 0.72)
+            };
+        }
+        info!(
+            "texture {}, lighting {}",
+            if view.textured { "on" } else { "off" },
+            if view.unlit { "off" } else { "on" }
+        );
+    }
 }
 
 /// Convert one XBMESH section into a Bevy mesh.
@@ -164,6 +276,8 @@ fn load_mesh(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut palette: ResMut<Palette>,
+    mut view: ResMut<View>,
     request: Res<Request>,
 ) {
     let bytes = match std::fs::read(&request.stash) {
@@ -242,16 +356,16 @@ fn load_mesh(
                 Some(name) if !name.is_empty() => match cache.get(name) {
                     Some(handle) => handle.clone(),
                     None => {
-                        let image = index
+                        let image_handle = index
                             .resolve(name)
                             .and_then(|(bytes, label)| textures::decode(&bytes, &label))
                             .map(|image| images.add(image));
-                        if image.is_none() {
+                        if image_handle.is_none() {
                             missing.insert(name.clone());
                         }
                         let handle = materials.add(StandardMaterial {
                             base_color: Color::WHITE,
-                            base_color_texture: image,
+                            base_color_texture: image_handle.clone(),
                             perceptual_roughness: 0.8,
                             // The game is a fixed-function D3D8 title with no
                             // specular on world geometry; leaving it on makes
@@ -259,6 +373,7 @@ fn load_mesh(
                             reflectance: 0.05,
                             ..default()
                         });
+                        palette.materials.push((handle.clone(), image_handle));
                         cache.insert(name.clone(), handle.clone());
                         handle
                     }
@@ -307,6 +422,8 @@ fn load_mesh(
     }
 
     commands.insert_resource(Framing { center, radius });
+    view.distance = radius * 3.0;
+    info!("{CONTROLS}");
 
     commands.spawn((
         DirectionalLight {
@@ -328,18 +445,23 @@ fn load_mesh(
 fn orbit(
     time: Res<Time>,
     framing: Option<Res<Framing>>,
+    mut view: ResMut<View>,
     mut camera: Query<&mut Transform, With<Orbit>>,
 ) {
     let Some(framing) = framing else { return };
-    let angle = time.elapsed_secs() * TAU / 12.0;
+    if view.spinning {
+        view.yaw += time.delta_secs() * TAU / 12.0;
+    }
+    // Spherical about the model's bounding-sphere centre, so zooming and
+    // dragging both stay framed on the subject whatever its size.
+    let (yaw, pitch, distance) = (view.yaw, view.pitch, view.distance);
+    let offset = Vec3::new(
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ) * distance;
     for mut transform in &mut camera {
-        let distance = framing.radius * 3.0;
-        transform.translation = framing.center
-            + Vec3::new(
-                angle.sin() * distance,
-                framing.radius * 0.35,
-                angle.cos() * distance,
-            );
+        transform.translation = framing.center + offset;
         transform.look_at(framing.center, Vec3::Y);
     }
 }
