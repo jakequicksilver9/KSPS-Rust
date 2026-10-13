@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/ksp-formats", "crates/ksp-viewer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# Debug builds of a Bevy app are unusably slow unless dependencies are
+# optimised. Our own crates stay unoptimised so debugging still works.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1

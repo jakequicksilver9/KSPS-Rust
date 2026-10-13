@@ -1,0 +1,11 @@
+[package]
+name = "ksp-formats"
+description = "Readers for Kelly Slater's Pro Surfer asset formats, recovered by static analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Deliberately dependency-free: this crate is the deterministic core that the
+# differential harness will compare against the original, so it must not drag
+# in anything whose behaviour we do not control.
+[dependencies]

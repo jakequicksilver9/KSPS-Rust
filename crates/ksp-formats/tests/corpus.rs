@@ -1,0 +1,374 @@
+//! Validates the readers against the real shipped data.
+//!
+//! These tests assert the same corpus-wide numbers the analysis established,
+//! so a regression in a reader shows up as a changed count rather than as
+//! subtly wrong geometry. The game data is not in the repository (see the
+//! clean-room note in `.gitignore`), so every test **skips** when it is absent
+//! rather than failing. Point `KSP_DATA` at the `Game/Data` directory, or let
+//! it default to the install beside the repo.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ksp_formats::{st2, xbmesh};
+
+/// Where the shipped data lives, if we can find it.
+fn data_root() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("KSP_DATA") {
+        let p = PathBuf::from(p);
+        return p.is_dir().then_some(p);
+    }
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let guess = here
+        .ancestors()
+        .nth(2)?
+        .join("Kelly Slater's Pro Surfer/Game/Data");
+    guess.is_dir().then_some(guess)
+}
+
+fn skip(what: &str) {
+    eprintln!("skipping {what}: no game data (set KSP_DATA to Game/Data)");
+}
+
+/// Every `.ST2` file under `root`, sorted for a stable order.
+fn stash_paths(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn every_stash_is_conformant() {
+    let Some(root) = data_root() else {
+        return skip("every_stash_is_conformant");
+    };
+    let paths = stash_paths(&root);
+    let mut entries = 0usize;
+    let mut problems = Vec::new();
+    for path in &paths {
+        let bytes = fs::read(path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        entries += stash.entries.len();
+        for p in stash.problems() {
+            problems.push(format!("{}: {p}", path.display()));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{:#?}",
+        &problems[..problems.len().min(5)]
+    );
+    assert_eq!(paths.len(), 209, "shipped .ST2 file count");
+    assert_eq!(entries, 12_761, "total index entries");
+}
+
+#[test]
+fn every_asset_name_decodes() {
+    let Some(root) = data_root() else {
+        return skip("every_asset_name_decodes");
+    };
+    let mut decoded = 0usize;
+    let mut shortest = usize::MAX;
+    let mut longest = 0usize;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            let name = e.name().expect("every key decodes");
+            assert!(!name.is_empty(), "empty name in {}", path.display());
+            shortest = shortest.min(name.len());
+            longest = longest.max(name.len());
+            decoded += 1;
+        }
+    }
+    assert_eq!(decoded, 12_761, "names decoded");
+    assert_eq!((shortest, longest), (6, 33), "name length range");
+}
+
+#[test]
+fn lookup_by_name_round_trips() {
+    let Some(root) = data_root() else {
+        return skip("lookup_by_name_round_trips");
+    };
+    // Reading a text asset also proves the region selector is honoured: every
+    // type-1 entry lives in `temp`, and reading it from `stored` returns
+    // plausible-looking garbage instead.
+    let path = root.join("SURFERS/KELLYSLA.ST2");
+    if !path.is_file() {
+        return skip("lookup_by_name_round_trips");
+    }
+    let bytes = fs::read(&path).expect("read stash");
+    let stash = st2::Stash::parse(&bytes).expect("parse stash");
+    let entry = stash.find("KS_BIO_INTRO.TXT").expect("bio is present");
+    assert_eq!(entry.region(), st2::Region::Temp);
+    let text = String::from_utf8_lossy(stash.payload(entry).expect("payload"));
+    assert!(text.contains("Born:"), "unexpected bio text: {text:.60}");
+}
+
+#[test]
+fn every_mesh_is_conformant() {
+    let Some(root) = data_root() else {
+        return skip("every_mesh_is_conformant");
+    };
+    let mut conformant = 0usize;
+    let mut rejected = 0usize;
+    let mut vertices = 0usize;
+    let mut problems = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".XBMESH")) {
+                continue;
+            }
+            let payload = stash.payload(e).expect("mesh payload");
+            let mesh = match xbmesh::MeshFile::parse(payload) {
+                Ok(m) => m,
+                // GALAXY.XBMESH is version 0x303 and the shipped engine
+                // refuses it too, so refusing it here is correct behaviour.
+                Err(ksp_formats::Error::BadVersion { .. }) => {
+                    rejected += 1;
+                    continue;
+                }
+                Err(err) => panic!("{}: {err}", path.display()),
+            };
+            let bad = mesh.problems();
+            if bad.is_empty() {
+                conformant += 1;
+            } else {
+                problems.push(format!("{}: {:?}", path.display(), &bad[..1]));
+            }
+            for m in &mesh.meshes {
+                for s in &m.sections {
+                    if let Some(g) = mesh.geometry(s) {
+                        vertices += g.vertex_count as usize;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{:#?}",
+        &problems[..problems.len().min(5)]
+    );
+    assert_eq!(conformant, 486, "conformant .XBMESH files");
+    assert_eq!(rejected, 1, "files the engine itself rejects");
+    // Vertices are counted per section, so shared blocks are counted once per
+    // section that draws them; this is the same figure the Python tool reports
+    // for section coverage rather than the 216,339 distinct vertices.
+    assert!(
+        vertices > 216_000,
+        "vertex coverage looks too low: {vertices}"
+    );
+}
+
+#[test]
+fn every_normal_is_unit_length() {
+    let Some(root) = data_root() else {
+        return skip("every_normal_is_unit_length");
+    };
+    // The property that identified NORMPACKED3: unit length for 100% of
+    // vertices when decoded this way, and for none of them as a f32x3.
+    let mut checked = 0usize;
+    let mut worst = 0.0f32;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".XBMESH")) {
+                continue;
+            }
+            let payload = stash.payload(e).expect("mesh payload");
+            let Ok(mesh) = xbmesh::MeshFile::parse(payload) else {
+                continue;
+            };
+            // Dedupe per *file*: in a multi-mesh file two meshes can share one
+            // geometry block, and counting it twice inflates the total.
+            let mut seen = Vec::new();
+            for m in &mesh.meshes {
+                for s in &m.sections {
+                    let Some(g) = mesh.geometry(s) else { continue };
+                    if seen.contains(&g.offset) {
+                        continue;
+                    }
+                    seen.push(g.offset);
+                    for v in mesh.vertices(m, g).expect("decode vertices") {
+                        let n = v.normal;
+                        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                        worst = worst.max((len - 1.0).abs());
+                        assert!(
+                            (len - 1.0).abs() < 0.03,
+                            "{}: normal length {len}",
+                            path.display()
+                        );
+                        assert!(
+                            v.position.iter().all(|c| c.is_finite()),
+                            "{}: non-finite position",
+                            path.display()
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 216_339, "distinct vertices checked");
+    eprintln!("worst |normal| deviation from 1.0: {worst:e}");
+}
+
+#[test]
+fn skinning_resolves_through_the_section_palette() {
+    let Some(root) = data_root() else {
+        return skip("skinning_resolves_through_the_section_palette");
+    };
+    let path = root.join("SURFERS/KELLYSLA.ST2");
+    if !path.is_file() {
+        return skip("skinning_resolves_through_the_section_palette");
+    }
+    let bytes = fs::read(&path).expect("read stash");
+    let stash = st2::Stash::parse(&bytes).expect("parse stash");
+    let entry = stash.find("KELLYSLATER.XBMESH").expect("mesh is present");
+    let payload = stash.payload(entry).expect("payload");
+    let file = xbmesh::MeshFile::parse(payload).expect("parse mesh");
+    let mesh = &file.meshes[0];
+    assert_eq!(mesh.bone_count, 40, "Kelly Slater's bone count");
+    assert_eq!(mesh.vertex_stride, xbmesh::STRIDE_SKINNED);
+
+    let mut influences = [0usize; 4];
+    for s in &mesh.sections {
+        let g = file.geometry(s).expect("section geometry");
+        for tri in file.triangles(s).expect("unstrip") {
+            for i in tri {
+                let v = file.vertex(mesh, g, u32::from(i)).expect("vertex");
+                let used: Vec<_> = v.skin.iter().filter(|(_, w)| *w != 0).collect();
+                influences[used.len()] += 1;
+                let mut total = 0u32;
+                for &(bone, weight) in &used {
+                    // A bone byte indexes the section's palette, and the
+                    // palette entry indexes the mesh bone array.
+                    let global = *s
+                        .palette
+                        .get(usize::from(*bone))
+                        .expect("bone inside its palette");
+                    assert!(usize::from(global) < mesh.bone_count);
+                    total += u32::from(*weight);
+                }
+                assert!((254..=256).contains(&total), "weights sum to {total}");
+            }
+        }
+    }
+    assert_eq!(influences[0], 0, "every drawn vertex has at least one bone");
+    assert!(influences[1] + influences[2] + influences[3] > 0);
+}
+
+#[test]
+fn every_animation_is_conformant() {
+    let Some(root) = data_root() else {
+        return skip("every_animation_is_conformant");
+    };
+    use ksp_formats::anmx;
+    let mut files = 0usize;
+    let mut nodes = 0usize;
+    let mut keys = 0usize;
+    let mut problems = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".ANMX")) {
+                continue;
+            }
+            let payload = stash.payload(e).expect("animation payload");
+            let anim = anmx::Animation::parse(payload).expect("parse animation");
+            files += 1;
+            nodes += anim.nodes.len();
+            for n in &anim.nodes {
+                if let Some(t) = &n.track {
+                    keys += t.streams.iter().flatten().map(|s| s.count).sum::<usize>();
+                }
+            }
+            let bad = anim.problems();
+            if !bad.is_empty() {
+                problems.push(format!("{}: {:?}", path.display(), &bad[..1]));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{:#?}",
+        &problems[..problems.len().min(5)]
+    );
+    assert_eq!(files, 2_359, "shipped .ANMX entries");
+    assert_eq!(nodes, 108_254, "skeleton nodes");
+    assert_eq!(keys, 384_746, "keyframes");
+}
+
+#[test]
+fn the_skeleton_is_a_humanoid_rig() {
+    let Some(root) = data_root() else {
+        return skip("the_skeleton_is_a_humanoid_rig");
+    };
+    use ksp_formats::anmx;
+    let path = root.join("SURFERS/AUXSTASH/ROBMACHA/RM_AUX.ST2");
+    if !path.is_file() {
+        return skip("the_skeleton_is_a_humanoid_rig");
+    }
+    let bytes = fs::read(&path).expect("read stash");
+    let stash = st2::Stash::parse(&bytes).expect("parse stash");
+    let entry = stash
+        .entries
+        .iter()
+        .find(|e| e.name().is_ok_and(|n| n.ends_with(".ANMX")))
+        .expect("an animation");
+    let anim = anmx::Animation::parse(stash.payload(entry).unwrap()).expect("parse");
+
+    // Named joints in the expected parent-child relationships.
+    for (parent, child) in [
+        ("PELVIS", "SPINE"),
+        ("SPINE", "SPINE1"),
+        ("SPINE2", "NECK"),
+        ("NECK", "HEAD"),
+        ("L_UPPERARM", "L_FOREARM"),
+        ("L_FOREARM", "L_HAND"),
+        ("L_THIGH", "L_CALF"),
+        ("R_THIGH", "R_CALF"),
+    ] {
+        let p = anim.find(parent).unwrap_or_else(|| panic!("no {parent}"));
+        let kids: Vec<_> = anim
+            .children(p)
+            .into_iter()
+            .map(|i| anim.nodes[i].name.as_str())
+            .collect();
+        assert!(
+            kids.contains(&child),
+            "{parent} children {kids:?} should include {child}"
+        );
+    }
+    // Rotation on every node, position on almost none: a skeleton animates by
+    // rotation and translation is essentially root motion.
+    let rotating = anim
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.track
+                .as_ref()
+                .is_some_and(|t| t.stream(anmx::Channel::Rotation).is_some())
+        })
+        .count();
+    assert_eq!(rotating, anim.nodes.len(), "every node rotates");
+}

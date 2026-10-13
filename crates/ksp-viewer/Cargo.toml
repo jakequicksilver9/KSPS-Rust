@@ -1,0 +1,10 @@
+[package]
+name = "ksp-viewer"
+description = "Bevy viewer for Kelly Slater's Pro Surfer assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = "0.20.0"
+ksp-formats = { path = "../ksp-formats" }
