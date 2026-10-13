@@ -181,18 +181,37 @@ were correct observations with the wrong names attached.
   `tools/xbmesh.py` reads, validates and exports it; `verify` reports 486/486
   shipped files conformant with all 216,339 vertices checked. One file
   (`GALAXY.XBMESH`) is an older version the shipped engine itself rejects.
+- ~~`.ANMX` — skeletal animation.~~ **Solved, see `anmx-format.md`.** Each file
+  carries both the skeleton (a first-child/next-sibling tree of 6-bit packed
+  node names — the *same* encoding as the ST2 key) and the animation (position,
+  rotation and scale key streams). `tools/anmx.py verify` reports 2,359/2,359
+  conformant, 108,254 nodes and 384,746 keys checked.
 - `.xsh` (17 files) — confirm shaders.
 - `.rpl` — input stream or baked transforms?
+- `.SNMX` (2 files) — the scene/camera sibling of ANMX; `NewFE_Camera.SNMX`
+  names it. This is the last of the `type 7` ST2 entries.
 
 **New leads:**
 
 - `.ENT` entity files are **plain text** (node hierarchy, transforms, collision
   capsules, meshfile references) — a tokenizer, not a reverse-engineering job.
-- Next format on the critical path is **`.ANMX`** (2,359 entries). The mesh work
-  gives it a foothold: animation has to target the same bone arrays, and
-  `world_dynamics_system::play_scene_anim` is a named entry point.
 - The renderer is reachable: `FUN_005fa6d0` is the draw-submission path and
   calls straight into the D3D8 device vtable, which pins down the exact render
   states the port has to reproduce.
 - Mesh material names resolve against the ST2 asset names at 99.4%, so the two
   formats cross-validate each other.
+- **One name encoding covers the whole engine.** The 6-bit packing found in the
+  ST2 index key is reused verbatim for ANMX node names, and mesh/material
+  texture names are plain strings. There is no separate string table anywhere.
+- **Every container follows the same memory-image pattern**: read the file
+  whole, walk it converting embedded offsets to pointers, and overwrite a few
+  fields with runtime state. Each format so far has had at least one field whose
+  on-disk meaning differs from its post-load meaning, and each has been the
+  easiest way to get that format wrong.
+- `.XBMESH` supplies the bind pose (4x4 bone matrices) that `.ANMX` omits, and
+  the two bind **by name hash, not index** — so the bone and node arrays are
+  sized independently (40 vs 53 for a surfer).
+- With ST2, XBMESH and ANMX done, the remaining Phase 2 surface is small:
+  `.ENT` (plain text), `.xsh`, `.rpl`, `.SNMX`. Level geometry and terrain
+  (`.BEACH`, `.TER`, `.WAVE`, `.SCN`, `.BREAK`) have not been looked at yet and
+  are the real remaining bulk.
