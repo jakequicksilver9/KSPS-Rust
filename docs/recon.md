@@ -175,12 +175,24 @@ were correct observations with the wrong names attached.
   all `type == 1` (script/text/entity) entries. `byte@0x29 & 2` on each index
   entry selects stored vs. temp; reading everything from `stored` silently
   returns garbage for those assets.
+- ~~`.XBMESH` — the next format on the critical path.~~ **Solved, see
+  `xbmesh-format.md`.** It is the Xbox variant of the NGL engine's mesh format,
+  loaded by `nglLoadMeshFile` as a memory image with in-place pointer fixups.
+  `tools/xbmesh.py` reads, validates and exports it; `verify` reports 486/486
+  shipped files conformant with all 216,339 vertices checked. One file
+  (`GALAXY.XBMESH`) is an older version the shipped engine itself rejects.
 - `.xsh` (17 files) — confirm shaders.
 - `.rpl` — input stream or baked transforms?
 
-**New leads from the ST2 work:**
+**New leads:**
 
 - `.ENT` entity files are **plain text** (node hierarchy, transforms, collision
   capsules, meshfile references) — a tokenizer, not a reverse-engineering job.
-- `.XBMESH` is the Xbox mesh format, so mesh work is shared with the Xbox build.
-- Next format on the critical path is `.XBMESH`, then `.ANMX`.
+- Next format on the critical path is **`.ANMX`** (2,359 entries). The mesh work
+  gives it a foothold: animation has to target the same bone arrays, and
+  `world_dynamics_system::play_scene_anim` is a named entry point.
+- The renderer is reachable: `FUN_005fa6d0` is the draw-submission path and
+  calls straight into the D3D8 device vtable, which pins down the exact render
+  states the port has to reproduce.
+- Mesh material names resolve against the ST2 asset names at 99.4%, so the two
+  formats cross-validate each other.
