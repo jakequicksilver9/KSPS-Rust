@@ -28,7 +28,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+use bevy::image::{
+    CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
+    ImageSamplerDescriptor, ImageType,
+};
 use bevy::prelude::*;
 
 use ksp_formats::st2;
@@ -207,6 +210,27 @@ pub fn find_stashes(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The sampler these textures need. Bevy's defaults are wrong for them twice
+/// over, and both defaults are visible on a character.
+///
+/// `ClampToEdge` is Bevy's default, but the art wraps: Kelly Slater's legs run
+/// to `u = -0.039 .. 1.045` and his torso to `-0.002`, and clamping holds the
+/// edge pixel there, drawing a stripe down the spine and the shoulder blades
+/// where the artist intended the texture to continue around the body.
+///
+/// `Nearest` is Bevy's default filter, which renders a 2003 fixed-function
+/// title's textures pixelated. The original sampled bilinearly.
+fn sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    })
+}
+
 /// Decode texture bytes into a Bevy image.
 ///
 /// `is_srgb` is true because these are base-colour maps: the game authored them
@@ -224,7 +248,7 @@ pub fn decode(bytes: &[u8], label: &str) -> Option<Image> {
         // DXT1/3/5 decode to.
         CompressedImageFormats::BC,
         true,
-        ImageSampler::Default,
+        sampler(),
         RenderAssetUsages::RENDER_WORLD,
     ) {
         Ok(image) => Some(image),

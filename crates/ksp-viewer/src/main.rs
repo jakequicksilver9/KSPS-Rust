@@ -129,8 +129,10 @@ fn section_mesh(
                 *slot = positions.len() as u32;
                 positions.push(v.position);
                 normals.push(v.normal);
-                // The game's V axis runs the other way from Bevy's.
-                uvs.push([v.uv[0], 1.0 - v.uv[1]]);
+                // No V flip: Bevy's UV origin is top-left, the same as the
+                // D3D convention the game authored against. Flipping here is
+                // what turned the face upside down.
+                uvs.push(v.uv);
                 // Stored as a D3DCOLOR: alpha in the high byte, then R, G, B.
                 let c = v.color;
                 colors.push([
