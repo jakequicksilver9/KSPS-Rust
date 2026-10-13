@@ -186,10 +186,18 @@ were correct observations with the wrong names attached.
   node names — the *same* encoding as the ST2 key) and the animation (position,
   rotation and scale key streams). `tools/anmx.py verify` reports 2,359/2,359
   conformant, 108,254 nodes and 384,746 keys checked.
-- `.xsh` (17 files) — confirm shaders.
+- ~~Level, terrain and wave data.~~ **Surveyed; almost all of it is text.** See
+  `text-formats.md`. 1,407 of 12,761 ST2 entries are text, including the whole
+  level graph (`.SCN`, `.TER` with its BSP tree, `.BEACH`, `.BREAK`, `.WAVE`),
+  the sound banks (`.ENX`), the challenge system (`.ICON`) and entities
+  (`.ENT`). `.BEACH` and `.BREAK` document their own format in comments.
+- **Still genuinely unknown: only `.PANEL` (39), `.ANIM` (26), `.SNMX` (2) and
+  `.MAP` (1)** — 68 entries. None blocks getting a level on screen.
+- The full `.ENT` chunk schema is **not** solved: `chunkend` terminates a
+  keyword's list rather than closing a bracket, and there is a second top-level
+  grammar (`PARTICLE`). Needs the entity loader at `FUN_00571140` (6,692 bytes).
+- `.xsh` (17 files, loose on disk not in ST2) — confirm shaders.
 - `.rpl` — input stream or baked transforms?
-- `.SNMX` (2 files) — the scene/camera sibling of ANMX; `NewFE_Camera.SNMX`
-  names it. This is the last of the `type 7` ST2 entries.
 
 **New leads:**
 
