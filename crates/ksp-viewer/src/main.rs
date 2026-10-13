@@ -22,7 +22,8 @@ use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 
 use ksp_formats::{st2, xbmesh};
@@ -231,6 +232,8 @@ fn section_mesh(
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
     let mut colors = Vec::new();
+    let mut joints: Vec<[u16; 4]> = Vec::new();
+    let mut weights: Vec<[f32; 4]> = Vec::new();
     let mut indices = Vec::with_capacity(triangles.len() * 3);
 
     for tri in &triangles {
@@ -241,6 +244,34 @@ fn section_mesh(
                 *slot = positions.len() as u32;
                 positions.push(v.position);
                 normals.push(v.normal);
+                if mesh.skinned() {
+                    // A vertex names up to three influences, and its bone
+                    // bytes index the *section's* palette, so they have to be
+                    // resolved to mesh bone indices here. Bevy takes four.
+                    let mut index = [0u16; 4];
+                    let mut weight = [0f32; 4];
+                    for (k, &(palette_slot, raw)) in v.skin.iter().enumerate() {
+                        if raw == 0 {
+                            continue;
+                        }
+                        index[k] = section
+                            .palette
+                            .get(usize::from(palette_slot))
+                            .copied()
+                            .unwrap_or(0);
+                        weight[k] = f32::from(raw);
+                    }
+                    // The stored weights sum to 255 (254 or 256 with the
+                    // exporter's rounding); the shader wants them summing to 1.
+                    let total: f32 = weight.iter().sum();
+                    if total > 0.0 {
+                        for w in &mut weight {
+                            *w /= total;
+                        }
+                    }
+                    joints.push(index);
+                    weights.push(weight);
+                }
                 // No V flip: Bevy's UV origin is top-left, the same as the
                 // D3D convention the game authored against. Flipping here is
                 // what turned the face upside down.
@@ -258,25 +289,79 @@ fn section_mesh(
         }
     }
 
-    Some(
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(Indices::U32(indices)),
+    let mut converted = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
     )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices));
+    if !joints.is_empty() {
+        converted.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(joints),
+        );
+        converted.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
+    }
+    Some(converted)
 }
 
+/// The skinning rig: the inverse bind matrices and one entity per bone.
+///
+/// `mesh.bone[i]` is the **inverse bind matrix**. That is not a guess: the
+/// engine's draw path combines a per-instance bone array with the mesh's own
+/// and uploads the product, which is the standard
+/// `animated_world * inverse_bind` skinning matrix.
+///
+/// The file stores each matrix as D3D does — row-major, row-vector convention,
+/// translation in the last row. glam is column-vector, so reading the same 16
+/// floats as *columns* performs the transpose for free, and
+/// `Mat4::from_cols_array` is exactly the right call.
+///
+/// Setting each joint to the bind pose — the inverse of its inverse bind
+/// matrix — makes every skinning matrix the identity, so the skinned result
+/// must be identical to the unskinned one. That is the check that the rig is
+/// wired up correctly, independently of any animation.
+fn build_rig(
+    file: &xbmesh::MeshFile,
+    mesh: &xbmesh::Mesh,
+    commands: &mut Commands,
+    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+) -> Option<SkinnedMesh> {
+    if !mesh.skinned() {
+        return None;
+    }
+    let mut inverse = Vec::with_capacity(mesh.bone_count);
+    let mut joints = Vec::with_capacity(mesh.bone_count);
+    for i in 0..mesh.bone_count {
+        let matrix = Mat4::from_cols_array(&file.bone(mesh, i).ok()?);
+        inverse.push(matrix);
+        joints.push(
+            commands
+                .spawn((
+                    Transform::from_matrix(matrix.inverse()),
+                    Visibility::default(),
+                ))
+                .id(),
+        );
+    }
+    Some(SkinnedMesh {
+        inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(inverse)),
+        joints,
+    })
+}
+
+// Same reason as `input`: a Bevy system names every resource it uses.
+#[allow(clippy::too_many_arguments)]
 fn load_mesh(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut palette: ResMut<Palette>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut view: ResMut<View>,
     request: Res<Request>,
 ) {
@@ -341,6 +426,7 @@ fn load_mesh(
     for mesh in &file.meshes {
         center = Vec3::from(mesh.bounds.center);
         radius = mesh.bounds.radius.max(0.001);
+        let rig = build_rig(&file, mesh, &mut commands, &mut bindposes);
         for section in &mesh.sections {
             let Some(converted) = section_mesh(&file, mesh, section) else {
                 continue;
@@ -391,11 +477,16 @@ fn load_mesh(
                     .clone(),
             };
 
-            commands.spawn((
-                Mesh3d(meshes.add(converted)),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-            ));
+            let entity = commands
+                .spawn((
+                    Mesh3d(meshes.add(converted)),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                ))
+                .id();
+            if let Some(rig) = &rig {
+                commands.entity(entity).insert(rig.clone());
+            }
         }
     }
 
