@@ -167,12 +167,20 @@ were correct observations with the wrong names attached.
 
 **Still open:**
 
-- **The key hash function** — the one blocker for name-based asset lookup.
-  Entries are keyed by up to four u64 hashes and payloads extract fine, but
-  mapping a path to its key needs the hashing routine (`FUN_00599610` and
-  neighbours). Highest priority.
-- **What consumes the `temp` region** — no entry addresses it, yet it holds
-  26 KB-490 KB per file.
+- ~~**The key hash function**~~ **Solved, and it was not a hash.** The key is the
+  asset path, packed 6 bits per character against an alphabet that is a literal
+  in the binary. All 12,761 keys decode to clean names with zero failures, so
+  every asset's real path is recovered. `tools/st2.py find` does name lookup.
+- ~~**What consumes the `temp` region**~~ **Solved.** It holds the payloads of
+  all `type == 1` (script/text/entity) entries. `byte@0x29 & 2` on each index
+  entry selects stored vs. temp; reading everything from `stored` silently
+  returns garbage for those assets.
 - `.xsh` (17 files) — confirm shaders.
 - `.rpl` — input stream or baked transforms?
-- `C:\Projs\KSP` is **not yet a git repository**.
+
+**New leads from the ST2 work:**
+
+- `.ENT` entity files are **plain text** (node hierarchy, transforms, collision
+  capsules, meshfile references) — a tokenizer, not a reverse-engineering job.
+- `.XBMESH` is the Xbox mesh format, so mesh work is shared with the Xbox build.
+- Next format on the critical path is `.XBMESH`, then `.ANMX`.
