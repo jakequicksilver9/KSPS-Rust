@@ -1,0 +1,178 @@
+# Phase 1 — Recon
+
+**Date:** 2026-10-13
+**Target:** `C:\Projs\KSP\Kelly Slater's Pro Surfer\` (PC/Windows, Aspyr 2003, ported by Beenox). Install confirmed running by Jake.
+**Source media:** `DISC 1`, `DISC 2` extracted alongside.
+
+Per `ReadMe.txt` (June 4, 2003): Windows 98/ME/2000/XP, **DirectX 8.1+**, GeForce 2-class T&L hardware, 550 MB install.
+
+---
+
+## 1. Executables — use `kspsOLD.exe`
+
+`Game\` contains two executables of **identical size** (2,805,760 bytes):
+
+| File | PE link timestamp | SHA-256 (first 24) |
+|---|---|---|
+| `kspsOLD.exe` | **2003-08-18 08:52** | `0E454E4597FF52C50B45FD66` |
+| `ksps.exe` | **2012-09-09 23:15** | `A27039784045D38985F2CDAB` |
+
+Both are **PE32, x86-32** (machine `0x14c`, magic `0x10b`, 5 sections) — exactly what the plan assumed, and what REA's Ghidra provider accepts.
+
+They differ in only **464 bytes** at identical size, with the earliest differences in the PE header region. That is the signature of a small post-hoc binary patch, not a recompile — most likely a compatibility patch applied long after release (a 2012 link date on a 2003 title is not an Aspyr build).
+
+> **Decision: reverse `kspsOLD.exe`.** It is the authentic 2003 Beenox/Aspyr build. `ksps.exe` is the one that launches, so it stays the runtime target for dynamic work, but all static analysis and any claim about original behavior should cite `kspsOLD.exe`. Worth diffing those 464 bytes early to confirm the patch is inert with respect to game logic.
+
+`binkw32.dll` (377 KB) ships alongside — **Bink video confirmed**, as the plan anticipated.
+
+---
+
+## 2. Asset census — the scope is far smaller than assumed
+
+Recursive count under `Game\Data\`:
+
+| Ext | Count | Status |
+|---|---|---|
+| `.wav` | 425 | **Standard.** No RE needed. |
+| `.st2` | 209 | **The one real unknown.** Primary Phase 2 target. |
+| `.bik` | 47 | **Bink.** Known format, existing decoders. |
+| `.xsh` | 17 | Unknown — likely shaders. Low priority. |
+| `.dds` | 9 | **Standard DirectDraw Surface.** No RE needed. |
+| `.rpl` | 3 | Replays — see §5, potentially valuable. |
+
+**This collapses Phase 2 dramatically.** The plan budgeted for reversing archives, textures, models, audio *and* animation formats. In reality audio is plain WAV, UI textures are plain DDS, and video is Bink. Essentially **one container format — `.ST2` — gates everything.**
+
+### Data layout
+
+```
+Game/Data/
+  COMMON.ST2  FRONTEND.ST2  LEGAL.ST2  SYSTEM.ST2   # top-level bundles
+  BEACHES/     25 .ST2   # ANTARCTI, BELLS, JAWS, GLAND, KIRRA, CORTESBA, …
+  CHALLENG/    23 .ST2   # per-level challenge definitions
+  SURFERS/     26 .ST2   # KELLYSLA, BRUCEIRO, KALANIRO, LISAANDE, …
+  interface/    9 .dds
+  SOUNDS/      english/ , Streams/
+  DEMOS/        3 .rpl
+```
+
+One `.ST2` per beach and per surfer — so a single working ST2 reader unlocks levels, characters and challenges at once.
+
+---
+
+## 3. ST2 container header — decoded and verified
+
+A 64-byte header, **validated against all 209 ST2 files** (not a sample):
+
+| Offset | Value | Meaning |
+|---|---|---|
+| `0x00` | varies | Payload size. Always `size_on_disk − 0x00` > 0 (12 KB–44 KB of trailing data). |
+| `0x04` | **`0x00045AFE`** | **Format magic / version.** Byte-identical in all 209 files. |
+| `0x08` | 31–685 | **Entry count.** Scales with file size (193–337 for beaches; 685 for `SYSTEM.ST2`, 31 for `LEGAL.ST2`). |
+| `0x0C` | **64** | Header size. Constant in all 209. |
+| `0x10` | **64** | Constant in all 209. |
+| `0x14` | varies | Offset — near end of file; start of the directory/TOC region. |
+| `0x18` | = `0x00` | Mirrors the payload size. True in all 209. |
+| `0x20` | = `0x14` + 64 | Derived offset. True in all 209. |
+| `0x24` | varies | Size of the region at `0x14`. |
+| `0x28`–`0x37` | zero | Reserved. |
+| `0x38` | **`0xDEADF00D`** | Guard. Present in **209/209**. |
+| `0x3C` | **`0xDEADF00D`** | Guard. Present in **209/209**. |
+
+Invariants confirmed across the full corpus:
+
+- `guard@0x38 == guard@0x3C == 0xDEADF00D` — 209/209
+- `field@0x04 == 0x45AFE` — 209/209
+- `field@0x0C == 64` — 209/209
+- `field@0x18 == field@0x00` — 209/209
+- `field@0x20 == field@0x14 + 64` — 209/209
+
+The `0xDEADF00D` sentinel and the self-consistent size fields indicate a debug-friendly, well-structured container. Next step is the entry table at `0x14` — with a known entry count, the per-entry stride is directly measurable (`field@0x24 / count`).
+
+---
+
+## 4. Symbols leaked by the binary
+
+The build shipped with source paths and symbol strings intact — the outcome the plan hoped for.
+
+### Source tree (from `__FILE__` strings)
+
+```
+C:\Projets\ksps\Src\ks\SaveLoadFrontEnd.cpp
+C:\Projets\ksps\Src\hwospc\pc_file.cpp
+C:\Projets\ksps\Src\hwospc\pc_rasterize.cpp
+C:\Projets\ksps\NSL\PC\nsl_pc_ext.cpp
+```
+
+"Projets" (French) matches Beenox, a Québec studio. The layout corroborates the publicly documented architecture and adds the port layer:
+
+- `Src\ks\` — game code (KS = Kelly Slater)
+- `NSL\PC\` — audio/streaming layer, PC backend
+- `Src\hwospc\` — **Beenox's PC hardware/OS abstraction**, where the console original's platform layer was replaced
+
+### C++ symbols (from format/log strings)
+
+```
+hw_rasta::begin_scene          hw_rasta::end_scene
+hw_rasta::send_context         hw_rasta::send_indexed_vertex_list
+hw_rasta::send_texture
+light_manager::frame_advance   light_manager::prepare_for_rendering
+world_dynamics_system::play_scene_anim
+entity::movement_info
+os_file::read
+stash::is_stash_open           stash::get_stash_name
+```
+
+Two things worth noting:
+
+- **`hw_rasta::*` is the rendering entry surface.** `send_indexed_vertex_list` / `send_texture` / `begin_scene` / `end_scene` is a complete draw-submission API. Naming these four functions in Ghidra gives an immediate foothold in the renderer.
+- **`stash::*` is the asset-container concept** — almost certainly the ST2 reader. One observed string references `STASH_SURFER` and a `stash_filename`, which maps directly onto `SURFERS\*.ST2`. **`stash::is_stash_open` is the single best entry point for reversing the ST2 format**, and `os_file::read` sits underneath it.
+
+---
+
+## 5. `DEMOS\*.RPL` — possible free trace data
+
+Three replay files ship with the game. If they are recorded **input** streams rather than baked transforms, they are pre-made deterministic input sequences straight from the developers — exactly the input side of the Phase 3 differential harness, with no capture work required. Worth inspecting early; cheap to check, high payoff.
+
+---
+
+## 6. What this changes in the plan
+
+1. **Phase 2 shrinks to one format.** ST2 only; WAV/DDS/BIK are off the critical path.
+2. **The ST2 header is already decoded and corpus-verified.** Phase 2 starts from the entry table, not from zero.
+3. **`stash::` and `hw_rasta::` give named entry points**, so the first REA/Ghidra sessions are targeted rather than exploratory.
+4. **Use `kspsOLD.exe` for static analysis**, `ksps.exe` for runtime.
+5. **Bink is confirmed** — the plan's "stub the cutscenes" call stands.
+
+---
+
+## 7. Open items
+
+**Resolved 2026-10-13 (see `st2-format.md`):**
+
+- ~~Entry-table layout at `0x14` — stride and field meanings.~~ **Done.** The
+  header is fully decoded from the loader's own debug strings; entry stride is
+  64 bytes and payload addressing is proven against 5,407/5,407 DDS entries.
+  `tools/st2.py` extracts any stash; `verify` reports 209/209 conformant.
+- ~~What the 12-44 KB of trailing data past `field@0x00` holds.~~ **It is the
+  index itself** — the TOC is the last region in the file, not the first.
+- ~~Diff the 464 bytes between the two exes.~~ Counted and located (starting in
+  the PE header region); still worth confirming the patch is inert, but static
+  analysis now runs against `kspsOLD.exe` regardless.
+
+**Note on §3 of this document:** the header table there was written before the
+loader was decompiled and mislabels several fields (`field@0x00` is
+`index_offset`, not payload size; `0x14` is `stored_size`, not the TOC offset).
+`st2-format.md` supersedes it. The invariants listed in §3 all still hold — they
+were correct observations with the wrong names attached.
+
+**Still open:**
+
+- **The key hash function** — the one blocker for name-based asset lookup.
+  Entries are keyed by up to four u64 hashes and payloads extract fine, but
+  mapping a path to its key needs the hashing routine (`FUN_00599610` and
+  neighbours). Highest priority.
+- **What consumes the `temp` region** — no entry addresses it, yet it holds
+  26 KB-490 KB per file.
+- `.xsh` (17 files) — confirm shaders.
+- `.rpl` — input stream or baked transforms?
+- `C:\Projs\KSP` is **not yet a git repository**.

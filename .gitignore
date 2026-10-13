@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# Clean-room rule: no shipped game content in this repository, ever.
+#
+# This project reimplements Kelly Slater's Pro Surfer from analysis of a binary
+# we own. The analysis notes and tools are ours to publish; the game's code,
+# assets and installation media are not. Nothing below this line gets committed.
+# ---------------------------------------------------------------------------
+
+# Game installation and source media
+Kelly Slater's Pro Surfer/
+DISC 1/
+DISC 2/
+
+# Original game data by extension, wherever it turns up
+*.ST2
+*.st2
+*.smo
+*.bik
+*.rpl
+*.xsh
+*.xbmesh
+*.anmx
+*.snmx
+*.dds
+*.wav
+*.exe
+*.dll
+
+# Anything unpacked out of the above
+out/
+extracted/
+assets/
+
+# Analysis scratch
+*.gpr
+*.rep
+ghidra_*/
+*.idb
+*.i64
+
+# Rust
+target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*~
