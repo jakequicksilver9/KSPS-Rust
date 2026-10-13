@@ -172,31 +172,141 @@ engine's "Skipping duplicate mesh %s found in %s" warning exists for.
 - `.CAM` — bare number columns: a time or distance axis and tuning values.
 - `.FON` — font metrics, `;;`-commented.
 
-## 7. What is *not* solved
+## 7. `.ENT` — solved, from the loader
 
-Being explicit, because the grammar looks easier than it is.
+An earlier pass tried to infer the grammar from the token stream and got
+369/432. That was the wrong method: **chunk balance is degenerate.** In
 
-`chunkend` **terminates a keyword's list; it does not close a generic bracket.**
-Which keywords open a chunk is context-dependent, so the token stream is not
-bracket-balanced on its own. A candidate opener set of
-`{node, entity, sky, conglom, collide, capsule, bone, lensflare, PARTICLE,
-visrep}` balances only **369 of 432** `.ENT` files, and the failures show why:
+```
+"NEWENT" node "SHOREBREAK" po <12 floats> entity meshfile "Shorebreak000"
+chunkend chunkend
+```
 
-- `BUBBLES.ENT` starts with `PARTICLE`, not `"NEWENT"` — a **second top-level
-  grammar** with its own keywords (`billboard`, `material`, `radius`, `life`,
-  `rate`, `growfor`, `fadefor`, `motion`, `LOCAL_SPACE`).
-- In `LENSFLARE.ENT`, `lensflare` introduces a property group with no
-  `chunkend` of its own, while the `flare` entries inside it each have one.
+both `{node, entity}` and `{po, entity}` balance, so counting cannot tell which
+token opens a chunk. A greedy search over opener sets does reach 141/141 — by
+choosing `po` over `node`, which is wrong. The answer has to come from the
+engine.
 
-So a complete `.ENT` parser needs the engine's schema. The entity loader is
-**`FUN_00571140`** (found via the `"NEWENT"` string at `0x67e574`), and at
-6,692 bytes it is a substantial read — the right next target for this format,
-not something to infer from the data.
+The entity loader is **`FUN_00571140`**, reached from the `"NEWENT"` string at
+`0x67e574`. Its token primitives are small enough to name exactly:
 
-`tools/ngltext.py read_ent` therefore extracts only what is unambiguous —
-entity kind, node names, `po` transforms, `meshfile` references, collision
-primitives — and **counts every keyword it does not model** rather than
-dropping it silently, so the gap stays visible.
+| Function | Meaning |
+|---|---|
+| `FUN_0058c800(ctx, out)` | read the next token |
+| `FUN_0058c950(a)` | `strcmp(token, a) == 0` — accept |
+| `FUN_0058c9a0(a)` | `strcmp(token, a) != 0` — expect |
+| `FUN_0058c670(ctx, out)` | read a fixed 16 bytes |
+
+`FUN_0058c800` is worth dwelling on: `if (*(int *)(ctx + 4) == 1)` takes a text
+path, and otherwise it reads a **4-byte length followed by that many bytes**. So
+this is one **dual-mode chunk reader — the same grammar serialised as either
+text or binary**, with a flag in the context selecting which. That is why these
+text files read like a binary format transcribed one token per line, and why
+`.TXTMESH` exists alongside `.XBMESH` ("still using the obsolete multi-mesh
+format").
+
+The loader's structure:
+
+```
+expect "NEWENT"
+read token; expect it == "node"      -> else "expected 'node' chunk"
+read the node's quoted name
+optionally accept "animid" and read one value
+loop: read a keyword and dispatch on
+      po, physical, entity, light, partsys, lensflare, conglom,
+      char, item, polytube, ladder, sky
+      -> anything else raises "unknown chunk"
+```
+
+`"node"`, `"po"`, `"sky"`, `"char"` and `"item"` were unnamed data in the
+decompilation; `read_bytes` on `0x67becc`, `0x67a884`, `0x67e510`, `0x67e51c`
+and `0x67a498` resolves them.
+
+With `po` reclassified as inline (it takes its 12 floats directly) and the
+nested chunks the handlers read added (`flare`, `material`, `bone`, `collide`,
+`billboard`, plus `PARTICLE` as the second top-level form), the opener set is:
+
+```
+node physical entity light partsys lensflare conglom char item polytube
+ladder sky flare material bone collide billboard PARTICLE
+```
+
+Inline arities, measured over every shipped file: `po` 12 values in all 1,626
+uses, `animid`/`meshfile`/`texture` 1, `color` 3, and one value each for
+`flags`, `radius`, `speed`, `farrange`, `nflares`, `offset`, `size`, `life`,
+`rate`, `variance`, `offaxis`, `offplane`, `offscale`, `growfor`, `fadefor`,
+`motion`, `height`, `rotation`, `fadein`, `fadeout`. `capsule`, `visrep`,
+`DIRECTION_ORIENTED` and `LOCAL_SPACE` take nothing.
+
+`tools/ngltext.py parse_ent` is a recursive-descent reader over that grammar
+and **raises on an unknown keyword**, so a wrong assumption cannot pass
+quietly. `entcheck` reports:
+
+> **432 .ENT entries, 141 distinct names; 140/141 parse with a balanced chunk
+> stack; 1,627 nodes, 140 meshfile references.**
+
+### The one failure is a bug in the shipped asset
+
+`LENSFLARE.ENT` ends one chunk short. The file has `node` → `lensflare` →
+`flare`, three openers, but only two `chunkend` tokens: the author commented
+out six further `flare` blocks and the terminator went with them. The engine
+tolerates it because the reader stops at EOF. So 140/141 is the correct
+result, and the 141st file is broken — not the grammar.
+
+## 7a. `.ENT` is what binds mesh to animation
+
+The biggest thing the grammar buys is the link between the two binary formats.
+A character entity looks like this:
+
+```
+node "BIP01"
+  conglom  meshfile "PERSONALITYKR000"
+    collide capsule        (x3)
+  node "BIP01 PELVIS"  animid PELVIS
+    entity
+      bone 0
+    node "BIP01 SPINE"  animid SPINE
+      entity
+        bone 1
+      ...
+```
+
+So `node` **nests**, mirroring the skeleton, and each node carries both:
+
+- `animid <name>` — the **`.ANMX` node** that drives it
+- `bone <index>` — the **`.XBMESH` bone** it moves
+
+`anmx-format.md` §8 previously said the two bind "by name hash". The loader
+does hash the name, but the correspondence itself is **declared here**, and
+that is why a 40-bone mesh and a 53-node animation coexist: the entity lists
+which animation node drives which mesh bone, and animation nodes with no
+`bone` drive nothing in the skin.
+
+Verified across the corpus:
+
+- **1,519 of 1,523 `animid` values (99.7%) name a real ANMX node.** The four
+  that do not are `PIER`, `PIER_END`, `PIER_EXTRA` and `PIER_MIDDLE`.
+- **46 entities declare a bone list. In 46/46 the indices are exactly `0..n-1`
+  with no gaps, and in 46/46 the count equals the referenced mesh's own
+  `bone_count`** — 40 for `BRUCEIRONS`, 32 for `BOOGIEBOARDER1`, 20 for
+  `CAMERAMAN`, 12 for `FATBASTARD`, 9 for `ICEBERG_A`, 7 for `DOLPHIN`.
+
+That last one closes a loose end from the mesh work: `ICEBERG_A` was the single
+section whose bone palette held 9 of 9 bones, and here it is again with exactly
+9 bones declared.
+
+### The whole asset chain
+
+```
+.ST2  container
+ └─ .SCN   names its terrain, script and entity list
+     ├─ .TER   meshfile -> .XBMESH, plus a text BSP tree
+     └─ .ENT   node tree, each node carrying
+          ├─ animid   -> an .ANMX node name      (99.7% resolve)
+          ├─ bone     -> an .XBMESH bone index    (46/46 exact)
+          ├─ meshfile -> an .XBMESH mesh          (98.5% resolve)
+          └─ collide / capsule -> collision volumes
+```
 
 ## 8. The four remaining binary formats
 

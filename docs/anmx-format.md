@@ -171,11 +171,15 @@ file carries **no rest pose**. The missing translation comes from the bone
 matrices inside the companion `.XBMESH` (`xbmesh-format.md` §4), which is why
 those are 4x4 matrices rather than rotations.
 
-That also explains how the two formats bind. The mesh has 40 bones, a character
-animation has 53 nodes, and the counts do not have to agree: the loader hashes
-each node's decoded name, so **animation binds to mesh bones by name, not by
-index**. Extra animation nodes — the finger joints, for instance — simply drive
-nothing in the skin.
+The mesh has 40 bones, a character animation has 53 nodes, and the counts do
+not have to agree. The loader hashes each node's decoded name, but the
+correspondence is not inferred at runtime — it is **declared in the entity's
+`.ENT` file**, where each node carries both an `animid` (this ANMX node's name)
+and a `bone` (an index into the mesh's bone array). See `text-formats.md` §7a;
+across the corpus 99.7% of `animid` values name a real ANMX node, and every one
+of the 46 entities with a bone list has exactly `0..n-1` matching its mesh's
+own `bone_count`. Animation nodes with no `bone` — the finger joints, for
+instance — simply drive nothing in the skin.
 
 `header+0x0C` stays unattributed. The constant `0.619215` across 2,046 files
 makes it a per-rig rather than per-animation quantity; the string "Animation

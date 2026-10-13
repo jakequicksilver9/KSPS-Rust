@@ -193,9 +193,19 @@ were correct observations with the wrong names attached.
   (`.ENT`). `.BEACH` and `.BREAK` document their own format in comments.
 - **Still genuinely unknown: only `.PANEL` (39), `.ANIM` (26), `.SNMX` (2) and
   `.MAP` (1)** — 68 entries. None blocks getting a level on screen.
-- The full `.ENT` chunk schema is **not** solved: `chunkend` terminates a
-  keyword's list rather than closing a bracket, and there is a second top-level
-  grammar (`PARTICLE`). Needs the entity loader at `FUN_00571140` (6,692 bytes).
+- ~~The full `.ENT` chunk schema.~~ **Solved from the entity loader**
+  (`FUN_00571140`). The opener set and inline arities come from the loader's own
+  dispatch chain, not from guessing at the token stream; `tools/ngltext.py
+  entcheck` parses 140/141 distinct files with a balanced chunk stack, and the
+  141st (`LENSFLARE.ENT`) is one `chunkend` short in the shipped asset itself.
+- **`.ENT` is the glue between the two binary formats.** Each node carries
+  `animid` (an `.ANMX` node name) and `bone` (an `.XBMESH` bone index), so the
+  mesh/animation binding is declared rather than inferred. 99.7% of `animid`
+  values resolve, and all 46 entities with a bone list have indices `0..n-1`
+  exactly matching their mesh's `bone_count`.
+- The chunk reader (`FUN_0058c800`) is **dual-mode**: the same grammar is
+  serialised as either text or length-prefixed binary, selected by a context
+  flag. That is why `.TXTMESH` and `.XBMESH` are the same data in two forms.
 - `.xsh` (17 files, loose on disk not in ST2) — confirm shaders.
 - `.rpl` — input stream or baked transforms?
 

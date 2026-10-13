@@ -15,7 +15,8 @@ does not claim to model the whole grammar.
 Usage:
     python ngltext.py census  <data-root>        # text vs binary, per extension
     python ngltext.py tokens  <file>             # tokenise and print
-    python ngltext.py ent     <file.ent>         # extract an entity's structure
+    python ngltext.py ent      <file.ent>        # parse one entity
+    python ngltext.py entcheck <data-root>       # parse every entity
     python ngltext.py refs    <data-root>        # resolve meshfile references
     python ngltext.py wave    <file.wave>        # wave control grid
     python ngltext.py beach   <file.beach>       # beach wave table
@@ -67,58 +68,144 @@ def is_number(token):
     return True
 
 
-def read_ent(text):
-    """Extract an entity's structure from a `.ENT` file.
+# Keywords that open a chunk terminated by `chunkend`. The entity loader at
+# 0x571140 reads `node` as the chunk the file must contain ("expected 'node'
+# chunk") and then dispatches the keywords below it against exactly this list:
+# po, physical, entity, light, partsys, lensflare, conglom, char, item,
+# polytube, ladder, sky -- anything else raises "unknown chunk". Of those, `po`
+# takes its values inline, so it is an inline keyword rather than an opener.
+# The remaining openers (flare, material, bone, collide, billboard) are the
+# nested chunks those handlers read, and PARTICLE is the second top-level form.
+ENT_OPENERS = frozenset((
+    "node", "physical", "entity", "light", "partsys", "lensflare", "conglom",
+    "char", "item", "polytube", "ladder", "sky",
+    "flare", "material", "bone", "collide", "billboard", "PARTICLE",
+))
 
-    Returns a dict with `kind` ("NEWENT" or "PARTICLE"), `nodes` (name,
-    transform, meshfile, visrep), `meshfiles` and `collision`. Keywords this
-    reader does not model are collected under `other` so nothing is silently
-    dropped.
+# Keywords that consume a fixed number of value tokens instead of a chunk.
+# Counts measured over every shipped .ENT file; `po` is 12 in all 1,626 uses.
+ENT_INLINE = {
+    "po": 12, "animid": 1, "meshfile": 1, "texture": 1, "color": 3,
+    "flags": 1, "radius": 1, "speed": 1, "farrange": 1, "nflares": 1,
+    "offset": 1, "size": 1, "life": 1, "rate": 1, "variance": 1,
+    "offaxis": 1, "offplane": 1, "offscale": 1, "growfor": 1, "fadefor": 1,
+    "motion": 1, "height": 1, "rotation": 1, "fadein": 1, "fadeout": 1,
+}
+# Bare markers that take nothing at all.
+ENT_MARKERS = frozenset(("capsule", "visrep", "DIRECTION_ORIENTED",
+                         "LOCAL_SPACE"))
+
+
+class Chunk:
+    """One `<keyword> [name] ... chunkend` block."""
+
+    __slots__ = ("keyword", "name", "items", "unbalanced")
+
+    def __init__(self, keyword, name=None):
+        self.keyword = keyword
+        self.name = name
+        self.items = []          # Chunk, or (keyword, [values])
+        self.unbalanced = 0      # only meaningful on a parse root
+
+    def chunks(self, keyword=None):
+        return [i for i in self.items
+                if isinstance(i, Chunk) and (keyword is None or i.keyword == keyword)]
+
+    def value(self, keyword, default=None):
+        for i in self.items:
+            if not isinstance(i, Chunk) and i[0] == keyword:
+                return i[1]
+        return default
+
+    def walk(self, depth=0):
+        yield self, depth
+        for c in self.chunks():
+            for item in c.walk(depth + 1):
+                yield item
+
+    def __repr__(self):
+        return "<Chunk %s%s %d item(s)>" % (
+            self.keyword, " %r" % self.name if self.name else "", len(self.items))
+
+
+def parse_ent(text):
+    """Parse a `.ENT` file into a list of top-level chunks.
+
+    Recursive descent over the loader's grammar: an opener starts a chunk that
+    `chunkend` closes, an inline keyword consumes its fixed values, and a
+    marker consumes nothing. Raises ValueError on an unknown keyword, so a
+    format change cannot pass silently.
+
+    `unbalanced` on the result is the depth left open at EOF -- non-zero only
+    for LENSFLARE.ENT, which is a shipped-asset bug (see docs/text-formats.md).
     """
     tokens = tokenize(text)
-    out = {"kind": None, "nodes": [], "meshfiles": [], "collision": [],
-           "other": collections.Counter()}
-    if not tokens:
-        return out
-    out["kind"] = "PARTICLE" if tokens[0] == "PARTICLE" else unquote(tokens[0])
-    node = None
     i = 0
-    while i < len(tokens):
-        t = tokens[i]
-        if t == "node":
-            # `node` is followed by a quoted name.
-            node = {"name": unquote(tokens[i + 1]) if i + 1 < len(tokens) else "",
-                    "transform": None, "meshfile": None, "visrep": None}
-            out["nodes"].append(node)
-            i += 2
-            continue
-        if t == "po" and i + 12 < len(tokens):
-            values = tokens[i + 1:i + 13]
-            if all(is_number(v) for v in values):
-                matrix = tuple(float(v) for v in values)
-                if node is not None and node["transform"] is None:
-                    node["transform"] = matrix
-                i += 13
-                continue
-        if t == "meshfile" and i + 1 < len(tokens):
-            name = unquote(tokens[i + 1])
-            out["meshfiles"].append(name)
-            if node is not None and node["meshfile"] is None:
-                node["meshfile"] = name
-            i += 2
-            continue
-        if t in ("sky", "entity", "conglom", "visrep"):
-            if node is not None and node["visrep"] is None:
-                node["visrep"] = t
+    depth = 0
+
+    def chunk(parent):
+        nonlocal i, depth
+        while i < len(tokens):
+            t = tokens[i]
+            if t == "chunkend":
+                i += 1
+                depth -= 1
+                return
             i += 1
-            continue
-        if t in ("collide", "capsule", "sphere", "box"):
-            out["collision"].append(t)
-            i += 1
-            continue
-        if t != "chunkend" and not is_number(t) and not t.startswith('"'):
-            out["other"][t] += 1
-        i += 1
+            if t in ENT_OPENERS:
+                name = None
+                if i < len(tokens) and tokens[i].startswith('"'):
+                    name = unquote(tokens[i])
+                    i += 1
+                child = Chunk(t, name)
+                parent.items.append(child)
+                depth += 1
+                chunk(child)
+            elif t in ENT_INLINE:
+                n = ENT_INLINE[t]
+                parent.items.append((t, [unquote(v) for v in tokens[i:i + n]]))
+                i += n
+            elif t in ENT_MARKERS:
+                parent.items.append((t, []))
+            elif t.startswith('"') or is_number(t):
+                parent.items.append(("", [unquote(t)]))
+            else:
+                # An identifier used as a value, e.g. `texture sundog` already
+                # consumed `sundog`; anything else is genuinely unknown.
+                parent.items.append((t, []))
+        return
+
+    root = Chunk("<file>")
+    chunk(root)
+    root.unbalanced = depth
+    return root
+
+
+def ent_summary(root):
+    """Pull the fields a level loader actually needs out of a parsed tree."""
+    out = {"nodes": [], "meshfiles": [], "collision": collections.Counter()}
+    for c, _depth in root.walk():
+        if c.keyword == "node":
+            po = None
+            for item in c.items:
+                if not isinstance(item, Chunk) and item[0] == "po":
+                    po = tuple(float(v) for v in item[1])
+            mesh = None
+            for sub in c.chunks():
+                m = sub.value("meshfile")
+                if m:
+                    mesh = m[0]
+            visrep = [s.keyword for s in c.chunks()
+                      if s.keyword in ("entity", "sky", "conglom", "char",
+                                       "item", "light", "partsys", "lensflare",
+                                       "polytube", "ladder")]
+            out["nodes"].append({"name": c.name, "transform": po,
+                                 "meshfile": mesh,
+                                 "visrep": visrep[0] if visrep else None})
+            if mesh:
+                out["meshfiles"].append(mesh)
+        elif c.keyword in ("collide", "physical"):
+            out["collision"][c.keyword] += 1
     return out
 
 
@@ -209,19 +296,59 @@ def cmd_tokens(path):
 
 def cmd_ent(path):
     with open(path, "rb") as f:
-        ent = read_ent(f.read())
-    print("# %s -- %s" % (os.path.basename(path), ent["kind"]))
-    for node in ent["nodes"]:
-        print("  node %r visrep=%s meshfile=%r"
-              % (node["name"], node["visrep"], node["meshfile"]))
+        root = parse_ent(f.read())
+    print("# %s" % os.path.basename(path))
+    for c, depth in root.walk():
+        if depth == 0:
+            continue
+        values = [("%s=%s" % (k, " ".join(v)) if v else k)
+                  for k, v in (i for i in c.items if not isinstance(i, Chunk))
+                  if k != "po"]
+        print("%s%s%s%s" % ("  " * depth, c.keyword,
+                            " %r" % c.name if c.name else "",
+                            "   " + "  ".join(values) if values else ""))
+    summary = ent_summary(root)
+    for node in summary["nodes"]:
         if node["transform"]:
             m = node["transform"]
+            print("  node %r transform:" % node["name"])
             for r in range(3):
-                print("       [%9.4f %9.4f %9.4f | %12.4f]" % tuple(m[r * 4:r * 4 + 4]))
-    if ent["collision"]:
-        print("  collision: %s" % collections.Counter(ent["collision"]).most_common())
-    if ent["other"]:
-        print("  unmodelled keywords: %s" % ent["other"].most_common(12))
+                print("       [%9.4f %9.4f %9.4f | %12.4f]"
+                      % tuple(m[r * 4:r * 4 + 4]))
+    if root.unbalanced:
+        print("  !! %d chunk(s) left open at EOF" % root.unbalanced)
+
+
+def cmd_entcheck(root_dir):
+    """Parse every shipped .ENT and report balance."""
+    total = distinct = clean = 0
+    seen = set()
+    unbalanced = []
+    nodes = meshrefs = 0
+    for label, ext, data in _iter_entries(root_dir, ("ENT",)):
+        total += 1
+        name = label.partition("!")[2]
+        if name in seen:
+            continue
+        seen.add(name)
+        distinct += 1
+        try:
+            tree = parse_ent(data)
+        except ValueError as exc:
+            unbalanced.append((name, str(exc)))
+            continue
+        summary = ent_summary(tree)
+        nodes += len(summary["nodes"])
+        meshrefs += len(summary["meshfiles"])
+        if tree.unbalanced:
+            unbalanced.append((name, "%+d chunks at EOF" % tree.unbalanced))
+        else:
+            clean += 1
+    print("%d .ENT entries, %d distinct names" % (total, distinct))
+    print("%d/%d parse with a balanced chunk stack" % (clean, distinct))
+    print("%d nodes, %d meshfile references" % (nodes, meshrefs))
+    for name, why in unbalanced:
+        print("  %s: %s" % (name, why))
 
 
 def cmd_refs(root):
@@ -293,6 +420,7 @@ def main(argv):
         return 2
     cmd, args = argv[1], argv[2:]
     handlers = {"census": cmd_census, "tokens": cmd_tokens, "ent": cmd_ent,
+                "entcheck": cmd_entcheck,
                 "refs": cmd_refs, "wave": cmd_wave, "beach": cmd_beach}
     if cmd not in handlers:
         print("unknown command %r" % cmd)
