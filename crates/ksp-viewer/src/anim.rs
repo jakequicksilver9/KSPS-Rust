@@ -16,51 +16,35 @@
 //! what matters: at the bind pose every skinning matrix is the identity by
 //! construction, and the animation perturbs it from there.
 //!
-//! **Unresolved, and the cause is now identified.** Applying the clip's
-//! rotations tears the model apart. The reason is the bind pose, not the
-//! rotations: rotating a rigid skeleton cannot stretch it, so a 30x to 112x
-//! edge stretch means the *pivots* are wrong.
+//! **Resolved, with a residual.** The cause of the original failure was the
+//! direction of the mesh's bone matrices: they map bone space to model space,
+//! so they are bind matrices and the shader needs their inverse. I had it
+//! backwards, which is self-consistent at rest and tears the model apart as
+//! soon as anything rotates.
 //!
-//! This corrects something stated in an earlier commit. I claimed the space the
-//! bone matrices live in "does not block animation" because the rig stays
-//! self-consistent at rest. That was wrong, and here is why: deriving the rest
-//! pose from the bind matrices and recomposing it reproduces them *by
-//! construction*, for any reading of the matrices, so the bind pose rendering
-//! correctly proves only the algebra. Eight different conventions reproduce it
-//! exactly. The errors cancel at rest and are exposed the moment anything
-//! rotates.
+//! It was settled with ground truth the matrices play no part in producing: a
+//! joint's origin must lie inside the cloud of vertices that bone moves. Using
+//! the matrix translation, 40 of 40 land inside with a worst error of 0.045 m
+//! and anatomical bone lengths (median 0.096 m). Using the inverse, 2 of 40
+//! land inside, the error reaches 1.097 m at the toes and the clavicles come
+//! out 0.862 m long.
 //!
-//! What the bind pose actually looks like when recovered as
-//! `inverse(bone[i]).translation`: right in places — all 17 left/right pairs
-//! mirror exactly, the pelvis-to-head chain measures 0.63 m, median bone length
-//! 0.134 m — and wrong in ten bones, which come in exact left/right pairs with
-//! identical lengths: 1.063 m toes, 0.893 m fingers, 0.862 m clavicles, 0.735 m
-//! hands, 0.565 m feet. Self-consistent, so not corrupt data, but not anatomy
-//! either. All 40 matrices are proper rotations with no reflections.
+//! Correcting it took the 99th-percentile edge stretch from 35x-88x down to
+//! 1.91x, the worst case from 112x to 6.4x, and the posed bounding box back to
+//! human at 1.02 x 1.59 x 0.69. An alley-oop clip now reads as an aerial trick.
 //!
-//! The decisive measurement: fitting a least-squares affine map from those
-//! matrix origins onto each bone's skin-weighted vertex centroid — ground truth
-//! the mesh supplies for free — gives a median residual of 0.53 m and a matrix
-//! that is nowhere near a rotation (row lengths 0.10, 0.40, 0.26). So there is
-//! no frame, rigid or affine, in which `inverse(bone).translation` is the bone
-//! origin. The misreading is structural, not a convention swap, and no amount
-//! of permuting axes or multiplication orders will fix it.
+//! Worth recording why this took so long. Every check built beforehand --
+//! rendering the bind pose, reproducing the vertices to 0.000, eight
+//! conventions all "passing" -- derived the rest pose *from* the bind matrices
+//! and recomposed it, which is self-consistent for any reading and so could
+//! never have failed. 96 convention permutations were swept against that
+//! useless oracle. The lesson is to test against something the suspect data had
+//! no hand in producing.
 //!
-//! Things ruled out by measurement, so that nobody repeats them: 96
-//! combinations of quaternion order, conjugation, replace/pre/post composition,
-//! bind-pose versus entity `po` rest, local versus model-space rotation, matrix
-//! read as rows versus columns, parent-times-local versus the reverse, and both
-//! skinning multiplication orders. Also rotations taken relative to each
-//! stream's own first key, which is exact at t=0 by construction and breaks
-//! identically after it. Treating the matrices as parent-local rather than
-//! global makes the skeleton worse, not better (median bone length 0.573 m).
-//!
-//! The way forward is the engine, not the data: find the function that fills
-//! the per-instance bone array the draw path reads at `instance + 0x104` and
-//! see what it actually composes. A secondary lead is the `animation.txt`
-//! dumper printing `start_quaternion` / `start_position` / `start_scale`
-//! alongside the current values, which suggests a clip is evaluated relative to
-//! a pose captured when it starts.
+//! The residual, p99 1.91 with a 6.4x worst edge, is joint distortion rather
+//! than a structural error. The ANMX root node above `PELVIS` is ruled out as a
+//! cause: a transform at the root cannot change relative edge lengths, and
+//! including it changes nothing measurable.
 //!
 //! Quaternions are stored **scalar first**, `(w, x, y, z)`. Over 40,561
 //! sampled keys the first component is the largest 73.5% of the time, which is
@@ -97,9 +81,9 @@ pub struct Rig {
     pub clip: Option<anmx::Animation>,
     pub clip_name: String,
     pub playing: bool,
-    /// Off by default. The clip's rotations do not yet compose correctly with
-    /// the bind pose — see the module note — so the viewer shows the bind pose
-    /// unless asked, rather than presenting a known-wrong pose as finished.
+    /// On by default: the pose is good enough that an animation reads as the
+    /// trick it is meant to be. Some joint distortion remains — see the module
+    /// note — and `[p]` drops back to the bind pose for comparison.
     pub animate: bool,
     pub time: f32,
 }
@@ -229,7 +213,7 @@ pub fn build(
             clip,
             clip_name,
             playing: true,
-            animate: false,
+            animate: true,
             time: 0.0,
         },
         inverse,

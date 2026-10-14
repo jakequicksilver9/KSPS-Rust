@@ -167,9 +167,35 @@ typically the root and `PELVIS` that carry position.
 ## 8. What this file does *not* contain
 
 A node whose position channel is absent is not animated on it at all, and the
-file carries **no rest pose**. The missing translation comes from the bone
+file carries **no rest pose**. The missing translation comes from the bind
 matrices inside the companion `.XBMESH` (`xbmesh-format.md` §4), which is why
 those are 4x4 matrices rather than rotations.
+
+### Posing a skeleton, end to end
+
+Established by measurement, and verified by the result being a recognisable
+trick rather than by any single statistic:
+
+1. `bind_world[i]` is the mesh's bone matrix directly; the shader's inverse
+   bind is its inverse.
+2. `rest_local[i] = inverse(bind_world[parent]) * bind_world[i]`, using the
+   parent from the entity file.
+3. The clip's rotation **replaces** the rest rotation; position and scale
+   replace theirs only where those channels exist, which is rare.
+4. Quaternions are scalar-first and **conjugated** for column-vector maths, for
+   the same reason the matrices transpose: the file is written for D3D's
+   row-vector convention.
+5. Compose down the hierarchy, then `skin[i] = world[i] * inverse_bind[i]`.
+
+Residual: 99th-percentile edge stretch 1.91 and a 6.4x worst case, so some
+joint distortion remains. Structurally this is right — before the bind
+direction was corrected the same figures were 35x-88x and 112x — but it is not
+finished.
+
+A useful negative result: the ANMX root node above `PELVIS` carries its own
+rotation and position, and including it changes nothing measurable. A transform
+at the root cannot alter relative edge lengths, so it is not a candidate for
+the residual.
 
 The mesh has 40 bones, a character animation has 53 nodes, and the counts do
 not have to agree. The loader hashes each node's decoded name, but the

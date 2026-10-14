@@ -101,8 +101,35 @@ Variable length. `size` at `+0x0C` is the stride to the next mesh.
 The bone array sits immediately at `mesh + 0x60` and the sections immediately
 after it; both are asserted corpus-wide by `tools/xbmesh.py check()`.
 
-Each bone is 0x40 bytes — a 4x4 float matrix. `FUN_005fa6d0` concatenates each
-one with the object transform before drawing.
+### The bone matrices are bind matrices
+
+Each bone is 0x40 bytes — a 4x4 float matrix, stored the way D3D does it:
+row-major, row-vector convention, translation in the last row. For column-vector
+maths (glam, OpenGL) reading the same 16 floats as *columns* performs the
+transpose for free.
+
+Each matrix maps **bone space to model space** — it is the bind matrix, not its
+inverse. That direction matters: a skinning shader wants the inverse, and
+getting it backwards produces a pose that is self-consistent at rest and tears
+apart the moment anything rotates.
+
+It was settled with ground truth the matrices play no part in producing: a
+joint's origin must lie inside the cloud of vertices that bone moves, which the
+skin weights define.
+
+| reading | origins inside their own bone's vertices | worst error | bone lengths |
+|---|---|---|---|
+| the matrix's own translation | **40 of 40** | 0.045 m | median 0.096 m, max 0.418 m |
+| `inverse(matrix).translation` | 2 of 40 | 1.097 m | 0.862 m clavicles, 1.063 m toes |
+
+So `matrix.translation` is the joint origin in the vertex space, and the two
+readings are told apart by anatomy: a 1.06 m toe bone is not a toe bone.
+
+`FUN_005fa6d0` concatenates each matrix with the animated per-instance bone
+array and then the object transform before drawing. Note that the draw path
+alone does **not** settle the direction — the argument order of its matrix
+multiply is inferred from stack setup, which is weaker evidence than the
+containment test above.
 
 Verified across 491 meshes: `center`/`radius` is a **conservative** bounding
 sphere (no vertex outside) in 489 cases, the other two overshooting by 0.2%,

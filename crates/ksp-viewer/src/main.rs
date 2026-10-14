@@ -74,7 +74,7 @@ impl Default for View {
             spinning: true,
             textured: true,
             unlit: false,
-            play_clip: false,
+            play_clip: true,
         }
     }
 }
@@ -181,8 +181,12 @@ fn input(
     if keys.just_pressed(KeyCode::KeyP) {
         view.play_clip = !view.play_clip;
         info!(
-            "clip {} (the pose is known to be wrong - see anim.rs)",
-            if view.play_clip { "playing" } else { "stopped" }
+            "clip {}",
+            if view.play_clip {
+                "playing"
+            } else {
+                "stopped (bind pose)"
+            }
         );
     }
     if keys.just_pressed(KeyCode::KeyR) {
