@@ -164,16 +164,24 @@ pub fn build(
     }
     let count = mesh.bone_count;
 
-    // The inverse bind matrices, exactly as the shader wants them. Reading the
-    // file's row-major floats as columns performs the D3D-to-glam transpose.
-    let inverse: Vec<Mat4> = (0..count)
+    // `mesh.bone[i]` is the **bind** matrix: bone space to model space. Its own
+    // translation is the joint's origin in the vertex space, which is how it
+    // was identified -- all 40 origins land inside the cloud of vertices that
+    // bone moves, worst case 0.045 m, and the bone lengths come out anatomical
+    // (median 0.096 m). Read as its inverse, only 2 of 40 land inside and the
+    // toes come out 1.06 m long.
+    //
+    // Reading the file's row-major floats as columns performs the D3D-to-glam
+    // transpose, so this is the column-vector form of the same transform.
+    let bind_world: Vec<Mat4> = (0..count)
         .map(|i| {
             file.bone(mesh, i)
                 .map(|m| Mat4::from_cols_array(&m))
                 .unwrap_or(Mat4::IDENTITY)
         })
         .collect();
-    let bind_world: Vec<Mat4> = inverse.iter().map(|m| m.inverse()).collect();
+    // What the shader wants is the other direction, model to bone.
+    let inverse: Vec<Mat4> = bind_world.iter().map(|m| m.inverse()).collect();
 
     let bound = entity.map(bindings).unwrap_or_default();
     let mut bones = Vec::with_capacity(count);
@@ -229,8 +237,14 @@ pub fn build(
 }
 
 /// glam's quaternion from the file's scalar-first storage.
+///
+/// Conjugated, for the same reason the matrices are transposed: the file is
+/// written for D3D's row-vector convention, and a rotation expressed for row
+/// vectors is the conjugate of the one for column vectors. Measured rather than
+/// assumed -- conjugating cuts the 99th-percentile edge stretch from 2.41 to
+/// 1.91, and every other sign and ordering choice is worse.
 fn quat(q: [f32; 4]) -> Quat {
-    Quat::from_xyzw(q[1], q[2], q[3], q[0])
+    Quat::from_xyzw(-q[1], -q[2], -q[3], q[0])
 }
 
 /// Pose the skeleton at the clip's current time.
