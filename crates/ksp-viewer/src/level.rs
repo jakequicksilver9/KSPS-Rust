@@ -123,11 +123,26 @@ fn material_for(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
-    // Material bit 0x8000 is set on 1,890 of the 1,938 shipped materials. The
-    // 48 that lack it belong to exactly three meshes -- lightshafts,
-    // bottom_wall and northernlights -- which are all additive glow or haze.
-    // Drawn opaque, a light shaft's dark areas become black rectangles instead
-    // of disappearing, which is what they looked like.
+    // Three of these bits are named by the engine itself, in the material
+    // fix-up at 0x41be90 whose warnings are "has culling set to none",
+    // "has fog set. Turning it off" and "has light cat, but material had
+    // lighting turned off":
+    //
+    //   0x400 / 0x800  cull mode. The engine clears 0x800 and sets 0x400
+    //                  unconditionally, so culling is always back-face.
+    //   0x40000        fog, which it always clears.
+    //   0x100000       lighting enabled.
+    //
+    // Lighting is the one that matters here. Every level mesh in Jaws lacks
+    // 0x100000 and only the characters have it: static scenery is pre-lit into
+    // its vertex colours and characters get the dynamic light. Shading scenery
+    // anyway is what turned the fish-school billboards into black rectangles,
+    // since a flat quad facing away from the sun has nothing to catch.
+    let lit = flags & 0x100000 != 0;
+    // Bit 0x8000 is not named by that function. It is absent on 48 of 1,938
+    // materials, belonging to exactly lightshafts, bottom_wall and
+    // northernlights -- all additive glow or haze -- which is suggestive enough
+    // to act on but is a correlation, not a decode.
     let additive = flags & 0x8000 == 0;
     let found = (!texture.is_empty())
         .then(|| index.resolve(texture))
@@ -147,8 +162,7 @@ fn material_for(
         base_color_texture: image,
         perceptual_roughness: 0.9,
         reflectance: 0.04,
-        // A glow contributes its own light; shading it would darken it.
-        unlit: additive,
+        unlit: !lit || additive,
         // Masked, not blended. Alpha *testing* writes depth and so is
         // independent of draw order, which alpha blending is not: Bevy sorts
         // transparent objects by centre distance, and with the whitecaps
@@ -170,7 +184,10 @@ fn material_for(
         } else {
             AlphaMode::Opaque
         },
-        cull_mode: None,
+        // The engine forces back-face culling on every material, so this is
+        // not a guess: it clears the front-face bit and sets the back-face one
+        // before drawing anything.
+        cull_mode: Some(bevy::render::render_resource::Face::Back),
         ..default()
     })
 }
