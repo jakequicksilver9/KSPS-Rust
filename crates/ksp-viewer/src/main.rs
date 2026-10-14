@@ -16,6 +16,7 @@
 //! `KSP_DATA` overrides where `Game/Data` is found.
 
 mod anim;
+mod level;
 mod textures;
 
 use std::collections::{BTreeSet, HashMap};
@@ -27,7 +28,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 
-use ksp_formats::{anmx, chunk, st2, xbmesh};
+use ksp_formats::{anmx, chunk, scene, st2, xbmesh};
 
 /// What the viewer was asked to show, resolved before Bevy starts so a bad
 /// path fails immediately with a clear message rather than on a blank window.
@@ -237,7 +238,7 @@ fn input(
 /// buffer, but Bevy wants one mesh per material, so each section gets its own
 /// mesh over just the vertices it references. The remap keeps those meshes
 /// small instead of carrying the whole buffer each time.
-fn section_mesh(
+pub fn section_mesh(
     file: &xbmesh::MeshFile,
     mesh: &xbmesh::Mesh,
     section: &xbmesh::Section,
@@ -363,6 +364,77 @@ fn load_mesh(
         "indexed {} texture assets across the data directory",
         index.len()
     );
+
+    // A stash holding a .SCN is a level: assemble it from the scene's placed
+    // entities rather than showing one mesh. Naming a mesh explicitly still
+    // takes the single-mesh path, which is how you inspect one piece of a
+    // level.
+    if request.mesh.is_none()
+        && let Some(scn) = stash
+            .entries
+            .iter()
+            .find(|e| e.name().is_ok_and(|n| n.ends_with(".SCN")))
+    {
+        let text = String::from_utf8_lossy(stash.payload(scn).expect("payload")).into_owned();
+        match scene::Scene::parse(&text) {
+            Ok(parsed) => {
+                let loaded = level::load(
+                    &stash,
+                    &parsed,
+                    &mut index,
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                );
+                let size = loaded.max - loaded.min;
+                let centre = (loaded.min + loaded.max) * 0.5;
+                info!(
+                    "{}: terrain {}, {} placements, {} drawn, {} sections, {} triangles",
+                    scn.name().unwrap_or_default(),
+                    parsed.terrain,
+                    loaded.placements,
+                    loaded.drawn,
+                    loaded.sections,
+                    loaded.triangles
+                );
+                info!(
+                    "framed on {:.1} x {:.1} x {:.1} about ({:.1} {:.1} {:.1});                          {} backdrop piece(s) over {:.0} units excluded",
+                    size.x,
+                    size.y,
+                    size.z,
+                    centre.x,
+                    centre.y,
+                    centre.z,
+                    loaded.backdrops,
+                    loaded.cutoff
+                );
+                if !loaded.missing.is_empty() {
+                    warn!(
+                        "{} unresolved: {}",
+                        loaded.missing.len(),
+                        loaded
+                            .missing
+                            .iter()
+                            .take(6)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                let radius = size.length() * 0.5;
+                commands.insert_resource(Framing {
+                    center: centre,
+                    radius,
+                });
+                view.distance = radius * 1.6;
+                info!("{CONTROLS}");
+                spawn_viewpoint(&mut commands, centre, radius);
+                return;
+            }
+            Err(err) => warn!("scene: {err}"),
+        }
+    }
 
     // Either the mesh the user named, or the largest one in the stash, which is
     // almost always the thing worth looking at.
@@ -545,17 +617,28 @@ fn load_mesh(
     view.distance = radius * 3.0;
     info!("{CONTROLS}");
 
+    spawn_viewpoint(&mut commands, center, radius);
+}
+
+/// The sun and the camera.
+///
+/// The scene's own lights are read but not used: in `JAWS.SCN` every one has a
+/// colour of (0, 0, 0, 1), so honouring them would render a black beach. The
+/// game evidently lights levels some other way, which is its own question.
+fn spawn_viewpoint(commands: &mut Commands, center: Vec3, radius: f32) {
+    let reach = radius.max(1.0);
     commands.spawn((
         DirectionalLight {
             illuminance: 9_000.0,
-            shadow_maps_enabled: true,
+            shadow_maps_enabled: false,
             ..default()
         },
-        Transform::from_xyz(4.0, 8.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_translation(center + Vec3::new(reach, reach * 2.0, reach))
+            .looking_at(center, Vec3::Y),
     ));
     commands.spawn((
         Camera3d::default(),
-        Transform::from_translation(center + Vec3::new(0.0, 0.0, radius * 3.0))
+        Transform::from_translation(center + Vec3::new(0.0, 0.0, reach * 3.0))
             .looking_at(center, Vec3::Y),
         Orbit,
     ));

@@ -27,6 +27,7 @@
 pub mod anmx;
 pub mod chunk;
 pub mod name;
+pub mod scene;
 pub mod st2;
 pub mod xbmesh;
 

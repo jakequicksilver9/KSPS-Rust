@@ -372,3 +372,72 @@ fn the_skeleton_is_a_humanoid_rig() {
         .count();
     assert_eq!(rotating, anim.nodes.len(), "every node rotates");
 }
+
+#[test]
+fn every_scene_resolves_its_parts() {
+    let Some(root) = data_root() else {
+        return skip("every_scene_resolves_its_parts");
+    };
+    use ksp_formats::{chunk, scene};
+    let mut scenes = 0usize;
+    let mut placements = 0usize;
+    let mut lights = 0usize;
+    let mut geometry = 0usize;
+    let mut resolved = 0usize;
+    let mut meshrefs = 0usize;
+    let mut problems = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        let names: Vec<String> = stash.entries.iter().filter_map(|e| e.name().ok()).collect();
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".SCN")) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(stash.payload(e).expect("payload")).into_owned();
+            let scene = match scene::Scene::parse(&text) {
+                Ok(s) => s,
+                Err(err) => {
+                    problems.push(format!("{}: {err}", path.display()));
+                    continue;
+                }
+            };
+            scenes += 1;
+            placements += scene.placements.len();
+            lights += scene.lights().count();
+
+            // The terrain file the scene names must be in the same stash.
+            let terrain = scene.terrain.to_ascii_uppercase();
+            if !names.contains(&terrain) {
+                problems.push(format!("{}: no {terrain}", path.display()));
+            }
+            // Every non-light entity's type must name an .ENT in this stash,
+            // and that .ENT must name a mesh.
+            for placement in scene.geometry() {
+                geometry += 1;
+                let wanted = placement.entity_file();
+                let Some(entry) = stash.find(&wanted) else {
+                    problems.push(format!("{}: no {wanted}", path.display()));
+                    continue;
+                };
+                resolved += 1;
+                let ent = String::from_utf8_lossy(stash.payload(entry).expect("payload"));
+                let parsed = chunk::parse_entity(&ent).expect("entity parses");
+                if chunk::nodes(&parsed).iter().any(|n| n.meshfile.is_some()) {
+                    meshrefs += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{:#?}",
+        &problems[..problems.len().min(6)]
+    );
+    assert_eq!(scenes, 26, "shipped scenes");
+    assert_eq!(placements, 332, "entity placements");
+    assert_eq!(lights, 59, "light placements");
+    assert_eq!(geometry, 273, "geometry placements");
+    assert_eq!(resolved, 273, "every geometry entity resolves to an .ENT");
+    assert!(meshrefs > 200, "only {meshrefs} entities name a mesh");
+}
