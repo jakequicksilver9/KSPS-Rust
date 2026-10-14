@@ -246,25 +246,63 @@ fn sampler() -> ImageSampler {
     })
 }
 
-/// Does this DDS carry meaningful alpha?
+/// Does this DDS actually *use* its alpha channel?
 ///
-/// Decided from the pixel format rather than guessed: DXT3 and DXT5 store an
-/// alpha channel, DXT1 at most one bit of it, and the uncompressed 32bpp
-/// surfaces have one too. The game's scrolling water, spray, cloud and light-
-/// shaft art relies on it, and drawing those opaque is what turns them into
-/// black quads.
-pub fn has_alpha(bytes: &[u8]) -> bool {
-    if bytes.len() < 0x58 || &bytes[..4] != b"DDS " {
+/// Having an alpha channel and using it are different things, and the
+/// difference matters: a blended surface writes no depth and is sorted by
+/// centre distance, so blending something opaque lets it paint over geometry
+/// in front of it.
+///
+/// That is what hid the Jaws mountains. The card itself is a DXT5 cut-out and
+/// genuinely does use alpha, so blending it is right. The sky dome's `sky`
+/// texture is uncompressed 32-bit *with* an alpha channel whose every byte is
+/// 255 — so trusting the format blended the dome too, and with the dome's
+/// centre at the origin and the card 345 units away, facing the mountains put
+/// the dome nearer in the sort and it drew straight over them.
+///
+/// So this inspects the alpha data rather than trusting the format.
+pub fn uses_alpha(bytes: &[u8]) -> bool {
+    if bytes.len() < 0x80 || &bytes[..4] != b"DDS " {
         return false;
     }
-    let pf_flags = u32::from_le_bytes([bytes[0x50], bytes[0x51], bytes[0x52], bytes[0x53]]);
-    let four_cc = &bytes[0x54..0x58];
+    let u32_at = |off: usize| {
+        u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+    };
+    let pf_flags = u32_at(0x50);
+    let data = &bytes[0x80..];
     // DDPF_FOURCC
     if pf_flags & 0x4 != 0 {
-        return matches!(four_cc, b"DXT3" | b"DXT5");
+        return match &bytes[0x54..0x58] {
+            // One byte-pair of endpoints per 16-byte block. Both at 255 means
+            // every interpolated value is 255 too, so the block is opaque.
+            b"DXT5" => data
+                .chunks_exact(16)
+                .any(|block| block[0] != 0xFF || block[1] != 0xFF),
+            // Four bits of alpha per pixel, 16 pixels in the first 8 bytes.
+            b"DXT3" => data
+                .chunks_exact(16)
+                .any(|block| block[..8].iter().any(|&b| b != 0xFF)),
+            // DXT1 only has alpha in punch-through blocks, which are flagged by
+            // the first colour endpoint not exceeding the second.
+            b"DXT1" => data.chunks_exact(8).any(|block| {
+                let c0 = u16::from_le_bytes([block[0], block[1]]);
+                let c1 = u16::from_le_bytes([block[2], block[3]]);
+                c0 <= c1
+            }),
+            _ => false,
+        };
     }
-    // DDPF_ALPHAPIXELS on an uncompressed surface
-    pf_flags & 0x1 != 0
+    // Uncompressed: find the alpha byte from the mask and scan it.
+    if pf_flags & 0x1 == 0 {
+        return false;
+    }
+    let bits = u32_at(0x58) as usize / 8;
+    let mask = u32_at(0x68);
+    if bits == 0 || mask == 0 {
+        return false;
+    }
+    let byte = (mask.trailing_zeros() / 8) as usize;
+    byte < bits && data.chunks_exact(bits).any(|px| px[byte] != 0xFF)
 }
 
 /// Decode texture bytes into a Bevy image.

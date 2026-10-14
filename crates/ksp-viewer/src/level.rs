@@ -127,7 +127,7 @@ fn material_for(
         .flatten();
     let blended = found
         .as_ref()
-        .is_some_and(|(b, _)| crate::textures::has_alpha(b));
+        .is_some_and(|(b, _)| crate::textures::uses_alpha(b));
     let image = found
         .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
         .map(|image| images.add(image));
@@ -211,14 +211,24 @@ pub fn load(
             };
             out.triangles += converted.indices().map_or(0, |i| i.len()) / 3;
             out.sections += 1;
-            let texture = file
-                .material(section)
-                .ok()
-                .and_then(|m| m.used().next().map(|t| t.name.clone()))
-                .unwrap_or_default();
+            // Drawn flat, deliberately. The region mesh's texture coordinates
+            // are generated at runtime rather than authored: the Jaws plane
+            // tiles the 256x256 `sky` texture five to nine times, which is a
+            // reflection and not a diffuse map, and the engine has texture
+            // transform paths for exactly this -- gated on mesh flag 0x40 in
+            // FUN_005f9470, with a coordinate offset on 0x200000. Tiling it as
+            // a diffuse map puts a grid of suns on the water, so until that
+            // transform is understood a flat colour is the honest stand-in.
             let material = cache
-                .entry(texture.clone())
-                .or_insert_with(|| material_for(&texture, index, images, materials))
+                .entry("<terrain>".to_string())
+                .or_insert_with(|| {
+                    materials.add(StandardMaterial {
+                        base_color: Color::srgb(0.10, 0.22, 0.32),
+                        perceptual_roughness: 0.35,
+                        reflectance: 0.25,
+                        ..default()
+                    })
+                })
                 .clone();
             commands.spawn((
                 Mesh3d(meshes.add(converted)),
