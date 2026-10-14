@@ -545,7 +545,14 @@ pub fn spawn(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: Color::srgb(0.08, 0.26, 0.38),
-                unlit: true,
+                // Shaded, unlike the other two views, and deliberately: the
+                // point of this surface is its *shape*, and an unlit sheet
+                // with the same vertex colours would look identical to the
+                // 392-triangle grid no matter how finely it was sampled. The
+                // normals come from the interpolated positions, so the
+                // shading is what makes the engine's curvature visible.
+                unlit: false,
+                perceptual_roughness: 0.55,
                 double_sided: true,
                 cull_mode: None,
                 ..default()
@@ -652,4 +659,164 @@ pub fn spawn_break_band(
         BreakBand,
         crate::Piece("WAVE break band".to_string()),
     ));
+}
+
+/// Marks the warped surface: the wave as the engine actually builds it.
+#[derive(Component)]
+pub struct WarpedSurface;
+
+/// Uniform x samples across the crest, as the engine takes them.
+///
+/// `FUN_005bb870` sets a step of `(b8 - b4) * 0.1`, so the engine itself uses
+/// eleven columns. This viewer uses more, because the breaking line is a
+/// continuous function of x and sampling it finer is a refinement of the same
+/// surface rather than a different one — but eleven is what the game draws.
+pub const WARP_COLUMNS: usize = 72;
+
+/// Build the wave warped by the breaking line.
+///
+/// This is the shape `FUN_005c0030` produces. For each uniform x it evaluates
+/// the breaking line, then reads the surface cross-section **at that displaced
+/// x** while leaving the vertex at its own x:
+///
+/// ```text
+/// x    = uniform sample across the crest
+/// line = FUN_005be2b0(x)                 the breaking line there
+/// profile = FUN_005be520(.., line, ..)   the surface sampled at `line`
+/// vertex  = (x, profile(row), z(row))
+/// ```
+///
+/// Where `line` runs ahead of `x` the profile is drawn from further along the
+/// wave, which stacks steep water over flat and is what makes the lip pitch.
+/// The warp is the engine's; the column count is this viewer's.
+pub fn rebuild_warped(
+    grid: &Wave,
+    surface: &Surface,
+    curve: Option<(&ModeCurve, Stage, bool)>,
+    scale: f32,
+) -> Mesh {
+    warped_mesh(grid, surface, curve, scale)
+}
+
+fn warped_mesh(
+    grid: &Wave,
+    surface: &Surface,
+    curve: Option<(&ModeCurve, Stage, bool)>,
+    scale: f32,
+) -> Mesh {
+    let nz = grid.z_samples;
+    let (b4, b8) = (
+        grid.point(0, 0).expect("in range").pos[0],
+        grid.point(grid.x_samples - 1, 0).expect("in range").pos[0],
+    );
+
+    let mut positions = Vec::with_capacity(WARP_COLUMNS * nz);
+    let mut colors = Vec::with_capacity(WARP_COLUMNS * nz);
+    for ix in 0..WARP_COLUMNS {
+        let f = ix as f32 / (WARP_COLUMNS - 1) as f32;
+        let x = b4 + (b8 - b4) * f;
+        // The displacement. With no break in effect this is x itself, so the
+        // surface is the resting one and nothing is invented.
+        let line = match curve {
+            Some((c, at, mirrored)) => c.breaking_line(x, at, mirrored),
+            None => x,
+        };
+        let column = surface.column(line, 1.0, 0.0);
+        for iz in 0..nz {
+            let row = iz as f32;
+            positions.push([x, column.eval(row), surface.index_to_z.eval(row)]);
+            let p = grid
+                .point(
+                    ((f * (grid.x_samples - 1) as f32).round() as usize)
+                        .min(grid.x_samples - 1),
+                    iz,
+                )
+                .expect("in range");
+            colors.push([
+                f32::from(p.tint[0]) / 128.0,
+                f32::from(p.tint[1]) / 128.0,
+                f32::from(p.tint[2]) / 128.0,
+                1.0,
+            ]);
+        }
+    }
+    let _ = scale;
+
+    let mut indices = Vec::with_capacity((WARP_COLUMNS - 1) * (nz - 1) * 6);
+    let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
+    for ix in 0..WARP_COLUMNS - 1 {
+        for iz in 0..nz - 1 {
+            let (a, b, c, d) = (
+                vid(ix, iz),
+                vid(ix + 1, iz),
+                vid(ix + 1, iz + 1),
+                vid(ix, iz + 1),
+            );
+            indices.extend_from_slice(&[a, d, c, a, c, b]);
+        }
+    }
+
+    let normals = warp_normals(&positions, WARP_COLUMNS, nz);
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+fn warp_normals(positions: &[[f32; 3]], nx: usize, nz: usize) -> Vec<[f32; 3]> {
+    let at = |ix: usize, iz: usize| Vec3::from(positions[ix * nz + iz]);
+    let mut out = Vec::with_capacity(positions.len());
+    for ix in 0..nx {
+        for iz in 0..nz {
+            let dx = at(ix.saturating_add(1).min(nx - 1), iz) - at(ix.saturating_sub(1), iz);
+            let dz = at(ix, iz.saturating_add(1).min(nz - 1)) - at(ix, iz.saturating_sub(1));
+            out.push(dz.cross(dx).try_normalize().unwrap_or(Vec3::Y).to_array());
+        }
+    }
+    out
+}
+
+/// Spawn the warped view, hidden until asked for.
+pub fn spawn_warped(
+    grid: &Wave,
+    scale: f32,
+    label: &str,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Option<Handle<Mesh>> {
+    let surface = Surface::build(grid, scale)?;
+    let mesh = warped_mesh(grid, &surface, None, scale);
+    let handle = meshes.add(mesh);
+    commands.spawn((
+        Mesh3d(handle.clone()),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(0.10, 0.30, 0.42),
+            unlit: false,
+            perceptual_roughness: 0.5,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        WarpedSurface,
+        crate::Piece(format!("WAVE {label} (warped by the break)")),
+    ));
+    Some(handle)
+}
+
+/// Everything the warp system needs to rebuild the mesh each frame.
+#[derive(Resource)]
+pub struct WarpState {
+    pub grid: Wave,
+    pub surface: Surface,
+    pub scale: f32,
+    pub mesh: Handle<Mesh>,
+    /// Whether the wave breaks left or right: `DAT_00952a20`.
+    pub mirrored: bool,
 }

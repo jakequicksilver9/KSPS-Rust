@@ -946,24 +946,73 @@ shape from a function that only consumes it.
 The second fit's knots are **row indices**, not z coordinates, so a query is
 `(x coordinate, row index)`.
 
-#### Two oscillators, driven by `WAVEDATA.DAT`
+#### Two oscillators, driven by four `WAVEDATA.DAT` slots
 
 The `scale` and `offset` above come from `FUN_005be820` and `FUN_005be8f0`,
-and both have the same shape: divide a phase by `2*pi` (`0x63e1c8`), scale it
-by a field of a record whose stride is **`0x248`** — the `WAVEDATA.DAT` record
-size — multiply by 1000, take the result modulo 1000, and index a table at
-`0x63d228`.
+which share a shape: divide a phase by `2*pi` (`0x63e1c8`), multiply by a
+per-beach **rate**, multiply by 1000, take the result modulo 1000, index a
+table at `0x63d228`, and multiply the result by a per-beach **amplitude**.
 
-That table is 1000 `f32` entries ending exactly where the `2*pi` constant
-begins, and it is a **sine table sampled at bucket midpoints**:
-`sin(2*pi*(i + 0.5)/1000)` matches it to 3e-8, while assuming whole buckets is
-out by 3.1e-3 — the half bucket itself. No entry reaches unity, which is the
-giveaway.
+```
+FUN_005be820:  scale  = 1.0 - SINE[(phase/TAU * rate * 1000) % 1000] * amp
+FUN_005be8f0:  offset =       SINE[(phase/TAU * rate * 1000) % 1000] * amp
+```
 
-So one quantity is multiplied by a sinusoid and the other has a sinusoid added.
-**This is the first identified consumer of `WAVEDATA.DAT`'s fields**: they set
-the amplitude and rate of two oscillators that animate the wave surface, one
-scaling it and one displacing it.
+The `1.0 -` on one and not the other is exactly right for a multiplicative
+against an additive term: the scale oscillates about unity, the offset about
+zero.
+
+That table is 1000 `f32` ending exactly where the `2*pi` constant begins, and
+it is a **sine table sampled at bucket midpoints**: `sin(2*pi*(i + 0.5)/1000)`
+matches to 3e-8, while assuming whole buckets is out by 3.1e-3 — the half
+bucket itself. No entry reaches unity, which is the giveaway.
+
+**This is the first identified consumer of the `WAVEDATA.DAT` fields**, and it
+takes four slots, not two:
+
+| slot | role | shipped range |
+| --- | --- | --- |
+| 10 | offset amplitude | 0 .. 0.3 |
+| 11 | offset rate | 0.1 .. 0.8 |
+| 12 | scale amplitude | 0 .. 0.1 |
+| 13 | scale rate | 0.1 .. 0.3 |
+
+An earlier pass read each oscillator as using a *single* field. It does not:
+the field inside the sine's argument is a rate, and the amplitude is the
+adjacent slot, applied to the output. A 4 to 10 percent breathing about unity
+and a small vertical bob are what the shipped values give, which is
+physically sensible for water.
+
+Slots 2, 3, 6, 7, 8 and 9 are also copied into globals by the initialiser;
+their uses are not yet known.
+
+#### The record base, which is easy to get wrong
+
+`FUN_005c2850`'s cursor starts at `0x92c908`, steps `0x248` and runs while
+below `0x930fc0` — 31 records, as documented above. But **that cursor points
+past each record**: the name buffer is at `cursor - 0x240` and the first float
+at `cursor - 0x220`. So record 0 begins at `0x92c6c8`, slot 0 sits at
+`0x92c6e8`, and a displayed address converts as:
+
+```
+slot = (address - 0x92c6e8) / 4
+```
+
+Taking the cursor for the base makes every field offset come out negative,
+which is what first suggested the addresses were wrong rather than the base.
+The float span `cursor-0x220 .. cursor+8` is `0x228` = 552 bytes = 138 floats,
+which closes against the record size.
+
+#### The check that tests it
+
+`OPEN SEA` is the corpus's flat-water control: its `.WAVE` has a y spread of
+exactly 0.00 on every axis. If slots 10 and 12 are the oscillator amplitudes,
+then the one beach with no wave should have no amplitude — and **both are
+exactly 0**, with its rates left at the shared template values where they
+cannot matter. That is a prediction the reading had to satisfy and could
+easily have failed. `the_flat_beach_has_no_surface_oscillation` asserts it,
+along with every real beach's amplitudes lying in a range consistent with
+water.
 
 #### The grid is separable in x but not in z
 
@@ -996,23 +1045,68 @@ grids were more regular than measured.
 `[w]`: 6,272 triangles of the engine's own interpolation against the grid's
 392.
 
+### The breaking line is a sampling displacement
+
+`FUN_005c0030` is the consumer, and it settles what the breaking line is for.
+It walks the line array and, for each entry:
+
+```
+x    = DAT_00951088[i]          // the vertex's own x, a uniform sample
+line = DAT_00948dd0[i]          // the breaking line there
+j    = binary search of `line` in DAT_00949848    // the x COORDINATE table
+w    = (line - x[j]) / (x[j+1] - x[j])
+FUN_005be520(x, line, buf, 1)   // the surface queried AT `line`
+```
+
+So the mesh is built at **uniform** x, but each column reads its surface
+cross-section from a **displaced** x. The breaking line is a horizontal
+**warp**: where `line` runs ahead of `x`, the profile from further along the
+wave is pulled back, stacking steep water over flat. That is what makes the
+lip pitch and curl. The value is a crest position in every use — never a
+height, never a blend weight — which is consistent with slot 2 adding its
+input back and with the clamp to `[b4, b8]`.
+
+It writes **render vertices**, not the wave struct: output at `DAT_0090e718`,
+stride **`0x13` floats** (76 bytes), with slot 0 the x sample, two pairs of
+normal components (the second explicitly normalised by `1/sqrt(a^2+b^2)`), a
+packed RGBA at slot 6, and UVs at slots 7 and 8 as `scale * coord + offset`
+(`0x92bcbc * x + 0x950e28`, `0x92bcb8 * z + 0x950e2c`). A second array at
+`DAT_0090cec0`, stride 9 floats, takes the zone id and blend weight. Nothing
+writes back to the wave planes or to `PTR_DAT_00684520`, so the authored grid
+stays the authored grid and the warp lives only in the vertices.
+
+`FUN_005bcfe0` reads the same array against **three bands** (records at
+`0x90ccec`, stride `0x80`, each a `[lo, hi]` pair) with hysteresis
+`tol = (b8 - b4) * _DAT_0068453c * 0.5`, recording the start and end indices
+of each contiguous run inside a band. Comparing the values against crest
+ranges corroborates the positional reading from a second site.
+
+The viewer now draws this as a fourth surface view on `[w]`, rebuilt every
+frame: 72 columns, each sampling the profile at its own breaking-line value.
+The engine uses eleven, since its x step is `(b8 - b4) * 0.1`; sampling the
+same continuous function more finely is a refinement rather than a different
+surface. With no break in effect the line is the identity and the surface is
+the resting one, so nothing is invented when nothing is breaking.
+
 ### What this leaves
-
-**What the breaking line is *for*.** The curve is now reproduced exactly, but
-`FUN_005bffb0` writes its output into an array at `DAT_00948dd0` whose
-**consumer is still unidentified**. The output is in the same units as the
-input — the input is added back, and both are clamped to the same x extent —
-so it is a map from one crest position to another, but what the renderer or
-the physics then does with that map is unread.
-
-That is why the viewer marks where the break is instead of deforming the
-water. Deforming it would require knowing what the array means, and inventing
-that is exactly the kind of guess this project has been avoiding.
 
 **Tongue's second shape.** Tongue's slot 1 crossfades through an intermediate
 spline `r` from a second table group on the object (`+0x25c` onward), fitted by
 the second call in its slot 0. `ksp_formats::wavemode` does not rebuild it, and
 says so: Tongue's stages 1 to 3 fall back to the shapes that do not need it.
+
+**Which way a wave breaks.** `DAT_00952a20` selects the left/right mirror, and
+what sets it per beach is not yet identified. The viewer leaves it false.
+
+**The crest taper on the scale oscillator.** `FUN_005be820` also fades its
+oscillation along the crest when `DAT_00949698 == 0`, by
+`(1 - t)/(1 - DAT_00948ec0)` for crest positions `t` below that phase, mirrored
+per `DAT_00952a20`. Not reproduced.
+
+**The remaining vertex slots.** Slots 1 to 3 of the `0x13`-float vertex are
+surface-derived but their exact meaning is unread; Ghidra loses two FPU values
+to `extraout_ST0` there. `FUN_005c07b0`, `FUN_005be960` and
+`FUN_005c0730`/`0770` are also unread.
 
 **Which spline slot 0 samples — resolved.** The two writes to its knot table,
 at `0x5bb8e1` and `0x5bb918`, are both inside `FUN_005bb870`, and that

@@ -534,6 +534,25 @@ fn load_wave(
     }
     commands.insert_resource(curves);
     crate::wave::spawn_break_band(commands, meshes, materials);
+
+    // The wave as the engine actually builds it: warped by the breaking line.
+    if let Some(mesh) = crate::wave::spawn_warped(&grid, row.scale, &label, commands, meshes, materials)
+        && let Some(surface) = ksp_formats::wavemode::Surface::build(&grid, row.scale)
+    {
+        info!(
+            "warped surface: {} columns, each sampling the profile at its own              breaking-line value (FUN_005c0030 does this at 11)",
+            crate::wave::WARP_COLUMNS
+        );
+        commands.insert_resource(crate::wave::WarpState {
+            grid: grid.clone(),
+            surface,
+            scale: row.scale,
+            mesh,
+            // Which way the wave breaks is DAT_00952a20, set per beach by
+            // something not yet identified; left false until it is.
+            mirrored: false,
+        });
+    }
     Some(crate::wave::WaveInfo {
         beach: beach_name,
         grid: format!("{wanted} {}x{}", grid.x_samples, grid.z_samples),

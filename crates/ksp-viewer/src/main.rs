@@ -182,7 +182,16 @@ fn main() -> AppExit {
         .add_systems(Startup, load_mesh)
         .add_systems(
             Update,
-            (input, orbit, isolate, wave_view, run_timeline, break_band).chain(),
+            (
+                input,
+                orbit,
+                isolate,
+                wave_view,
+                run_timeline,
+                break_band,
+                warp_surface,
+            )
+                .chain(),
         )
         .add_systems(
             Update,
@@ -249,13 +258,14 @@ fn input(
         );
     }
     if keys.just_pressed(KeyCode::KeyW) {
-        view.wave_surface = (view.wave_surface + 1) % 3;
+        view.wave_surface = (view.wave_surface + 1) % 4;
         view.wave_regions = view.wave_surface == 1;
         info!(
             "wave {}",
             match view.wave_surface {
                 1 => "region ids",
                 2 => "the engine's interpolated surface (FUN_005be520)",
+                3 => "warped by the breaking line (FUN_005c0030)",
                 _ => "authored tint, flat-shaded grid",
             }
         );
@@ -916,27 +926,45 @@ fn orbit(
 /// This runs after `isolate`, which revives every labelled piece when nothing
 /// is isolated -- including both wave views at once. While a piece *is*
 /// isolated, leave the choice alone: the user asked for exactly that one.
+/// Visibility of the three wave overlays, in one query.
+///
+/// Three separate queries would each have to exclude the other two to be
+/// provably disjoint, which Bevy requires; one query with optional markers
+/// says the same thing and reads better.
+type OverlayVisibility<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Visibility,
+        Option<&'static wave::MarkerOverlay>,
+        Option<&'static wave::EngineSurface>,
+        Option<&'static wave::WarpedSurface>,
+    ),
+    Without<wave::WaveSurface>,
+>;
+
 fn wave_view(
     view: Res<View>,
     mut surfaces: Query<(&wave::WaveSurface, &mut Visibility)>,
-    mut markers: Query<&mut Visibility, (With<wave::MarkerOverlay>, Without<wave::WaveSurface>)>,
-    mut engine: Query<&mut Visibility, (With<wave::EngineSurface>, Without<wave::WaveSurface>)>,
+    // One query over all three overlays rather than three near-identical
+    // ones: separate queries would each need to exclude the other two to be
+    // provably disjoint, which Bevy requires and which reads far worse.
+    mut overlays: OverlayVisibility,
 ) {
     if view.isolate.is_some() {
         return;
     }
-    for mut visibility in &mut engine {
-        let want = if view.wave_surface == 2 {
-            Visibility::Inherited
+    for (mut visibility, marker, engine, warped) in &mut overlays {
+        let shown = if marker.is_some() {
+            view.wave_markers
+        } else if engine.is_some() {
+            view.wave_surface == 2
+        } else if warped.is_some() {
+            view.wave_surface == 3
         } else {
-            Visibility::Hidden
+            continue;
         };
-        if *visibility != want {
-            *visibility = want;
-        }
-    }
-    for mut visibility in &mut markers {
-        let want = if view.wave_markers {
+        let want = if shown {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -1081,5 +1109,39 @@ fn break_band(
         let (ylo, yhi) = curves.y_range;
         transform.translation = Vec3::new((lo + hi) * 0.5, (ylo + yhi) * 0.5, (zlo + zhi) * 0.5);
         transform.scale = Vec3::new(hi - lo, (yhi - ylo).max(1.0) * 1.2, zhi - zlo);
+    }
+}
+
+/// Rebuild the warped wave each frame from the break currently in effect.
+///
+/// This is the only view whose **geometry** moves. Every vertex position comes
+/// from the engine's own chain: the rolled `.BREAK` keyframe picks a mode, the
+/// mode's constants give its stage schedule, the stage gives the breaking
+/// line, and the line says where on the crest to sample the surface profile.
+/// With no break in effect the line is the identity and the surface is the
+/// resting one, so nothing is invented when nothing is breaking.
+fn warp_surface(
+    timeline: Option<Res<wave::Timeline>>,
+    curves: Option<Res<wave::BreakCurves>>,
+    warp: Option<Res<wave::WarpState>>,
+    view: Res<View>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let Some(warp) = warp else {
+        return;
+    };
+    if view.wave_surface != 3 {
+        return;
+    }
+    let current = timeline
+        .as_ref()
+        .and_then(|t| t.current().map(|m| (m, t.stage_of(m))));
+    let curve = match (&curves, current) {
+        (Some(c), Some((m, at))) => c.get(m).map(|c| (c, at, warp.mirrored)),
+        _ => None,
+    };
+    let mesh = wave::rebuild_warped(&warp.grid, &warp.surface, curve, warp.scale);
+    if let Some(mut slot) = meshes.get_mut(&warp.mesh) {
+        *slot = mesh;
     }
 }

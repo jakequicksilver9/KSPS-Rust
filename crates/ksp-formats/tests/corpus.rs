@@ -1159,3 +1159,72 @@ fn the_engine_surface_reproduces_every_grid_point() {
         "z deviation {worst_z} is larger than anything measured"
     );
 }
+
+/// The surface oscillators' slots, checked against the one beach that must
+/// not move.
+///
+/// `OPEN SEA` is the project's flat-water control: its `.WAVE` has a y spread
+/// of exactly 0.00 on every axis. If slots 10 and 12 really are the amplitudes
+/// of the two oscillators that animate the wave surface, then the beach with
+/// no wave should have no amplitude — and it does, both exactly zero, with its
+/// rates left at the shared template values where they cannot matter.
+///
+/// That is a prediction this reading had to satisfy and could easily have
+/// failed, which is why it is the test rather than a restatement of the
+/// numbers.
+#[test]
+fn the_flat_beach_has_no_surface_oscillation() {
+    let Some(root) = data_root() else {
+        return skip("the_flat_beach_has_no_surface_oscillation");
+    };
+    use ksp_formats::wavedata::{self, OSC_SLOTS};
+
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("WAVEDATA.DAT")) {
+                table = Some(wavedata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let table = table.expect("found WAVEDATA.DAT");
+
+    let open_sea = wavedata::find(&table, "OPENSEA").expect("OPENSEA record");
+    assert_eq!(
+        open_sea.float(OSC_SLOTS.offset_amp),
+        Some(0.0),
+        "the flat beach must not bob"
+    );
+    assert_eq!(
+        open_sea.float(OSC_SLOTS.scale_amp),
+        Some(0.0),
+        "the flat beach must not breathe"
+    );
+
+    // And the amplitudes are not simply zero everywhere: real beaches use
+    // them, in the ranges the hand-tuned records show.
+    let real: Vec<_> = table.iter().filter(|r| !r.is_test_entry()).collect();
+    let moving = real
+        .iter()
+        .filter(|r| r.float(OSC_SLOTS.scale_amp).is_some_and(|v| v > 0.0))
+        .count();
+    assert!(
+        moving >= 20,
+        "only {moving} of {} beaches oscillate, expected nearly all",
+        real.len()
+    );
+    for r in &real {
+        // Scale is a fraction of unity and offset a small displacement; a
+        // value outside these would mean the slots are misidentified.
+        let s = r.float(OSC_SLOTS.scale_amp).expect("scale amp");
+        let o = r.float(OSC_SLOTS.offset_amp).expect("offset amp");
+        assert!((0.0..=0.5).contains(&s), "scale amplitude {s} out of range");
+        assert!((0.0..=1.0).contains(&o), "offset amplitude {o} out of range");
+        for slot in [OSC_SLOTS.offset_rate, OSC_SLOTS.scale_rate] {
+            let v = r.float(slot).expect("rate");
+            assert!((0.0..=2.0).contains(&v), "rate {v} out of range");
+        }
+    }
+}
