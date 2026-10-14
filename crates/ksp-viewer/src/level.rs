@@ -118,10 +118,17 @@ fn index_meshes(stash: &st2::Stash) -> HashMap<String, String> {
 /// level art leans on double-sided quads for spray, shafts and foliage.
 fn material_for(
     texture: &str,
+    flags: u32,
     index: &mut TextureIndex,
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
+    // Material bit 0x8000 is set on 1,890 of the 1,938 shipped materials. The
+    // 48 that lack it belong to exactly three meshes -- lightshafts,
+    // bottom_wall and northernlights -- which are all additive glow or haze.
+    // Drawn opaque, a light shaft's dark areas become black rectangles instead
+    // of disappearing, which is what they looked like.
+    let additive = flags & 0x8000 == 0;
     let found = (!texture.is_empty())
         .then(|| index.resolve(texture))
         .flatten();
@@ -140,6 +147,8 @@ fn material_for(
         base_color_texture: image,
         perceptual_roughness: 0.9,
         reflectance: 0.04,
+        // A glow contributes its own light; shading it would darken it.
+        unlit: additive,
         // Masked, not blended. Alpha *testing* writes depth and so is
         // independent of draw order, which alpha blending is not: Bevy sorts
         // transparent objects by centre distance, and with the whitecaps
@@ -154,7 +163,9 @@ fn material_for(
         // The cost is hard-edged cut-outs with no soft fringe. If something
         // genuinely needs graded blending, the engine must record that
         // per-material and this should follow it rather than guess.
-        alpha_mode: if blended {
+        alpha_mode: if additive {
+            AlphaMode::Add
+        } else if blended {
             AlphaMode::Mask(0.5)
         } else {
             AlphaMode::Opaque
@@ -310,14 +321,15 @@ pub fn load(
                 };
                 out.triangles += converted.indices().map_or(0, |i| i.len()) / 3;
                 out.sections += 1;
-                let texture = file
-                    .material(section)
-                    .ok()
+                let parsed = file.material(section).ok();
+                let texture = parsed
+                    .as_ref()
                     .and_then(|m| m.used().next().map(|t| t.name.clone()))
                     .unwrap_or_default();
+                let flags = parsed.as_ref().map_or(0, |m| m.flags);
                 let material = cache
-                    .entry(texture.clone())
-                    .or_insert_with(|| material_for(&texture, index, images, materials))
+                    .entry(format!("{texture}/{flags:08x}"))
+                    .or_insert_with(|| material_for(&texture, flags, index, images, materials))
                     .clone();
                 commands.spawn((
                     Mesh3d(meshes.add(converted)),
