@@ -444,22 +444,27 @@ fn load_mesh(
                             .join(", ")
                     );
                 }
-                // Frame where the game plays, not the whole level. Zooming out
-                // still reaches the backdrops, since the clamp scales with this
-                // radius.
-                let radius = loaded.play_radius;
-                let centre = loaded.play_centre;
+                // Frame the whole level. The play area is reported too, and
+                // zooming works properly now, so this is the more useful
+                // default: it shows how a scene is put together.
+                let radius = size.length() * 0.5;
                 info!(
-                    "framing the play area at ({:.0} {:.0} {:.0}) radius {:.0}; \
-                     scroll out to see the whole level",
-                    centre.x, centre.y, centre.z, radius
+                    "play area at ({:.0} {:.0} {:.0}) radius {:.0}; scroll in for it",
+                    loaded.play_centre.x,
+                    loaded.play_centre.y,
+                    loaded.play_centre.z,
+                    loaded.play_radius
                 );
+                if let Some(region) = &loaded.skipped_region {
+                    info!(
+                        "not drawing the region mesh {region}: horizon backdrop with engine-generated texture coordinates"
+                    );
+                }
                 commands.insert_resource(Framing {
                     center: centre,
                     radius,
                 });
                 view.distance = radius * 1.6;
-                view.pitch = 0.12;
                 info!("{CONTROLS}");
                 spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
                 return;

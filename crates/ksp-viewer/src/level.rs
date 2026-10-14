@@ -33,6 +33,8 @@ pub struct Loaded {
     /// Where the play area is, and how big, taken from the scene itself.
     pub play_centre: Vec3,
     pub play_radius: f32,
+    /// The terrain region mesh, named but not drawn. See the note in `load`.
+    pub skipped_region: Option<String>,
 }
 
 /// One drawn piece's bounding sphere, in world space.
@@ -255,6 +257,7 @@ pub fn load(
         full_radius: 0.0,
         play_centre: Vec3::ZERO,
         play_radius: 0.0,
+        skipped_region: None,
     };
     // The scene says where its camera belongs: CAMERA_CAPSULE is a 2.3-radius
     // marker the game places at the surfable area. Framing on it instead of on
@@ -269,68 +272,28 @@ pub fn load(
         .map(|p| Vec3::new(p.transform[3], p.transform[7], p.transform[11]));
     let mut pieces: Vec<Piece> = Vec::new();
 
-    // The terrain's own region meshes first: for a beach this is the distant
-    // sea plane, and without it the scene has no ground at all.
-    for region in &terrain.regions {
-        let Some(name) = &region.meshfile else {
-            continue;
-        };
-        let Some(asset) = by_mesh_name.get(&name.to_ascii_uppercase()) else {
-            out.missing.push(name.clone());
-            continue;
-        };
-        let Some(entry) = stash.find(asset) else {
-            continue;
-        };
-        let Ok(payload) = stash.payload(entry) else {
-            continue;
-        };
-        let Ok(file) = xbmesh::MeshFile::parse(payload) else {
-            continue;
-        };
-        let Some(mesh) = file
-            .meshes
-            .iter()
-            .find(|m| m.name.eq_ignore_ascii_case(name))
-        else {
-            continue;
-        };
-        out.drawn += 1;
-        for section in &mesh.sections {
-            let Some(converted) = crate::section_mesh(&file, mesh, section) else {
-                continue;
-            };
-            out.triangles += converted.indices().map_or(0, |i| i.len()) / 3;
-            out.sections += 1;
-            // Drawn through the ordinary material path, with no special
-            // casing. This mesh is the sky dome's floor: it sits at y = -624.6
-            // in Jaws, just below the dome's own base at -531.8, while the
-            // water line is y = 0 -- where the mountain card's bottom edge, the
-            // top of the bottom wall and the whitecaps sheet all are.
-            //
-            // Drawing it as opaque water was worse than drawing it faithfully.
-            // A finite plane 624 units below eye level has its far edge about
-            // four degrees *below* the horizon, so it invented a false horizon
-            // under the mountains and made their bases look like they floated.
-            // Its own texture is the same `sky` the dome uses, which is what it
-            // should look like.
-            let parsed = file.material(section).ok();
-            let texture = parsed
-                .as_ref()
-                .and_then(|m| m.used().next().map(|t| t.name.clone()))
-                .unwrap_or_default();
-            let flags = parsed.as_ref().map_or(0, |m| m.flags);
-            let soft = has_vertex_alpha(&file, mesh, section);
-            let material = cache
-                .entry(format!("{texture}/{flags:08x}/{soft}"))
-                .or_insert_with(|| material_for(&texture, flags, soft, index, images, materials))
-                .clone();
-            commands.spawn((
-                Mesh3d(meshes.add(converted)),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-            ));
-        }
+    // The terrain region mesh is deliberately **not** drawn, and that is a
+    // statement about not knowing enough rather than a cosmetic choice.
+    //
+    // It is the same construct in all 26 beaches: 76 vertices, y = -624.6,
+    // halfspan 8757, textured `sky`, flags 0x49010 -- authored once and reused.
+    // The water line is y = 0, so this sits 624 units below it and is a horizon
+    // backdrop, not a surface.
+    //
+    // Its texture coordinates run u = -5.5..5.5 and v = -9.5..5.5, tiling
+    // eleven times over, and the engine has a texture-transform path for
+    // exactly this kind of geometry (FUN_005f9470 sets TEXTURETRANSFORMFLAGS
+    // and uploads a matrix). Almost certainly that matrix scales the authored
+    // coordinates so one sky image covers the whole plane, which is what a
+    // horizon backdrop wants. Without decoding it there are only bad options:
+    // tiling it as authored puts a grid of suns under the ocean, and painting
+    // it a flat colour invents a false horizon four degrees below the mountain
+    // bases -- both of which were tried and both of which looked wrong.
+    //
+    // Omitting it is the one choice that does not misrepresent the data. The
+    // sky dome still provides the distance.
+    if let Some(name) = terrain.regions.iter().find_map(|r| r.meshfile.as_ref()) {
+        out.skipped_region = Some(name.clone());
     }
 
     for placement in scene.geometry() {
