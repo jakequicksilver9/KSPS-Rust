@@ -30,6 +30,9 @@ pub struct Loaded {
     /// backdrops included. The camera's far plane has to reach this or the sky
     /// domes and the sea plane are simply clipped away.
     pub full_radius: f32,
+    /// Where the play area is, and how big, taken from the scene itself.
+    pub play_centre: Vec3,
+    pub play_radius: f32,
 }
 
 /// One drawn piece's bounding sphere, in world space.
@@ -250,7 +253,20 @@ pub fn load(
         backdrops: 0,
         cutoff: 0.0,
         full_radius: 0.0,
+        play_centre: Vec3::ZERO,
+        play_radius: 0.0,
     };
+    // The scene says where its camera belongs: CAMERA_CAPSULE is a 2.3-radius
+    // marker the game places at the surfable area. Framing on it instead of on
+    // the whole level is the difference between the game's view and an aerial
+    // one -- and it matters for more than taste, because the sky dome's floor
+    // sits 624 units below the water line and tiles its texture eleven times.
+    // Seen from near the water it compresses into a band at the horizon; seen
+    // from 2,250 units up it is a field of tiled suns.
+    let capsule = scene
+        .geometry()
+        .find(|p| p.kind.eq_ignore_ascii_case("CAMERA_CAPSULE"))
+        .map(|p| Vec3::new(p.transform[3], p.transform[7], p.transform[11]));
     let mut pieces: Vec<Piece> = Vec::new();
 
     // The terrain's own region meshes first: for a beach this is the distant
@@ -406,5 +422,16 @@ pub fn load(
         .iter()
         .map(|p| p.centre.distance(centre) + p.radius)
         .fold(0.0f32, f32::max);
+    // The median piece radius is a good stand-in for "the part you play in":
+    // for Jaws it is the whitecaps sheet at 404, which frames the near ocean
+    // with the cliffs in the distance.
+    let mut radii: Vec<f32> = pieces.iter().map(|p| p.radius).collect();
+    radii.sort_by(f32::total_cmp);
+    out.play_centre = capsule.unwrap_or(centre);
+    out.play_radius = radii
+        .get(radii.len() / 2)
+        .copied()
+        .unwrap_or(10.0)
+        .clamp(10.0, 1200.0);
     out
 }

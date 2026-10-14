@@ -444,12 +444,22 @@ fn load_mesh(
                             .join(", ")
                     );
                 }
-                let radius = size.length() * 0.5;
+                // Frame where the game plays, not the whole level. Zooming out
+                // still reaches the backdrops, since the clamp scales with this
+                // radius.
+                let radius = loaded.play_radius;
+                let centre = loaded.play_centre;
+                info!(
+                    "framing the play area at ({:.0} {:.0} {:.0}) radius {:.0}; \
+                     scroll out to see the whole level",
+                    centre.x, centre.y, centre.z, radius
+                );
                 commands.insert_resource(Framing {
                     center: centre,
                     radius,
                 });
                 view.distance = radius * 1.6;
+                view.pitch = 0.12;
                 info!("{CONTROLS}");
                 spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
                 return;
