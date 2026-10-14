@@ -210,8 +210,24 @@ planes**, shared only between variants of one break (`BELLS`/`BELLSNIGHT`, the
 three Teahupoo entries, and four beaches that reused one template). Its
 consumer is not yet identified.
 
-`marker` is 0 almost everywhere, taking values 1 to 3 on the two or three z
-rows at the lip — a per-point feature flag on the breaking line.
+`marker` is **solved**, by `FUN_005bc3e0`. It opens by walking the marker
+plane at `+0x2400` in exactly the order this format implies — outer over x at
+stride 4, inner over z at stride 0x40 — and branches on the value:
+
+```
+m == 1  collect (x_table[x], z_table[z]) into a point list
+m == 2  track the min and max x index; record z_table[z]
+m == 3  track the min and max x index; record z_table[z]
+```
+
+The marker-1 points go to `FUN_004f0b30` with three output arrays, which is a
+curve fit: they define a **path along the wave**. Markers 2 and 3 each delimit
+a **span of x** by their extreme indices and contribute one z position apiece,
+which the engine binary-searches back into a grid index against the z table.
+So they are zone boundaries, told apart from each other but not yet named.
+
+That walk independently corroborates two claims made above from the loader
+alone: the marker plane is at `+0x2400`, and x is the outer axis.
 
 The four trailing values default to 128 and the engine widens them to floats.
 The fourth is **128 in all 6,075 shipped points** while the first three range
@@ -219,10 +235,33 @@ over 0 to 255 and are equal in 78% of points. Read with 128 as unity — the
 convention a doubling blend mode wants — that is an RGB tint with an unused
 alpha.
 
+### What the update path has given up so far
+
 The 81 references to the loaded struct all sit between `0x5bb1e0` and
-`0x5c70a0`: a contiguous wave subsystem, so far unread, which is where the
-answers to the above are and where the wave's motion must live. The static
-grid is a shape, not an animation; `.BREAK` and the `wavedata` column drive it.
+`0x5c70a0`, a contiguous wave subsystem. Reading into it has settled `marker`
+(above) and these:
+
+- **Two coordinate tables, one per axis.** `DAT_00949848` is indexed by the x
+  index and `DAT_00951b78` by the z index, and the engine binary-searches the
+  z table to turn a z position back into a grid index. The axes really are
+  separable, which is what lets the non-uniform spacing work.
+- **Six modes, each with its own runtime buffer.** The tail of `FUN_005bc3e0`
+  loops setting `DAT_00684310 = i` and reading `(&PTR_DAT_00684508)[i]`, and
+  it runs exactly 6 times — the cursor steps 6 dwords from `0x950ee0` to
+  `0x950f70`. The six pointers are `0x92bcd8`, `0x90d5f0`, `0x92c370`,
+  `0x951fd0`, `0x951bf8` and `0x90e0d0`: all in the wave's own BSS, so a mode
+  selects a **runtime** state buffer rather than static content in the exe.
+  What fills those buffers is a layer further down. This is also a third,
+  independent confirmation that there are exactly six modes.
+- **A surface query.** `FUN_005be520(x, z, buffer, 1)` evaluates the wave at a
+  point — what the physics would call for the height under a surfer.
+- **Four z thresholds** sort a sample into zones 0 to 3 with a normalised
+  parameter `1 - (z - lo) / (hi - lo)`, so the wave is treated as banded
+  across its axis of travel.
+
+Still unread: what a mode's buffer holds and what `FUN_005bffb0` does with it,
+which is what actually deforms the grid. The static grid is a shape, not an
+animation; `.BREAK` and the `wavedata` column drive it.
 
 ### Corpus
 

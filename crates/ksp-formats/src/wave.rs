@@ -94,9 +94,27 @@
 //! (`BELLS`/`BELLSNIGHT`, the three Teahupoo entries, and four beaches that
 //! reused one template). What consumes it is not yet established.
 //!
-//! [`Point::marker`] is 0 almost everywhere, taking values 1 to 3 on the two
-//! or three z rows at the lip. It reads as a per-point feature flag on the
-//! breaking line.
+//! [`Point::marker`] is **no longer unattributed**. `FUN_005bc3e0` opens by
+//! walking the marker plane at `+0x2400` in exactly the index order this
+//! reader uses — outer over x at stride 4, inner over z at stride 0x40 — and
+//! branches on the value:
+//!
+//! ```text
+//! m == 1  collect (x_table[x], z_table[z]) into a point list
+//! m == 2  track the min and max x index; record z_table[z]
+//! m == 3  track the min and max x index; record z_table[z]
+//! ```
+//!
+//! The marker-1 points are handed to `FUN_004f0b30` together with three
+//! output arrays, which is a curve fit through them: they define a **path
+//! along the wave**. Markers 2 and 3 each delimit a **span of x** by their
+//! extreme indices and contribute one z position apiece, and the engine then
+//! binary-searches the z table for those positions to turn them back into
+//! grid indices. So the two are zone boundaries, distinguished from each
+//! other but not yet named.
+//!
+//! That walk also confirms two things this reader asserts independently: the
+//! marker plane really is at `+0x2400`, and x is really the outer axis.
 //!
 //! [`Point::tint`] defaults to 128 in all four components when a line omits
 //! them, and its fourth component is 128 in all 6,075 shipped points while the
@@ -125,7 +143,9 @@ pub struct Point {
     /// A surface-zone id, 0 to 14, forming contiguous patches over the grid.
     /// Authored per beach. Its consumer is not yet identified.
     pub region: u8,
-    /// 0 almost everywhere; 1 to 3 on the rows at the lip.
+    /// A per-point annotation of the breaking line, read by `FUN_005bc3e0`.
+    /// 0 almost everywhere; 1, 2 and 3 on the rows at the lip. See the
+    /// module docs for what the engine does with each value.
     pub marker: u8,
     /// Four values defaulting to 128, which the engine widens to floats. The
     /// fourth is 128 in every shipped point.
