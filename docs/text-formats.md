@@ -574,12 +574,67 @@ times scheduled in `FUN_005bd8d0` are what drive it. This reading is an
 inference from the arithmetic and the schedule, not from watching a frame
 update, so it is recorded as such.
 
+### The constructors, and where each mode's curve lives
+
+The vtables are reachable after all. Mode 0's object at `0x92bcd8` has three
+references besides the table itself, and two of them are outside the wave
+subsystem because Ghidra never recognised them as code. At `0x5ba118` the
+bytes are:
+
+```
+c7 05 d8 bc 92 00  a8 d1 63 00     mov dword [0x92bcd8], 0x63d1a8
+c3                                 ret
+```
+
+A one-line static initialiser installing the vtable, so **mode 0's vtable is
+at `0x63d1a8`**. It holds three entries repeated twice:
+
+| slot | address |
+| --- | --- |
+| 0 | `0x5c6a60` |
+| 1 | `0x5c6d50` |
+| 2 | `0x5c6df0` |
+
+Slot 1 is the one `FUN_005be2b0` calls, and it is **not** the curve. Its bytes
+decode to a dispatcher:
+
+```
+push ecx
+mov  eax, [0x90e3d4]              ; the same style selector
+dec  eax ; cmp eax, 4 ; ja default
+jmp  [0x5c6dd4 + eax*4]           ; jump table, five cases
+...
+fld  dword [0x90e0b8]
+fmul dword [0x90e0b8]             ; k squared
+mov  eax, [esp+8] ; mov edx, [eax]
+call [edx+8]                      ; a further virtual call -- slot 2
+fsub / fmul / fadd                ; blend that result against the input by k
+ret  4
+```
+
+So slot 1 is shared boilerplate that applies the `DAT_0090e3d4` style and
+blends by `DAT_0090e0b8`, and **slot 2 is the per-mode curve**. The
+five-case jump table at `0x5c6dd4` is the same style enumeration seen in
+`FUN_005be2b0`, which is consistent: the style is applied in both places.
+
 ### What this leaves
 
-Each mode's own `z(x)`, which is six virtual implementations reachable only
-through vtable pointers written at construction time. The next step is the
-constructors that install them, found by looking for writes to those six BSS
-addresses rather than reads of them.
+Each mode's `z(x)` at its vtable's slot 2 — `0x5c6df0` for mode 0. Six of
+them, none of which Ghidra marks as a function, since nothing calls them
+directly. Reading them means decoding x87 by hand or getting the provider to
+define the functions first. The route is now fully mapped, so this is
+mechanical rather than exploratory:
+
+```
+mode i object  = (&PTR_DAT_00684508)[i]      0x92bcd8, 0x90d5f0, 0x92c370,
+                                             0x951fd0, 0x951bf8, 0x90e0d0
+its vtable     = the imm32 in the `mov dword [object], imm32` initialiser
+its curve      = vtable slot 2
+```
+
+Also still open: what `FUN_005be520(x, z, buffer, 1)` computes. It is the
+per-point surface query the physics would use for the height under a surfer,
+and it takes the mode buffer, so it is the other half of the same story.
 
 Also still open: what `FUN_005be520(x, z, buffer, 1)` computes — it is the
 per-point surface query the physics would use for the height under a surfer,
