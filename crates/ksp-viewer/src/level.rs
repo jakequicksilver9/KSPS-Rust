@@ -140,8 +140,22 @@ fn material_for(
         base_color_texture: image,
         perceptual_roughness: 0.9,
         reflectance: 0.04,
+        // Masked, not blended. Alpha *testing* writes depth and so is
+        // independent of draw order, which alpha blending is not: Bevy sorts
+        // transparent objects by centre distance, and with the whitecaps
+        // centred near the origin and the mountain card 346 units out, the two
+        // swapped order as the camera orbited and each took turns painting
+        // over the other -- white foam lines crossing in front of a cliff.
+        //
+        // Testing is also what the original almost certainly did. It is a
+        // fixed-function D3D8 game, alpha test is the cheap order-independent
+        // option, and its artists would have hit the same sorting problem.
+        //
+        // The cost is hard-edged cut-outs with no soft fringe. If something
+        // genuinely needs graded blending, the engine must record that
+        // per-material and this should follow it rather than guess.
         alpha_mode: if blended {
-            AlphaMode::Blend
+            AlphaMode::Mask(0.5)
         } else {
             AlphaMode::Opaque
         },
