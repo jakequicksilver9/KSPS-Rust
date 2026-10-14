@@ -110,8 +110,9 @@ impl Timeline {
             self.name, self.seed, self.clock, self.span
         );
         out.push_str(&format!(
-            "break in effect: {}\n\n",
-            self.current().map_or("none yet", |m| m.name())
+            "break in effect: {} ({})\n\n",
+            self.current().map_or("none", |m| m.name()),
+            tint_name(self.current())
         ));
         for (frame, roll) in self.script.keyframes.iter().zip(&self.rolls) {
             let odds: Vec<String> = frame
@@ -145,6 +146,20 @@ impl Timeline {
 
 /// A colour per mode, so the wave's current break is visible without
 /// pretending to know what the break does to its shape.
+/// The colour word for a mode's tint, so the overlay can say which colour on
+/// screen goes with which mode instead of leaving the reader to guess.
+pub fn tint_name(mode: Option<Mode>) -> &'static str {
+    match mode {
+        Some(Mode::Rush) => "green",
+        Some(Mode::Surge) => "dark blue",
+        Some(Mode::Tongue) => "purple",
+        Some(Mode::BigRush) => "bright green",
+        Some(Mode::BigSurge) => "mid blue",
+        Some(Mode::BigTongue) => "bright purple",
+        None => "slate grey",
+    }
+}
+
 pub fn mode_tint(mode: Option<Mode>) -> Color {
     match mode {
         Some(Mode::Rush) => Color::srgb(0.10, 0.42, 0.30),
