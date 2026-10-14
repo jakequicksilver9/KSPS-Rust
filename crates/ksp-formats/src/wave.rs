@@ -322,6 +322,56 @@ impl Wave {
         Some((lo, hi))
     }
 
+    /// The part of the grid the wave actually occupies, as `(min, max)`.
+    ///
+    /// A `.WAVE` grid is mostly flat water: Jaws spans 210 units along the
+    /// crest and 60 offshore, but carries its whole 8.7 units of height in
+    /// about 9 units of z, and its first and last columns are **identically
+    /// zero**. Framing a camera on the full grid therefore shows a flat sheet
+    /// with a bump, while framing on this box shows a wave.
+    ///
+    /// The box covers every point whose height is at least `fraction` of the
+    /// grid's peak deviation from the still-water line, padded by one grid
+    /// step so the surrounding flat water still reads.
+    pub fn active_bounds(&self, scale: f32, fraction: f32) -> ([f32; 3], [f32; 3]) {
+        let peak = self
+            .points
+            .iter()
+            .fold(0.0f32, |m, p| m.max((p.pos[1] * scale).abs()));
+        let cut = peak * fraction;
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        let mut found = false;
+        for p in &self.points {
+            if (p.pos[1] * scale).abs() < cut {
+                continue;
+            }
+            found = true;
+            for i in 0..3 {
+                let v = if i == 1 { p.pos[i] * scale } else { p.pos[i] };
+                lo[i] = lo[i].min(v);
+                hi[i] = hi[i].max(v);
+            }
+        }
+        if !found {
+            // A flat beach such as OPEN SEA: fall back to the whole grid.
+            for p in &self.points {
+                for i in 0..3 {
+                    let v = if i == 1 { p.pos[i] * scale } else { p.pos[i] };
+                    lo[i] = lo[i].min(v);
+                    hi[i] = hi[i].max(v);
+                }
+            }
+        }
+        // One grid step of padding on each axis in the plane.
+        for i in [0usize, 2] {
+            let pad = (hi[i] - lo[i]) * 0.1;
+            lo[i] -= pad;
+            hi[i] += pad;
+        }
+        (lo, hi)
+    }
+
     /// `max(y) - min(y)` over the scaled grid: the wave's height, exactly as
     /// the loader records it.
     pub fn height_span(&self, scale: f32) -> f32 {

@@ -1,0 +1,77 @@
+//! Dump the warped wave's vertices so they can be rendered and inspected.
+//!
+//! Prints one line per vertex: `column row x y z`. A separate script turns
+//! this into an image, which is the only way to judge whether the recovered
+//! surface actually looks like a wave rather than reasoning about it.
+
+use ksp_formats::breakfile::Mode;
+use ksp_formats::wavemode::{ModeCurve, Ripple, Stage, Surface, WavePhase};
+use ksp_formats::{st2, wave};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let root = args.next().expect("usage: dump_wave <root> <wave> <mode> <stage> <k>");
+    let wanted = args.next().unwrap_or_else(|| "JAWS.WAVE".into());
+    let mode_name = args.next().unwrap_or_else(|| "Surge".into());
+    let stage: u32 = args.next().unwrap_or_else(|| "2".into()).parse().expect("stage");
+    let k: f32 = args.next().unwrap_or_else(|| "0.5".into()).parse().expect("k");
+
+    let grid = find(&root, &wanted).expect("wave not found");
+    let surface = Surface::build(&grid, 1.0).expect("surface");
+    let ripple = Ripple::build(&surface.index_to_x);
+    let mode = match mode_name.as_str() {
+        "Rush" => Mode::Rush,
+        "Tongue" => Mode::Tongue,
+        _ => Mode::Surge,
+    };
+    let curve = ModeCurve::build(&grid, mode).expect("curve");
+    let at = Stage { stage, k };
+    let (b4, b8) = curve.extent;
+
+    const COLS: usize = 96;
+    const ROWS: usize = 48;
+    for ci in 0..COLS {
+        let x = b4 + (b8 - b4) * (ci as f32 / (COLS - 1) as f32);
+        let line = curve.breaking_line_rippled(
+            x,
+            at,
+            false,
+            WavePhase::STANDING,
+            ripple.as_ref(),
+            3.0,
+        );
+        let profile = surface.profile(line, 1.0, 0.0);
+        for ri in 0..ROWS {
+            let row = ri as f32 * (grid.z_samples - 1) as f32 / (ROWS - 1) as f32;
+            let (y, z) = profile.at(row);
+            println!("{ci} {ri} {x:.4} {y:.4} {z:.4}");
+        }
+    }
+}
+
+fn find(root: &str, wanted: &str) -> Option<wave::Wave> {
+    let mut stack = vec![std::path::PathBuf::from(root)];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&p) else { continue };
+            let Ok(stash) = st2::Stash::parse(&bytes) else {
+                continue;
+            };
+            for entry in &stash.entries {
+                let Ok(name) = entry.name() else { continue };
+                if name.ends_with(wanted) {
+                    return wave::Wave::parse(stash.payload(entry).ok()?).ok();
+                }
+            }
+        }
+    }
+    None
+}

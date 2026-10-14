@@ -590,6 +590,11 @@ fn load_mesh(
                         "wave spans x {:.0}..{:.0}  y {:.2}..{:.2}  z {:.0}..{:.0}; [f] frames it, [w] recolours it",
                         w.min.x, w.max.x, w.min.y, w.max.y, w.min.z, w.max.z
                     );
+                    info!(
+                        "the wave itself occupies x {:.0}..{:.0}  z {:.0}..{:.0} of that \
+                         -- the rest is flat water, and [f] frames this part",
+                        w.active_min.x, w.active_max.x, w.active_min.z, w.active_max.z
+                    );
                     // Measured against Kelly's own posed height of 1.59 units,
                     // which is where the claim that these grids are correctly
                     // scaled comes from: the shipped heights rank the real
@@ -633,18 +638,32 @@ fn load_mesh(
                     ));
                 }
                 if let Some(w) = &loaded.wave {
+                    // Frame the part of the grid the wave occupies, not the
+                    // whole sheet: most of a .WAVE is flat water, and over
+                    // the full extent an 8.7-unit wave on a 210x60 plate
+                    // reads as a flat sheet with a bump.
                     commands.insert_resource(WaveFraming {
-                        center: (w.min + w.max) * 0.5,
-                        radius: (w.max - w.min).length() * 0.5,
+                        center: (w.active_min + w.active_max) * 0.5,
+                        radius: (w.active_max - w.active_min).length() * 0.5,
                         scene_center: centre,
                         scene_radius: radius,
                     });
                 }
+                // Start on the wave when there is one. It is the point of
+                // this viewer, and from the whole-scene framing it is a few
+                // pixels of a 1325-unit beach card.
+                let (start_centre, start_radius) = match &loaded.wave {
+                    Some(w) => (
+                        (w.active_min + w.active_max) * 0.5,
+                        (w.active_max - w.active_min).length() * 0.5,
+                    ),
+                    None => (centre, radius),
+                };
                 commands.insert_resource(Framing {
-                    center: centre,
-                    radius,
+                    center: start_centre,
+                    radius: start_radius,
                 });
-                view.distance = radius * 1.6;
+                view.distance = start_radius * 1.6;
                 info!("{CONTROLS}");
                 spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
                 return;

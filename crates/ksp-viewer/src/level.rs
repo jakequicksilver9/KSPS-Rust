@@ -565,8 +565,11 @@ fn load_wave(
             life: row.life,
         });
     }
+    let (active_min, active_max) = grid.active_bounds(row.scale, 0.5);
     Some(crate::wave::WaveInfo {
         beach: beach_name,
+        active_min: Vec3::from(active_min),
+        active_max: Vec3::from(active_max),
         wavedata: row.wavedata.clone(),
         life: row.life,
         grid: format!("{wanted} {}x{}", grid.x_samples, grid.z_samples),

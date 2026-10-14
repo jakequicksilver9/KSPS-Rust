@@ -1077,14 +1077,21 @@ fn the_crest_is_sampled_finest_where_the_break_sits() {
     assert_eq!(files, 27, "wave files");
 }
 
-/// The engine's surface interpolates every authored grid point, on every wave.
+/// The engine's surface interpolates every authored grid point, in **y and
+/// z**, on every wave.
 ///
 /// `FUN_005be520` evaluates one cubic per z row at the query x, then fits a
-/// fresh cubic through those values over z. Both fits interpolate their
-/// inputs, so composing them must reproduce the authored grid exactly at the
-/// sample points — and would not if the two steps were composed in the wrong
-/// order, or if the second fit's knots were z coordinates instead of row
-/// indices.
+/// fresh cubic through those values over z — and it does this for two
+/// quantities, taken from the y plane and the z plane. Both fits interpolate
+/// their inputs, so composing them must reproduce the authored grid exactly.
+///
+/// The z half is the part worth asserting. An earlier version of this test
+/// read z from column 0 alone and measured deviations up to 25 units, which I
+/// recorded as an approximation the engine accepted. That was wrong: the
+/// engine fits the z plane like any other, and the single z column is only
+/// the **index** parameterisation. Reading z from the query makes it exact,
+/// and a surface whose z varies along the crest is what can overhang — a
+/// height field with z fixed per row could never barrel.
 #[test]
 fn the_engine_surface_reproduces_every_grid_point() {
     let Some(root) = data_root() else {
@@ -1094,9 +1101,10 @@ fn the_engine_surface_reproduces_every_grid_point() {
     use ksp_formats::wavemode::Surface;
 
     let mut checked = 0usize;
-    let mut worst = 0.0f32;
-    let mut worst_x = 0.0f32;
+    let mut worst_y = 0.0f32;
     let mut worst_z = 0.0f32;
+    let mut worst_x = 0.0f32;
+    let mut z_spread = 0.0f32;
     for path in stash_paths(&root) {
         let bytes = fs::read(&path).expect("read stash");
         let stash = st2::Stash::parse(&bytes).expect("parse stash");
@@ -1104,59 +1112,52 @@ fn the_engine_surface_reproduces_every_grid_point() {
             if !e.name().is_ok_and(|n| n.ends_with(".WAVE")) {
                 continue;
             }
-            let name = e.name().expect("name");
             let grid = wave::Wave::parse(stash.payload(e).expect("payload")).expect("parse");
             let s = Surface::build(&grid, 1.0).expect("surface");
             for zi in 0..grid.z_samples {
                 for xi in 0..grid.x_samples {
                     let p = grid.point(xi, zi).expect("in range");
                     // Query at the engine's own x table entry, which is row
-                    // 0's x for this column, not the point's authored x. The
-                    // two differ by up to 0.03 and the engine only ever has
-                    // the table.
-                    let got = s.height(s.index_to_x.eval(xi as f32), zi as f32);
-                    let err = (got - p.pos[1]).abs();
-                    worst = worst.max(err);
-                    assert!(
-                        err < 1e-2,
-                        "{name} ({xi},{zi}): surface gave y={got}, authored {}",
-                        p.pos[1]
-                    );
-                    // The engine keeps one x row and one z column and
-                    // treats the grid as separable. In x that is almost
-                    // exact; in z it is not, and the gap is measured below
-                    // rather than asserted away.
-                    let w = s.position(xi as f32, zi as f32);
-                    worst_x = worst_x.max((w[0] - p.pos[0]).abs());
-                    worst_z = worst_z.max((w[2] - p.pos[2]).abs());
+                    // 0's x for this column, not the point's authored x.
+                    let x = s.index_to_x.eval(xi as f32);
+                    let (y, z) = s.profile(x, 1.0, 0.0).at(zi as f32);
+                    worst_y = worst_y.max((y - p.pos[1]).abs());
+                    worst_z = worst_z.max((z - p.pos[2]).abs());
+                    worst_x = worst_x.max((x - p.pos[0]).abs());
                     checked += 1;
+                }
+                // How far z moves along the crest at a fixed row. Measured
+                // against the first column across *every* column, not just
+                // the last: the z plane bulges in the middle, so the two ends
+                // differ by only about 3 units while a middle column is 25
+                // away. Probing the endpoints alone understates it badly.
+                let base = s.profile(s.index_to_x.eval(0.0), 1.0, 0.0).at(zi as f32).1;
+                for xi in 1..grid.x_samples {
+                    let here = s
+                        .profile(s.index_to_x.eval(xi as f32), 1.0, 0.0)
+                        .at(zi as f32)
+                        .1;
+                    z_spread = z_spread.max((here - base).abs());
                 }
             }
         }
     }
     assert_eq!(checked, 27 * 15 * 15, "grid points checked");
-    assert!(worst < 1e-2, "worst height reconstruction error {worst}");
+    assert!(worst_y < 1e-2, "worst y reconstruction error {worst_y}");
+    assert!(worst_z < 1e-2, "worst z reconstruction error {worst_z}");
 
-    // The grid is separable in x to within a tiny tolerance: every column's
-    // x barely moves down the column, so row 0's x table stands for all.
+    // The grid is separable in x to within a tiny tolerance, so row 0's x
+    // table stands for every column.
     assert!(
         worst_x < 0.03,
         "x should be near-separable, worst deviation {worst_x}"
     );
 
-    // In z it is *not*, and that is a property of the shipped data worth
-    // recording. Column 0's z values are up to 25 units away from another
-    // column's at the same row -- MAVBIG (4,9) is the worst -- so the
-    // engine's row-to-world-z mapping is an approximation it accepts, not a
-    // faithful reading of the grid. The height field is reconstructed
-    // exactly; only the question "where in the world is row 9" is fuzzy.
+    // And z genuinely varies along the crest -- by tens of units -- which is
+    // what makes the surface parametric rather than a height field.
     assert!(
-        worst_z > 1.0,
-        "z is expected to be non-separable; got {worst_z}, which would mean          the grid is more regular than measured"
-    );
-    assert!(
-        worst_z < 30.0,
-        "z deviation {worst_z} is larger than anything measured"
+        z_spread > 10.0,
+        "z should move along the crest; got {z_spread}"
     );
 }
 

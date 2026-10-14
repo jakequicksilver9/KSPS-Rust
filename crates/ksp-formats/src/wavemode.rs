@@ -730,32 +730,52 @@ impl Oscillators {
     }
 }
 
-/// A separable bicubic surface over the wave grid, as `FUN_005be520` builds it.
+/// The wave surface, as `FUN_005be520` evaluates it.
 ///
-/// The engine stores one cubic in x per z row, evaluates every row at the
-/// query x, and then fits a fresh cubic through those values over z. So the
-/// surface is a tensor product of two one-dimensional spline fits rather than
-/// a true bicubic patch, and reproducing it means doing the same two steps in
-/// the same order.
+/// The query is a **separable bicubic**: one cubic in x per z row, every row
+/// evaluated at the query x, then a fresh cubic fitted through those values
+/// over z. It does this for **two quantities at once**, and which two is the
+/// thing that makes a wave possible.
 ///
-/// The second fit's knots are **row indices**, not z coordinates — the engine
-/// parameterises that axis by index (`DAT_0068421c` is zero, so it stores
-/// `(float)i`). Queries are therefore `(x coordinate, row index)`, which is
-/// why [`Surface::height`] takes a fractional row rather than a world z.
+/// `FUN_005be090` fits them from two different planes of the wave struct —
+/// `esi - 0x400` and `esi`, which against the layout (`+0x1800` y, `+0x1c00`
+/// z) are the **y plane and the z plane**. `FUN_005be520` then multiplies the
+/// first by the scale oscillator and adds the offset oscillator to the
+/// second, which matches what those two quantities are for: `.BEACH`'s
+/// `scale` column multiplies y, and a wave advancing shoreward displaces z.
+///
+/// So a query returns a **(y, z) pair** for each `(x, row)`. The surface is
+/// therefore **parametric**, not a height field, and that is what lets it
+/// overhang — a height field with z fixed per row could never barrel.
 #[derive(Debug, Clone)]
 pub struct Surface {
-    /// One cubic in x per z row, keyed by the wave's x coordinates.
-    pub rows: Vec<Spline>,
-    /// Row index to z coordinate, for placing a sample in the world.
-    pub index_to_z: Spline,
+    /// One cubic in x per z row, for the y plane.
+    pub rows_y: Vec<Spline>,
+    /// One cubic in x per z row, for the z plane.
+    pub rows_z: Vec<Spline>,
     /// Column index to x coordinate.
     pub index_to_x: Spline,
     pub x_samples: usize,
     pub z_samples: usize,
 }
 
+/// One cross-section of the surface: y and z as functions of the row index.
+#[derive(Debug, Clone)]
+pub struct Profile {
+    pub y: Spline,
+    pub z: Spline,
+}
+
+impl Profile {
+    /// The `(y, z)` pair at a fractional row.
+    pub fn at(&self, row: f32) -> (f32, f32) {
+        (self.y.eval(row), self.z.eval(row))
+    }
+}
+
 impl Surface {
-    /// Build the surface for `grid`, with `y` scaled as the loader scales it.
+    /// Build the surface for `grid`, with `y` scaled the way the loader
+    /// scales it.
     pub fn build(grid: &Wave, scale: f32) -> Option<Surface> {
         if grid.x_samples < 3 || grid.z_samples < 3 {
             return None;
@@ -763,52 +783,57 @@ impl Surface {
         let xs: Vec<f32> = (0..grid.x_samples)
             .map(|i| grid.point(i, 0).expect("in range").pos[0])
             .collect();
-        let mut rows = Vec::with_capacity(grid.z_samples);
+        let mut rows_y = Vec::with_capacity(grid.z_samples);
+        let mut rows_z = Vec::with_capacity(grid.z_samples);
         for zi in 0..grid.z_samples {
             let ys: Vec<f32> = (0..grid.x_samples)
                 .map(|xi| grid.point(xi, zi).expect("in range").pos[1] * scale)
                 .collect();
-            rows.push(Spline::fit(&xs, &ys).ok()?);
+            let zs: Vec<f32> = (0..grid.x_samples)
+                .map(|xi| grid.point(xi, zi).expect("in range").pos[2])
+                .collect();
+            rows_y.push(Spline::fit(&xs, &ys).ok()?);
+            rows_z.push(Spline::fit(&xs, &zs).ok()?);
         }
-        let z_idx: Vec<f32> = (0..grid.z_samples).map(|i| i as f32).collect();
-        let zs: Vec<f32> = (0..grid.z_samples)
-            .map(|i| grid.point(0, i).expect("in range").pos[2])
-            .collect();
         let x_idx: Vec<f32> = (0..grid.x_samples).map(|i| i as f32).collect();
         Some(Surface {
-            rows,
-            index_to_z: Spline::fit(&z_idx, &zs).ok()?,
+            rows_y,
+            rows_z,
             index_to_x: Spline::fit(&x_idx, &xs).ok()?,
             x_samples: grid.x_samples,
             z_samples: grid.z_samples,
         })
     }
 
-    /// The cubic in z the engine leaves in its output buffer for one x.
+    /// The cross-section the engine leaves in its output buffer for one x.
     ///
-    /// `scale` multiplies the first quantity and `offset` is added to the
-    /// second, exactly where `FUN_005be520` applies the two oscillators. With
-    /// the defaults (`1.0`, `0.0`) this is the resting surface, which is what
-    /// the query itself uses when its flag is clear.
-    pub fn column(&self, x: f32, scale: f32, offset: f32) -> Spline {
-        let vals: Vec<f32> = self
-            .rows
-            .iter()
-            .map(|r| r.eval(x) * scale + offset)
-            .collect();
-        let z_idx: Vec<f32> = (0..self.z_samples).map(|i| i as f32).collect();
-        Spline::fit(&z_idx, &vals).expect("row count already checked")
+    /// `y_scale` multiplies the y quantity and `z_offset` is added to the z
+    /// quantity, exactly where `FUN_005be520` applies its two oscillators.
+    /// With the defaults (`1.0`, `0.0`) this is the resting surface, which is
+    /// what the query itself uses when its flag is clear.
+    pub fn profile(&self, x: f32, y_scale: f32, z_offset: f32) -> Profile {
+        let row_idx: Vec<f32> = (0..self.z_samples).map(|i| i as f32).collect();
+        let ys: Vec<f32> = self.rows_y.iter().map(|r| r.eval(x) * y_scale).collect();
+        let zs: Vec<f32> = self.rows_z.iter().map(|r| r.eval(x) + z_offset).collect();
+        Profile {
+            y: Spline::fit(&row_idx, &ys).expect("row count already checked"),
+            z: Spline::fit(&row_idx, &zs).expect("row count already checked"),
+        }
     }
 
-    /// Surface height at an x coordinate and a fractional row index.
+    /// Surface height at an x coordinate and a fractional row.
     pub fn height(&self, x: f32, row: f32) -> f32 {
-        self.column(x, 1.0, 0.0).eval(row)
+        self.profile(x, 1.0, 0.0).y.eval(row)
     }
 
     /// Where a `(column, row)` pair sits in the world, both fractional.
+    ///
+    /// Unlike a height-field reading, `z` comes from the query rather than
+    /// from a per-row constant, so this is the engine's actual surface.
     pub fn position(&self, col: f32, row: f32) -> [f32; 3] {
         let x = self.index_to_x.eval(col);
-        [x, self.height(x, row), self.index_to_z.eval(row)]
+        let (y, z) = self.profile(x, 1.0, 0.0).at(row);
+        [x, y, z]
     }
 }
 
@@ -930,64 +955,89 @@ mod phase_tests {
 mod surface_tests {
     use super::*;
 
-    fn flat_grid() -> Vec<Vec<f32>> {
-        // A 5x5 bump, so interpolation has something to do.
-        (0..5)
+    /// A 5x5 patch whose z varies with **both** indices, so a reading that
+    /// took z from the row alone would fail this.
+    fn patch() -> (Vec<f32>, Vec<Vec<f32>>, Vec<Vec<f32>>) {
+        let xs: Vec<f32> = (0..5).map(|i| i as f32 * 2.0).collect();
+        let ys: Vec<Vec<f32>> = (0..5)
             .map(|z| (0..5).map(|x| ((x * z) as f32) * 0.5).collect())
-            .collect()
+            .collect();
+        let zs: Vec<Vec<f32>> = (0..5)
+            .map(|z| (0..5).map(|x| z as f32 * 3.0 + x as f32 * 0.75).collect())
+            .collect();
+        (xs, ys, zs)
     }
 
-    /// Both fits interpolate their inputs, so the surface must pass through
-    /// every grid point exactly. If the two steps were composed in the wrong
-    /// order this would fail.
-    #[test]
-    fn surface_passes_through_its_grid_points() {
-        let h = flat_grid();
-        let xs: Vec<f32> = (0..5).map(|i| i as f32 * 2.0).collect();
-        let rows: Vec<Spline> = (0..5)
-            .map(|z| Spline::fit(&xs, &h[z]).expect("row fit"))
+    fn surface() -> Surface {
+        let (xs, ys, zs) = patch();
+        let rows_y: Vec<Spline> = (0..5)
+            .map(|z| Spline::fit(&xs, &ys[z]).expect("y fit"))
+            .collect();
+        let rows_z: Vec<Spline> = (0..5)
+            .map(|z| Spline::fit(&xs, &zs[z]).expect("z fit"))
             .collect();
         let idx: Vec<f32> = (0..5).map(|i| i as f32).collect();
-        let s = Surface {
-            rows,
-            index_to_z: Spline::fit(&idx, &idx).expect("z"),
+        Surface {
+            rows_y,
+            rows_z,
             index_to_x: Spline::fit(&idx, &xs).expect("x"),
             x_samples: 5,
             z_samples: 5,
-        };
-        for (zi, row) in h.iter().enumerate() {
-            for (xi, &want) in row.iter().enumerate() {
-                let got = s.height(xs[xi], zi as f32);
+        }
+    }
+
+    /// Both fits interpolate their inputs, so the surface must pass through
+    /// every grid point in **y and z**. Composing the two steps in the wrong
+    /// order would fail this.
+    #[test]
+    fn surface_passes_through_its_grid_points() {
+        let (xs, ys, zs) = patch();
+        let s = surface();
+        for zi in 0..5 {
+            for xi in 0..5 {
+                let (y, z) = s.profile(xs[xi], 1.0, 0.0).at(zi as f32);
                 assert!(
-                    (got - want).abs() < 1e-3,
-                    "({xi},{zi}): got {got}, authored {want}"
+                    (y - ys[zi][xi]).abs() < 1e-3,
+                    "({xi},{zi}) y: got {y}, authored {}",
+                    ys[zi][xi]
+                );
+                assert!(
+                    (z - zs[zi][xi]).abs() < 1e-3,
+                    "({xi},{zi}) z: got {z}, authored {}",
+                    zs[zi][xi]
                 );
             }
         }
     }
 
-    /// The oscillators enter exactly where the query applies them: a scale on
-    /// the value and an offset added after.
+    /// The z the query returns varies **along the crest**, not just down the
+    /// rows. This is the property that makes the surface parametric, and the
+    /// one a height-field reading throws away.
     #[test]
-    fn scale_and_offset_apply_as_the_query_applies_them() {
-        let h = flat_grid();
-        let xs: Vec<f32> = (0..5).map(|i| i as f32 * 2.0).collect();
-        let rows: Vec<Spline> = (0..5)
-            .map(|z| Spline::fit(&xs, &h[z]).expect("row fit"))
-            .collect();
-        let idx: Vec<f32> = (0..5).map(|i| i as f32).collect();
-        let s = Surface {
-            rows,
-            index_to_z: Spline::fit(&idx, &idx).expect("z"),
-            index_to_x: Spline::fit(&idx, &xs).expect("x"),
-            x_samples: 5,
-            z_samples: 5,
-        };
-        let plain = s.column(4.0, 1.0, 0.0).eval(3.0);
-        let scaled = s.column(4.0, 2.0, 0.0).eval(3.0);
-        let shifted = s.column(4.0, 1.0, 5.0).eval(3.0);
-        assert!((scaled - plain * 2.0).abs() < 1e-3, "scale");
-        assert!((shifted - (plain + 5.0)).abs() < 1e-3, "offset");
+    fn z_varies_along_the_crest() {
+        let s = surface();
+        let row = 2.0;
+        let near = s.profile(0.0, 1.0, 0.0).at(row).1;
+        let far = s.profile(8.0, 1.0, 0.0).at(row).1;
+        assert!(
+            (far - near).abs() > 1.0,
+            "z should move along the crest: {near} vs {far}"
+        );
+    }
+
+    /// The oscillators enter exactly where the query applies them: a scale on
+    /// the y quantity and an offset added to the z quantity. Crucially they
+    /// are **not** interchangeable — the scale must not touch z.
+    #[test]
+    fn scale_hits_y_and_offset_hits_z() {
+        let s = surface();
+        let (y0, z0) = s.profile(4.0, 1.0, 0.0).at(3.0);
+        let (y1, z1) = s.profile(4.0, 2.0, 0.0).at(3.0);
+        let (y2, z2) = s.profile(4.0, 1.0, 5.0).at(3.0);
+        assert!((y1 - y0 * 2.0).abs() < 1e-3, "scale must multiply y");
+        assert!((z1 - z0).abs() < 1e-3, "scale must leave z alone");
+        assert!((z2 - (z0 + 5.0)).abs() < 1e-3, "offset must add to z");
+        assert!((y2 - y0).abs() < 1e-3, "offset must leave y alone");
     }
 
     /// The scale oscillates about unity and the offset about zero, which is
@@ -1006,18 +1056,15 @@ mod surface_tests {
         let mut o_hi = f32::NEG_INFINITY;
         for i in 0..2000 {
             let phase = i as f32 * 0.05;
-            let s = o.scale(phase);
-            let f = o.offset(phase);
-            s_lo = s_lo.min(s);
-            s_hi = s_hi.max(s);
-            o_lo = o_lo.min(f);
-            o_hi = o_hi.max(f);
+            s_lo = s_lo.min(o.scale(phase));
+            s_hi = s_hi.max(o.scale(phase));
+            o_lo = o_lo.min(o.offset(phase));
+            o_hi = o_hi.max(o.offset(phase));
         }
-        // Scale swings within its amplitude of 1.0, offset within its own of 0.
         assert!(s_lo > 1.0 - 0.1 - 1e-3 && s_hi < 1.0 + 0.1 + 1e-3, "{s_lo}..{s_hi}");
-        assert!(s_lo < 0.95 && s_hi > 1.05, "scale should actually swing: {s_lo}..{s_hi}");
+        assert!(s_lo < 0.95 && s_hi > 1.05, "scale should swing: {s_lo}..{s_hi}");
         assert!(o_lo > -0.3 - 1e-3 && o_hi < 0.3 + 1e-3, "{o_lo}..{o_hi}");
-        assert!(o_lo < -0.2 && o_hi > 0.2, "offset should actually swing: {o_lo}..{o_hi}");
+        assert!(o_lo < -0.2 && o_hi > 0.2, "offset should swing: {o_lo}..{o_hi}");
     }
 
     /// A beach with zero amplitudes cannot move, whatever the phase.
@@ -1032,8 +1079,8 @@ mod surface_tests {
         assert!(o.is_inert());
         for i in 0..200 {
             let phase = i as f32 * 0.37;
-            assert_eq!(o.scale(phase), 1.0, "scale must stay at unity");
-            assert_eq!(o.offset(phase), 0.0, "offset must stay at zero");
+            assert_eq!(o.scale(phase), 1.0);
+            assert_eq!(o.offset(phase), 0.0);
         }
     }
 
@@ -1044,8 +1091,6 @@ mod surface_tests {
         assert!((sine_table(250) - 0.999_995).abs() < 1e-5);
         assert!((sine_table(750) + 0.999_995).abs() < 1e-5);
         assert_eq!(sine_table(1000), sine_table(0), "wraps");
-        // No entry reaches exactly 1.0, which is the giveaway that the table
-        // samples midpoints rather than whole buckets.
         for i in 0..SINE_ENTRIES {
             assert!(sine_table(i).abs() < 1.0, "entry {i} reached unity");
         }

@@ -42,6 +42,10 @@ pub struct WaveInfo {
     pub grid: String,
     /// The wave's life in seconds, from the `.BEACH` row.
     pub life: f32,
+    /// The part of the grid the wave actually occupies. Framing on the full
+    /// extent shows a flat sheet; framing on this shows a wave.
+    pub active_min: Vec3,
+    pub active_max: Vec3,
     /// The `WAVEDATA.DAT` record this beach names, which carries the surface
     /// oscillators' amplitudes and rates.
     pub wavedata: String,
@@ -418,11 +422,12 @@ fn engine_surface(grid: &Wave, scale: f32) -> Option<Mesh> {
     for ix in 0..nx {
         let col = ix as f32 / SUBDIV as f32;
         let x = s.index_to_x.eval(col);
-        // One fit over z per column, as the engine does per query.
-        let column = s.column(x, 1.0, 0.0);
+        // One query per column, as the engine does, giving both quantities.
+        let profile = s.profile(x, 1.0, 0.0);
         for iz in 0..nz {
             let row = iz as f32 / SUBDIV as f32;
-            positions.push([x, column.eval(row), s.index_to_z.eval(row)]);
+            let (y, z) = profile.at(row);
+            positions.push([x, y, z]);
             // Nearest authored point's tint, so the colouring stays data and
             // only the geometry is interpolated.
             let p = grid
@@ -742,10 +747,14 @@ fn warped_mesh(
             }
             None => x,
         };
-        let column = surface.column(line, osc.0, osc.1);
+        // Both quantities come from the one query: y scaled by the first
+        // oscillator, z offset by the second. Taking z from here rather than
+        // from the row index is what lets the surface overhang.
+        let profile = surface.profile(line, osc.0, osc.1);
         for iz in 0..nz {
             let row = iz as f32;
-            positions.push([x, column.eval(row), surface.index_to_z.eval(row)]);
+            let (y, z) = profile.at(row);
+            positions.push([x, y, z]);
             let p = grid
                 .point(
                     ((f * (grid.x_samples - 1) as f32).round() as usize)
