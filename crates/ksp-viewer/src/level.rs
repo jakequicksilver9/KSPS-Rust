@@ -111,6 +111,32 @@ fn index_meshes(stash: &st2::Stash) -> HashMap<String, String> {
     out
 }
 
+/// Does any vertex this section draws carry alpha below full?
+///
+/// This is the difference between a cut-out and a soft overlay, and it decides
+/// masking against blending. The mountain cards and the fish schools are all
+/// opaque white at every vertex and get their shape from the texture, so a
+/// binary test is right for them. The ocean sheets -- shorebreak and whitecaps
+/// -- carry vertex alpha of 0 at their outer vertices to fade away, and a
+/// binary test turns that gradient into a hard hole, which is why the sea had
+/// gaps and the mountains looked like they floated above the horizon.
+fn has_vertex_alpha(
+    file: &xbmesh::MeshFile,
+    mesh: &xbmesh::Mesh,
+    section: &xbmesh::Section,
+) -> bool {
+    let Some(geom) = file.geometry(section) else {
+        return false;
+    };
+    let Ok(triangles) = file.triangles(section) else {
+        return false;
+    };
+    triangles.iter().flatten().any(|&i| {
+        file.vertex(mesh, geom, u32::from(i))
+            .is_ok_and(|v| v.color >> 24 != 0xFF)
+    })
+}
+
 /// Build a material for one texture name.
 ///
 /// Blending comes from the texture's own pixel format: an alpha-bearing DDS is
@@ -119,6 +145,7 @@ fn index_meshes(stash: &st2::Stash) -> HashMap<String, String> {
 fn material_for(
     texture: &str,
     flags: u32,
+    soft: bool,
     index: &mut TextureIndex,
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
@@ -179,6 +206,12 @@ fn material_for(
         // per-material and this should follow it rather than guess.
         alpha_mode: if additive {
             AlphaMode::Add
+        } else if soft {
+            // A vertex-alpha gradient has to be blended; masking it leaves
+            // holes. These are the near-coplanar ocean sheets, so sorting
+            // between them is far less damaging than the sort that put the
+            // whitecaps in front of a cliff.
+            AlphaMode::Blend
         } else if blended {
             AlphaMode::Mask(0.5)
         } else {
@@ -253,6 +286,13 @@ pub fn load(
             };
             out.triangles += converted.indices().map_or(0, |i| i.len()) / 3;
             out.sections += 1;
+            // This is the sky dome's floor, not the sea. It sits at y = -624.6
+            // in Jaws, just below the dome's own base at -531.8, while the
+            // water surface is y = 0 -- the mountain card's bottom edge, the
+            // top of the bottom wall and the whitecaps sheet all sit there.
+            // The real ocean surface is the .WAVE simulation plus the
+            // shorebreak and whitecaps sheets, so nothing here is water.
+            //
             // Drawn flat, deliberately. The region mesh's texture coordinates
             // are generated at runtime rather than authored: the Jaws plane
             // tiles the 256x256 `sky` texture five to nine times, which is a
@@ -344,9 +384,12 @@ pub fn load(
                     .and_then(|m| m.used().next().map(|t| t.name.clone()))
                     .unwrap_or_default();
                 let flags = parsed.as_ref().map_or(0, |m| m.flags);
+                let soft = has_vertex_alpha(&file, mesh, section);
                 let material = cache
-                    .entry(format!("{texture}/{flags:08x}"))
-                    .or_insert_with(|| material_for(&texture, flags, index, images, materials))
+                    .entry(format!("{texture}/{flags:08x}/{soft}"))
+                    .or_insert_with(|| {
+                        material_for(&texture, flags, soft, index, images, materials)
+                    })
                     .clone();
                 commands.spawn((
                     Mesh3d(meshes.add(converted)),
