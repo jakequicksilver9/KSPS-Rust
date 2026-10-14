@@ -638,3 +638,85 @@ fn wavedata_matches_its_loader() {
     }
     assert!(unresolved.is_empty(), "{unresolved:#?}");
 }
+
+#[test]
+fn every_break_script_is_conformant() {
+    let Some(root) = data_root() else {
+        return skip("every_break_script_is_conformant");
+    };
+    use ksp_formats::breakfile::{self, Mode};
+    let mut files = 0usize;
+    let mut keyframes = 0usize;
+    let mut exactly_one = 0usize;
+    let mut clamped = 0usize;
+    let mut most_keyframes = 0usize;
+    let mut dead = Vec::new();
+    let mut dropped = Vec::new();
+    let mut big_used = 0usize;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".BREAK")) {
+                continue;
+            }
+            let name = e.name().expect("name");
+            let script = breakfile::BreakScript::parse(stash.payload(e).expect("payload"))
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            files += 1;
+            keyframes += script.keyframes.len();
+            clamped += script.clamped;
+            most_keyframes = most_keyframes.max(script.keyframes.len());
+            if !script.dropped.is_empty() {
+                dropped.push(format!("{name}: {:?}", script.dropped));
+            }
+            // A file with break lines that produced no keyframes does nothing.
+            if script.keyframes.is_empty() && !script.dropped.is_empty() {
+                dead.push(name.clone());
+            }
+            for frame in &script.keyframes {
+                // The engine holds the total at or below 1.0, always.
+                assert!(
+                    frame.total() <= 1.0 + 1e-5,
+                    "{name} @ {}: weights total {}",
+                    frame.time,
+                    frame.total()
+                );
+                if (frame.total() - 1.0).abs() < 1e-5 {
+                    exactly_one += 1;
+                }
+                for m in [Mode::BigRush, Mode::BigSurge, Mode::BigTongue] {
+                    if frame.weights[m as usize] != 0.0 {
+                        big_used += 1;
+                    }
+                }
+            }
+            // Keyframes come back in time order.
+            assert!(
+                script.keyframes.windows(2).all(|w| w[0].time <= w[1].time),
+                "{name}: keyframes out of order"
+            );
+        }
+    }
+    assert_eq!((files, keyframes), (95, 395), "break files and keyframes");
+    // 40 keyframes are authored to total exactly 1.0; the 41st is JAWS2_C at
+    // time 130, which the clamp brings to 1.0 from 1.10. That the clamp lands
+    // on the same total the authors hit by hand is the point of this count.
+    assert_eq!(exactly_one, 41, "keyframes whose weights total exactly 1.0");
+
+    // The clamp exists for exactly one shipped keyframe: JAWS2_C at time 130,
+    // where Tongue .10 + Surge .70 + Rush .30 = 1.10.
+    assert_eq!(clamped, 1, "insertions the weight clamp reduced");
+
+    // No file reaches the eight a wave record holds.
+    assert_eq!(most_keyframes, 7, "the largest break script");
+    assert!(most_keyframes < breakfile::MAX_KEYFRAMES);
+
+    // The three Big* modes are dead: declared by the engine, used by nothing.
+    assert_eq!(big_used, 0, "keyframes using a Big* mode");
+
+    // One shipped file is inert, because every one of its mode names is
+    // lower case and the engine's comparison is exact.
+    assert_eq!(dead, ["JEFFERSONBAY2_C.BREAK"], "files that do nothing");
+    assert_eq!(dropped.len(), 1, "{dropped:#?}");
+}

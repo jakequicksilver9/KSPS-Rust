@@ -25,6 +25,7 @@
 #![allow(clippy::identity_op)]
 
 pub mod anmx;
+pub mod breakfile;
 pub mod chunk;
 pub mod name;
 pub mod scene;

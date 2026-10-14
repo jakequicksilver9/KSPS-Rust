@@ -328,6 +328,89 @@ names none of them, so attributing them needs the readers in the wave
 subsystem at `0x5bb1e0`..`0x5c70a0`, which is still unread. The reader gives
 exact, typed access to every value and claims nothing about semantics.
 
+## 4b. `.BREAK` — how the wave breaks
+
+`.WAVE` is one static grid. This is the motion: a short timeline of keyframes,
+each a time plus weights over **six named shapes**.
+
+The parser is `FUN_004ab0f0`. It dispatches on `spawn`, `event` and `break`,
+and prints `Unexpected token "%s"` for anything else. For `break` it reads a
+name, a `%f` time, and a `%f` third column that **defaults to 1.0** when the
+line omits it, then calls `FUN_005bd630` — which is where the meaning is:
+
+1. It resolves the name against a six-entry pointer table at
+   `PTR_DAT_00684318`, in the order **Rush, BigRush, Surge, BigSurge, Tongue,
+   BigTongue**. A name matching none of the six makes it **return having
+   recorded nothing**, with no warning, and the comparison is exact.
+2. It finds the keyframe for that time in a list kept sorted by time,
+   appending one if there is none.
+3. It **adds** the third column to that keyframe's slot for that mode.
+4. Then it clamps:
+
+```
+fVar5 = weight; for (6 times) fVar5 += keyframe.mode[i];
+if (1.01 < fVar5)  weight = weight - (fVar5 - 1.0);
+```
+
+### The third column is a weight, not a duration
+
+Summing all six and pulling the total back to 1.0 is what you do to weights.
+The data agrees: of **395 keyframes across the 95 shipped files, 394 already
+total 1.0 or less**, and 40 total exactly 1.0. Jaws' first keyframe is
+Tongue 0.20 + Surge 0.70 + Rush 0.10 = 1.00.
+
+The files' own comment calls the column `duration`, and the readings reconcile
+— a weight that sums to one across the modes *is* each mode's share of the
+break. The reader calls it a weight because that is what the arithmetic does.
+
+### The eight-keyframe ceiling
+
+The per-wave record has stride `0x10c`, the keyframe count at `+0x04` and the
+keyframes from `+0x08`, each 8 dwords (unused, time, six weights). So a record
+holds `(0x10c - 8) / 32` = **8 keyframes**, and a ninth would run into the next
+wave's record. No shipped file has more than **7** distinct times, so the
+authors stayed inside the limit with a slot spare. The reader reports an
+overflow rather than imitating the overrun.
+
+### Three shipped bugs
+
+- **`JEFFERSONBAY2_C.BREAK` does nothing at all.** All twelve of its `break`
+  lines spell the modes `tongue`, `surge` and `rush` in lower case, the engine
+  matches none, and the file contributes no keyframes — so Jefferson Bay's C
+  wave, the highest-scoring one, ships with no breaking behaviour. These are
+  the only twelve lowercase mode names in the corpus.
+- **`JAWS2_C.BREAK` at time 130** is the one keyframe in the game that trips
+  the clamp: Tongue 0.10 + Surge 0.70 + Rush 0.30 = 1.10, so Rush is quietly
+  reduced to 0.20. Worth noting what that implies: after the clamp, **41**
+  keyframes total exactly 1.0 — the 40 authored that way plus this one, which
+  the clamp lands on the same total the authors hit by hand.
+- **The three `Big*` modes are never used.** Zero occurrences across all 95
+  files, including `JAWSBIG` and `MAVBIG`, which use the plain names. Half the
+  mode table is dead.
+
+### Corpus
+
+`every_break_script_is_conformant` asserts 95 files, 395 keyframes, every
+total at or below 1.0, 41 at exactly 1.0, exactly one clamped insertion, a
+largest script of 7 keyframes, zero use of the `Big*` modes, keyframes in time
+order, and `JEFFERSONBAY2_C.BREAK` as the one inert file.
+
+### What is still unknown
+
+**What the six shapes are.** The names resolve to indices and the weights
+blend them, but the geometry each applies to the grid lives in the wave
+subsystem's update path, still unread.
+
+**The unit of `time`.** Values run 10 to 165 in steps of 5 and hold that range
+regardless of a wave's physical extent — Sebastian's grid spans x -38..77 but
+its breaks reach 165 — so it is a position along the ride, not a distance
+along the crest. That reading was tested and the distance one ruled out.
+
+**The interpolation.** `BreakScript::weights_at` interpolates linearly between
+keyframes because that is the obvious reading of a keyframed timeline, but the
+engine's own curve is in the update path and may ease, or may use the `.BEACH`
+`duration` column as a ramp time. The reader says so at the call site.
+
 ## 5. `.TER` and `.SCN` — the level graph
 
 `.SCN` is the scene root and names its parts explicitly:
