@@ -217,21 +217,28 @@ pub fn find_stashes(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The sampler the engine itself asks for.
+/// The sampler these textures need.
 ///
-/// Taken from its `SetTextureStageState` calls rather than guessed. In D3D8
-/// stage-state terms the engine sets `ADDRESSU` (13) and `ADDRESSV` (14) to
-/// `3` = `D3DTADDRESS_CLAMP`, `MAGFILTER` (16) and `MINFILTER` (17) to `2` =
-/// `D3DTEXF_LINEAR`, and `MIPFILTER` (18) to `0` = `D3DTEXF_NONE`.
+/// **Repeat, not clamp.** An earlier version clamped, on the strength of the
+/// engine setting `ADDRESSU`/`ADDRESSV` (D3D8 stage states 13 and 14) to `3` =
+/// `D3DTADDRESS_CLAMP`. That call is in `FUN_005fa9a0`, which is a secondary
+/// pass, and D3D8's own default is wrap — so it is evidence about one pass
+/// rather than about the material. The data settles it: the Jaws sea plane runs
+/// `u = -5.5 .. 5.5` and `v = -9.5 .. 5.5`, tiling its texture five to nine
+/// times over. Clamped, one edge pixel is stretched across the whole plane,
+/// which is what turned the sea bright white.
 ///
-/// So clamping is correct — D3D8's own default is wrap, and the engine
-/// overrides it — and mip filtering is off, which also suits data where 7,962
-/// of 8,439 textures ship with no mip chain at all. Only Bevy's `Nearest`
-/// filter default had to change: it rendered a bilinear-era game pixelated.
+/// Still open: the engine evidently clamps somewhere, so addressing is probably
+/// per-material. A material flag is the likely home for it.
+///
+/// Filtering is from the same stage states and is not in doubt: `MAGFILTER`
+/// (16) and `MINFILTER` (17) are `2` = `D3DTEXF_LINEAR`, `MIPFILTER` (18) is
+/// `0` = `D3DTEXF_NONE`, which also suits data where 7,962 of 8,439 textures
+/// ship with no mip chain.
 fn sampler() -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Nearest,

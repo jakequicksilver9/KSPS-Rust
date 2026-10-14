@@ -445,7 +445,7 @@ fn load_mesh(
                 });
                 view.distance = radius * 1.6;
                 info!("{CONTROLS}");
-                spawn_viewpoint(&mut commands, centre, radius);
+                spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
                 return;
             }
             Err(err) => warn!("scene: {err}"),
@@ -633,7 +633,8 @@ fn load_mesh(
     view.distance = radius * 3.0;
     info!("{CONTROLS}");
 
-    spawn_viewpoint(&mut commands, center, radius);
+    // A single mesh has no backdrop, so its own radius is the whole reach.
+    spawn_viewpoint(&mut commands, center, radius, radius * 3.0);
 }
 
 /// The sun and the camera.
@@ -641,8 +642,19 @@ fn load_mesh(
 /// The scene's own lights are read but not used: in `JAWS.SCN` every one has a
 /// colour of (0, 0, 0, 1), so honouring them would render a black beach. The
 /// game evidently lights levels some other way, which is its own question.
-fn spawn_viewpoint(commands: &mut Commands, center: Vec3, radius: f32) {
+fn spawn_viewpoint(commands: &mut Commands, center: Vec3, radius: f32, reach_to: f32) {
     let reach = radius.max(1.0);
+    // Bevy's default far plane is 1000, which is useless here: a beach spans
+    // about 2,800 units and its sky domes reach past 12,000, so most of the
+    // level was simply being clipped away -- the mountains vanished when the
+    // orbit put them on the far side. The near plane scales with it to keep
+    // depth precision usable across that range.
+    let far = (reach_to.max(reach) * 2.5).max(100.0);
+    let projection = Projection::Perspective(PerspectiveProjection {
+        near: (far / 20_000.0).max(0.02),
+        far,
+        ..default()
+    });
     commands.spawn((
         DirectionalLight {
             illuminance: 9_000.0,
@@ -654,6 +666,7 @@ fn spawn_viewpoint(commands: &mut Commands, center: Vec3, radius: f32) {
     ));
     commands.spawn((
         Camera3d::default(),
+        projection,
         Transform::from_translation(center + Vec3::new(0.0, 0.0, reach * 3.0))
             .looking_at(center, Vec3::Y),
         Orbit,

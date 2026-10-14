@@ -26,6 +26,10 @@ pub struct Loaded {
     /// Pieces left out of those bounds, and the radius that cut them.
     pub backdrops: usize,
     pub cutoff: f32,
+    /// Distance from the framing centre to the furthest point of any piece,
+    /// backdrops included. The camera's far plane has to reach this or the sky
+    /// domes and the sea plane are simply clipped away.
+    pub full_radius: f32,
 }
 
 /// One drawn piece's bounding sphere, in world space.
@@ -170,6 +174,7 @@ pub fn load(
         max: Vec3::splat(f32::MIN),
         backdrops: 0,
         cutoff: 0.0,
+        full_radius: 0.0,
     };
     let mut pieces: Vec<Piece> = Vec::new();
 
@@ -303,5 +308,10 @@ pub fn load(
     out.max = max;
     out.backdrops = backdrops;
     out.cutoff = cutoff;
+    let centre = (min + max) * 0.5;
+    out.full_radius = pieces
+        .iter()
+        .map(|p| p.centre.distance(centre) + p.radius)
+        .fold(0.0f32, f32::max);
     out
 }
