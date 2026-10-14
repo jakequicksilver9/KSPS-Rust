@@ -276,15 +276,19 @@ pub fn uses_alpha(bytes: &[u8]) -> bool {
             // One byte-pair of endpoints per 16-byte block. Both at 255 means
             // every interpolated value is 255 too, so the block is opaque.
             b"DXT5" => data
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .any(|block| block[0] != 0xFF || block[1] != 0xFF),
             // Four bits of alpha per pixel, 16 pixels in the first 8 bytes.
             b"DXT3" => data
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .any(|block| block[..8].iter().any(|&b| b != 0xFF)),
             // DXT1 only has alpha in punch-through blocks, which are flagged by
             // the first colour endpoint not exceeding the second.
-            b"DXT1" => data.chunks_exact(8).any(|block| {
+            b"DXT1" => data.as_chunks::<8>().0.iter().any(|block| {
                 let c0 = u16::from_le_bytes([block[0], block[1]]);
                 let c1 = u16::from_le_bytes([block[2], block[3]]);
                 c0 <= c1
