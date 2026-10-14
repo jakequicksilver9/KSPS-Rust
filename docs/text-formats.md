@@ -155,6 +155,53 @@ Incidentally, the 487 XBMESH files declare only **201 distinct mesh names**:
 the same mesh ships inside many beach stashes, which is exactly what the
 engine's "Skipping duplicate mesh %s found in %s" warning exists for.
 
+### 5a. Every scene carries an underwater set
+
+A census of placement types across all 26 `.SCN` files (56 distinct types)
+shows five that are near-universal, and their *absences* explain what they are:
+
+| type | scenes | missing from |
+| --- | --- | --- |
+| `BOTTOM_WALL` | 24 | `COSMOS`, `NEWFRONTEND` |
+| `CAMERA_CAPSULE` | 24 | `COSMOS`, `NEWFRONTEND` |
+| `LIGHTSHAFTS` | 24 | `INDOOR`, `NEWFRONTEND` |
+| `BOTTOM` | 16 | the deep-water breaks, `INDOOR`, + the two above |
+| `FISH` | 19 | the cold/deep breaks, `INDOOR`, + the two above |
+
+`COSMOS` and `NEWFRONTEND` are the only two scenes not set in the ocean, and
+they are exactly the two without a `BOTTOM_WALL`. All four of the others
+occupy the same volume below the water line (`y = 0`): in `JAWS`,
+`BOTTOM_WALL` spans y -82..0 at radius 107, `LIGHTSHAFTS` y -30..0 at radius
+149, `FISH` y -12..-5. None is visible from above the surface.
+
+So this is a **set dressed for the underwater camera** — what you see during a
+wipeout, or from inside a tube. `BOTTOM_WALL` is the surround that keeps the
+view from opening onto nothing; `BOTTOM` is the sea bed; `LIGHTSHAFTS` is
+god-rays in the water column.
+
+The per-scene choices are physically literate. The ten scenes with no `BOTTOM`
+are `ANTARCTICA`, `CORTES BANK`, `JAWS`, `JAWS BIG`, `MAVERICKS`, `MAV BIG`,
+`OPEN SEA` — every one a deep-water break where no sea bed would be in sight —
+plus `INDOOR`, the wave pool, whose floor comes from its terrain mesh instead,
+and the two non-ocean scenes. `LIGHTSHAFTS` is missing from `INDOOR` alone,
+because indoors there is no sun.
+
+This also settles what the cylinder at the middle of `JAWS` is for. The
+wipeout clips do take the surfer under, but only to about **y = -3**:
+
+```
+MS_WIP_FALL_L_1   y -2.98 .. 0.00
+MS_WIP_FALL_R_1   y -2.64 .. 0.00
+MS_WIP_FALL_B_1   y -2.57 .. 0.00
+MS_WIP_FALL_F_1   y -2.44 .. 0.01
+```
+
+At -3 the surfer is inside the cylinder but nowhere near its wall or floor, so
+`BOTTOM_WALL` is not somewhere the character travels to — it is what the
+character *sees* once it is down there. And `JAWS` having a `BOTTOM_WALL` but
+no `BOTTOM` is why the viewer shows a bare cylinder with no floor: Peʻahi
+breaks over deep water.
+
 ## 6. The other text formats, briefly
 
 - `.ENX` — sound banks: `sound_interface:`, `max_voices`, `sound_groups:`,
