@@ -118,10 +118,13 @@ impl Default for View {
             textured: true,
             unlit: false,
             play_clip: true,
-            wave_surface: 0,
+            // The breaking wave is the point of this viewer, so it is what
+            // you get. 0 and 1 are the flat authored grid, 2 the engine's
+            // interpolated surface, 3 the wave actually breaking.
+            wave_surface: 3,
             wave_regions: false,
             wave_markers: false,
-            wave_break_band: true,
+            wave_break_band: false,
             time_scale: 4.0,
             isolate: None,
         }
@@ -692,6 +695,26 @@ fn load_mesh(
                     radius: start_radius,
                 });
                 view.distance = start_radius * 1.6;
+                if loaded.wave.is_some() {
+                    // A wave is wide and shallow -- about 75 units of crest
+                    // and 23 offshore against 9 of height -- so the default
+                    // near-horizontal view looks at it edge-on and it reads
+                    // as a flat sliver. Look down on it from off the
+                    // shoulder, and hold still: a spinning camera over a
+                    // moving surface makes it impossible to see what the
+                    // wave itself is doing.
+                    // Chosen by rendering the same geometry through this
+                    // camera's own maths and looking at the result: from here
+                    // the lip pitches over with the hollow under it, and the
+                    // break is visibly travelling along the crest. The
+                    // default near-horizontal angle looked at the wave
+                    // edge-on, where 9 units of height across 75 of crest is
+                    // a flat sliver.
+                    view.yaw = 2.50;
+                    view.pitch = 0.30;
+                    view.spinning = false;
+                    view.distance = start_radius * 1.5;
+                }
                 info!("{CONTROLS}");
                 spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
                 return;
@@ -1072,6 +1095,10 @@ fn spawn_timeline_overlay(commands: &mut Commands, timeline: &wave::Timeline) {
 /// by the current mode shows the state honestly without inventing a
 /// deformation. The clock rate is a viewer choice too -- see
 /// `wave::CLOCK_RATE`.
+/// Tinting the water by which break is in effect was a debugging aid from
+/// before the geometry moved. Now that the wave actually breaks, recolouring
+/// it every few seconds only obscures the shape, so the tint is off unless
+/// a grid view is selected.
 fn run_timeline(
     time: Res<Time>,
     view: Res<View>,

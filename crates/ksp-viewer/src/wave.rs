@@ -64,7 +64,6 @@ pub struct WaveInfo {
 #[derive(Resource)]
 pub struct Timeline {
     pub script: BreakScript,
-    pub name: String,
     /// One roll per keyframe. `None` means that break was skipped.
     pub rolls: Vec<Option<Mode>>,
     pub seed: u32,
@@ -86,7 +85,7 @@ pub struct Timeline {
 pub const CLOCK_RATE: f32 = 1.0;
 
 impl Timeline {
-    pub fn new(script: BreakScript, name: String, seed: u32) -> Timeline {
+    pub fn new(script: BreakScript, _name: String, seed: u32) -> Timeline {
         let span = script
             .keyframes
             .last()
@@ -96,7 +95,6 @@ impl Timeline {
         let rolls = script.roll(&mut rng);
         Timeline {
             script,
-            name,
             rolls,
             seed,
             clock: 0.0,
@@ -137,63 +135,29 @@ impl Timeline {
         ModeCurve::stage_at(mode, 0.0, self.clock - started)
     }
 
-    /// A human-readable account of the rolled timeline.
+    /// One line saying what the wave is doing right now.
+    ///
+    /// This used to print the whole rolled timeline, which was a debugging
+    /// readout from before the geometry moved and told you nothing about what
+    /// was on screen.
     pub fn report(&self) -> String {
-        let mut out = format!(
-            "{}  seed {:#010x}   t = {:6.1} / {:.0}\n",
-            self.name, self.seed, self.clock, self.span
-        );
-        out.push_str(&format!(
-            "break in effect: {} ({})\n\n",
-            self.current().map_or("none", |m| m.name()),
-            tint_name(self.current())
-        ));
-        for (frame, roll) in self.script.keyframes.iter().zip(&self.rolls) {
-            let odds: Vec<String> = frame
-                .weights
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| **w > 0.0)
-                .map(|(i, w)| {
-                    format!("{} {:.0}%", Mode::from_index(i).unwrap().name(), w * 100.0)
-                })
-                .collect();
-            let skip = 1.0 - frame.total();
-            let mut line = format!(
-                "{} t {:5.0}  {}",
-                if self.clock >= frame.time { ">" } else { " " },
-                frame.time,
-                odds.join(", ")
-            );
-            if skip > 0.005 {
-                line.push_str(&format!(", none {:.0}%", skip * 100.0));
-            }
-            line.push_str(&format!(
-                "   -> {}\n",
-                roll.map_or("SKIPPED".to_string(), |m| m.name().to_string())
-            ));
-            out.push_str(&line);
-        }
-        out
+        let mode = self.current();
+        let stage = mode.map(|m| self.stage_of(m));
+        let doing = match (mode, stage) {
+            (Some(m), Some(s)) => match s.stage {
+                0 => format!("{} — between breaks", m.name()),
+                1 => format!("{} — building", m.name()),
+                2..=4 => format!("{} — breaking", m.name()),
+                _ => format!("{} — easing off", m.name()),
+            },
+            _ => "no break yet".to_string(),
+        };
+        format!("{}    t = {:.0} s", doing, self.clock)
     }
 }
 
 /// A colour per mode, so the wave's current break is visible without
 /// pretending to know what the break does to its shape.
-/// The colour word for a mode's tint, so the overlay can say which colour on
-/// screen goes with which mode instead of leaving the reader to guess.
-pub fn tint_name(mode: Option<Mode>) -> &'static str {
-    match mode {
-        Some(Mode::Rush) => "green",
-        Some(Mode::Surge) => "dark blue",
-        Some(Mode::Tongue) => "purple",
-        Some(Mode::BigRush) => "bright green",
-        Some(Mode::BigSurge) => "mid blue",
-        Some(Mode::BigTongue) => "bright purple",
-        None => "slate grey",
-    }
-}
-
 pub fn mode_tint(mode: Option<Mode>) -> Color {
     match mode {
         Some(Mode::Rush) => Color::srgb(0.10, 0.42, 0.30),
