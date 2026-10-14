@@ -328,45 +328,81 @@ names none of them, so attributing them needs the readers in the wave
 subsystem at `0x5bb1e0`..`0x5c70a0`, which is still unread. The reader gives
 exact, typed access to every value and claims nothing about semantics.
 
-## 4b. `.BREAK` — how the wave breaks
+## 4b. `.BREAK` -- how the wave breaks
 
-`.WAVE` is one static grid. This is the motion: a short timeline of keyframes,
-each a time plus weights over **six named shapes**.
+`.WAVE` is one static grid. This is the motion: a timeline of up to eight
+keyframes, each a time and a **probability distribution** over six named break
+shapes. At the start of a wave the engine rolls once per keyframe to decide
+which shape that break uses, or whether it happens at all.
 
 The parser is `FUN_004ab0f0`. It dispatches on `spawn`, `event` and `break`,
 and prints `Unexpected token "%s"` for anything else. For `break` it reads a
 name, a `%f` time, and a `%f` third column that **defaults to 1.0** when the
-line omits it, then calls `FUN_005bd630` — which is where the meaning is:
+line omits it, then calls `FUN_005bd630`, which:
 
-1. It resolves the name against a six-entry pointer table at
-   `PTR_DAT_00684318`, in the order **Rush, BigRush, Surge, BigSurge, Tongue,
-   BigTongue**. A name matching none of the six makes it **return having
-   recorded nothing**, with no warning, and the comparison is exact.
-2. It finds the keyframe for that time in a list kept sorted by time,
-   appending one if there is none.
-3. It **adds** the third column to that keyframe's slot for that mode.
-4. Then it clamps:
+1. resolves the name against a six-entry pointer table at `PTR_DAT_00684318`,
+   in the order **Rush, BigRush, Surge, BigSurge, Tongue, BigTongue**. A name
+   matching none of the six makes it **return having recorded nothing**, with
+   no warning, and the comparison is exact;
+2. finds the keyframe for that time in a list kept sorted by time, appending
+   one if there is none;
+3. **adds** the third column to that keyframe's slot for that mode;
+4. then clamps the six to total 1.0:
 
 ```
 fVar5 = weight; for (6 times) fVar5 += keyframe.mode[i];
 if (1.01 < fVar5)  weight = weight - (fVar5 - 1.0);
 ```
 
-### The third column is a weight, not a duration
+### The six values are probabilities, and exactly one mode wins
 
-Summing all six and pulling the total back to 1.0 is what you do to weights.
-The data agrees: of **395 keyframes across the 95 shipped files, 394 already
-total 1.0 or less**, and 40 total exactly 1.0. Jaws' first keyframe is
-Tongue 0.20 + Surge 0.70 + Rush 0.10 = 1.00.
+`FUN_005bddf0` is what consumes them, once per keyframe:
 
-The files' own comment calls the column `duration`, and the readings reconcile
-— a weight that sums to one across the modes *is* each mode's share of the
-break. The reader calls it a weight because that is what the arithmetic does.
+```
+*rng = *rng * 0x41c64e6d + 0x3039;
+iVar4 = 0; fVar2 = 0.0;
+do {
+    fVar2 += *pfVar6;
+    if ((rng_high & 0x7fff) * 3.051851e-05 < fVar2) break;
+    iVar4++; pfVar6++;
+} while (iVar4 < 6);
+keyframe.field_at_0 = iVar4;
+```
 
-### The eight-keyframe ceiling
+`3.051851e-05` is 1/32768, so that is a uniform draw in [0, 1) walked against
+the **cumulative** weights: roulette-wheel sampling. One mode fires per break,
+chosen with the authored odds, and the winning index is written into the
+keyframe's first dword -- a field an earlier pass had marked unused.
 
-The per-wave record has stride `0x10c`, the keyframe count at `+0x04` and the
-keyframes from `+0x08`, each 8 dwords (unused, time, six weights). So a record
+When the weights total less than one the loop falls through all six and leaves
+the index at **6**, meaning no mode at all. `FUN_005bd8a0` confirms it
+outright: it skips such keyframes, advancing the cursor until it finds a real
+one, so a skipped break leaves the previous one in place rather than stopping
+the wave.
+
+```
+while (DAT_00684310 == 6) { DAT_00938748 += 8; DAT_00684310 = *DAT_00938748; }
+```
+
+**A total below one is therefore deliberate.** Jaws' second keyframe totals
+0.90, which is a 10% chance that break does not happen. Of 395 shipped
+keyframes, 354 total under 1.0 and only 41 are certain to fire.
+
+### Correction
+
+A first pass read the six as **blend weights** and had the wave as a weighted
+mixture of six shapes. The clamp and the totals are equally consistent with
+that, so the data alone could not separate the two readings -- it took
+`FUN_005bddf0` to settle it. They are a probability mass and exactly one mode
+wins, which is why the reader now exposes a sampler rather than an
+interpolator. The engine's generator is reproduced exactly, constants and
+draw order included, because which break a wave uses is one of those draws and
+a replay will not match otherwise.
+
+### The keyframe record
+
+Stride `0x10c`, keyframe count at `+0x04`, keyframes from `+0x08`, each 8
+dwords: the **chosen mode index**, the time, then the six weights. So a record
 holds `(0x10c - 8) / 32` = **8 keyframes**, and a ninth would run into the next
 wave's record. No shipped file has more than **7** distinct times, so the
 authors stayed inside the limit with a slot spare. The reader reports an
@@ -376,14 +412,16 @@ overflow rather than imitating the overrun.
 
 - **`JEFFERSONBAY2_C.BREAK` does nothing at all.** All twelve of its `break`
   lines spell the modes `tongue`, `surge` and `rush` in lower case, the engine
-  matches none, and the file contributes no keyframes — so Jefferson Bay's C
-  wave, the highest-scoring one, ships with no breaking behaviour. These are
-  the only twelve lowercase mode names in the corpus.
+  matches none, and the file contributes no keyframes. Those are the only
+  twelve lowercase mode names in the corpus, and the consequence is exact:
+  with every weight zero the cumulative sum never passes the roll, the index
+  lands on 6 every time, and Jefferson Bay's C wave -- the highest-scoring one
+  -- never breaks.
 - **`JAWS2_C.BREAK` at time 130** is the one keyframe in the game that trips
   the clamp: Tongue 0.10 + Surge 0.70 + Rush 0.30 = 1.10, so Rush is quietly
-  reduced to 0.20. Worth noting what that implies: after the clamp, **41**
-  keyframes total exactly 1.0 — the 40 authored that way plus this one, which
-  the clamp lands on the same total the authors hit by hand.
+  reduced to 0.20. After the clamp, **41** keyframes total exactly 1.0 -- the
+  40 authored that way plus this one, landing on the figure the authors hit by
+  hand.
 - **The three `Big*` modes are never used.** Zero occurrences across all 95
   files, including `JAWSBIG` and `MAVBIG`, which use the plain names. Half the
   mode table is dead.
@@ -395,21 +433,24 @@ total at or below 1.0, 41 at exactly 1.0, exactly one clamped insertion, a
 largest script of 7 keyframes, zero use of the `Big*` modes, keyframes in time
 order, and `JEFFERSONBAY2_C.BREAK` as the one inert file.
 
+The sampler has its own tests, including statistical ones: over 200,000 draws
+Jaws' first keyframe produces Rush, Surge and Tongue within 1% of the authored
+10/70/20, and its second, totalling 0.90, skips at a rate within 1% of 10%.
+
 ### What is still unknown
 
-**What the six shapes are.** The names resolve to indices and the weights
-blend them, but the geometry each applies to the grid lives in the wave
-subsystem's update path, still unread.
+**What the six shapes do.** The names resolve to indices, the sampling picks
+one, and `DAT_00684310` holds the winner for the rest of the wave code -- but
+what that code then does to the grid is in the update path, still unread.
+Until it is, no reimplementation can deform a wave, and the viewer deliberately
+does not try: it tints the surface by the current mode instead of inventing a
+deformation.
 
 **The unit of `time`.** Values run 10 to 165 in steps of 5 and hold that range
-regardless of a wave's physical extent — Sebastian's grid spans x -38..77 but
-its breaks reach 165 — so it is a position along the ride, not a distance
-along the crest. That reading was tested and the distance one ruled out.
-
-**The interpolation.** `BreakScript::weights_at` interpolates linearly between
-keyframes because that is the obvious reading of a keyframed timeline, but the
-engine's own curve is in the update path and may ease, or may use the `.BEACH`
-`duration` column as a ramp time. The reader says so at the call site.
+regardless of a wave's physical extent -- Sebastian's grid spans x -38..77 but
+its breaks reach 165 -- so it is a position along the ride, not a distance
+along the crest. That reading was tested and the distance one ruled out. The
+viewer's clock rate is therefore a presentation choice, labelled as such.
 
 ## 5. `.TER` and `.SCN` — the level graph
 

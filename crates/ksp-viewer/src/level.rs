@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use ksp_formats::{chunk, scene, st2, wave, xbmesh};
+use ksp_formats::{breakfile, chunk, scene, st2, wave, xbmesh};
 
 use crate::textures::TextureIndex;
 
@@ -495,6 +495,20 @@ fn load_wave(
             return None;
         }
     };
+    // The .BREAK the table names, which drives this wave. A missing or
+    // unparsable one is not fatal: the grid still draws.
+    let break_name = format!("{}.BREAK", row.brk.to_ascii_uppercase());
+    let script = stash
+        .find(&break_name)
+        .and_then(|e| stash.payload(e).ok())
+        .and_then(|bytes| match breakfile::BreakScript::parse(bytes) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                warn!("{break_name}: {err}");
+                None
+            }
+        });
+
     let label = format!("{wanted} {}", row.score);
     let (triangles, min, max) =
         crate::wave::spawn(&grid, row.scale, &label, commands, meshes, materials);
@@ -507,6 +521,8 @@ fn load_wave(
         height: grid.height_span(row.scale),
         min,
         max,
+        script,
+        script_name: break_name,
     })
 }
 

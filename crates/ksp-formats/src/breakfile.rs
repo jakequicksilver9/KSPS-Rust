@@ -1,49 +1,78 @@
-//! `.BREAK` — how the wave breaks, as a timeline of blended shapes.
+//! `.BREAK` -- how the wave breaks, as a timeline of weighted dice rolls.
 //!
 //! `.WAVE` gives one static grid. This gives the motion: a short list of
-//! keyframes, each a time and a set of weights over six named shapes. The
-//! wave at a moment in the ride is those shapes blended by the weights
-//! interpolated across the keyframes.
+//! keyframes, each a time and a **probability distribution** over six named
+//! break shapes. At the start of a wave the engine rolls once per keyframe to
+//! decide which shape that break will use, or whether it happens at all.
 //!
 //! ## Where the model comes from
 //!
 //! The parser is `FUN_004ab0f0`, which reads `<name>.break` and dispatches on
-//! three keywords — `spawn`, `event` and `break` — and prints
+//! three keywords -- `spawn`, `event` and `break` -- and prints
 //! `Unexpected token "%s"` for anything else. For `break` it reads a name,
 //! then a `%f` time, then a `%f` third column which **defaults to 1.0** if
 //! the line omits it, and calls `FUN_005bd630`.
 //!
-//! That function is where the semantics live:
+//! `FUN_005bd630` stores it:
 //!
 //! 1. It resolves the name against a six-entry pointer table at
 //!    `PTR_DAT_00684318`, giving the index order in [`Mode`]. A name that
 //!    matches none of the six makes it **return without recording anything**,
-//!    with no warning — the comparison is exact, so case matters.
+//!    with no warning -- the comparison is exact, so case matters.
 //! 2. It finds the keyframe for that time in a list kept sorted by time,
 //!    appending a new one if there is none.
 //! 3. It **adds** the third column to that keyframe's slot for that mode.
-//! 4. Then it clamps:
+//! 4. Then it clamps the six to total 1.0:
 //!
 //! ```text
 //! fVar5 = weight; for (6 times) fVar5 += keyframe.mode[i];
 //! if (1.01 < fVar5)  weight = weight - (fVar5 - 1.0);
 //! ```
 //!
-//! Summing all six and pulling the total back to 1.0 is what you do to
-//! *weights*, not to durations. The data agrees: of 395 keyframes across the
-//! 95 shipped files, **394 already sum to 1.0 or less** and 40 sum to exactly
-//! 1.0. Jaws' first keyframe is Tongue 0.20 + Surge 0.70 + Rush 0.10 = 1.00.
+//! ## The six values are probabilities, and one mode wins
 //!
-//! The `.BREAK` files' own comment calls the column `duration`, and the two
-//! readings reconcile: a weight that sums to one across the modes *is* each
-//! mode's share of the break. This module calls it a weight because that is
-//! what the arithmetic does with it.
+//! `FUN_005bddf0` is what consumes them, once per keyframe:
 //!
-//! ## The eight-keyframe ceiling
+//! ```text
+//! *rng = *rng * 0x41c64e6d + 0x3039;
+//! iVar4 = 0; fVar2 = 0.0;
+//! do {
+//!     fVar2 += *pfVar6;
+//!     if ((rng_high & 0x7fff) * 3.051851e-05 < fVar2) break;
+//!     iVar4++; pfVar6++;
+//! } while (iVar4 < 6);
+//! keyframe.field_at_0 = iVar4;
+//! ```
 //!
-//! The engine's per-wave record has a stride of `0x10c`, with the keyframe
-//! count at `+0x04` and the keyframes from `+0x08`. Each keyframe is 8 dwords
-//! — unused, time, then the six weights — so the record holds
+//! `3.051851e-05` is 1/32768, so that is a uniform value in [0, 1) walked
+//! against the **cumulative** weights: roulette-wheel sampling. Exactly one
+//! mode fires per break, chosen at random with the authored odds, and the
+//! index is written into the keyframe's first dword.
+//!
+//! When the weights total less than one the loop can fall through all six and
+//! leave the index at **6**, meaning no mode at all. `FUN_005bd8a0` confirms
+//! that reading outright -- it skips keyframes whose index is 6, advancing the
+//! cursor until it finds a real one:
+//!
+//! ```text
+//! while (DAT_00684310 == 6) { DAT_00938748 += 8; DAT_00684310 = *DAT_00938748; }
+//! ```
+//!
+//! So a total below one is deliberate. Jaws' second keyframe totals 0.90, and
+//! that is a **10% chance the break does not happen**. Of 395 shipped
+//! keyframes, 354 total under 1.0 and only 41 are certain to fire.
+//!
+//! That is also why the clamp exists and why the totals behave: the six are a
+//! probability mass, so pulling them back to 1.0 is normalisation. The
+//! `.BREAK` files' own comment calls the column a duration, which it is not.
+//! This module calls it a weight, because what the arithmetic does with it is
+//! sample from it.
+//!
+//! ## The keyframe record
+//!
+//! The per-wave record has a stride of `0x10c`, with the keyframe count at
+//! `+0x04` and the keyframes from `+0x08`. Each keyframe is 8 dwords: the
+//! **chosen mode index**, the time, then the six weights. So a record holds
 //! `(0x10c - 8) / 32` = **8 keyframes**, and writing a ninth would run off the
 //! end into the next wave's record.
 //!
@@ -56,10 +85,11 @@
 //!
 //! - **`JEFFERSONBAY2_C.BREAK` does nothing at all.** All twelve of its
 //!   `break` lines spell the modes `tongue`, `surge` and `rush` in lower
-//!   case, so the engine matches none of them and the file contributes no
-//!   keyframes. Jefferson Bay's C wave — the highest-scoring one — ships with
-//!   no breaking behaviour. These are the only twelve lowercase names in the
-//!   corpus.
+//!   case, so the engine matches none and the file contributes no keyframes.
+//!   Those are the only twelve lowercase names in the corpus, and the
+//!   consequence is exact: with every weight zero the cumulative sum never
+//!   passes the roll, the index lands on 6 every time, and Jefferson Bay's C
+//!   wave -- the highest-scoring one -- never breaks.
 //! - **`JAWS2_C.BREAK` at time 130** is the one keyframe in the game that
 //!   trips the clamp: Tongue 0.10 + Surge 0.70 + Rush 0.30 = 1.10, so the
 //!   engine quietly reduces Rush to 0.20.
@@ -69,17 +99,19 @@
 //!
 //! ## What is still unknown
 //!
-//! What the six shapes *are*. The names resolve to indices and the weights
-//! blend them, but the geometry each one applies to the grid lives in the
-//! wave subsystem's update path, which has not been read. The unit of `time`
-//! is likewise unattributed: the values run from 10 to 165 in steps of 5 and
-//! hold that range regardless of a wave's physical extent, so they are a
-//! position along the ride rather than a distance along the crest — that much
-//! was checked and the distance reading ruled out.
+//! What the six shapes *do*. The names resolve to indices, the sampling picks
+//! one, and `DAT_00684310` holds the winner for the rest of the wave code to
+//! read -- but what that code then does to the grid is in the update path,
+//! which has not been read. Until it is, nothing here can deform a wave.
+//!
+//! The unit of `time` is likewise unattributed: the values run from 10 to 165
+//! in steps of 5 and hold that range regardless of a wave's physical extent,
+//! so they are a position along the ride rather than a distance along the
+//! crest. That much was checked and the distance reading ruled out.
 
 use crate::{Error, Result};
 
-/// The six shapes a break can blend, in the index order of the engine's
+/// The six shapes a break samples from, in the index order of the engine's
 /// pointer table at `PTR_DAT_00684318`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -108,6 +140,38 @@ pub const MAX_KEYFRAMES: usize = 8;
 pub const WEIGHT_TOTAL: f32 = 1.0;
 const CLAMP_THRESHOLD: f32 = 1.01;
 
+/// The index the sampler lands on when no mode wins, which `FUN_005bd8a0`
+/// treats as "skip this break".
+pub const NO_MODE: usize = 6;
+
+/// The engine's random generator, as `FUN_005bddf0` steps it.
+///
+/// A plain linear congruential generator with the constants `rand` has used
+/// since V7 Unix. The engine takes bits 16..30 of the state and scales by
+/// 1/32768, so a draw is a 15-bit value in [0, 1).
+///
+/// Reproducing it exactly matters: which break a wave uses is one of these
+/// draws, so a faithful reimplementation has to roll the same numbers in the
+/// same order from the same seed, or it will not replay a recorded ride.
+#[derive(Debug, Clone, Copy)]
+pub struct Lcg {
+    pub state: u32,
+}
+
+impl Lcg {
+    pub fn new(seed: u32) -> Lcg {
+        Lcg { state: seed }
+    }
+
+    /// Step the state, then return the draw -- in that order, as the engine
+    /// does it.
+    pub fn next_unit(&mut self) -> f32 {
+        self.state = self.state.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
+        let bits = (self.state >> 16) & 0x7fff;
+        bits as f32 * (1.0 / 32768.0)
+    }
+}
+
 impl Mode {
     /// Resolve a name the way the engine does: exactly, or not at all.
     pub fn from_name(name: &str) -> Option<Mode> {
@@ -120,6 +184,20 @@ impl Mode {
             5 => Some(Mode::BigTongue),
             _ => None,
         }
+    }
+
+    /// The mode at an index, or `None` for [`NO_MODE`] and beyond.
+    pub fn from_index(i: usize) -> Option<Mode> {
+        [
+            Mode::Rush,
+            Mode::BigRush,
+            Mode::Surge,
+            Mode::BigSurge,
+            Mode::Tongue,
+            Mode::BigTongue,
+        ]
+        .get(i)
+        .copied()
     }
 
     pub fn name(self) -> &'static str {
@@ -136,9 +214,29 @@ pub struct Keyframe {
 }
 
 impl Keyframe {
-    /// The weights' total, which the engine holds at or below 1.0.
+    /// The weights' total: the probability that this break happens at all.
+    /// The engine holds it at or below 1.0, and `1.0 - total()` is the chance
+    /// the sampler lands on [`NO_MODE`] and the break is skipped.
     pub fn total(&self) -> f32 {
         self.weights.iter().sum()
+    }
+
+    /// Roll this keyframe's mode, exactly as `FUN_005bddf0` does.
+    ///
+    /// `None` is the engine's index 6: every weight lost, so the break is
+    /// skipped.
+    pub fn sample(&self, rng: &mut Lcg) -> Option<Mode> {
+        let roll = rng.next_unit();
+        let mut cumulative = 0.0;
+        // A do-while in the original: the first weight is added before any
+        // test, so an index of 6 means every one of them lost.
+        for (i, w) in self.weights.iter().enumerate() {
+            cumulative += w;
+            if roll < cumulative {
+                return Mode::from_index(i);
+            }
+        }
+        None
     }
 }
 
@@ -252,43 +350,31 @@ impl BreakScript {
         Ok(out)
     }
 
-    /// The weights at an arbitrary time, interpolated between keyframes.
+    /// Roll every keyframe, as the engine does once at the start of a wave.
     ///
-    /// Before the first keyframe and after the last, the nearest one's
-    /// weights hold. This is the obvious reading of a keyframed timeline, but
-    /// it is **our** reading: the engine's own interpolation lives in the
-    /// update path and has not been read, so it may well ease rather than run
-    /// linearly, and it may treat the `.BEACH` `duration` as a ramp time.
-    pub fn weights_at(&self, time: f32) -> [f32; 6] {
-        match self.keyframes.as_slice() {
-            [] => [0.0; 6],
-            [only] => only.weights,
-            frames => {
-                if time <= frames[0].time {
-                    return frames[0].weights;
-                }
-                for pair in frames.windows(2) {
-                    let (a, b) = (&pair[0], &pair[1]);
-                    if time <= b.time {
-                        let span = b.time - a.time;
-                        let t = if span > 0.0 {
-                            (time - a.time) / span
-                        } else {
-                            0.0
-                        };
-                        let mut out = [0.0f32; 6];
-                        for (o, (&from, &to)) in out
-                            .iter_mut()
-                            .zip(a.weights.iter().zip(b.weights.iter()))
-                        {
-                            *o = from + (to - from) * t;
-                        }
-                        return out;
-                    }
-                }
-                frames[frames.len() - 1].weights
+    /// Returns one choice per keyframe, `None` where the break is skipped.
+    /// The engine steps its generator once per keyframe in list order, so
+    /// this does too.
+    pub fn roll(&self, rng: &mut Lcg) -> Vec<Option<Mode>> {
+        self.keyframes.iter().map(|k| k.sample(rng)).collect()
+    }
+
+    /// The break in effect at a time, given a set of rolls.
+    ///
+    /// `FUN_005bd8a0` walks the cursor forward past any keyframe whose roll
+    /// came up [`NO_MODE`], so a skipped break leaves the previous one in
+    /// place rather than stopping the wave.
+    pub fn mode_at(&self, time: f32, rolls: &[Option<Mode>]) -> Option<Mode> {
+        let mut current = None;
+        for (frame, roll) in self.keyframes.iter().zip(rolls) {
+            if frame.time > time {
+                break;
+            }
+            if let Some(mode) = roll {
+                current = Some(*mode);
             }
         }
+        current
     }
 }
 
@@ -344,15 +430,100 @@ mod tests {
     }
 
     #[test]
-    fn weights_interpolate_between_keyframes() {
+    fn a_certain_keyframe_always_picks_a_mode() {
+        // Weight 1.0 on one mode: no draw in [0, 1) can lose to it.
         let mut s = BreakScript::default();
-        s.add("Rush", 0.0, 1.0).unwrap();
-        s.add("Tongue", 10.0, 1.0).unwrap();
-        let mid = s.weights_at(5.0);
-        assert!((mid[Mode::Rush as usize] - 0.5).abs() < 1e-6);
-        assert!((mid[Mode::Tongue as usize] - 0.5).abs() < 1e-6);
-        // Outside the range the nearest keyframe holds.
-        assert_eq!(s.weights_at(-5.0), s.keyframes[0].weights);
-        assert_eq!(s.weights_at(99.0), s.keyframes[1].weights);
+        s.add("Surge", 20.0, 1.0).unwrap();
+        let mut rng = Lcg::new(1);
+        for _ in 0..1000 {
+            assert_eq!(s.keyframes[0].sample(&mut rng), Some(Mode::Surge));
+        }
+    }
+
+    #[test]
+    fn an_all_zero_keyframe_never_picks_one() {
+        // The JEFFERSONBAY2_C case, once its names are dropped: nothing to
+        // win, so the index lands on 6 and the break is skipped.
+        let frame = Keyframe {
+            time: 10.0,
+            weights: [0.0; 6],
+        };
+        let mut rng = Lcg::new(12345);
+        for _ in 0..1000 {
+            assert_eq!(frame.sample(&mut rng), None);
+        }
+    }
+
+    #[test]
+    fn sampling_follows_the_authored_odds() {
+        // Jaws' first keyframe: Tongue .20, Surge .70, Rush .10, totalling 1.
+        let mut s = BreakScript::default();
+        s.add("Tongue", 20.0, 0.20).unwrap();
+        s.add("Surge", 20.0, 0.70).unwrap();
+        s.add("Rush", 20.0, 0.10).unwrap();
+        let mut rng = Lcg::new(0x1234_5678);
+        let mut hits = [0usize; 7];
+        const N: usize = 200_000;
+        for _ in 0..N {
+            let i = s.keyframes[0]
+                .sample(&mut rng)
+                .map_or(NO_MODE, |m| m as usize);
+            hits[i] += 1;
+        }
+        // The order the cumulative walk uses is the table's, so Rush is first
+        // and takes its 10% from the bottom of the range.
+        let frac = |i: usize| hits[i] as f64 / N as f64;
+        assert!((frac(Mode::Rush as usize) - 0.10).abs() < 0.01, "{hits:?}");
+        assert!((frac(Mode::Surge as usize) - 0.70).abs() < 0.01, "{hits:?}");
+        assert!((frac(Mode::Tongue as usize) - 0.20).abs() < 0.01, "{hits:?}");
+        assert_eq!(hits[NO_MODE], 0, "a total of 1.0 always fires");
+    }
+
+    #[test]
+    fn a_partial_total_leaves_room_for_no_break() {
+        // Jaws' second keyframe totals 0.90, so one break in ten is skipped.
+        let mut s = BreakScript::default();
+        s.add("Tongue", 40.0, 0.70).unwrap();
+        s.add("Surge", 40.0, 0.10).unwrap();
+        s.add("Rush", 40.0, 0.10).unwrap();
+        assert!((s.keyframes[0].total() - 0.90).abs() < 1e-6);
+        let mut rng = Lcg::new(99);
+        let mut skipped = 0;
+        const N: usize = 200_000;
+        for _ in 0..N {
+            if s.keyframes[0].sample(&mut rng).is_none() {
+                skipped += 1;
+            }
+        }
+        let rate = skipped as f64 / N as f64;
+        assert!((rate - 0.10).abs() < 0.01, "skip rate {rate}");
+    }
+
+    #[test]
+    fn a_skipped_break_leaves_the_previous_one_in_place() {
+        // FUN_005bd8a0 walks past a NO_MODE keyframe rather than stopping.
+        let mut s = BreakScript::default();
+        s.add("Surge", 10.0, 1.0).unwrap();
+        s.add("Rush", 20.0, 1.0).unwrap();
+        s.add("Tongue", 30.0, 1.0).unwrap();
+        let rolls = [Some(Mode::Surge), None, Some(Mode::Tongue)];
+        assert_eq!(s.mode_at(5.0, &rolls), None);
+        assert_eq!(s.mode_at(10.0, &rolls), Some(Mode::Surge));
+        assert_eq!(s.mode_at(25.0, &rolls), Some(Mode::Surge));
+        assert_eq!(s.mode_at(30.0, &rolls), Some(Mode::Tongue));
+    }
+
+    #[test]
+    fn the_generator_matches_the_engines_constants() {
+        // seed * 0x41c64e6d + 0x3039, then bits 16..30 over 32768.
+        let mut rng = Lcg::new(1);
+        let first = rng.next_unit();
+        assert_eq!(rng.state, 1u32.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039));
+        assert_eq!(first, ((rng.state >> 16) & 0x7fff) as f32 / 32768.0);
+        // Every draw is a 15-bit fraction, so strictly inside [0, 1).
+        for _ in 0..10_000 {
+            let v = rng.next_unit();
+            assert!((0.0..1.0).contains(&v), "draw {v}");
+        }
     }
 }

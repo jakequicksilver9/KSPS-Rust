@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::text::FontSize;
 use bevy::prelude::*;
 
 use ksp_formats::{anmx, chunk, scene, st2, xbmesh};
@@ -115,7 +116,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] wave colouring, [f] frame the wave, [r] reset";
+                        [b] show all, [w] wave colouring, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -168,7 +169,10 @@ fn main() -> AppExit {
         .init_resource::<View>()
         .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
-        .add_systems(Update, (input, orbit, isolate, wave_view).chain())
+        .add_systems(
+            Update,
+            (input, orbit, isolate, wave_view, run_timeline).chain(),
+        )
         .add_systems(
             Update,
             (anim::follow_view, anim::pose)
@@ -190,6 +194,7 @@ fn input(
     mut view: ResMut<View>,
     mut framing: Option<ResMut<Framing>>,
     wave_framing: Option<Res<WaveFraming>>,
+    mut timeline: Option<ResMut<wave::Timeline>>,
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -268,6 +273,18 @@ fn input(
             center.z,
             radius
         );
+    }
+    if let Some(timeline) = timeline.as_mut() {
+        if keys.just_pressed(KeyCode::KeyK) {
+            // A fresh seed is a fresh wave: the engine rolls every keyframe
+            // once when the wave starts, so this is the same operation.
+            let seed = timeline.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            timeline.reroll(seed);
+            info!("re-rolled the break timeline\n{}", timeline.report());
+        }
+        if keys.just_pressed(KeyCode::KeyH) {
+            timeline.running = !timeline.running;
+        }
     }
     if keys.just_pressed(KeyCode::KeyR) {
         // Reset the framing, but scaled to this model: a fixed distance would
@@ -470,7 +487,7 @@ fn load_mesh(
                             .ok()
                     })
                     .unwrap_or_default();
-                let loaded = level::load(
+                let mut loaded = level::load(
                     &stash,
                     &parsed,
                     &terrain,
@@ -552,6 +569,19 @@ fn load_mesh(
                     info!(
                         "not drawing the region mesh {region}: horizon backdrop with engine-generated texture coordinates"
                     );
+                }
+                if let Some(script) = loaded.wave.as_mut().and_then(|w| w.script.take()) {
+                    let name = loaded
+                        .wave
+                        .as_ref()
+                        .map_or_else(String::new, |w| w.script_name.clone());
+                    let timeline = wave::Timeline::new(script, name, 0x2545_f491);
+                    info!(
+                        "break timeline, rolled with the engine's own generator:\n{}",
+                        timeline.report()
+                    );
+                    spawn_timeline_overlay(&mut commands, &timeline);
+                    commands.insert_resource(timeline);
                 }
                 if let Some(w) = &loaded.wave {
                     commands.insert_resource(WaveFraming {
@@ -872,6 +902,73 @@ fn wave_view(view: Res<View>, mut surfaces: Query<(&wave::WaveSurface, &mut Visi
         };
         if *visibility != want {
             *visibility = want;
+        }
+    }
+}
+
+/// A text panel reporting the rolled break timeline.
+fn spawn_timeline_overlay(commands: &mut Commands, timeline: &wave::Timeline) {
+    commands.spawn((
+        Text::new(timeline.report()),
+        TextFont {
+            font_size: FontSize::Px(13.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.85, 0.9, 0.95)),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(10.0),
+            left: Val::Px(10.0),
+            ..default()
+        },
+        wave::TimelineText,
+    ));
+}
+
+/// Advance the break clock, and show which break is in effect.
+///
+/// The wave's geometry does **not** change here, and that is deliberate: the
+/// sampling and the schedule are recovered, but what a break does to the grid
+/// is in the engine's update path and has not been read. Tinting the surface
+/// by the current mode shows the state honestly without inventing a
+/// deformation. The clock rate is a viewer choice too -- see
+/// `wave::CLOCK_RATE`.
+fn run_timeline(
+    time: Res<Time>,
+    mut timeline: Option<ResMut<wave::Timeline>>,
+    mut text: Query<&mut Text, With<wave::TimelineText>>,
+    surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(timeline) = timeline.as_mut() else {
+        return;
+    };
+    let was = timeline.current();
+    if timeline.running {
+        timeline.clock += time.delta_secs() * wave::CLOCK_RATE;
+        // Run a little past the last keyframe, then start the wave again.
+        if timeline.clock > timeline.span * 1.15 {
+            timeline.clock = 0.0;
+        }
+    }
+    let now = timeline.current();
+    if now != was {
+        info!(
+            "t {:.0}: break is now {}",
+            timeline.clock,
+            now.map_or("none", |m| m.name())
+        );
+    }
+    for mut t in &mut text {
+        t.0 = timeline.report();
+    }
+    // Retint only the water view; the region view stays as the region ids.
+    for (surface, material) in &surfaces {
+        if surface.regions {
+            continue;
+        }
+        if let Some(mut m) = materials.get_mut(&material.0) {
+            m.base_color = wave::mode_tint(now);
         }
     }
 }

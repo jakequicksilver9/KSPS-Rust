@@ -16,6 +16,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use ksp_formats::breakfile::{BreakScript, Lcg, Mode};
 use ksp_formats::wave::Wave;
 
 /// Marks a spawned wave surface, and which of the two views it is.
@@ -24,6 +25,10 @@ pub struct WaveSurface {
     /// True for the region-id view, false for the tinted-water one.
     pub regions: bool,
 }
+
+/// Marks the overlay text that reports the break timeline.
+#[derive(Component)]
+pub struct TimelineText;
 
 /// What was drawn, for the status line.
 pub struct WaveInfo {
@@ -35,6 +40,116 @@ pub struct WaveInfo {
     pub height: f32,
     pub min: Vec3,
     pub max: Vec3,
+    /// The `.BREAK` this wave uses, if the stash has it.
+    pub script: Option<BreakScript>,
+    pub script_name: String,
+}
+
+/// The break timeline, rolled and running.
+///
+/// The clock's rate is a **viewer choice**, not a recovered fact: the unit of
+/// a keyframe's time is still unattributed (see `ksp_formats::breakfile`), so
+/// this advances at a rate that makes a whole timeline watchable and labels
+/// the axis as units rather than seconds.
+#[derive(Resource)]
+pub struct Timeline {
+    pub script: BreakScript,
+    pub name: String,
+    /// One roll per keyframe. `None` means that break was skipped.
+    pub rolls: Vec<Option<Mode>>,
+    pub seed: u32,
+    pub clock: f32,
+    pub span: f32,
+    pub running: bool,
+}
+
+/// Units of keyframe time per real second.
+pub const CLOCK_RATE: f32 = 12.0;
+
+impl Timeline {
+    pub fn new(script: BreakScript, name: String, seed: u32) -> Timeline {
+        let span = script
+            .keyframes
+            .last()
+            .map_or(1.0, |k| k.time)
+            .max(1.0);
+        let mut rng = Lcg::new(seed);
+        let rolls = script.roll(&mut rng);
+        Timeline {
+            script,
+            name,
+            rolls,
+            seed,
+            clock: 0.0,
+            span,
+            running: true,
+        }
+    }
+
+    /// Re-roll every keyframe from a fresh seed, as starting a wave does.
+    pub fn reroll(&mut self, seed: u32) {
+        self.seed = seed;
+        let mut rng = Lcg::new(seed);
+        self.rolls = self.script.roll(&mut rng);
+        self.clock = 0.0;
+    }
+
+    pub fn current(&self) -> Option<Mode> {
+        self.script.mode_at(self.clock, &self.rolls)
+    }
+
+    /// A human-readable account of the rolled timeline.
+    pub fn report(&self) -> String {
+        let mut out = format!(
+            "{}  seed {:#010x}   t = {:6.1} / {:.0}\n",
+            self.name, self.seed, self.clock, self.span
+        );
+        out.push_str(&format!(
+            "break in effect: {}\n\n",
+            self.current().map_or("none yet", |m| m.name())
+        ));
+        for (frame, roll) in self.script.keyframes.iter().zip(&self.rolls) {
+            let odds: Vec<String> = frame
+                .weights
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| **w > 0.0)
+                .map(|(i, w)| {
+                    format!("{} {:.0}%", Mode::from_index(i).unwrap().name(), w * 100.0)
+                })
+                .collect();
+            let skip = 1.0 - frame.total();
+            let mut line = format!(
+                "{} t {:5.0}  {}",
+                if self.clock >= frame.time { ">" } else { " " },
+                frame.time,
+                odds.join(", ")
+            );
+            if skip > 0.005 {
+                line.push_str(&format!(", none {:.0}%", skip * 100.0));
+            }
+            line.push_str(&format!(
+                "   -> {}\n",
+                roll.map_or("SKIPPED".to_string(), |m| m.name().to_string())
+            ));
+            out.push_str(&line);
+        }
+        out
+    }
+}
+
+/// A colour per mode, so the wave's current break is visible without
+/// pretending to know what the break does to its shape.
+pub fn mode_tint(mode: Option<Mode>) -> Color {
+    match mode {
+        Some(Mode::Rush) => Color::srgb(0.10, 0.42, 0.30),
+        Some(Mode::Surge) => Color::srgb(0.08, 0.26, 0.38),
+        Some(Mode::Tongue) => Color::srgb(0.30, 0.22, 0.44),
+        Some(Mode::BigRush) => Color::srgb(0.14, 0.52, 0.34),
+        Some(Mode::BigSurge) => Color::srgb(0.10, 0.34, 0.50),
+        Some(Mode::BigTongue) => Color::srgb(0.40, 0.26, 0.56),
+        None => Color::srgb(0.14, 0.18, 0.22),
+    }
 }
 
 /// Fifteen visually separable colours for the region ids.
