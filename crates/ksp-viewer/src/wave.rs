@@ -18,6 +18,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use ksp_formats::breakfile::{BreakScript, Lcg, Mode};
 use ksp_formats::wave::Wave;
+use ksp_formats::wavemode::{ModeCurve, Stage};
 
 /// Marks a spawned wave surface, and which of the two views it is.
 #[derive(Component)]
@@ -101,6 +102,26 @@ impl Timeline {
 
     pub fn current(&self) -> Option<Mode> {
         self.script.mode_at(self.clock, &self.rolls)
+    }
+
+    /// Where `mode` is in its lifecycle right now.
+    ///
+    /// The wait before stage 1 is the gap from the keyframe that started this
+    /// break to the clock, which is what `FUN_005bd8d0` is handed when it
+    /// schedules the stages. After that the mode's own durations take over.
+    pub fn stage_of(&self, mode: Mode) -> Stage {
+        let started = self
+            .script
+            .keyframes
+            .iter()
+            .zip(&self.rolls)
+            .filter(|(f, r)| r.is_some() && self.clock >= f.time)
+            .map(|(f, _)| f.time)
+            .next_back()
+            .unwrap_or(0.0);
+        // Stage 0 is the wait; give it none, since by the time a mode is in
+        // effect the break it was scheduled for has already arrived.
+        ModeCurve::stage_at(mode, 0.0, self.clock - started)
     }
 
     /// A human-readable account of the rolled timeline.
@@ -454,4 +475,70 @@ pub fn spawn(
     }
 
     (triangles, min, max)
+}
+
+/// Marks the moving band that shows where the break currently is.
+#[derive(Component)]
+pub struct BreakBand;
+
+/// The recovered mode curves for the loaded wave, plus the bounds needed to
+/// draw against it.
+#[derive(Resource)]
+pub struct BreakCurves {
+    /// One per mode, in [`Mode`] order; `None` if the curve did not build.
+    pub curves: Vec<Option<ModeCurve>>,
+    /// The wave's z and y extents, for sizing the band.
+    pub z_range: (f32, f32),
+    pub y_range: (f32, f32),
+}
+
+impl BreakCurves {
+    pub fn build(grid: &Wave, scale: f32) -> BreakCurves {
+        let curves = (0..6)
+            .map(|i| Mode::from_index(i).and_then(|m| ModeCurve::build(grid, m)))
+            .collect();
+        let mut zlo = f32::INFINITY;
+        let mut zhi = f32::NEG_INFINITY;
+        let mut ylo = f32::INFINITY;
+        let mut yhi = f32::NEG_INFINITY;
+        for p in &grid.points {
+            zlo = zlo.min(p.pos[2]);
+            zhi = zhi.max(p.pos[2]);
+            ylo = ylo.min(p.pos[1] * scale);
+            yhi = yhi.max(p.pos[1] * scale);
+        }
+        BreakCurves {
+            curves,
+            z_range: (zlo, zhi),
+            y_range: (ylo, yhi),
+        }
+    }
+
+    pub fn get(&self, mode: Mode) -> Option<&ModeCurve> {
+        self.curves.get(mode as usize).and_then(|c| c.as_ref())
+    }
+}
+
+/// Spawn the band. It is positioned every frame, so the mesh is a unit cube
+/// and all the work happens in its transform.
+pub fn spawn_break_band(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 0.75, 0.2, 0.35),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        BreakBand,
+        crate::Piece("WAVE break band".to_string()),
+    ));
 }

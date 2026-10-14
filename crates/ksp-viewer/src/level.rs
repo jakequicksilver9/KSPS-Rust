@@ -512,6 +512,28 @@ fn load_wave(
     let label = format!("{wanted} {}", row.score);
     let (triangles, min, max) =
         crate::wave::spawn(&grid, row.scale, &label, commands, meshes, materials);
+
+    // The recovered mode curves, built from this grid plus the constants in
+    // the binary. Reported so the numbers can be checked by eye against the
+    // wave they came from.
+    let curves = crate::wave::BreakCurves::build(&grid, row.scale);
+    for (i, c) in curves.curves.iter().enumerate() {
+        if let Some(c) = c {
+            let (lo, hi) = c.plateau(ksp_formats::wavemode::Stage { stage: 2, k: 0.0 });
+            info!(
+                "mode curve {:<9} delta {:7.2}  origin {:8.2}  span {:7.2}  \
+                 plateau at rest x {:7.2}..{:7.2}",
+                ksp_formats::breakfile::MODE_NAMES[i],
+                c.delta,
+                c.origin,
+                c.span,
+                lo,
+                hi
+            );
+        }
+    }
+    commands.insert_resource(curves);
+    crate::wave::spawn_break_band(commands, meshes, materials);
     Some(crate::wave::WaveInfo {
         beach: beach_name,
         grid: format!("{wanted} {}x{}", grid.x_samples, grid.z_samples),

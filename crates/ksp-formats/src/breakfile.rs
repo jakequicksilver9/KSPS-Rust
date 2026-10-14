@@ -162,16 +162,27 @@ pub struct ModeParams {
     /// Each `Big*` vtable is byte-identical to its counterpart's, so the
     /// difference between them has to be data, and this is it.
     pub big_marker: f32,
-    /// Six monotonic floats following the stage parameters.
+    /// The six multipliers at `this+0x1b4` that slot 0 scales its curve by.
     ///
-    /// Recorded as measured rather than named. They are consistent with being
-    /// the curve spline's knots — they are monotonic, and three modes share a
-    /// set containing a repeat (`0.5, 0.5`) of exactly the kind the engine's
-    /// fit sites de-duplicate before fitting, because the fit divides by the
-    /// knot spacing. But slot 0 writes the object's knot array itself, so this
-    /// is a correspondence in shape, not something the loader states.
-    pub knots: [f32; 6],
+    /// All six modes share the same table, so this is the same array six
+    /// times. It is kept per mode because the pointer is per mode, and
+    /// nothing guarantees a modified wave would share it.
+    pub multipliers: [f32; 6],
 }
+
+/// The six multipliers every mode scales its curve by, from `this+0x1b4`.
+///
+/// Read from each mode's own pointer rather than by assuming a stride, and
+/// identical for all six. The repeat at indices 2 and 3 is neither a mistake
+/// nor padding. Slot 0 writes both knots and values from this table, which
+/// would make the two equal, and then nudges the repeated **knot** up by
+/// `delta` before fitting. Equal knots and values would give the identity
+/// function; the nudge is what opens a plateau in the curve, and the plateau
+/// is the break.
+pub const MULTIPLIERS: [f32; 6] = [0.0, 0.25, 0.5, 0.5, 2.75, 3.75];
+
+/// The index slot 0 nudges: the last whose value repeats its predecessor.
+pub const NUDGED_KNOT: usize = 3;
 
 /// Every mode's constants, indexed by [`Mode`].
 ///
@@ -187,42 +198,42 @@ pub const MODE_PARAMS: [ModeParams; 6] = [
         sample_at: [5.0, 10.3],
         stage_durations: [10.0, 2.5, 0.0, 0.0],
         big_marker: 10.0,
-        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+        multipliers: MULTIPLIERS,
     },
     // BigRush
     ModeParams {
         sample_at: [4.5, 11.0],
         stage_durations: [12.0, 2.5, 0.0, 0.0],
         big_marker: 12.0,
-        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+        multipliers: MULTIPLIERS,
     },
     // Surge
     ModeParams {
         sample_at: [5.0, 10.3],
         stage_durations: [10.0, 2.5, 0.0, 0.0],
         big_marker: 10.0,
-        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+        multipliers: MULTIPLIERS,
     },
     // BigSurge
     ModeParams {
         sample_at: [4.5, 11.0],
         stage_durations: [10.0, 2.5, 0.0, 0.0],
         big_marker: 12.0,
-        knots: [0.0, 7.0, 9.5, 11.0, 12.0, 14.0],
+        multipliers: MULTIPLIERS,
     },
     // Tongue
     ModeParams {
         sample_at: [4.5, 11.0],
         stage_durations: [8.0, 1.0, 8.0, 1.0],
         big_marker: 10.0,
-        knots: [0.0, 7.0, 10.0, 11.5, 12.0, 14.0],
+        multipliers: MULTIPLIERS,
     },
     // BigTongue
     ModeParams {
         sample_at: [4.7, 11.5],
         stage_durations: [8.0, 1.0, 8.0, 1.0],
         big_marker: 12.0,
-        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+        multipliers: MULTIPLIERS,
     },
 ];
 
@@ -681,24 +692,25 @@ mod mode_param_tests {
         }
     }
 
-    /// The knot sets are monotonic, and the ones carrying a repeat are
-    /// exactly what the engine's de-duplication exists for.
+    /// All six modes share one multiplier table, and its repeat is the
+    /// feature the curve depends on.
     #[test]
-    fn knot_sets_are_monotonic() {
+    fn every_mode_shares_one_multiplier_table() {
         for (i, p) in MODE_PARAMS.iter().enumerate() {
-            assert!(
-                p.knots.windows(2).all(|w| w[1] >= w[0]),
-                "{} knots are not monotonic: {:?}",
-                MODE_NAMES[i],
-                p.knots
+            assert_eq!(
+                p.multipliers, MULTIPLIERS,
+                "{} should share the one table",
+                MODE_NAMES[i]
             );
         }
-        // Three modes share a set with a repeated knot; a plain fit would
-        // divide by zero on it, which is why both fit sites nudge repeats.
-        let with_repeat = MODE_PARAMS
-            .iter()
-            .filter(|p| p.knots.windows(2).any(|w| w[1] == w[0]))
-            .count();
-        assert_eq!(with_repeat, 4, "mode knot sets containing a repeat");
+        assert!(
+            MULTIPLIERS.windows(2).all(|w| w[1] >= w[0]),
+            "multipliers must be monotonic"
+        );
+        // Exactly one repeat, and it is the knot slot 0 nudges.
+        let repeats: Vec<usize> = (1..6)
+            .filter(|&i| MULTIPLIERS[i] == MULTIPLIERS[i - 1])
+            .collect();
+        assert_eq!(repeats, [NUDGED_KNOT], "the one repeated multiplier");
     }
 }

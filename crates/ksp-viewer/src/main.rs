@@ -92,6 +92,8 @@ struct View {
     /// Show the marker-plane overlay: the fitted marker-1 path and the
     /// marker 2 and 3 positions.
     wave_markers: bool,
+    /// Show the moving band where the recovered curve puts the break.
+    wave_break_band: bool,
     /// `None` shows everything; otherwise the index of the only piece shown.
     isolate: Option<usize>,
 }
@@ -108,6 +110,7 @@ impl Default for View {
             play_clip: true,
             wave_regions: false,
             wave_markers: false,
+            wave_break_band: true,
             isolate: None,
         }
     }
@@ -120,7 +123,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] wave colouring, [m] marker path, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
+                        [b] show all, [w] wave colouring, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -175,7 +178,7 @@ fn main() -> AppExit {
         .add_systems(Startup, load_mesh)
         .add_systems(
             Update,
-            (input, orbit, isolate, wave_view, run_timeline).chain(),
+            (input, orbit, isolate, wave_view, run_timeline, break_band).chain(),
         )
         .add_systems(
             Update,
@@ -250,6 +253,13 @@ fn input(
             } else {
                 "authored tint"
             }
+        );
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        view.wave_break_band = !view.wave_break_band;
+        info!(
+            "break band {}",
+            if view.wave_break_band { "shown" } else { "hidden" }
         );
     }
     if keys.just_pressed(KeyCode::KeyM) {
@@ -995,5 +1005,65 @@ fn run_timeline(
         if let Some(mut m) = materials.get_mut(&material.0) {
             m.base_color = wave::mode_tint(now);
         }
+    }
+}
+
+/// Move the band to wherever the recovered curve currently puts the break.
+///
+/// Everything here comes from the engine: which mode is in effect is the
+/// rolled `.BREAK` keyframe, the stage and progress come from the mode's own
+/// durations, and the plateau's position comes from its curve. The band's
+/// opacity and thickness are presentation; its **position and width are not**.
+///
+/// The band is not a deformation of the water. The engine feeds this curve
+/// into an array whose consumer is still unidentified, so the surface stays
+/// as authored and the band marks where the break is.
+fn break_band(
+    timeline: Option<Res<wave::Timeline>>,
+    curves: Option<Res<wave::BreakCurves>>,
+    view: Res<View>,
+    mut band: Query<(&mut Transform, &mut Visibility), With<wave::BreakBand>>,
+) {
+    let (Some(timeline), Some(curves)) = (timeline, curves) else {
+        return;
+    };
+    for (mut transform, mut visibility) in &mut band {
+        let want = view.wave_break_band && view.isolate.is_none();
+        // No mode in effect means no break to show.
+        let Some((curve, at)) = timeline.current().and_then(|m| {
+            let c = curves.get(m)?;
+            Some((c, timeline.stage_of(m)))
+        }) else {
+            if *visibility != Visibility::Hidden {
+                *visibility = Visibility::Hidden;
+            }
+            continue;
+        };
+        if at.stage == 0 || at.stage > 5 {
+            if *visibility != Visibility::Hidden {
+                *visibility = Visibility::Hidden;
+            }
+            continue;
+        }
+        let (lo, hi) = curve.plateau(at);
+        // Clip the band to the wave: the plateau starts and ends off the end
+        // of the crest, which is the point of the easing stages.
+        let (b4, b8) = curve.extent;
+        let (lo, hi) = (lo.max(b4), hi.min(b8));
+        let shown = if want && hi > lo {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != shown {
+            *visibility = shown;
+        }
+        if hi <= lo {
+            continue;
+        }
+        let (zlo, zhi) = curves.z_range;
+        let (ylo, yhi) = curves.y_range;
+        transform.translation = Vec3::new((lo + hi) * 0.5, (ylo + yhi) * 0.5, (zlo + zhi) * 0.5);
+        transform.scale = Vec3::new(hi - lo, (yhi - ylo).max(1.0) * 1.2, zhi - zlo);
     }
 }

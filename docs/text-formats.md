@@ -844,23 +844,102 @@ mode, 12 for every `Big*` one, with no exceptions. Since each `Big*` vtable is
 byte-identical to its counterpart's, the difference between them had to be
 data, and this is the datum.
 
-The six monotonic floats after the parameters are recorded as measured rather
-than named. They are consistent with being the curve spline's knots — four of
-the six sets contain a repeat (`0.5, 0.5`) of exactly the kind both fit sites
-de-duplicate before fitting, because the fit divides by the knot spacing. But
-slot 0 writes the object's knot array itself, so that is a correspondence in
-shape, not something the loader states.
+A third field, at `this+0x1b4`, points at six multipliers. Read from each
+mode's own pointer rather than by assuming a stride, they are **identical for
+all six modes**: `0, 0.25, 0.5, 0.5, 2.75, 3.75`.
 
-All of this is in `ksp_formats::breakfile::MODE_PARAMS`, with the two
+An earlier pass reported these per mode as "six monotonic floats following the
+stage parameters", with different values for BigSurge and Tongue. That was
+wrong: it assumed a 0x38 stride and read the *next* mode's table. The record
+is `table[6]`, then the `+0x1b8`/`+0x1bc` pair, then `params[6]`, which the
+pointers confirm for all six — `table + 0x18` is the sample pair's address
+every time.
+
+All of this is in `ksp_formats::breakfile::MODE_PARAMS`, with the
 cross-checks as tests.
+
+### How a mode becomes a curve, and where the break is
+
+Slot 0 writes `delta * multiplier[i]` into **both** the knot and the value
+array, where `delta` is the distance between the mode's two sample points.
+Equal knots and values fit to the identity function — a straight line
+satisfies the natural boundary conditions exactly. What stops it being the
+identity is the next step: slot 0 nudges the one **repeated knot** (index 3)
+up by `delta` before fitting.
+
+```
+knots  = delta * [0, 0.25, 0.5, 1.5, 2.75, 3.75]     <- index 3 nudged
+values = delta * [0, 0.25, 0.5, 0.5, 2.75, 3.75]
+```
+
+So between those two knots the value barely advances: a **plateau**. The
+plateau is the break. Everything else about a mode — the easing, the stage
+machine, the direction of entry — is about moving that plateau along the
+crest.
+
+And the plateau's resting position collapses to something simple. With
+`origin = v2 - 1.5*delta`, the plateau runs from `0.5*delta + origin` to
+`1.5*delta + origin`, which is exactly `v1` to `v2`:
+
+> **A mode breaks the crest between its two sample points.** Rush and Surge
+> break columns 5.0 to 10.3; Tongue and BigSurge 4.5 to 11.0; BigTongue 4.7
+> to 11.5.
+
+#### The check that makes this credible
+
+Those constants are compiled into `kspsOLD.exe`. The crest's column spacing is
+authored by hand in each `.WAVE` file. The two have nothing to do with each
+other — and in **all 27 files**, the four tightest column spacings fall inside
+columns 4.5 to 11.0, the span the constants pick out. Jaws steps 10 to 15
+units between its outer columns and 1.8 units at columns 5 to 7.
+
+The level designers sampled the crest finest exactly where the engine breaks
+it. That is what you would expect if this reading of the constants is right,
+and it is hard to account for otherwise. `the_crest_is_sampled_finest_where_
+the_break_sits` asserts it.
+
+#### What moves
+
+`FUN_005be270` maps a fractional column through the knot table by linear
+interpolation; with unit widths it returns its argument, so it is the identity
+on shipped data. It is reproduced anyway, since a different width table would
+make it matter.
+
+The stage machine then slides the plateau, and Rush and Surge differ in a way
+the single-instruction difference predicts:
+
+| | stage 1 | stages 2-4 | stage 5 |
+| --- | --- | --- | --- |
+| Rush | enters from `+span`, retreats to rest | at rest | returns to `+span` |
+| Surge, Tongue | enters from `-span` | at rest | leaves to `+span` |
+
+**Rush breaks out and back; Surge and Tongue cross the whole crest.** Both are
+asserted in `every_mode_curve_breaks_somewhere_on_its_wave`, which builds all
+81 curves (27 waves x 3 distinct modes) and checks the plateau exists, is
+flatter than an equal span elsewhere, travels, and never leaves the wave.
+
+This is implemented in `ksp_formats::wavemode`, and the viewer animates it on
+`[c]`: a band marking where the break currently is, positioned entirely from
+recovered numbers. Its opacity and thickness are presentation; its position
+and width are not.
 
 ### What this leaves
 
-**A wave that moves.** What is still missing is not the constants but one link:
-slot 0 samples an engine spline (below) to turn `+0x1b8` and `+0x1bc` into the
-object's six spline values, and that spline's identity is unresolved. Until it
-is, the object's curve cannot be reproduced numerically, and the viewer
-deliberately still does not deform the grid.
+**What the breaking line is *for*.** The curve is now reproduced exactly, but
+`FUN_005bffb0` writes its output into an array at `DAT_00948dd0` whose
+**consumer is still unidentified**. The output is in the same units as the
+input — the input is added back, and both are clamped to the same x extent —
+so it is a map from one crest position to another, but what the renderer or
+the physics then does with that map is unread.
+
+That is why the viewer marks where the break is instead of deforming the
+water. Deforming it would require knowing what the array means, and inventing
+that is exactly the kind of guess this project has been avoiding.
+
+**Tongue's second shape.** Tongue's slot 1 crossfades through an intermediate
+spline `r` from a second table group on the object (`+0x25c` onward), fitted by
+the second call in its slot 0. `ksp_formats::wavemode` does not rebuild it, and
+says so: Tongue's stages 1 to 3 fall back to the shapes that do not need it.
 
 **Which spline slot 0 samples — resolved.** The two writes to its knot table,
 at `0x5bb8e1` and `0x5bb918`, are both inside `FUN_005bb870`, and that

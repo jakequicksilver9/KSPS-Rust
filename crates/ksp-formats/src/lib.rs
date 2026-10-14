@@ -33,6 +33,7 @@ pub mod spline;
 pub mod st2;
 pub mod wave;
 pub mod wavedata;
+pub mod wavemode;
 pub mod xbmesh;
 
 use core::fmt;

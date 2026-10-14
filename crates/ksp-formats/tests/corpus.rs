@@ -841,7 +841,7 @@ fn every_wave_is_fifteen_by_fifteen() {
     let Some(root) = data_root() else {
         return skip("every_wave_is_fifteen_by_fifteen");
     };
-    use ksp_formats::breakfile::MODE_PARAMS;
+    use ksp_formats::breakfile::{MODE_NAMES, MODE_PARAMS};
     use ksp_formats::wave;
     let mut files = 0usize;
     for path in stash_paths(&root) {
@@ -860,26 +860,219 @@ fn every_wave_is_fifteen_by_fifteen() {
     }
     assert_eq!(files, 27, "wave files");
 
-    // The mode constants live inside the parameter range a 15-column grid
-    // produces, and the largest of them reaches its far end exactly.
+    // The sample points are fractional column indices, which is what makes
+    // the hardcoded constants depend on a fixed grid size. Every one of them
+    // lands inside the 0..14 a 15-column grid provides, with room to spare at
+    // both ends -- 4.5 at the lowest and 11.5 at the highest.
     let intervals = 15.0 - 1.0;
-    for p in &MODE_PARAMS {
-        for k in p.knots {
-            assert!(
-                (0.0..=intervals).contains(&k),
-                "knot {k} outside the 0..{intervals} crest parameter"
-            );
-        }
+    for (i, p) in MODE_PARAMS.iter().enumerate() {
         for s in p.sample_at {
             assert!(
                 (0.0..=intervals).contains(&s),
-                "sample point {s} outside the crest parameter"
+                "{}: sample point {s} is outside the 0..{intervals} crest parameter",
+                MODE_NAMES[i]
             );
         }
-        assert!((0.0..=intervals).contains(&p.big_marker));
+        assert!(p.sample_at[1] > p.sample_at[0], "{}: ordered", MODE_NAMES[i]);
     }
-    assert!(
-        MODE_PARAMS.iter().any(|p| p.knots[5] == intervals),
-        "some mode's last knot should reach the far end of the crest"
-    );
+    let lowest = MODE_PARAMS
+        .iter()
+        .map(|p| p.sample_at[0])
+        .fold(f32::INFINITY, f32::min);
+    let highest = MODE_PARAMS
+        .iter()
+        .map(|p| p.sample_at[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!((lowest, highest), (4.5, 11.5), "the span of sample points");
+}
+
+/// Build every mode's curve against every shipped wave and check it behaves
+/// like a breaking line rather than like arithmetic that happens to run.
+///
+/// The plateau is the load-bearing claim: slot 0 writes equal knots and
+/// values, which would fit to the identity, then nudges one knot. If the
+/// nudge did not open a flat stretch there would be no break, so this asserts
+/// the flat stretch exists, lies inside the wave, and moves when the stage
+/// advances.
+#[test]
+fn every_mode_curve_breaks_somewhere_on_its_wave() {
+    let Some(root) = data_root() else {
+        return skip("every_mode_curve_breaks_somewhere_on_its_wave");
+    };
+    use ksp_formats::breakfile::{Mode, MODE_PARAMS};
+    use ksp_formats::wave;
+    use ksp_formats::wavemode::{ModeCurve, Stage};
+
+    let mut built = 0usize;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".WAVE")) {
+                continue;
+            }
+            let name = e.name().expect("name");
+            let grid = wave::Wave::parse(stash.payload(e).expect("payload")).expect("parse");
+
+            // The parameterisation: unit widths make the knots the indices,
+            // so the spline must return the wave's own x coordinates at them.
+            let i2x = ModeCurve::index_to_x(&grid).expect("index spline");
+            for i in 0..grid.x_samples {
+                let want = grid.point(i, 0).expect("in range").pos[0];
+                let got = i2x.eval(i as f32);
+                assert!(
+                    (got - want).abs() < 1e-2,
+                    "{name}: index {i} gave x={got}, authored {want}"
+                );
+            }
+
+            for m in [Mode::Rush, Mode::Surge, Mode::Tongue] {
+                let c = ModeCurve::build(&grid, m)
+                    .unwrap_or_else(|| panic!("{name}: {m:?} curve did not build"));
+
+                // The plateau at rest is exactly the interval between the
+                // mode's two sample points. The algebra collapses to it:
+                // origin = v2 - 1.5*delta, so lo = 0.5*delta + origin = v1
+                // and hi = 1.5*delta + origin = v2. This is the clean
+                // statement of what the two constants mean -- the break
+                // occupies the crest between them.
+                let v1 = c.index_to_x.eval(MODE_PARAMS[m as usize].sample_at[0]);
+                let v2 = c.index_to_x.eval(MODE_PARAMS[m as usize].sample_at[1]);
+                let (rlo, rhi) = c.plateau(Stage { stage: 2, k: 0.0 });
+                assert!(
+                    (rlo - v1).abs() < 1e-2 && (rhi - v2).abs() < 1e-2,
+                    "{name} {m:?}: plateau {rlo}..{rhi} should be the sample                      interval {v1}..{v2}"
+                );
+
+                // delta is a real width along the crest, not degenerate.
+                assert!(
+                    c.delta > 0.0 && c.delta < (c.extent.1 - c.extent.0),
+                    "{name} {m:?}: delta {} against extent {:?}",
+                    c.delta,
+                    c.extent
+                );
+
+                // The curve has a plateau: across it the value barely moves,
+                // while over an equal span elsewhere it moves a lot.
+                let full = Stage { stage: 2, k: 0.0 };
+                let (lo, hi) = c.plateau(full);
+                let flat = (c.curve.eval(hi - c.origin) - c.curve.eval(lo - c.origin)).abs();
+                let width = hi - lo;
+                let moving = (c.curve.eval(c.span) - c.curve.eval(c.span - width)).abs();
+                assert!(
+                    flat < moving,
+                    "{name} {m:?}: plateau rise {flat} is not flatter than {moving}"
+                );
+
+                // It travels as the stage advances. Where it comes from is
+                // the one-instruction difference between the slot-2 bodies:
+                // Rush starts a full span to one side and retreats to rest,
+                // Surge starts a span to the *other* side and crosses through
+                // rest to finish where Rush began. So Rush goes out and back
+                // while Surge traverses, and comparing a mode's entry against
+                // its own resting place is what shows the travel.
+                let entry = c.plateau(Stage { stage: 1, k: 0.0 }).0;
+                let rest = c.plateau(Stage { stage: 2, k: 0.0 }).0;
+                let exit = c.plateau(Stage { stage: 5, k: 1.0 }).0;
+                assert!(
+                    (entry - rest).abs() > 1.0,
+                    "{name} {m:?}: plateau did not travel in ({entry} -> {rest})"
+                );
+                assert!(
+                    (exit - rest).abs() > 1.0,
+                    "{name} {m:?}: plateau did not travel out ({rest} -> {exit})"
+                );
+                match m {
+                    Mode::Rush | Mode::BigRush => assert!(
+                        (entry - exit).abs() < 1e-3,
+                        "{name} {m:?}: Rush should leave the way it came"
+                    ),
+                    _ => assert!(
+                        (entry - exit).abs() > 1.0,
+                        "{name} {m:?}: Surge and Tongue should cross the crest"
+                    ),
+                }
+
+                // The breaking line stays inside the wave at every stage.
+                for stage in 0..6u32 {
+                    for step in 0..=4 {
+                        let at = Stage {
+                            stage,
+                            k: step as f32 / 4.0,
+                        };
+                        for i in 0..grid.x_samples {
+                            let x = grid.point(i, 0).expect("in range").pos[0];
+                            let v = c.breaking_line(x, at, false);
+                            assert!(
+                                v >= c.extent.0 - 1e-3 && v <= c.extent.1 + 1e-3,
+                                "{name} {m:?} stage {stage}: line left the wave at {v}"
+                            );
+                        }
+                    }
+                }
+                built += 1;
+            }
+        }
+    }
+    assert_eq!(built, 27 * 3, "curves built");
+}
+
+/// The authors sampled the crest most finely exactly where the break happens.
+///
+/// This is the strongest corroboration in the wave work, because the two
+/// sides have nothing to do with each other. The sample-point constants
+/// (4.5 to 11.0 in crest columns) are compiled into `kspsOLD.exe`; the column
+/// spacing is authored by hand in each `.WAVE` file. Neither was derived from
+/// the other, and they agree in all 27 files about which part of the wave
+/// matters — which is what you would expect if the recovered reading of those
+/// constants is right, and hard to explain if it is not.
+#[test]
+fn the_crest_is_sampled_finest_where_the_break_sits() {
+    let Some(root) = data_root() else {
+        return skip("the_crest_is_sampled_finest_where_the_break_sits");
+    };
+    use ksp_formats::breakfile::MODE_PARAMS;
+    use ksp_formats::wave;
+
+    // The widest span any mode's break covers, in crest columns.
+    let lo_bound = MODE_PARAMS
+        .iter()
+        .map(|p| p.sample_at[0])
+        .fold(f32::INFINITY, f32::min);
+    let hi_bound = MODE_PARAMS
+        .iter()
+        .map(|p| p.sample_at[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+
+    let mut files = 0usize;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".WAVE")) {
+                continue;
+            }
+            let name = e.name().expect("name");
+            let grid = wave::Wave::parse(stash.payload(e).expect("payload")).expect("parse");
+            let xs: Vec<f32> = (0..grid.x_samples)
+                .map(|i| grid.point(i, 0).expect("in range").pos[0])
+                .collect();
+            let mut gaps: Vec<(f32, usize)> = (0..xs.len() - 1)
+                .map(|i| (xs[i + 1] - xs[i], i))
+                .collect();
+            gaps.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("finite"));
+            for &(_, i) in gaps.iter().take(4) {
+                // The interval starting at column i ends at column i+1, so
+                // the whole interval lies inside the break's span when its
+                // far end does.
+                let col = (i + 1) as f32;
+                assert!(
+                    col >= lo_bound && col <= hi_bound,
+                    "{name}: a tightest interval at column {col} is outside                      the break's {lo_bound}..{hi_bound}"
+                );
+            }
+            files += 1;
+        }
+    }
+    assert_eq!(files, 27, "wave files");
 }

@@ -1,0 +1,337 @@
+//! The breaking line a wave mode produces, rebuilt from the shipped data.
+//!
+//! This assembles what the mode vtables do, with every input taken either
+//! from a `.WAVE` file or from a constant recovered out of the binary. There
+//! is nothing invented here, and nothing left as a free parameter.
+//!
+//! # The chain
+//!
+//! 1. **The crest parameterisation.** `FUN_005bb870` builds knots for the x
+//!    axis as a cumulative sum of per-interval widths. Those widths are static
+//!    data at `0x6840f8` and every one of them is `1.0`, so for a 15-column
+//!    grid the knots come out `0, 1, 2, ... 14` — the plain column index. It
+//!    then fits a natural cubic spline with those as knots and the wave's x
+//!    coordinate table as values, giving **column index -> x coordinate**.
+//!
+//! 2. **The sample points.** `FUN_005be270` maps a fractional index through
+//!    the same knot table by linear interpolation. With unit widths it returns
+//!    its argument unchanged, so it is the identity on shipped data; it is
+//!    reproduced anyway, because a non-unit width table would make it matter.
+//!    A mode samples the index-to-x spline at its two constants
+//!    (`this+0x1b8`, `this+0x1bc`) and takes their difference, `delta` — a
+//!    width in x coordinates.
+//!
+//! 3. **The curve.** Slot 0 writes `delta * MULTIPLIERS[i]` to *both* the knot
+//!    and the value array, then nudges the one repeated knot up by `delta`.
+//!    Equal knots and values would fit to the identity function; the nudge is
+//!    what opens a **plateau**, a stretch where the curve's value stops
+//!    advancing. The plateau is the break.
+//!
+//! 4. **The motion.** Slot 2 shifts the curve's domain by `(s - 1) * span`,
+//!    where `s` comes from the lifecycle stage. As the stage advances the
+//!    plateau slides along the crest, which is the break travelling.
+//!
+//! # What this does not claim
+//!
+//! The engine feeds this curve's output into an array (`FUN_005bffb0` fills
+//! `DAT_00948dd0`) whose **consumer is still unidentified**. So this module
+//! reproduces the breaking line faithfully as a function, and says nothing
+//! about how the renderer or the physics then deforms water with it. Anything
+//! drawn from this is the recovered curve, not a reconstructed wave surface.
+
+use crate::breakfile::{Mode, MODE_PARAMS, MULTIPLIERS, NUDGED_KNOT};
+use crate::spline::Spline;
+use crate::wave::Wave;
+
+/// The stage machine's state: which lifecycle stage, and progress within it.
+///
+/// `stage` is `DAT_0090e3d4` and `k` is `DAT_0090e0b8`. Stage 0 means the
+/// break has not started; 2 to 4 are the full curve; 1 and 5 ease in and out.
+/// Stages above 5 leave every mode at the identity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stage {
+    pub stage: u32,
+    pub k: f32,
+}
+
+/// A mode's curve, built for one wave.
+#[derive(Debug, Clone)]
+pub struct ModeCurve {
+    pub mode: Mode,
+    /// Column index to x coordinate, from the wave's own x table.
+    pub index_to_x: Spline,
+    /// The curve slot 2 evaluates, in x-coordinate units.
+    pub curve: Spline,
+    /// The width between the mode's two sample points, in x coordinates.
+    pub delta: f32,
+    /// What slot 2 subtracts from its input.
+    pub origin: f32,
+    /// The curve's domain end, which is its last knot.
+    pub span: f32,
+    /// The wave's x extent, `DAT_006840b4` and `DAT_006840b8`.
+    pub extent: (f32, f32),
+}
+
+impl ModeCurve {
+    /// Build the index-to-x spline the whole subsystem rests on.
+    ///
+    /// Knots are the cumulative unit widths, which for a shipped grid are the
+    /// column indices; values are the wave's x coordinates.
+    pub fn index_to_x(grid: &Wave) -> Option<Spline> {
+        let n = grid.x_samples;
+        if n < 3 {
+            return None;
+        }
+        let knots: Vec<f32> = (0..n).map(|i| i as f32).collect();
+        let xs: Vec<f32> = (0..n).map(|i| grid.point(i, 0).expect("in range").pos[0]).collect();
+        Spline::fit(&knots, &xs).ok()
+    }
+
+    /// `FUN_005be270`: linear interpolation of the knot table at a fractional
+    /// index. The identity whenever the widths are unity, as they are in the
+    /// shipped image.
+    pub fn map_index(knots: &[f32], t: f32) -> f32 {
+        let i = t.trunc().max(0.0) as usize;
+        if i + 1 >= knots.len() {
+            return *knots.last().unwrap_or(&0.0);
+        }
+        let f = t - i as f32;
+        f * knots[i + 1] + (1.0 - f) * knots[i]
+    }
+
+    /// Build `mode`'s curve for `grid`.
+    pub fn build(grid: &Wave, mode: Mode) -> Option<ModeCurve> {
+        let index_to_x = Self::index_to_x(grid)?;
+        let p = MODE_PARAMS[mode as usize];
+
+        let v1 = index_to_x.eval(Self::map_index(&index_to_x.x, p.sample_at[0]));
+        let v2 = index_to_x.eval(Self::map_index(&index_to_x.x, p.sample_at[1]));
+        let delta = v2 - v1;
+
+        // Slot 0 writes the same scaled value to knots and values, then
+        // nudges the repeated knot. `before` is that knot's pre-nudge value,
+        // which the origin is computed from.
+        let values: Vec<f32> = MULTIPLIERS.iter().map(|m| delta * m).collect();
+        let mut knots = values.clone();
+        let before = knots[NUDGED_KNOT];
+        knots[NUDGED_KNOT] = before + delta;
+
+        let curve = Spline::fit(&Spline::dedup_knots(&knots), &values).ok()?;
+        let origin = v2 - (delta + before);
+        let span = knots[MULTIPLIERS.len() - 1];
+
+        let n = grid.x_samples;
+        let extent = (
+            grid.point(0, 0).expect("in range").pos[0],
+            grid.point(n - 1, 0).expect("in range").pos[0],
+        );
+
+        Some(ModeCurve {
+            mode,
+            index_to_x,
+            curve,
+            delta,
+            origin,
+            span,
+            extent,
+        })
+    }
+
+    /// The domain shift for a stage, slot 2's `s - 1`.
+    ///
+    /// Rush and BigRush enter from the far end of the crest (`2 - k`), Surge
+    /// and Tongue from the near end (`k`). All of them leave the same way.
+    /// That one difference is a single extra instruction in the binary.
+    pub fn shift(&self, at: Stage) -> f32 {
+        let s = match at.stage {
+            1 => match self.mode {
+                Mode::Rush | Mode::BigRush => 2.0 - at.k,
+                _ => at.k,
+            },
+            5 => at.k + 1.0,
+            _ => 1.0,
+        };
+        s - 1.0
+    }
+
+    /// Slot 2: the curve, in the same space as its input.
+    pub fn slot2(&self, x: f32, at: Stage) -> f32 {
+        let u = (x - self.origin) + self.shift(at) * self.span;
+        let t = u.clamp(0.0, self.span);
+        self.curve.eval(t) + x
+    }
+
+    /// Slot 1: the per-family stage blend over slot 2.
+    ///
+    /// Tongue's intermediate shape `r` is its second spline, which lives in a
+    /// second table group on the object and is not rebuilt here, so Tongue's
+    /// stages 1 to 3 fall back to the shapes that do not need it. That is a
+    /// stated gap, not an approximation of the real curve.
+    pub fn eval(&self, x: f32, at: Stage) -> f32 {
+        let c = |s: Stage| self.slot2(x, s);
+        match (self.mode, at.stage) {
+            (_, 0) => x,
+            (Mode::Rush | Mode::BigRush, 1) => (c(at) - x) * at.k * at.k + x,
+            (Mode::Surge | Mode::BigSurge, 1..=4) => c(at),
+            (Mode::Rush | Mode::BigRush, 2..=4) => c(at),
+            (Mode::Tongue | Mode::BigTongue, 4) => c(at),
+            (Mode::Tongue | Mode::BigTongue, 1..=3) => x,
+            (_, 5) => {
+                let w = 1.0 - at.k;
+                (c(at) - x) * w * w + x
+            }
+            _ => x,
+        }
+    }
+
+    /// `FUN_005be2b0`, as far as it is recovered: mirror, then the curve,
+    /// clamped to the wave's x extent.
+    ///
+    /// The periodic ripple and the phase offset are left out deliberately.
+    /// Stages 2 to 4 skip the ripple anyway, and the phase offset depends on
+    /// `DAT_00949698` and a table whose origin is unidentified.
+    pub fn breaking_line(&self, x: f32, at: Stage, mirrored: bool) -> f32 {
+        let (b4, b8) = self.extent;
+        let xm = if mirrored { (b4 + b8) - x } else { x };
+        self.eval(xm, at).clamp(b4, b8)
+    }
+
+    /// The stretch of crest the plateau currently covers, in x coordinates.
+    ///
+    /// The plateau is the interval between the repeated knot and the knot the
+    /// nudge moved, mapped back out of the curve's domain. This is the
+    /// clearest thing the recovered curve says: a bounded piece of the crest
+    /// where the curve stops advancing, which moves as the stage advances.
+    pub fn plateau(&self, at: Stage) -> (f32, f32) {
+        let shift = self.shift(at) * self.span;
+        let lo = MULTIPLIERS[NUDGED_KNOT - 1] * self.delta;
+        let hi = MULTIPLIERS[NUDGED_KNOT] * self.delta + self.delta;
+        (lo + self.origin - shift, hi + self.origin - shift)
+    }
+
+    /// Cumulative stage boundaries, measured from the moment the break is
+    /// scheduled, given the wait before it starts.
+    ///
+    /// `FUN_005bd8d0` lays six running sums forward from the wave clock,
+    /// taking stage 0's length from the install-time wait and the rest from
+    /// the mode's constants.
+    pub fn stage_bounds(mode: Mode, wait: f32) -> [f32; 6] {
+        let d = MODE_PARAMS[mode as usize].stage_durations;
+        let mut out = [0.0f32; 6];
+        out[0] = 0.0;
+        out[1] = wait;
+        for i in 2..6 {
+            out[i] = out[i - 1] + d[i - 2];
+        }
+        out
+    }
+
+    /// Which stage a time falls in, and how far through it.
+    pub fn stage_at(mode: Mode, wait: f32, t: f32) -> Stage {
+        let b = Self::stage_bounds(mode, wait);
+        for s in (0..6).rev() {
+            if t >= b[s] {
+                let end = if s + 1 < 6 { b[s + 1] } else { f32::INFINITY };
+                let len = end - b[s];
+                let k = if len.is_finite() && len > 0.0 {
+                    ((t - b[s]) / len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                return Stage {
+                    stage: s as u32,
+                    k,
+                };
+            }
+        }
+        Stage { stage: 0, k: 0.0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The parameterisation the whole chain rests on: unit widths make the
+    /// knots the column indices, and the index mapper the identity.
+    #[test]
+    fn index_mapper_is_the_identity_on_unit_widths() {
+        let knots: Vec<f32> = (0..15).map(|i| i as f32).collect();
+        for t in [0.0f32, 0.5, 5.0, 10.3, 13.75, 14.0] {
+            let got = ModeCurve::map_index(&knots, t);
+            assert!((got - t).abs() < 1e-5, "map_index({t}) = {got}");
+        }
+    }
+
+    /// Stage 0 leaves the crest untouched for every mode, so nothing moves
+    /// before the break is due.
+    #[test]
+    fn stage_zero_is_the_identity() {
+        for m in [Mode::Rush, Mode::Surge, Mode::Tongue] {
+            let at = Stage { stage: 0, k: 0.3 };
+            // No wave needed: the identity branch never reads the curve.
+            let c = ModeCurve {
+                mode: m,
+                index_to_x: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap(),
+                curve: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap(),
+                delta: 1.0,
+                origin: 0.0,
+                span: 2.0,
+                extent: (-10.0, 10.0),
+            };
+            assert_eq!(c.eval(3.0, at), 3.0, "{m:?} must not move at stage 0");
+        }
+    }
+
+    /// Stage bounds are cumulative, and the stages a mode gives no duration
+    /// are zero-length, so a clock steps straight past them.
+    #[test]
+    fn stage_bounds_are_cumulative_and_skip_unused_stages() {
+        let b = ModeCurve::stage_bounds(Mode::Rush, 5.0);
+        // wait 5, then 10, 2.5, 0, 0
+        assert_eq!(b, [0.0, 5.0, 15.0, 17.5, 17.5, 17.5]);
+        // Stages 3 and 4 have no extent, so a time at 17.5 is already stage 5.
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 17.5).stage, 5);
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 0.0).stage, 0);
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 10.0).stage, 1);
+
+        // Tongue uses every stage, so each one is reachable.
+        let b = ModeCurve::stage_bounds(Mode::Tongue, 4.0);
+        assert_eq!(b, [0.0, 4.0, 12.0, 13.0, 21.0, 22.0]);
+        for (t, want) in [(2.0, 0u32), (6.0, 1), (12.5, 2), (15.0, 3), (21.5, 4)] {
+            assert_eq!(
+                ModeCurve::stage_at(Mode::Tongue, 4.0, t).stage,
+                want,
+                "t={t}"
+            );
+        }
+    }
+
+    /// Rush enters from the far end of the crest and Surge from the near end:
+    /// the one-instruction difference between the two slot-2 bodies.
+    #[test]
+    fn rush_and_surge_enter_from_opposite_ends() {
+        let mk = |m| ModeCurve {
+            mode: m,
+            index_to_x: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap(),
+            curve: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap(),
+            delta: 1.0,
+            origin: 0.0,
+            span: 2.0,
+            extent: (-10.0, 10.0),
+        };
+        let start = Stage { stage: 1, k: 0.0 };
+        let end = Stage { stage: 1, k: 1.0 };
+        // Rush: s = 2 - k, so the shift runs +1 -> 0.
+        assert_eq!(mk(Mode::Rush).shift(start), 1.0);
+        assert_eq!(mk(Mode::Rush).shift(end), 0.0);
+        // Surge: s = k, so it runs -1 -> 0, the opposite direction.
+        assert_eq!(mk(Mode::Surge).shift(start), -1.0);
+        assert_eq!(mk(Mode::Surge).shift(end), 0.0);
+        // Both leave the same way.
+        for m in [Mode::Rush, Mode::Surge] {
+            assert_eq!(mk(m).shift(Stage { stage: 5, k: 0.0 }), 0.0);
+            assert_eq!(mk(m).shift(Stage { stage: 5, k: 1.0 }), 1.0);
+        }
+    }
+}
