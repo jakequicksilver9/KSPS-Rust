@@ -133,6 +133,99 @@ pub const MODE_NAMES: [&str; 6] = [
     "BigTongue",
 ];
 
+/// A mode's construction-time constants, read out of the shipped image.
+///
+/// Each mode is a C++ object at a fixed BSS address, so the stores that
+/// initialise it are `mov dword [absolute], imm32` with a computable
+/// destination, and the values are plain constants in `.data`. The six
+/// records sit back to back, 0x38 bytes apart for the four simple modes and
+/// 0x68 for the two Tongues, which need more room because Tongue carries a
+/// second spline.
+///
+/// See `docs/text-formats.md` 4c for the full layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModeParams {
+    /// The two values the mode's vtable slot 0 samples an engine spline at
+    /// when it rebuilds its curve, from `this+0x1b8` and `this+0x1bc`.
+    pub sample_at: [f32; 2],
+    /// Durations of lifecycle stages 1 to 4.
+    ///
+    /// `FUN_005bd8d0` lays six cumulative stage times forward from the wave
+    /// clock, taking each stage's length from this parameter array. The
+    /// *first* entry is not included here because the engine overwrites it at
+    /// install time with the wait until the scheduled break, so its value in
+    /// the image is a placeholder.
+    pub stage_durations: [f32; 4],
+    /// The one parameter that separates a `Big*` mode from its twin: 10 for
+    /// every plain mode and 12 for every `Big*` one.
+    ///
+    /// Each `Big*` vtable is byte-identical to its counterpart's, so the
+    /// difference between them has to be data, and this is it.
+    pub big_marker: f32,
+    /// Six monotonic floats following the stage parameters.
+    ///
+    /// Recorded as measured rather than named. They are consistent with being
+    /// the curve spline's knots — they are monotonic, and three modes share a
+    /// set containing a repeat (`0.5, 0.5`) of exactly the kind the engine's
+    /// fit sites de-duplicate before fitting, because the fit divides by the
+    /// knot spacing. But slot 0 writes the object's knot array itself, so this
+    /// is a correspondence in shape, not something the loader states.
+    pub knots: [f32; 6],
+}
+
+/// Every mode's constants, indexed by [`Mode`].
+///
+/// The zero durations are not padding. A mode's stages carry non-zero length
+/// exactly where its vtable slot 1 does something different: Rush and Surge
+/// treat stages 2 to 4 alike and are given zero for 3 and 4, while Tongue is
+/// the only mode whose code distinguishes all four and the only one given a
+/// non-zero duration for each. The dispatch table and this data table
+/// corroborate each other.
+pub const MODE_PARAMS: [ModeParams; 6] = [
+    // Rush
+    ModeParams {
+        sample_at: [5.0, 10.3],
+        stage_durations: [10.0, 2.5, 0.0, 0.0],
+        big_marker: 10.0,
+        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+    },
+    // BigRush
+    ModeParams {
+        sample_at: [4.5, 11.0],
+        stage_durations: [12.0, 2.5, 0.0, 0.0],
+        big_marker: 12.0,
+        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+    },
+    // Surge
+    ModeParams {
+        sample_at: [5.0, 10.3],
+        stage_durations: [10.0, 2.5, 0.0, 0.0],
+        big_marker: 10.0,
+        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+    },
+    // BigSurge
+    ModeParams {
+        sample_at: [4.5, 11.0],
+        stage_durations: [10.0, 2.5, 0.0, 0.0],
+        big_marker: 12.0,
+        knots: [0.0, 7.0, 9.5, 11.0, 12.0, 14.0],
+    },
+    // Tongue
+    ModeParams {
+        sample_at: [4.5, 11.0],
+        stage_durations: [8.0, 1.0, 8.0, 1.0],
+        big_marker: 10.0,
+        knots: [0.0, 7.0, 10.0, 11.5, 12.0, 14.0],
+    },
+    // BigTongue
+    ModeParams {
+        sample_at: [4.7, 11.5],
+        stage_durations: [8.0, 1.0, 8.0, 1.0],
+        big_marker: 12.0,
+        knots: [0.0, 0.25, 0.5, 0.5, 2.75, 3.75],
+    },
+];
+
 /// Keyframes a wave record holds: `(0x10c - 8) / 32`.
 pub const MAX_KEYFRAMES: usize = 8;
 
@@ -525,5 +618,87 @@ mod tests {
             let v = rng.next_unit();
             assert!((0.0..1.0).contains(&v), "draw {v}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mode_param_tests {
+    use super::*;
+
+    /// A mode's stage durations are non-zero exactly where its vtable slot 1
+    /// does something different. This is the cross-check that makes the
+    /// recovered table believable: the stage *dispatch* lives in code at
+    /// `0x5c6d50`/`0x5c6be0`/`0x5c7240`, and these durations live in a data
+    /// table 2 MB away in the image, yet they agree about which stages exist.
+    #[test]
+    fn zero_durations_match_the_stages_code_cannot_tell_apart() {
+        // Rush and Surge collapse stages 2..4 into one behaviour, so stages 3
+        // and 4 are given no time at all.
+        for m in [Mode::Rush, Mode::BigRush, Mode::Surge, Mode::BigSurge] {
+            let p = MODE_PARAMS[m as usize];
+            assert!(p.stage_durations[0] > 0.0, "{m:?} stage 1");
+            assert!(p.stage_durations[1] > 0.0, "{m:?} stage 2");
+            assert_eq!(p.stage_durations[2], 0.0, "{m:?} stage 3 must be unused");
+            assert_eq!(p.stage_durations[3], 0.0, "{m:?} stage 4 must be unused");
+        }
+        // Tongue is the only mode whose slot 1 distinguishes all four, and the
+        // only one given time for all four.
+        for m in [Mode::Tongue, Mode::BigTongue] {
+            let p = MODE_PARAMS[m as usize];
+            assert!(
+                p.stage_durations.iter().all(|&d| d > 0.0),
+                "{m:?} needs every stage: {:?}",
+                p.stage_durations
+            );
+        }
+    }
+
+    /// Each `Big*` mode shares its twin's vtable byte for byte, so whatever
+    /// separates them must be data. `big_marker` is it, and nothing else in
+    /// the stage parameters splits the six that way.
+    #[test]
+    fn big_marker_is_what_separates_the_big_modes() {
+        for (i, p) in MODE_PARAMS.iter().enumerate() {
+            let expect = if i % 2 == 1 { 12.0 } else { 10.0 };
+            assert_eq!(
+                p.big_marker, expect,
+                "{:?} marker",
+                MODE_NAMES[i]
+            );
+        }
+        // The pairing is (0,1), (2,3), (4,5): a Big mode's stage shape always
+        // matches its twin's, which is why the vtables can be identical.
+        for pair in [(0usize, 1usize), (2, 3), (4, 5)] {
+            let (a, b) = (MODE_PARAMS[pair.0], MODE_PARAMS[pair.1]);
+            let shape = |d: [f32; 4]| d.map(|v| v > 0.0);
+            assert_eq!(
+                shape(a.stage_durations),
+                shape(b.stage_durations),
+                "{} and {} must have the same stage shape",
+                MODE_NAMES[pair.0],
+                MODE_NAMES[pair.1]
+            );
+        }
+    }
+
+    /// The knot sets are monotonic, and the ones carrying a repeat are
+    /// exactly what the engine's de-duplication exists for.
+    #[test]
+    fn knot_sets_are_monotonic() {
+        for (i, p) in MODE_PARAMS.iter().enumerate() {
+            assert!(
+                p.knots.windows(2).all(|w| w[1] >= w[0]),
+                "{} knots are not monotonic: {:?}",
+                MODE_NAMES[i],
+                p.knots
+            );
+        }
+        // Three modes share a set with a repeated knot; a plain fit would
+        // divide by zero on it, which is why both fit sites nudge repeats.
+        let with_repeat = MODE_PARAMS
+            .iter()
+            .filter(|p| p.knots.windows(2).any(|w| w[1] == w[0]))
+            .count();
+        assert_eq!(with_repeat, 4, "mode knot sets containing a repeat");
     }
 }

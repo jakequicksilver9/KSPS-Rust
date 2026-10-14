@@ -808,14 +808,59 @@ a claim about the shipped files. Measured over all 27:
 each file's path with the engine's own spline and checks it interpolates its
 knots.
 
+### The per-mode constants, recovered
+
+Each object sits at a fixed BSS address, so its initialisation is a run of
+`mov dword [absolute], imm32` with computable destinations, and Ghidra's
+failure to call it a function does not hide it. Scanning per field recovers
+every constant. The six records sit back to back: 0x38 bytes apart for the
+four simple modes, 0x68 for the two Tongues, which carry a second spline.
+
+One record is `+0x1b8`, `+0x1bc`, six stage parameters, then six monotonic
+floats. The stage loop in `FUN_005bd8d0` consumes the first five parameters as
+cumulative durations, but **overwrites the first with the wait until the
+scheduled break**, so only four are really constants:
+
+| mode | `+0x1b8` | `+0x1bc` | stage 1 | 2 | 3 | 4 | `p5` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Rush | 5.0 | 10.3 | 10 | 2.5 | **0** | **0** | 10 |
+| BigRush | 4.5 | 11.0 | 12 | 2.5 | **0** | **0** | 12 |
+| Surge | 5.0 | 10.3 | 10 | 2.5 | **0** | **0** | 10 |
+| BigSurge | 4.5 | 11.0 | 10 | 2.5 | **0** | **0** | 12 |
+| Tongue | 4.5 | 11.0 | 8 | 1 | **8** | **1** | 10 |
+| BigTongue | 4.7 | 11.5 | 8 | 1 | **8** | **1** | 12 |
+
+Two things make this table trustworthy rather than merely transcribed.
+
+**The zeros line up with the code.** A mode's stages carry non-zero length
+exactly where its vtable slot 1 does something different. Rush and Surge
+collapse stages 2 to 4 into one behaviour and are given no time for 3 and 4;
+Tongue is the only mode whose dispatch distinguishes all four, and the only one
+given time for all four. The dispatch lives in code, the durations in a data
+table, and they agree about which stages exist.
+
+**`p5` is what separates a `Big*` mode from its twin**: 10 for every plain
+mode, 12 for every `Big*` one, with no exceptions. Since each `Big*` vtable is
+byte-identical to its counterpart's, the difference between them had to be
+data, and this is the datum.
+
+The six monotonic floats after the parameters are recorded as measured rather
+than named. They are consistent with being the curve spline's knots — four of
+the six sets contain a repeat (`0.5, 0.5`) of exactly the kind both fit sites
+de-duplicate before fitting, because the fit divides by the knot spacing. But
+slot 0 writes the object's knot array itself, so that is a correspondence in
+shape, not something the loader states.
+
+All of this is in `ksp_formats::breakfile::MODE_PARAMS`, with the two
+cross-checks as tests.
+
 ### What this leaves
 
-**The per-mode constants.** The curve is fully understood as a function of the
-object's tables, but those tables are built at run time from `this->0x1b8` and
-`this->0x1bc` plus the six stage durations in the parameter block at `+0x04`.
-Those are per-mode constants set during initialisation, and they are the last
-thing standing between this account and a wave that moves correctly. The
-viewer therefore still does not deform the grid.
+**A wave that moves.** What is still missing is not the constants but one link:
+slot 0 samples an engine spline (below) to turn `+0x1b8` and `+0x1bc` into the
+object's six spline values, and that spline's identity is unresolved. Until it
+is, the object's curve cannot be reproduced numerically, and the viewer
+deliberately still does not deform the grid.
 
 **Which spline slot 0 samples.** It evaluates a spline with knots at
 `0x94edc0` and coefficients at `0x9385c8`/`608`/`648`/`688`, `n` taken from the
