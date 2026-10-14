@@ -367,7 +367,7 @@ names none of them, so attributing them needs the readers in the wave
 subsystem at `0x5bb1e0`..`0x5c70a0`, which is still unread. The reader gives
 exact, typed access to every value and claims nothing about semantics.
 
-## 4b. `.BREAK` -- how the wave breaks
+## 4b. `.BREAK` — how the wave breaks
 
 `.WAVE` is one static grid. This is the motion: a timeline of up to eight
 keyframes, each a time and a **probability distribution** over six named break
@@ -490,6 +490,100 @@ regardless of a wave's physical extent -- Sebastian's grid spans x -38..77 but
 its breaks reach 165 -- so it is a position along the ride, not a distance
 along the crest. That reading was tested and the distance one ruled out. The
 viewer's clock rate is therefore a presentation choice, labelled as such.
+
+## 4c. The breaking line — what a mode actually is
+
+`.BREAK` picks a mode; this is what the mode does. Three functions settle it,
+and between them the wave's motion stops being a mystery: **the break is a
+curve `z(x)` that sweeps along the wave**, and a mode supplies its shape.
+
+### A mode is an object
+
+`FUN_005bd8d0(dt)` installs the chosen mode and schedules it:
+
+```
+DAT_0092c368 = (&PTR_DAT_00684508)[DAT_00684310];   // install
+if (dt == 0) dt = (now - start) + 1.0;
+**(float **)(DAT_0092c368 + 4) = dt;                 // duration into params
+fVar1 = DAT_00949840; fVar2 = 0.0;                   // seed with the wave clock
+for (off = 8; off < 0x20; off += 4) {
+    *(float *)(DAT_0092c368 + off) = fVar2 + fVar1;
+    fVar1 = *(float *)(DAT_0092c368 + off);
+    fVar2 = *(float *)(*(int *)(DAT_0092c368 + 4) - 0xc + off + 4);
+}
+DAT_0090e3d4 = 0; DAT_0090e0b8 = 0;
+```
+
+So the mode object is:
+
+| offset | contents |
+| --- | --- |
+| `+0x00` | vtable |
+| `+0x04` | pointer to the mode's float parameters; `[0]` receives the duration |
+| `+0x08`..`+0x1c` | six **cumulative stage times**, running sums from the wave clock |
+
+Six stages, laid out forward from `DAT_00949840` with each stage's length taken
+from the parameter array. `FUN_005bddf0` calls this with
+`keyframe[0].time - DAT_00949840`, so the argument is the time remaining until
+the next scheduled break.
+
+The six mode pointers in `PTR_DAT_00684508` all land in the wave's own BSS
+(`0x92bcd8`, `0x90d5f0`, `0x92c370`, `0x951fd0`, `0x951bf8`, `0x90e0d0`), which
+is now explained: they are **constructed C++ objects**, not static tables, so
+their vtable pointers are written at run time and cannot be read out of the
+shipped image. Finding each mode's curve means finding the constructors.
+
+### The breaking line
+
+`FUN_005bffb0` rebuilds the line whenever the mode changes, filling a z array
+from an x array one sample at a time and pinning both ends:
+
+```
+z[0]    = flag ? b8 : b4;
+z[i]    = FUN_005be2b0(x[i]);        for 1 <= i < n
+z[n]    = flag ? b4 : b8;
+```
+
+and `FUN_005be2b0(x)` is the line itself, in four stages:
+
+1. **Mirror.** `DAT_00952a20` is the left/right-breaking flag — the same
+   distinction as the `wi_tongue_L_*` and `wi_tongue_R_*` icon names. When
+   set, x is reflected as `(b4 + b8) - x`. That formula identifies
+   `DAT_006840b4` and `DAT_006840b8` as the wave's **x extent**, since
+   reflecting about their midpoint is what mirrors a wave end to end.
+2. **The mode's curve**, through a virtual call on the installed object:
+   `(**(code **)(*DAT_0092c368 + 4))(x)`, clamped to `[b4, b8]`. This is the
+   one place a mode's identity enters the geometry.
+3. **An optional periodic ripple.** The result is wrapped into one period of
+   `DAT_00948c2c`, located in a 6-knot table at `DAT_00948c18` by binary
+   search, and evaluated as a piecewise cubic from four coefficient tables at
+   `DAT_00948c48`/`c60`/`c78`/`c90` — a cubic spline. `DAT_0090e3d4` selects
+   how it blends: 0 takes the ripple alone, 1 and 5 lerp against the plain
+   value by `DAT_0090e0b8` in opposite senses, and 2, 3 and 4 skip it. The
+   probe loop in `FUN_005bc3e0` sets it to 2, so that pass measures the clean
+   mode curve with no ripple.
+4. **Phase and rescale.** The value is normalised to `t = (z - b4) / (b8 - b4)`,
+   then offset by `_DAT_00948ec0` according to `DAT_00949698`: mode 0 does
+   `t + 1 - phase` clamped at 1, mode 2 does `t - phase` and returns `b4`
+   outright once it goes negative. Then `t` is scaled back by the span.
+
+That last stage is the motion. A phase subtracted from a normalised position
+along the wave, with one variant advancing and clamping and another retreating
+and cutting off, is a **break travelling along the crest** — and the six stage
+times scheduled in `FUN_005bd8d0` are what drive it. This reading is an
+inference from the arithmetic and the schedule, not from watching a frame
+update, so it is recorded as such.
+
+### What this leaves
+
+Each mode's own `z(x)`, which is six virtual implementations reachable only
+through vtable pointers written at construction time. The next step is the
+constructors that install them, found by looking for writes to those six BSS
+addresses rather than reads of them.
+
+Also still open: what `FUN_005be520(x, z, buffer, 1)` computes — it is the
+per-point surface query the physics would use for the height under a surfer,
+and it takes the mode buffer, so it is the other half of the same story.
 
 ## 5. `.TER` and `.SCN` — the level graph
 
