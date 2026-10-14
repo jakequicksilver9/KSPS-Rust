@@ -140,6 +140,12 @@ impl WavePhase {
     }
 }
 
+/// The wait the stage machine re-schedules with when it wraps to stage 0.
+///
+/// `FUN_005beec0` calls `FUN_005bd8d0(0x3f800000)` — one second — so a break
+/// cycle is this plus the mode's five stage durations.
+pub const RESCHEDULE_WAIT: f32 = 1.0;
+
 /// Length of the building phase, `DAT_006841bc`.
 pub const BUILD_DURATION: f32 = 5.0;
 
@@ -507,23 +513,38 @@ impl ModeCurve {
     /// current stage's duration elapsed, and a stage with **zero** duration
     /// yields `k = 1.0` so the machine steps straight past it.
     ///
-    /// Once stage 5 has run its course the break is over and the machine is
-    /// back at **stage 0**, waiting for the next one. Stage 0 is not "nothing
-    /// happening": the mode curve is gated off there, but
-    /// `FUN_005be2b0` takes the **ripple alone** at stage 0, so between breaks
-    /// the water still moves.
+    /// **The machine cycles.** `FUN_005beec0` advances with
+    /// `stage = (stage + 1) % 6`, and when that wraps to 0 it calls
+    /// `FUN_005bd8d0(1.0)` — re-installing the mode and laying the six stage
+    /// times out again with a one-second wait. So a wave does not break once
+    /// and stop: it breaks over and over, and the `.BREAK` keyframes only
+    /// change *which* mode each cycle uses.
     ///
-    /// An earlier version reported a stage **6** past the end, borrowed from
-    /// the roulette sampler's "no mode" value. That was a confusion of two
-    /// different things — 6 is a mode index, not a stage, and the stage
-    /// machine only has 0 to 5 — and it had a visible consequence: stage 6
-    /// fell through the ripple's blend to the plain value, so the wave sat
-    /// perfectly still between breaks instead of rippling.
+    /// Stage 0 is the wait between cycles, and it is not "nothing happening":
+    /// the mode curve is gated off there, but `FUN_005be2b0` takes the
+    /// **ripple alone** at stage 0, so the water still moves between breaks.
+    ///
+    /// Two earlier versions of this were wrong. One reported a stage **6**
+    /// past the end, borrowed from the roulette sampler's "no mode" value —
+    /// a confusion of a mode index with a stage. The other stopped at stage 0
+    /// and stayed there, which made every break a one-shot event that ramped
+    /// in, held briefly and ramped back out to flat water for good.
     pub fn stage_at(mode: Mode, wait: f32, t: f32) -> Stage {
-        let b = Self::stage_bounds(mode, wait);
-        if t >= b[6] {
+        let first = Self::stage_bounds(mode, wait)[6];
+        if t < first {
+            return Self::stage_within(mode, wait, t);
+        }
+        // Every cycle after the first re-schedules with a one-second wait.
+        let cycle = RESCHEDULE_WAIT + Self::break_length(mode);
+        if cycle <= 0.0 {
             return Stage { stage: 0, k: 1.0 };
         }
+        Self::stage_within(mode, RESCHEDULE_WAIT, (t - first).rem_euclid(cycle))
+    }
+
+    /// One pass of the stage machine, without the cycling.
+    fn stage_within(mode: Mode, wait: f32, t: f32) -> Stage {
+        let b = Self::stage_bounds(mode, wait);
         for s in (0..6).rev() {
             if t >= b[s] {
                 let len = b[s + 1] - b[s];
@@ -543,7 +564,7 @@ impl ModeCurve {
         Stage { stage: 0, k: 0.0 }
     }
 
-    /// How long a whole break lasts, after the wait.
+    /// How long one pass through stages 1 to 5 lasts, after the wait.
     pub fn break_length(mode: Mode) -> f32 {
         MODE_PARAMS[mode as usize].stage_durations.iter().sum()
     }
@@ -602,11 +623,19 @@ mod tests {
         // Stage 5 now runs its course and the break ends, rather than parking
         // at full displacement forever.
         assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 22.5).k, 0.5);
-        // Past the end the machine is back at stage 0, waiting -- which is
-        // also where the ripple plays alone.
+        // Past the end the machine wraps to stage 0 for one second and then
+        // runs the whole cycle again -- it does not stop.
         assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 27.5).stage, 0);
-        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 999.0).stage, 0);
         assert_eq!(ModeCurve::break_length(Mode::Rush), 22.5);
+        let cycle = RESCHEDULE_WAIT + ModeCurve::break_length(Mode::Rush);
+        assert_eq!(cycle, 23.5);
+        // One second into the second cycle is still the wait; just after it
+        // the break is building again.
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 27.5 + 0.5).stage, 0);
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 27.5 + 1.5).stage, 1);
+        // And it is still cycling much later, rather than parked.
+        let late = ModeCurve::stage_at(Mode::Rush, 5.0, 27.5 + cycle * 9.0 + 1.5);
+        assert_eq!(late.stage, 1, "the machine must still be breaking");
 
         // Tongue uses every stage, so each one is reachable.
         let b = ModeCurve::stage_bounds(Mode::Tongue, 4.0);

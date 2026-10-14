@@ -97,6 +97,13 @@ struct View {
     wave_markers: bool,
     /// Show the moving band where the recovered curve puts the break.
     wave_break_band: bool,
+    /// How fast the wave clock runs against real time.
+    ///
+    /// Purely a viewing aid. `1.0` is the engine's own rate, which is real
+    /// seconds — a break cycle is 23.5 s on Rush — and that is slow to watch
+    /// while working on it. The default here is faster so the motion reads at
+    /// a glance; `[1]` snaps it back to the true rate.
+    time_scale: f32,
     /// `None` shows everything; otherwise the index of the only piece shown.
     isolate: Option<usize>,
 }
@@ -115,6 +122,7 @@ impl Default for View {
             wave_regions: false,
             wave_markers: false,
             wave_break_band: true,
+            time_scale: 4.0,
             isolate: None,
         }
     }
@@ -127,7 +135,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
+                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -269,6 +277,26 @@ fn input(
                 _ => "authored tint, flat-shaded grid",
             }
         );
+    }
+    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::Equal) {
+        if keys.just_pressed(KeyCode::Minus) {
+            view.time_scale = (view.time_scale * 0.5).max(0.125);
+        } else {
+            view.time_scale = (view.time_scale * 2.0).min(32.0);
+        }
+        info!(
+            "wave clock {:.3}x real time{}",
+            view.time_scale,
+            if (view.time_scale - 1.0).abs() < 1e-3 {
+                "  (the engine's own rate)"
+            } else {
+                ""
+            }
+        );
+    }
+    if keys.just_pressed(KeyCode::Digit1) {
+        view.time_scale = 1.0;
+        info!("wave clock 1x -- the engine's own rate, 1/60 s per frame");
     }
     if keys.just_pressed(KeyCode::KeyC) {
         view.wave_break_band = !view.wave_break_band;
@@ -1046,6 +1074,7 @@ fn spawn_timeline_overlay(commands: &mut Commands, timeline: &wave::Timeline) {
 /// `wave::CLOCK_RATE`.
 fn run_timeline(
     time: Res<Time>,
+    view: Res<View>,
     mut timeline: Option<ResMut<wave::Timeline>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
@@ -1056,7 +1085,7 @@ fn run_timeline(
     };
     let was = timeline.current();
     if timeline.running {
-        timeline.clock += time.delta_secs() * wave::CLOCK_RATE;
+        timeline.clock += time.delta_secs() * wave::CLOCK_RATE * view.time_scale;
         // Run a little past the last keyframe, then start the wave again.
         if timeline.clock > timeline.span * 1.15 {
             timeline.clock = 0.0;
