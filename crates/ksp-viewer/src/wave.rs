@@ -707,6 +707,7 @@ fn warped_mesh(
         grid.point(grid.x_samples - 1, 0).expect("in range").pos[0],
     );
 
+    let thresholds = grid.zone_thresholds();
     let mut positions = Vec::with_capacity(WARP_COLUMNS * nz);
     let mut colors = Vec::with_capacity(WARP_COLUMNS * nz);
     for ix in 0..WARP_COLUMNS {
@@ -728,6 +729,21 @@ fn warped_mesh(
         // oscillator, z offset by the second. Taking z from here rather than
         // from the row index is what lets the surface overhang.
         let profile = surface.profile(line, osc.0, osc.1);
+        // How broken this column is, from the zone bands the marker planes
+        // define. This is the signal that actually travels: the geometry only
+        // wobbles about twenty units, while the zone boundary sweeps the
+        // crest, which is the whitewater line you watch when a wave breaks.
+        let (zone, weight) = match thresholds {
+            Some(th) => grid.zone_at(line, th),
+            None => (0, 0.0),
+        };
+        let foam = match zone {
+            // 3 and 1 are the two bands, fading across each.
+            3 => weight,
+            1 => 0.5 * weight,
+            2 => 1.0,
+            _ => 0.0,
+        };
         for iz in 0..nz {
             let row = iz as f32;
             let (y, z) = profile.at(row);
@@ -739,10 +755,18 @@ fn warped_mesh(
                     iz,
                 )
                 .expect("in range");
-            colors.push([
+            // Foam rides the top of the water, so weight it by height too.
+            let up = ((y - 0.0) / 6.0).clamp(0.0, 1.0);
+            let w = (foam * (0.35 + 0.65 * up)).clamp(0.0, 1.0);
+            let base = [
                 f32::from(p.tint[0]) / 128.0,
                 f32::from(p.tint[1]) / 128.0,
                 f32::from(p.tint[2]) / 128.0,
+            ];
+            colors.push([
+                base[0] + (1.6 - base[0]) * w,
+                base[1] + (1.7 - base[1]) * w,
+                base[2] + (1.8 - base[2]) * w,
                 1.0,
             ]);
         }
@@ -856,10 +880,22 @@ pub struct WaveOscillators(pub Option<Oscillators>);
 /// `MIN_WAVE_LIFE`, which is the floor for unusually short waves rather than a
 /// typical length, and made every wave live 1.25 seconds.
 pub fn wave_phase(clock: f32, life: f32) -> WavePhase {
-    let life = if life > 0.0 {
-        life
-    } else {
-        ksp_formats::wavemode::MIN_WAVE_LIFE
-    };
-    WavePhase::at(clock.clamp(0.0, life), life)
+    // The shipped life is 1000 seconds -- a sentinel meaning the wave never
+    // expires -- so in game a wave builds over its first five seconds and
+    // then stands for the whole ride, and the closing sweep never runs at
+    // all. That is correct, and it is also the least informative thing to
+    // watch: the big sweep happens once and is gone.
+    //
+    // So the viewer loops a short life instead, to show the whole arc --
+    // building, standing while the breaks cycle, then closing out -- over and
+    // over. The 5/5 phase durations inside it are the engine's; only this
+    // loop length is the viewer's, and it is why the sweep repeats here when
+    // it would not in game.
+    let _ = life;
+    WavePhase::at(clock.rem_euclid(DEMO_WAVE_LIFE), DEMO_WAVE_LIFE)
 }
+
+/// How long a wave lives in this viewer, so the whole arc is visible.
+///
+/// A viewing choice, not a recovered value: see [`wave_phase`].
+pub const DEMO_WAVE_LIFE: f32 = 30.0;

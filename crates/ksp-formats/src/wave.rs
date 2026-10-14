@@ -313,6 +313,77 @@ impl Wave {
         out
     }
 
+    /// The four crest positions that band the wave into zones.
+    ///
+    /// `FUN_005c0030` compares the breaking line against four thresholds and
+    /// writes a **zone id and a blend weight** per column into a second array
+    /// at `DAT_0090cec0` — a "how broken is this column" signal, separate
+    /// from the geometry.
+    ///
+    /// The thresholds come from the marker planes, and the shipped data makes
+    /// that plain: **every one of the 27 waves** puts marker 2 on columns 2 to
+    /// 6 and marker 3 on columns 7 to 8. Identical in column terms across the
+    /// whole corpus, so they are structure rather than per-beach tuning, and
+    /// the four x coordinates at those columns are the bands.
+    ///
+    /// Returns `None` if either marker is missing.
+    pub fn zone_thresholds(&self) -> Option<[f32; 4]> {
+        let (a0, a1) = self.marker_span(2)?;
+        let (b0, b1) = self.marker_span(3)?;
+        let x = |i: usize| self.point(i, 0).map(|p| p.pos[0]);
+        Some([x(a0)?, x(a1)?, x(b0)?, x(b1)?])
+    }
+
+    /// Which zone a breaking-line value falls in, and how far through it.
+    ///
+    /// Reproduces the classification in `FUN_005c0030`:
+    ///
+    /// ```text
+    /// line <= t0        -> zone 0   (outside the bands)
+    /// t0 < line <= t1   -> zone 2
+    /// t1 < line <  t2   -> zone 3, weight 1 - (line - t1) / (t2 - t1)
+    /// t2 < line <  t3   -> zone 1, weight 1 - (line - t2) / (t3 - t2)
+    /// line >= t3        -> zone 0
+    /// ```
+    ///
+    /// The outer test in the original reads
+    /// `line <= t0 || (line < t1) == (line == t1)`, and that second clause is
+    /// Ghidra's idiom for `line > t1` — so zone 2 is the band *between* the
+    /// first two thresholds, not everything above the last. Reading it as
+    /// "above the top threshold" puts two thirds of the crest permanently in
+    /// foam.
+    ///
+    /// The weight runs 1 down to 0 across each band, which is what makes the
+    /// boundary a gradient rather than a hard edge.
+    pub fn zone_at(&self, line: f32, thresholds: [f32; 4]) -> (u8, f32) {
+        let [t0, t1, t2, t3] = thresholds;
+        if line <= t0 {
+            return (0, 0.0);
+        }
+        if line <= t1 {
+            return (2, 0.0);
+        }
+        if line > t1 && line < t2 {
+            let span = t2 - t1;
+            let w = if span.abs() > f32::EPSILON {
+                1.0 - (line - t1) / span
+            } else {
+                0.0
+            };
+            (3, w.clamp(0.0, 1.0))
+        } else if line > t2 && line < t3 {
+            let span = t3 - t2;
+            let w = if span.abs() > f32::EPSILON {
+                1.0 - (line - t2) / span
+            } else {
+                0.0
+            };
+            (1, w.clamp(0.0, 1.0))
+        } else {
+            (0, 0.0)
+        }
+    }
+
     /// The span of x indices over which marker `m` appears, as the engine
     /// records it, or `None` if it appears nowhere.
     pub fn marker_span(&self, m: u8) -> Option<(usize, usize)> {

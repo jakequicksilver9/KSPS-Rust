@@ -54,20 +54,34 @@ fn main() {
     }
     let curve = ModeCurve::build(&grid, mode).expect("curve");
     let (b4, b8) = curve.extent;
+    // Jaws' oscillator slots, as the viewer reads them from WAVEDATA.DAT.
+    let o = ksp_formats::wavemode::Oscillators {
+        offset_amp: 0.3,
+        offset_rate: 0.2,
+        scale_amp: 0.04,
+        scale_rate: 0.1,
+    };
+    let ph = at_time.unwrap_or(0.0);
+    let osc = (o.scale(ph), o.offset(ph));
 
     const COLS: usize = 96;
     const ROWS: usize = 48;
     for ci in 0..COLS {
         let x = b4 + (b8 - b4) * (ci as f32 / (COLS - 1) as f32);
-        let line = curve.breaking_line_rippled(
-            x,
-            at,
-            false,
-            WavePhase::STANDING,
-            ripple.as_ref(),
-            3.0,
-        );
-        let profile = surface.profile(line, 1.0, 0.0);
+        // Everything the viewer applies, so an offline frame is the frame on
+        // screen: the wave phase, the ripple's running phase accumulator, and
+        // the two surface oscillators.
+        let (wphase, rphase, oscs) = if mode_name == "auto" {
+            (
+                WavePhase::at(at_time.unwrap_or(0.0).rem_euclid(30.0), 30.0),
+                at_time.unwrap_or(0.0),
+                osc,
+            )
+        } else {
+            (WavePhase::STANDING, 3.0, (1.0, 0.0))
+        };
+        let line = curve.breaking_line_rippled(x, at, false, wphase, ripple.as_ref(), rphase);
+        let profile = surface.profile(line, oscs.0, oscs.1);
         for ri in 0..ROWS {
             let row = ri as f32 * (grid.z_samples - 1) as f32 / (ROWS - 1) as f32;
             let (y, z) = profile.at(row);
