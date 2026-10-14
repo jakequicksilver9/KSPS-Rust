@@ -862,12 +862,35 @@ object's six spline values, and that spline's identity is unresolved. Until it
 is, the object's curve cannot be reproduced numerically, and the viewer
 deliberately still does not deform the grid.
 
-**Which spline slot 0 samples.** It evaluates a spline with knots at
-`0x94edc0` and coefficients at `0x9385c8`/`608`/`648`/`688`, `n` taken from the
-wave's x sample count, after mapping its parameter through `FUN_005be270`.
-That is *not* the marker-1 fit, whose tables are elsewhere. `FUN_005be090`
-fits across the grid with knots at `0x949848`, the x coordinate table, so
-there are several splines in play and this one's identity is still open.
+**Which spline slot 0 samples — resolved.** The two writes to its knot table,
+at `0x5bb8e1` and `0x5bb918`, are both inside `FUN_005bb870`, and that
+function's fit at `0x5bb9de` names everything:
+
+```
+FUN_004f0b30(x = 0x94edc0,        ; knots, a cumulative sum starting at 0.0
+             y = 0x949848,        ; values -- the wave's x COORDINATE table
+             n = [wave+0x2804],   ; the x sample count
+             d/c/b/a = 0x9385c8 / 0x938608 / 0x938648 / 0x938688)
+```
+
+So the spline maps **a cumulative crest parameter to an x coordinate**. The
+knot loop builds the parameter as a running sum over the grid's intervals,
+`0.0` at index 0 and `knot[i] = width[i] + knot[i-1]` after, which makes the
+spline an interpolator for "the x coordinate at fractional column 10.3" — the
+thing you need to address a non-uniformly sampled crest at even steps.
+
+**This is what the per-mode constants are measured in.** `+0x1b8` and `+0x1bc`
+are not x coordinates; they are positions in that parameter space, which is
+why they are small numbers like 5.0 and 10.3 on a wave whose x runs
+-46 to +165. Every shipped `.WAVE` is 15 columns, so the parameter runs **0 to
+14** — and that is exactly the range of the mode knot sets (`0, 7, 9.5, 11,
+12, 14` reaches the far end precisely) and of `p5` at 10 or 12. The constants
+are hardcoded against a fixed grid size, and the corpus supplies one in every
+file. `every_wave_is_fifteen_by_fifteen` asserts both halves of that.
+
+What remains is only arithmetic: reproducing the interval widths the knot loop
+sums, which are drawn from the small float arrays around `0x6840f4` and
+`0x684134`.
 
 **`FUN_005be520(x, z, buffer, 1)`**, the per-point surface query the physics
 would use for the height under a surfer. It takes the mode buffer and fits a

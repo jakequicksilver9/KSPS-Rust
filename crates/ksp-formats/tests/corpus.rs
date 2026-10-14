@@ -823,3 +823,63 @@ fn every_marker_path_is_fittable() {
         "marker 2 must be 5 and marker 3 must be 2 in every file: {counts:?}"
     );
 }
+
+/// Why the mode constants are the numbers they are.
+///
+/// The 15 x 15 grid shape is also asserted by `every_wave_grid_is_conformant`;
+/// what this test adds is the link from that shape to the hardcoded
+/// per-mode constants.
+///
+/// The spline slot 0 samples maps a cumulative crest parameter to an x
+/// coordinate, and its knots are a running sum over the grid's intervals
+/// starting at zero. With 15 columns there are 14 intervals, so the parameter
+/// runs 0 to 14 — exactly the range of `MODE_PARAMS[..].knots` (which reach
+/// 14.0) and of `big_marker` (10 or 12). The hardcoded constants only make
+/// sense against a fixed grid size, and the corpus supplies one.
+#[test]
+fn every_wave_is_fifteen_by_fifteen() {
+    let Some(root) = data_root() else {
+        return skip("every_wave_is_fifteen_by_fifteen");
+    };
+    use ksp_formats::breakfile::MODE_PARAMS;
+    use ksp_formats::wave;
+    let mut files = 0usize;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".WAVE")) {
+                continue;
+            }
+            let name = e.name().expect("name");
+            let grid = wave::Wave::parse(stash.payload(e).expect("payload")).expect("parse");
+            assert_eq!(grid.x_samples, 15, "{name}: x samples");
+            assert_eq!(grid.z_samples, 15, "{name}: z samples");
+            files += 1;
+        }
+    }
+    assert_eq!(files, 27, "wave files");
+
+    // The mode constants live inside the parameter range a 15-column grid
+    // produces, and the largest of them reaches its far end exactly.
+    let intervals = 15.0 - 1.0;
+    for p in &MODE_PARAMS {
+        for k in p.knots {
+            assert!(
+                (0.0..=intervals).contains(&k),
+                "knot {k} outside the 0..{intervals} crest parameter"
+            );
+        }
+        for s in p.sample_at {
+            assert!(
+                (0.0..=intervals).contains(&s),
+                "sample point {s} outside the crest parameter"
+            );
+        }
+        assert!((0.0..=intervals).contains(&p.big_marker));
+    }
+    assert!(
+        MODE_PARAMS.iter().any(|p| p.knots[5] == intervals),
+        "some mode's last knot should reach the far end of the crest"
+    );
+}
