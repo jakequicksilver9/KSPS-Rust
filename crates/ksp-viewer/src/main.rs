@@ -1149,7 +1149,14 @@ fn warp_surface(
         .map_or(ksp_formats::wavemode::WavePhase::STANDING, |t| {
             wave::wave_phase(t.clock, t.span)
         });
-    let mesh = wave::rebuild_warped(&warp.grid, &warp.surface, curve, phase, warp.scale);
+    // The ripple's phase accumulator, DAT_00938758, is a running total that
+    // also drives the two surface oscillators. The wave clock stands in for
+    // it here.
+    let ripple = warp
+        .ripple
+        .as_ref()
+        .map(|r| (r, timeline.as_ref().map_or(0.0, |t| t.clock)));
+    let mesh = wave::rebuild_warped(&warp.grid, &warp.surface, curve, phase, ripple, warp.scale);
     if let Some(mut slot) = meshes.get_mut(&warp.mesh) {
         *slot = mesh;
     }

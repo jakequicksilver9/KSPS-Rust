@@ -545,6 +545,14 @@ fn load_wave(
             "warped surface: {} columns, each sampling the profile at its own              breaking-line value (FUN_005c0030 does this at 11)",
             crate::wave::WARP_COLUMNS
         );
+        if let Some(r) = ksp_formats::wavemode::Ripple::build(&surface.index_to_x) {
+            info!(
+                "ripple: a seventh mode object, period {:.2} over the crest; \
+                 taken alone when no break is in effect",
+                r.period
+            );
+        }
+        let ripple = ksp_formats::wavemode::Ripple::build(&surface.index_to_x);
         commands.insert_resource(crate::wave::WarpState {
             grid: grid.clone(),
             surface,
@@ -553,6 +561,7 @@ fn load_wave(
             // Which way the wave breaks is DAT_00952a20, set per beach by
             // something not yet identified; left false until it is.
             mirrored: false,
+            ripple,
         });
     }
     Some(crate::wave::WaveInfo {

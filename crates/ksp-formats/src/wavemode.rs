@@ -89,6 +89,135 @@ impl WavePhase {
         phase: 1,
         progress: 0.0,
     };
+
+    /// Where a wave is in its life, given the clock and the wave's length.
+    ///
+    /// `FUN_005bdf00` lays the three phases out exactly:
+    ///
+    /// ```text
+    /// d[0] = 5.0                              // DAT_006841bc, building
+    /// d[2] = 5.0                              // DAT_006841c0, closing out
+    /// d[1] = life - d[0] - d[2]               // standing: whatever is left
+    /// if (d[1] < 0) { d[0] = d[2] = life * 0.5; d[1] = 0; }
+    /// start[0] = 0;  start[1] = d[0];  start[2] = d[0] + d[1];
+    /// ```
+    ///
+    /// so building and closing are **fixed** five-unit stretches and standing
+    /// absorbs the remainder. A wave too short to afford both gets no standing
+    /// phase at all, splitting its life evenly between building and closing.
+    pub fn at(clock: f32, life: f32) -> WavePhase {
+        let life = life.max(0.0);
+        let (mut d0, mut d2) = (BUILD_DURATION, CLOSE_DURATION);
+        let mut d1 = life - d0 - d2;
+        if d1 < 0.0 {
+            d0 = life * 0.5;
+            d2 = d0;
+            d1 = 0.0;
+        }
+        let frac = |elapsed: f32, len: f32| {
+            if len > 0.0 {
+                (elapsed / len).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        };
+        if clock < d0 {
+            WavePhase {
+                phase: 0,
+                progress: frac(clock, d0),
+            }
+        } else if clock < d0 + d1 {
+            WavePhase {
+                phase: 1,
+                progress: frac(clock - d0, d1),
+            }
+        } else {
+            WavePhase {
+                phase: 2,
+                progress: frac(clock - d0 - d1, d2),
+            }
+        }
+    }
+}
+
+/// Length of the building phase, `DAT_006841bc`.
+pub const BUILD_DURATION: f32 = 5.0;
+
+/// Length of the closing phase, `DAT_006841c0`.
+pub const CLOSE_DURATION: f32 = 5.0;
+
+/// The shortest life a wave is given, `_DAT_006840e8`.
+///
+/// `FUN_005bdd10` raises a wave's length to this floor before the phases are
+/// laid out. At exactly the floor the three phases come out **5, 5, 5** — an
+/// even split, which is what two five-unit constants against a fifteen-unit
+/// floor are for.
+pub const MIN_WAVE_LIFE: f32 = 15.0;
+
+/// The periodic ripple, which is a **seventh mode object**.
+///
+/// `FUN_005be2b0` blends a ripple into the breaking line, and the thing
+/// producing it turns out to be another object of exactly the mode shape,
+/// based at `0x948a58`: its initialiser at `0x5ba470` writes the same fields,
+/// its vtable `0x63d1f0` reuses Rush/Surge's slot 0 to rebuild itself and
+/// Surge/Tongue's slot 2 as its curve, and every global the ripple block
+/// touches is one of its offsets — `0x948c0c` is its multipliers at `+0x1b4`,
+/// `0x948c18` its knots at `+0x1c0`, `0x948c2c` its **period** at `+0x1d4`
+/// (its last knot, the same idiom), and `0x948ca8` its origin at `+0x250`.
+///
+/// So it is built exactly like a mode's curve, with the **same** multiplier
+/// table, and its sample points are 7.5 and 8.7 (from `0x684500`/`0x684504`,
+/// which is the next `0x38` record after BigTongue in the same array).
+///
+/// It is enabled on shipped data: the gate `DAT_00948a88` is its `+0x30`
+/// enable flag, pointing at `0x684200`, whose value in the image is 1.
+/// `FUN_005bd140` clears it only to silence the ripple during its probe pass
+/// and restores it afterwards.
+#[derive(Debug, Clone)]
+pub struct Ripple {
+    /// The ripple's own curve, same construction as a mode's.
+    pub curve: Spline,
+    /// One period: the curve's last knot.
+    pub period: f32,
+}
+
+/// The ripple's sample points, `0x684500` and `0x684504`.
+pub const RIPPLE_SAMPLE_AT: [f32; 2] = [7.5, 8.7];
+
+impl Ripple {
+    /// Build the ripple for a wave, from its index-to-x spline.
+    pub fn build(index_to_x: &Spline) -> Option<Ripple> {
+        let v1 = index_to_x.eval(ModeCurve::map_index(&index_to_x.x, RIPPLE_SAMPLE_AT[0]));
+        let v2 = index_to_x.eval(ModeCurve::map_index(&index_to_x.x, RIPPLE_SAMPLE_AT[1]));
+        let delta = v2 - v1;
+        let values: Vec<f32> = MULTIPLIERS.iter().map(|m| delta * m).collect();
+        let mut knots = values.clone();
+        knots[NUDGED_KNOT] += delta;
+        let curve = Spline::fit(&Spline::dedup_knots(&knots), &values).ok()?;
+        let period = knots[MULTIPLIERS.len() - 1];
+        Some(Ripple { curve, period })
+    }
+
+    /// The rippled value for a plain breaking-line value.
+    ///
+    /// ```text
+    /// u = v + |phase| + (b8 - b4)
+    /// w = u - trunc(u / period) * period
+    /// return spline(w) + v - w
+    /// ```
+    ///
+    /// The extent added before the wrap is a bias that makes a truncating
+    /// modulo behave as a true one for negative inputs. The result adds the
+    /// curve's **deviation from the identity** to the plain value, so what the
+    /// ripple contributes is a periodic bump rather than a position.
+    pub fn apply(&self, v: f32, phase: f32, extent: (f32, f32)) -> f32 {
+        if self.period <= 0.0 {
+            return v;
+        }
+        let u = v + phase.abs() + (extent.1 - extent.0);
+        let w = u - (u / self.period).trunc() * self.period;
+        self.curve.eval(w) + v - w
+    }
 }
 
 /// A mode's curve, built for one wave.
@@ -107,6 +236,16 @@ pub struct ModeCurve {
     pub span: f32,
     /// The wave's x extent, `DAT_006840b4` and `DAT_006840b8`.
     pub extent: (f32, f32),
+    /// Tongue's intermediate shape `r`, the one its slot 1 crossfades through.
+    ///
+    /// Built from the mode's two authored column tables rather than from
+    /// `delta * multiplier`: each table entry is a fractional column mapped
+    /// through the index-to-x spline, the first giving knots and the second
+    /// values. No knot is nudged and no origin is written, and crucially the
+    /// result is an **absolute crest position** — slot 1 evaluates it with the
+    /// raw argument and does not add the input back, because the values are
+    /// already x coordinates.
+    pub second: Option<Spline>,
 }
 
 impl ModeCurve {
@@ -163,6 +302,20 @@ impl ModeCurve {
             grid.point(n - 1, 0).expect("in range").pos[0],
         );
 
+        // Tongue's intermediate shape. Its tables are column positions, so
+        // they go through the same index mapping the sample points do.
+        let second = p.second_shape.and_then(|(ka, kb)| {
+            let knots: Vec<f32> = ka
+                .iter()
+                .map(|c| index_to_x.eval(Self::map_index(&index_to_x.x, *c)))
+                .collect();
+            let values: Vec<f32> = kb
+                .iter()
+                .map(|c| index_to_x.eval(Self::map_index(&index_to_x.x, *c)))
+                .collect();
+            Spline::fit(&knots, &values).ok()
+        });
+
         Some(ModeCurve {
             mode,
             index_to_x,
@@ -171,6 +324,7 @@ impl ModeCurve {
             origin,
             span,
             extent,
+            second,
         })
     }
 
@@ -198,21 +352,41 @@ impl ModeCurve {
         self.curve.eval(t) + x
     }
 
+    /// Tongue's intermediate shape at a crest position.
+    ///
+    /// Evaluated with the raw argument: no origin, no clamp, and no input
+    /// added back. The shape's own domain is the whole crest, because its
+    /// first table runs column 0 to 14.
+    pub fn second_at(&self, x: f32) -> Option<f32> {
+        self.second.as_ref().map(|s| s.eval(x))
+    }
+
     /// Slot 1: the per-family stage blend over slot 2.
     ///
-    /// Tongue's intermediate shape `r` is its second spline, which lives in a
-    /// second table group on the object and is not rebuilt here, so Tongue's
-    /// stages 1 to 3 fall back to the shapes that do not need it. That is a
-    /// stated gap, not an approximation of the real curve.
+    /// Tongue passes through three shapes rather than two — the identity, its
+    /// own folded shape `r`, and the slot-2 curve — crossfading between them
+    /// across stages 1 to 4. If `r` could not be built the Tongue stages that
+    /// need it fall back to the identity rather than substituting a shape the
+    /// engine would not use.
     pub fn eval(&self, x: f32, at: Stage) -> f32 {
         let c = |s: Stage| self.slot2(x, s);
+        let r = || self.second_at(x);
         match (self.mode, at.stage) {
             (_, 0) => x,
             (Mode::Rush | Mode::BigRush, 1) => (c(at) - x) * at.k * at.k + x,
             (Mode::Surge | Mode::BigSurge, 1..=4) => c(at),
             (Mode::Rush | Mode::BigRush, 2..=4) => c(at),
+            // Tongue: identity -> r -> c, then the shared ease-out.
+            (Mode::Tongue | Mode::BigTongue, 1) => match r() {
+                Some(r) => (1.0 - at.k) * x + at.k * r,
+                None => x,
+            },
+            (Mode::Tongue | Mode::BigTongue, 2) => r().unwrap_or(x),
+            (Mode::Tongue | Mode::BigTongue, 3) => match r() {
+                Some(r) => at.k * c(at) + (1.0 - at.k) * r,
+                None => x,
+            },
             (Mode::Tongue | Mode::BigTongue, 4) => c(at),
-            (Mode::Tongue | Mode::BigTongue, 1..=3) => x,
             (_, 5) => {
                 let w = 1.0 - at.k;
                 (c(at) - x) * w * w + x
@@ -232,9 +406,42 @@ impl ModeCurve {
     /// exactly as in the original, where the block sits outside the stage
     /// check. A wave with no break in effect still builds and closes out.
     pub fn breaking_line(&self, x: f32, at: Stage, mirrored: bool, wave: WavePhase) -> f32 {
+        self.breaking_line_rippled(x, at, mirrored, wave, None, 0.0)
+    }
+
+    /// `FUN_005be2b0` in full, with the ripple.
+    ///
+    /// The ripple is blended by the break's lifecycle stage, and the weights
+    /// are worth reading closely: at stage **0** the ripple is taken *alone*,
+    /// so a wave with no break in effect is not flat — it ripples. Stage 1
+    /// eases from the ripple to the plain curve as the break takes hold and
+    /// stage 5 eases back, while stages 2 to 4 ignore it entirely.
+    pub fn breaking_line_rippled(
+        &self,
+        x: f32,
+        at: Stage,
+        mirrored: bool,
+        wave: WavePhase,
+        ripple: Option<&Ripple>,
+        phase: f32,
+    ) -> f32 {
         let (b4, b8) = self.extent;
         let xm = if mirrored { (b4 + b8) - x } else { x };
-        let v = self.eval(xm, at).clamp(b4, b8);
+        let plain = self.eval(xm, at).clamp(b4, b8);
+
+        let v = match ripple {
+            Some(r) => {
+                let rippled = r.apply(plain, phase, self.extent);
+                let blended = match at.stage {
+                    0 => rippled,
+                    1 => at.k * plain + (1.0 - at.k) * rippled,
+                    5 => at.k * rippled + (1.0 - at.k) * plain,
+                    _ => plain,
+                };
+                blended.clamp(b4, b8)
+            }
+            None => plain,
+        };
 
         let span = b8 - b4;
         if span.abs() < f32::EPSILON {
@@ -362,6 +569,7 @@ mod tests {
                 origin: 0.0,
                 span: 2.0,
                 extent: (-10.0, 10.0),
+                second: None,
             };
             assert_eq!(c.eval(3.0, at), 3.0, "{m:?} must not move at stage 0");
         }
@@ -412,6 +620,7 @@ mod tests {
             origin: 0.0,
             span: 2.0,
             extent: (-10.0, 10.0),
+            second: None,
         };
         let start = Stage { stage: 1, k: 0.0 };
         let end = Stage { stage: 1, k: 1.0 };
@@ -529,6 +738,43 @@ impl Surface {
 mod phase_tests {
     use super::*;
 
+    /// The three phases, from the engine's own constants.
+    #[test]
+    fn phase_layout_matches_the_engine() {
+        // At the floor the split is even: 5 building, 5 standing, 5 closing.
+        let life = MIN_WAVE_LIFE;
+        assert_eq!(WavePhase::at(0.0, life).phase, 0);
+        assert_eq!(WavePhase::at(4.9, life).phase, 0);
+        assert_eq!(WavePhase::at(5.1, life).phase, 1);
+        assert_eq!(WavePhase::at(9.9, life).phase, 1);
+        assert_eq!(WavePhase::at(10.1, life).phase, 2);
+        assert_eq!(WavePhase::at(15.0, life).phase, 2);
+        // Progress runs 0 to 1 within each.
+        assert!((WavePhase::at(2.5, life).progress - 0.5).abs() < 1e-5);
+        assert!((WavePhase::at(12.5, life).progress - 0.5).abs() < 1e-5);
+
+        // A longer wave spends the extra time standing, with the building and
+        // closing stretches unchanged at five units each.
+        let long = 45.0;
+        assert_eq!(WavePhase::at(4.9, long).phase, 0);
+        assert_eq!(WavePhase::at(5.1, long).phase, 1);
+        assert_eq!(WavePhase::at(39.9, long).phase, 1);
+        assert_eq!(WavePhase::at(40.1, long).phase, 2);
+    }
+
+    /// A wave too short for both fixed stretches gets no standing phase, so
+    /// it builds for half its life and closes for the other half.
+    #[test]
+    fn a_short_wave_has_no_standing_phase() {
+        let life = 6.0;
+        assert_eq!(WavePhase::at(0.0, life).phase, 0);
+        assert_eq!(WavePhase::at(2.9, life).phase, 0);
+        // Nothing stands: past half-life it is already closing.
+        assert_eq!(WavePhase::at(3.1, life).phase, 2);
+        assert!((WavePhase::at(3.0, life).progress - 0.0).abs() < 1e-5);
+        assert!((WavePhase::at(6.0, life).progress - 1.0).abs() < 1e-5);
+    }
+
     fn curve() -> ModeCurve {
         ModeCurve {
             mode: Mode::Surge,
@@ -538,6 +784,7 @@ mod phase_tests {
             origin: 0.0,
             span: 2.0,
             extent: (0.0, 100.0),
+            second: None,
         }
     }
 

@@ -171,6 +171,19 @@ pub struct ModeParams {
     /// `stage_start[5]` to get the moment the whole break ends, which only
     /// makes sense for a length.
     pub stage_durations: [f32; 5],
+    /// Tongue's two authored column tables, from `this+0x254` and
+    /// `this+0x258`, or `None` for the modes that have no second shape.
+    ///
+    /// Only Tongue and BigTongue carry these, which is why their records are
+    /// `0x68` bytes against the simple modes' `0x38`: the two tables are
+    /// prepended to the otherwise identical layout.
+    ///
+    /// Both hold **fractional column positions**, mapped through the
+    /// index-to-x spline when the shape is built. The first is the knots and
+    /// the second the values, and the second is deliberately **not
+    /// monotonic** — its fourth entry drops below its third, so the shape
+    /// folds backwards in the middle of the crest. That fold is the tongue.
+    pub second_shape: Option<([f32; 6], [f32; 6])>,
     /// The six multipliers at `this+0x1b4` that slot 0 scales its curve by.
     ///
     /// All six modes share the same table, so this is the same array six
@@ -189,6 +202,44 @@ pub struct ModeParams {
 /// function; the nudge is what opens a plateau in the curve, and the plateau
 /// is the break.
 pub const MULTIPLIERS: [f32; 6] = [0.0, 0.25, 0.5, 0.5, 2.75, 3.75];
+
+/// Tongue's intermediate shape folds backwards, and that is deliberate.
+#[cfg(test)]
+mod second_shape_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tongues_have_a_second_shape() {
+        for (i, p) in MODE_PARAMS.iter().enumerate() {
+            let expect = matches!(i, 4 | 5);
+            assert_eq!(
+                p.second_shape.is_some(),
+                expect,
+                "{} second shape",
+                MODE_NAMES[i]
+            );
+        }
+    }
+
+    /// The knots are monotonic and span the whole crest; the values fold.
+    #[test]
+    fn the_second_shape_folds_in_the_middle() {
+        for m in [Mode::Tongue, Mode::BigTongue] {
+            let (knots, values) = MODE_PARAMS[m as usize].second_shape.expect("tables");
+            assert!(
+                knots.windows(2).all(|w| w[1] > w[0]),
+                "{m:?} knots must be strictly increasing: {knots:?}"
+            );
+            // Column 0 to 14 is the full range of a 15-column grid, so the
+            // shape's domain is exactly the crest and needs no clamp.
+            assert_eq!((knots[0], knots[5]), (0.0, 14.0), "{m:?} spans the crest");
+            assert_eq!((values[0], values[5]), (0.0, 14.0), "{m:?} ends match");
+            // The fold: one value drops below its predecessor.
+            let folds: Vec<usize> = (1..6).filter(|&i| values[i] < values[i - 1]).collect();
+            assert_eq!(folds, [3], "{m:?} should fold exactly once, at index 3");
+        }
+    }
+}
 
 /// The index slot 0 nudges: the last whose value repeats its predecessor.
 pub const NUDGED_KNOT: usize = 3;
@@ -209,36 +260,48 @@ pub const NUDGED_KNOT: usize = 3;
 pub const MODE_PARAMS: [ModeParams; 6] = [
     // Rush
     ModeParams {
+        second_shape: None,
         sample_at: [5.0, 10.3],
         stage_durations: [10.0, 2.5, 0.0, 0.0, 10.0],
         multipliers: MULTIPLIERS,
     },
     // BigRush
     ModeParams {
+        second_shape: None,
         sample_at: [4.5, 11.0],
         stage_durations: [12.0, 2.5, 0.0, 0.0, 12.0],
         multipliers: MULTIPLIERS,
     },
     // Surge
     ModeParams {
+        second_shape: None,
         sample_at: [5.0, 10.3],
         stage_durations: [10.0, 2.5, 0.0, 0.0, 10.0],
         multipliers: MULTIPLIERS,
     },
     // BigSurge
     ModeParams {
+        second_shape: None,
         sample_at: [4.5, 11.0],
         stage_durations: [10.0, 2.5, 0.0, 0.0, 12.0],
         multipliers: MULTIPLIERS,
     },
     // Tongue
     ModeParams {
+        second_shape: Some((
+            [0.0, 7.0, 9.5, 11.0, 12.0, 14.0],
+            [0.0, 7.0, 9.5, 5.5, 11.5, 14.0],
+        )),
         sample_at: [4.5, 11.0],
         stage_durations: [8.0, 1.0, 8.0, 1.0, 10.0],
         multipliers: MULTIPLIERS,
     },
     // BigTongue
     ModeParams {
+        second_shape: Some((
+            [0.0, 7.0, 10.0, 11.5, 12.0, 14.0],
+            [0.0, 7.0, 10.0, 5.5, 10.5, 14.0],
+        )),
         sample_at: [4.7, 11.5],
         stage_durations: [8.0, 1.0, 8.0, 1.0, 12.0],
         multipliers: MULTIPLIERS,
