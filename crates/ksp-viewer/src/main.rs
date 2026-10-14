@@ -47,6 +47,19 @@ struct Framing {
     radius: f32,
 }
 
+/// The wave's own framing, kept aside so `[f]` can swap to it.
+///
+/// A level is mostly backdrop -- Jaws' beach card is radius 1,325 and its sky
+/// domes 12,000 -- while the wave is radius 110. Framed on the whole scene the
+/// wave is a correctly-sized speck, so there has to be a way to go to it.
+#[derive(Resource)]
+struct WaveFraming {
+    center: Vec3,
+    radius: f32,
+    scene_center: Vec3,
+    scene_radius: f32,
+}
+
 #[derive(Component)]
 struct Orbit;
 
@@ -102,7 +115,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] wave regions, [r] reset";
+                        [b] show all, [w] wave colouring, [f] frame the wave, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -175,7 +188,8 @@ fn input(
     mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     mut view: ResMut<View>,
-    framing: Option<Res<Framing>>,
+    mut framing: Option<ResMut<Framing>>,
+    wave_framing: Option<Res<WaveFraming>>,
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -229,11 +243,37 @@ fn input(
             }
         );
     }
+    if keys.just_pressed(KeyCode::KeyF)
+        && let (Some(wave), Some(framing)) = (wave_framing.as_ref(), framing.as_mut())
+    {
+        // Swap by distance to whichever centre we are not at.
+        let at_wave = framing.center.distance(wave.center) < 1.0;
+        let (center, radius) = if at_wave {
+            (wave.scene_center, wave.scene_radius)
+        } else {
+            (wave.center, wave.radius)
+        };
+        framing.center = center;
+        framing.radius = radius;
+        view.distance = radius * 2.2;
+        info!(
+            "framed on {} at ({:.0} {:.0} {:.0}) radius {:.0}",
+            if at_wave {
+                "the whole scene"
+            } else {
+                "the wave"
+            },
+            center.x,
+            center.y,
+            center.z,
+            radius
+        );
+    }
     if keys.just_pressed(KeyCode::KeyR) {
         // Reset the framing, but scaled to this model: a fixed distance would
         // put a surfboard off screen and bury a level in the camera.
         let spinning = view.spinning;
-        let distance = framing.map_or(3.0, |f| f.radius * 3.0);
+        let distance = framing.as_ref().map_or(3.0, |f| f.radius * 3.0);
         *view = View {
             spinning,
             distance,
@@ -494,14 +534,32 @@ fn load_mesh(
                         w.beach, w.grid, w.scale, w.triangles, w.height, w.duration
                     );
                     info!(
-                        "wave spans x {:.0}..{:.0}  y {:.2}..{:.2}  z {:.0}..{:.0}; [w] shows its region ids",
+                        "wave spans x {:.0}..{:.0}  y {:.2}..{:.2}  z {:.0}..{:.0}; [f] frames it, [w] recolours it",
                         w.min.x, w.max.x, w.min.y, w.max.y, w.min.z, w.max.z
+                    );
+                    // Measured against Kelly's own posed height of 1.59 units,
+                    // which is where the claim that these grids are correctly
+                    // scaled comes from: the shipped heights rank the real
+                    // spots in the real order, Mav Big and Cortes Bank at the
+                    // top and Sebastian Inlet last.
+                    info!(
+                        "that is {:.1} surfers tall, about {:.0} ft of face",
+                        w.height / 1.59,
+                        w.height / 1.59 * 5.8
                     );
                 }
                 if let Some(region) = &loaded.skipped_region {
                     info!(
                         "not drawing the region mesh {region}: horizon backdrop with engine-generated texture coordinates"
                     );
+                }
+                if let Some(w) = &loaded.wave {
+                    commands.insert_resource(WaveFraming {
+                        center: (w.min + w.max) * 0.5,
+                        radius: (w.max - w.min).length() * 0.5,
+                        scene_center: centre,
+                        scene_radius: radius,
+                    });
                 }
                 commands.insert_resource(Framing {
                     center: centre,

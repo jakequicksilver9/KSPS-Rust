@@ -13,9 +13,9 @@
 //! every grid they are 128 as well — so the tinted view is mostly flat, with
 //! the authored variation showing through where there is any.
 
-use bevy::prelude::*;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
 use ksp_formats::wave::Wave;
 
 /// Marks a spawned wave surface, and which of the two views it is.
@@ -70,10 +70,10 @@ fn normals(grid: &Wave, positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
     let mut out = Vec::with_capacity(positions.len());
     for ix in 0..grid.x_samples {
         for iz in 0..grid.z_samples {
-            let dx = at(ix.saturating_add(1).min(grid.x_samples - 1), iz)
-                - at(ix.saturating_sub(1), iz);
-            let dz = at(ix, iz.saturating_add(1).min(grid.z_samples - 1))
-                - at(ix, iz.saturating_sub(1));
+            let dx =
+                at(ix.saturating_add(1).min(grid.x_samples - 1), iz) - at(ix.saturating_sub(1), iz);
+            let dz =
+                at(ix, iz.saturating_add(1).min(grid.z_samples - 1)) - at(ix, iz.saturating_sub(1));
             let n = dz.cross(dx);
             out.push(n.try_normalize().unwrap_or(Vec3::Y).to_array());
         }
