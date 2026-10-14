@@ -54,3 +54,8 @@ venv/
 Thumbs.db
 desktop.ini
 *~
+
+# Screenshots of the viewer. These depict geometry derived from the shipped
+# .WAVE grids, so they fall under the clean-room rule above: useful to look
+# at while working, never committed.
+/captures/
