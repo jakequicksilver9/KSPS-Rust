@@ -18,7 +18,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use ksp_formats::breakfile::{BreakScript, Lcg, Mode};
 use ksp_formats::wave::Wave;
-use ksp_formats::wavemode::{ModeCurve, Stage, Surface};
+use ksp_formats::wavemode::{ModeCurve, Stage, Surface, WavePhase};
 
 /// Marks a spawned wave surface, and which of the two views it is.
 #[derive(Component)]
@@ -693,15 +693,17 @@ pub fn rebuild_warped(
     grid: &Wave,
     surface: &Surface,
     curve: Option<(&ModeCurve, Stage, bool)>,
+    phase: WavePhase,
     scale: f32,
 ) -> Mesh {
-    warped_mesh(grid, surface, curve, scale)
+    warped_mesh(grid, surface, curve, phase, scale)
 }
 
 fn warped_mesh(
     grid: &Wave,
     surface: &Surface,
     curve: Option<(&ModeCurve, Stage, bool)>,
+    phase: WavePhase,
     scale: f32,
 ) -> Mesh {
     let nz = grid.z_samples;
@@ -718,7 +720,7 @@ fn warped_mesh(
         // The displacement. With no break in effect this is x itself, so the
         // surface is the resting one and nothing is invented.
         let line = match curve {
-            Some((c, at, mirrored)) => c.breaking_line(x, at, mirrored),
+            Some((c, at, mirrored)) => c.breaking_line(x, at, mirrored, phase),
             None => x,
         };
         let column = surface.column(line, 1.0, 0.0);
@@ -790,7 +792,7 @@ pub fn spawn_warped(
     materials: &mut Assets<StandardMaterial>,
 ) -> Option<Handle<Mesh>> {
     let surface = Surface::build(grid, scale)?;
-    let mesh = warped_mesh(grid, &surface, None, scale);
+    let mesh = warped_mesh(grid, &surface, None, WavePhase::STANDING, scale);
     let handle = meshes.add(mesh);
     commands.spawn((
         Mesh3d(handle.clone()),
@@ -819,4 +821,37 @@ pub struct WarpState {
     pub mesh: Handle<Mesh>,
     /// Whether the wave breaks left or right: `DAT_00952a20`.
     pub mirrored: bool,
+}
+
+/// Fraction of a wave's life spent building and closing out.
+///
+/// The engine reads the three phases' start times and durations from tables at
+/// `DAT_00952a48` and `DAT_00952a3c`, which have not been read, so this split
+/// is a **presentation choice** of the same kind as [`CLOCK_RATE`]: the sweep's
+/// arithmetic is the engine's, its timing is not.
+pub const BUILD_FRACTION: f32 = 0.22;
+pub const CLOSE_FRACTION: f32 = 0.18;
+
+/// Where the wave is in its own lifecycle, from the break timeline's clock.
+///
+/// Phase 1 is the bulk of the ride, with the break modes doing the visible
+/// work; phases 0 and 2 sweep the whole breaking line in and out.
+pub fn wave_phase(clock: f32, span: f32) -> WavePhase {
+    if span <= 0.0 {
+        return WavePhase::STANDING;
+    }
+    let f = (clock / span).clamp(0.0, 1.0);
+    if f < BUILD_FRACTION {
+        WavePhase {
+            phase: 0,
+            progress: f / BUILD_FRACTION,
+        }
+    } else if f > 1.0 - CLOSE_FRACTION {
+        WavePhase {
+            phase: 2,
+            progress: (f - (1.0 - CLOSE_FRACTION)) / CLOSE_FRACTION,
+        }
+    } else {
+        WavePhase::STANDING
+    }
 }

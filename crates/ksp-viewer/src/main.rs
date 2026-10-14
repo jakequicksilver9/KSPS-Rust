@@ -1140,7 +1140,16 @@ fn warp_surface(
         (Some(c), Some((m, at))) => c.get(m).map(|c| (c, at, warp.mirrored)),
         _ => None,
     };
-    let mesh = wave::rebuild_warped(&warp.grid, &warp.surface, curve, warp.scale);
+    // The wave's own phase, which sweeps the whole breaking line in and out
+    // and is the largest motion in the system. Its arithmetic is the
+    // engine's; the fraction of the ride spent building and closing is this
+    // viewer's choice, because the phase duration tables are unread.
+    let phase = timeline
+        .as_ref()
+        .map_or(ksp_formats::wavemode::WavePhase::STANDING, |t| {
+            wave::wave_phase(t.clock, t.span)
+        });
+    let mesh = wave::rebuild_warped(&warp.grid, &warp.surface, curve, phase, warp.scale);
     if let Some(mut slot) = meshes.get_mut(&warp.mesh) {
         *slot = mesh;
     }

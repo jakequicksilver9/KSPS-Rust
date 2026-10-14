@@ -901,7 +901,7 @@ fn every_mode_curve_breaks_somewhere_on_its_wave() {
     };
     use ksp_formats::breakfile::{Mode, MODE_PARAMS};
     use ksp_formats::wave;
-    use ksp_formats::wavemode::{ModeCurve, Stage};
+    use ksp_formats::wavemode::{ModeCurve, Stage, WavePhase};
 
     let mut built = 0usize;
     for path in stash_paths(&root) {
@@ -1002,7 +1002,7 @@ fn every_mode_curve_breaks_somewhere_on_its_wave() {
                         };
                         for i in 0..grid.x_samples {
                             let x = grid.point(i, 0).expect("in range").pos[0];
-                            let v = c.breaking_line(x, at, false);
+                            let v = c.breaking_line(x, at, false, WavePhase::STANDING);
                             assert!(
                                 v >= c.extent.0 - 1e-3 && v <= c.extent.1 + 1e-3,
                                 "{name} {m:?} stage {stage}: line left the wave at {v}"

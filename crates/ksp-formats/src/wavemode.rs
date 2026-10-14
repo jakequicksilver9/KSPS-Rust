@@ -54,6 +54,43 @@ pub struct Stage {
     pub k: f32,
 }
 
+/// The wave's own lifecycle, separate from any break's.
+///
+/// `FUN_005be2b0`'s last stage normalises the breaking line across the crest
+/// and shifts it by the wave's progress, and it does so **whether or not a
+/// break is active** — the block sits outside the stage check. So this is the
+/// large-scale motion: the wave forming, standing, and closing out, with the
+/// break modes riding on top as a local curl.
+///
+/// `DAT_00949698` selects which of three phases the wave is in and
+/// `_DAT_00948ec0` is the progress through it, computed in `FUN_005bece0` as
+/// `(clock - start[phase]) / duration[phase]` from two tables at
+/// `DAT_00952a48` and `DAT_00952a3c`.
+///
+/// Phase 0 pins the line at the far end and sweeps it back as the wave builds;
+/// phase 1 leaves it alone; phase 2 sweeps it off the near end and shuts it
+/// down. Only phases 0 and 2 do anything, which is why a wave sitting in
+/// phase 1 shows the break modes and nothing else.
+///
+/// The arithmetic here is recovered exactly. The phase *durations* are not:
+/// they live in those two tables, which have not been read, so a caller has
+/// to supply the progress itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WavePhase {
+    /// 0 building, 1 standing, 2 closing out. Any other value behaves as 1.
+    pub phase: u32,
+    /// Progress through the current phase, 0 to 1.
+    pub progress: f32,
+}
+
+impl WavePhase {
+    /// The standing phase, in which this stage does nothing.
+    pub const STANDING: WavePhase = WavePhase {
+        phase: 1,
+        progress: 0.0,
+    };
+}
+
 /// A mode's curve, built for one wave.
 #[derive(Debug, Clone)]
 pub struct ModeCurve {
@@ -184,19 +221,49 @@ impl ModeCurve {
         }
     }
 
-    /// `FUN_005be2b0`, as far as it is recovered: mirror, then the curve,
-    /// clamped to the wave's x extent.
+    /// `FUN_005be2b0`: mirror, the mode's curve clamped to the wave's x
+    /// extent, then the wave-phase sweep.
     ///
-    /// The periodic ripple and the phase offset are left out deliberately.
-    /// Stages 2 to 4 skip the ripple anyway, and the phase offset depends on
-    /// `DAT_00949698` and a table whose origin is unidentified.
-    pub fn breaking_line(&self, x: f32, at: Stage, mirrored: bool) -> f32 {
+    /// The periodic ripple is left out deliberately — stages 2 to 4 skip it
+    /// anyway, and it needs a table (`DAT_00948c0c`) built at run time from
+    /// something unidentified. Everything else here is the engine's.
+    ///
+    /// Note the phase sweep applies even at stage 0 and after a break ends,
+    /// exactly as in the original, where the block sits outside the stage
+    /// check. A wave with no break in effect still builds and closes out.
+    pub fn breaking_line(&self, x: f32, at: Stage, mirrored: bool, wave: WavePhase) -> f32 {
         let (b4, b8) = self.extent;
         let xm = if mirrored { (b4 + b8) - x } else { x };
-        self.eval(xm, at).clamp(b4, b8)
+        let v = self.eval(xm, at).clamp(b4, b8);
+
+        let span = b8 - b4;
+        if span.abs() < f32::EPSILON {
+            return v;
+        }
+        let mut t = (v - b4) / span;
+        match wave.phase {
+            0 => {
+                t = (t + 1.0) - wave.progress;
+                if t > 1.0 {
+                    t = 1.0;
+                }
+            }
+            2 => {
+                t -= wave.progress;
+                if t < 0.0 {
+                    // The engine returns `0.0 * span + b4` outright here.
+                    return b4;
+                }
+            }
+            _ => {}
+        }
+        t * span + b4
     }
 
     /// The stretch of crest the plateau currently covers, in x coordinates.
+    ///
+    /// This ignores the wave-phase sweep, so it is where the break sits
+    /// relative to the crest rather than where the sweep has carried it.
     ///
     /// The plateau is the interval between the repeated knot and the knot the
     /// nudge moved, mapped back out of the curve's domain. This is the
@@ -455,6 +522,82 @@ impl Surface {
     pub fn position(&self, col: f32, row: f32) -> [f32; 3] {
         let x = self.index_to_x.eval(col);
         [x, self.height(x, row), self.index_to_z.eval(row)]
+    }
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use super::*;
+
+    fn curve() -> ModeCurve {
+        ModeCurve {
+            mode: Mode::Surge,
+            index_to_x: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 50.0, 100.0]).unwrap(),
+            curve: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap(),
+            delta: 10.0,
+            origin: 0.0,
+            span: 2.0,
+            extent: (0.0, 100.0),
+        }
+    }
+
+    /// Phase 1 leaves the line untouched: the sweep is a no-op while the wave
+    /// stands, which is why the break modes are all you see then.
+    #[test]
+    fn the_standing_phase_changes_nothing() {
+        let c = curve();
+        let at = Stage { stage: 6, k: 0.0 };
+        for x in [0.0f32, 25.0, 50.0, 99.0] {
+            let got = c.breaking_line(x, at, false, WavePhase::STANDING);
+            assert!((got - x).abs() < 1e-3, "x={x} became {got}");
+        }
+    }
+
+    /// Phase 0 starts with the whole crest pinned at the far end and sweeps
+    /// back to the true line. That is the wave building, and it is the
+    /// largest motion in the system.
+    #[test]
+    fn the_building_phase_sweeps_in_from_the_far_end() {
+        let c = curve();
+        let at = Stage { stage: 6, k: 0.0 };
+        // At progress 0 every position reads the far edge.
+        for x in [0.0f32, 25.0, 50.0, 99.0] {
+            let got = c.breaking_line(x, at, false, WavePhase { phase: 0, progress: 0.0 });
+            assert!((got - 100.0).abs() < 1e-3, "x={x} should pin to b8, got {got}");
+        }
+        // At full progress it is the identity again.
+        for x in [0.0f32, 25.0, 50.0, 99.0] {
+            let got = c.breaking_line(x, at, false, WavePhase { phase: 0, progress: 1.0 });
+            assert!((got - x).abs() < 1e-3, "x={x} became {got}");
+        }
+        // And it is monotonic in progress: the sweep only moves one way.
+        let mut last = f32::INFINITY;
+        for i in 0..=10 {
+            let p = i as f32 / 10.0;
+            let v = c.breaking_line(25.0, at, false, WavePhase { phase: 0, progress: p });
+            assert!(v <= last + 1e-4, "sweep reversed at progress {p}");
+            last = v;
+        }
+    }
+
+    /// Phase 2 sweeps off the near end, and once a position has gone past it
+    /// returns `b4` outright rather than going negative.
+    #[test]
+    fn the_closing_phase_shuts_down_from_the_near_end() {
+        let c = curve();
+        let at = Stage { stage: 6, k: 0.0 };
+        assert!(
+            (c.breaking_line(50.0, at, false, WavePhase { phase: 2, progress: 0.0 }) - 50.0).abs()
+                < 1e-3
+        );
+        // Half swept: 50 is at t=0.5, so progress 0.5 puts it exactly at b4.
+        let v = c.breaking_line(50.0, at, false, WavePhase { phase: 2, progress: 0.5 });
+        assert!((v - 0.0).abs() < 1e-3, "got {v}");
+        // Past it, pinned at b4 rather than running negative.
+        for p in [0.6f32, 0.9, 1.0] {
+            let v = c.breaking_line(50.0, at, false, WavePhase { phase: 2, progress: p });
+            assert_eq!(v, 0.0, "progress {p} should pin to b4");
+        }
     }
 }
 
