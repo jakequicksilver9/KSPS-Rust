@@ -237,6 +237,97 @@ their grid in their own stash. The three misses are one shipped-asset bug:
 with the space — the same class of slip as `LENSFLARE.ENT`'s missing
 `chunkend`.
 
+## 4a. `WAVEDATA.DAT` — everything about the wave that is not its shape
+
+The `.BEACH` table's `wavedata` column names a line in one global file in
+`SYSTEM.ST2`. It is the largest table of tuning values the game ships, and its
+loader `FUN_005c2850` is about as plain as a loader gets:
+
+```
+read "wavedata.dat"
+cursor = 0x92c6c8
+do {
+    sscanf(line, "%[^,], %f, %f, ...", cursor + 0x00, cursor + 0x20, ...)
+    line = strchr(line, '
+') + 1
+    cursor += 0x248
+} while (cursor < 0x930fc0)
+```
+
+Three numbers in that loop settle the format with nothing left to guess:
+
+- the stride is `0x248`, and a `0x20`-byte name buffer plus 138 four-byte
+  values is `0x20 + 0x228 = 0x248` **exactly**;
+- `(0x930fc0 - 0x92c908) / 0x248` is **exactly 31**, and the file has exactly
+  31 lines;
+- the format string at `0x684cb8` has **exactly 139 conversions**, and the
+  lines have exactly 139 fields.
+
+### The conversions are not all floats
+
+The format reads 128 values with `%f`, **seven with `%x`** and **three with
+`%d`**, writing integers into slots that live in the same array as the floats.
+The file agrees precisely: the columns holding `0x` literals are exactly the
+seven the format reads with `%x`.
+
+That agreement was worth checking, because a first pass transcribed the format
+string by hand, got two `%f` groups wrong, and appeared to show the data
+misaligned against the parser from column 90 on — which would have meant the
+engine silently reading colours as floats. Reading the bytes back out of the
+exe at a computed offset showed the conversions are at 92/93/94, matching the
+data. No misalignment exists. The corpus test now asserts the agreement slot
+by slot so the mistake cannot come back.
+
+Slot numbers below are **value indices**: slot 0 is the first number after the
+name, one less than its column in the file.
+
+The `%x` slots form three `colour, 0, colour` triples at 31/32/33, 61/62/63
+and 91/92/93, with alpha bytes of 0x00, 0x20, 0x40, 0x7f and 0x80 — so alpha
+carries meaning. They are hand-authored: the file mixes `0x00D2E3F8` and
+`0x00a0a8a0` in the same column.
+
+### One shipped bug
+
+`GLAND2` slot 63 is `0x7fdefefef` — **nine hex digits**, a stray-digit typo and
+the only malformed literal in the file. The engine cannot reject it, so the
+reader accumulates digits with wrapping the way a naive `scanf` does, giving
+`0xfdefefef`: an intended half alpha of `0x7f` becomes a near-opaque `0xfd`.
+If that slot is a blended colour, the bug is visible in the shipped game. The
+original's `%x` behaviour on an overflowing literal is implementation-defined,
+so this is the likely reading rather than a confirmed one.
+
+### Structure recovered from the shape of the data
+
+The file holds 25 real beaches plus **six developer entries** — `test_big_wave`,
+`test_buoy`, `test_icon`, `test_moving_wave`, `test_no_tube`,
+`test_small_wave` — and the binary keeps a `Test Big Wave` debug-menu string to
+reach them.
+
+Across the 25 real beaches, 32 of the 138 values are zero everywhere, 26 are
+constant and non-zero, and 80 vary. The constants fall into a pattern: slots
+52, 56 and 60 are constant at 15, 1 and 1, and so are 82, 86 and 90 — exactly
+30 later, and the second colour triple is 30 after the first.
+
+Comparing those two spans slot by slot, **25 of 30 agree on both conversion
+type and shape** (zero / constant / varying), including the colour triple's
+position and a nine-slot run of zeros. The five that differ are all at the
+trailing edge, where the shared structure runs out. So the record contains two
+parallel 30-slot sub-blocks at 52 and 82, each laid out as a constant, three
+varying values, a constant, three more varying, a constant, a colour triple, a
+few varying values, then zeros.
+
+Counts, sizes, lifetimes and a colour ramp is what a particle emitter's
+parameters look like, and the wave has visible spray off the lip and off the
+board. But that is a reading of the shape, not something the loader states, so
+the blocks are exposed as `SUB_BLOCKS` and left unnamed.
+
+### What is not known
+
+What any individual slot *means*. The loader reads all 138 positionally and
+names none of them, so attributing them needs the readers in the wave
+subsystem at `0x5bb1e0`..`0x5c70a0`, which is still unread. The reader gives
+exact, typed access to every value and claims nothing about semantics.
+
 ## 5. `.TER` and `.SCN` — the level graph
 
 `.SCN` is the scene root and names its parts explicitly:

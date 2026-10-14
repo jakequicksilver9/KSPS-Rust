@@ -30,6 +30,7 @@ pub mod name;
 pub mod scene;
 pub mod st2;
 pub mod wave;
+pub mod wavedata;
 pub mod xbmesh;
 
 use core::fmt;

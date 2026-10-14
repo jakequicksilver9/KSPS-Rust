@@ -573,3 +573,68 @@ fn every_beach_names_a_wave() {
             .collect()
     );
 }
+
+#[test]
+fn wavedata_matches_its_loader() {
+    let Some(root) = data_root() else {
+        return skip("wavedata_matches_its_loader");
+    };
+    use ksp_formats::{wave, wavedata};
+    // One global table in SYSTEM.ST2, selected per beach by the .BEACH file.
+    let mut table = None;
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            let Ok(name) = e.name() else { continue };
+            if name.ends_with("WAVEDATA.DAT") {
+                table = Some(wavedata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            } else if name.ends_with(".BEACH") {
+                for w in wave::parse_beach(stash.payload(e).expect("payload")).expect("parse") {
+                    wanted.push((name.clone(), w.wavedata));
+                }
+            }
+        }
+    }
+    let table = table.expect("found WAVEDATA.DAT");
+
+    // The loader's loop runs exactly 31 times, so a 32nd line would be read
+    // into the record after the table.
+    assert_eq!(table.len(), wavedata::RECORDS, "records in the table");
+    for r in &table {
+        assert_eq!(r.values.len(), wavedata::VALUES, "{} values", r.name);
+    }
+    let tests = table.iter().filter(|r| r.is_test_entry()).count();
+    assert_eq!(tests, 6, "developer entries left in the shipped file");
+
+    // The %x slots are exactly the columns holding 0x literals, with no
+    // misalignment. If a future reading of the format string disagreed, the
+    // colours would silently become denormal floats.
+    for r in &table {
+        for slot in 0..wavedata::VALUES {
+            let v = r.values[slot];
+            let is_color = v.as_color().is_some();
+            assert_eq!(
+                is_color,
+                wavedata::HEX_SLOTS.contains(&slot),
+                "{} slot {slot}: {v:?}",
+                r.name
+            );
+        }
+        // Three `colour, 0, colour` triples, with alpha carrying meaning.
+        for &base in &[31usize, 61, 91] {
+            assert!(r.color(base).is_some() && r.color(base + 2).is_some());
+        }
+    }
+
+    // Every .BEACH row names a record that exists.
+    assert_eq!(wanted.len(), 96, "wavedata references across all .BEACH files");
+    let mut unresolved = Vec::new();
+    for (beach, name) in &wanted {
+        if wavedata::find(&table, name).is_none() {
+            unresolved.push(format!("{beach}: {name}"));
+        }
+    }
+    assert!(unresolved.is_empty(), "{unresolved:#?}");
+}
