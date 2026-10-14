@@ -1,0 +1,238 @@
+//! `BEACHDATA.DAT` — the per-beach table, decoded against its own parser.
+//!
+//! One line per beach in `SYSTEM.ST2`, 25 of them, read by a single `sscanf`
+//! whose format string sits at `0x670798`. That string is the authority on the
+//! layout, exactly as it was for [`crate::wavedata`]:
+//!
+//! ```text
+//! %[^,] x7, then 81 numbers: 64 %f, 10 %d and 7 %x
+//! ```
+//!
+//! 88 conversions, and every shipped row has **exactly 88 fields**. The two
+//! agreeing is what makes this a reading rather than a guess.
+//!
+//! # What the columns are
+//!
+//! Only some are attributed, and the rest are left as measured values rather
+//! than given invented names.
+//!
+//! The seven leading strings are names: an id, a display name, the `.ST2`
+//! stem, and further spellings used by the front end. Two of them are the
+//! same on every line — `BOTTOM` and `BOTTOM_WALL`, which are the underwater
+//! set this project identified from the scene graph long before this table was
+//! read. A per-beach table whose constant columns name exactly that set is
+//! good evidence it is what it looks like.
+//!
+//! **16 of the 88 columns are identical across all 25 beaches.** Constants
+//! parked in a per-beach table are usually engine defaults someone never
+//! lifted out, and they are listed in [`CONSTANT_COLUMNS`] so a reimplementation
+//! can treat them as such rather than plumbing them per beach.
+//!
+//! Two blocks stand out by shape. Columns 47 and 68 each begin a run that
+//! starts with **two ARGB colours**, continues with pairs of small signed
+//! floats, and includes a constant mid-grey `0xff808080`. Layered water and
+//! sky material parameters are the obvious reading — a colour pair plus
+//! scroll rates — but the loader has not been read to confirm it, so the
+//! reader exposes them positionally and says no more.
+
+use crate::{Error, Result};
+
+/// Fields in a row, from the format string at `0x670798`.
+pub const FIELDS: usize = 88;
+
+/// Leading `%[^,]` string fields.
+pub const NAME_FIELDS: usize = 7;
+
+/// Beaches in the shipped table.
+pub const ROWS: usize = 25;
+
+/// Columns whose value is the same on every shipped line.
+///
+/// Measured, not assumed. See the module docs.
+pub const CONSTANT_COLUMNS: [usize; 16] = [5, 6, 18, 39, 51, 52, 55, 56, 59, 61, 66, 76, 81, 84, 85, 86];
+
+/// Column indices that the format string reads with `%x`.
+pub const HEX_COLUMNS: [usize; 7] = [47, 48, 61, 68, 69, 76, 83];
+
+/// Column indices that the format string reads with `%d`.
+pub const INT_COLUMNS: [usize; 10] = [7, 31, 35, 40, 41, 42, 43, 44, 45, 82];
+
+/// One field, typed the way the parser reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Field {
+    /// A `%[^,]` name.
+    Name(String),
+    /// A `%f`.
+    Float(f32),
+    /// A `%d`.
+    Int(i32),
+    /// A `%x`, almost always ARGB.
+    Hex(u32),
+}
+
+impl Field {
+    pub fn as_float(&self) -> Option<f32> {
+        match self {
+            Field::Float(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_name(&self) -> Option<&str> {
+        match self {
+            Field::Name(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// One beach's row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Beach {
+    pub fields: Vec<Field>,
+}
+
+impl Beach {
+    /// The row's first name, which is the id other files refer to it by.
+    pub fn id(&self) -> &str {
+        self.fields.first().and_then(Field::as_name).unwrap_or("")
+    }
+
+    /// The display name, the second column.
+    pub fn display_name(&self) -> &str {
+        self.fields.get(1).and_then(Field::as_name).unwrap_or("")
+    }
+
+    /// The `.ST2` stem this beach loads from, the third column.
+    pub fn stash(&self) -> &str {
+        self.fields.get(2).and_then(Field::as_name).unwrap_or("")
+    }
+
+    pub fn float(&self, column: usize) -> Option<f32> {
+        self.fields.get(column).and_then(Field::as_float)
+    }
+}
+
+/// Which kind the parser reads a column as.
+fn kind_of(column: usize) -> Field {
+    if column < NAME_FIELDS {
+        Field::Name(String::new())
+    } else if HEX_COLUMNS.contains(&column) {
+        Field::Hex(0)
+    } else if INT_COLUMNS.contains(&column) {
+        Field::Int(0)
+    } else {
+        Field::Float(0.0)
+    }
+}
+
+/// Parse `BEACHDATA.DAT`.
+///
+/// Like the other text tables, the payload is NUL-terminated and the cut is
+/// made at the first NUL: the bytes after it are whatever the build machine
+/// left in the buffer.
+pub fn parse(text: &[u8]) -> Result<Vec<Beach>> {
+    let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+    let text = core::str::from_utf8(&text[..end]).map_err(|_| Error::Grammar {
+        detail: "BEACHDATA.DAT is not ASCII".to_string(),
+    })?;
+
+    let mut out = Vec::new();
+    for (line_no, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut cells: Vec<&str> = line.split(',').map(str::trim).collect();
+        // The format string ends with a comma, so every line has a trailing
+        // empty cell. That is the parser's shape, not a malformed row.
+        while cells.last().is_some_and(|c| c.is_empty()) {
+            cells.pop();
+        }
+        if cells.len() != FIELDS {
+            return Err(Error::Grammar {
+                detail: format!(
+                    "BEACHDATA.DAT line {}: {} fields, the format string has {FIELDS}",
+                    line_no + 1,
+                    cells.len()
+                ),
+            });
+        }
+        let mut fields = Vec::with_capacity(FIELDS);
+        for (i, cell) in cells.iter().enumerate() {
+            let field = match kind_of(i) {
+                Field::Name(_) => Field::Name((*cell).to_string()),
+                Field::Hex(_) => {
+                    let body = cell.trim_start_matches("0x").trim_start_matches("0X");
+                    Field::Hex(u32::from_str_radix(body, 16).map_err(|_| Error::Grammar {
+                        detail: format!("BEACHDATA.DAT: {cell:?} is not hex"),
+                    })?)
+                }
+                Field::Int(_) => Field::Int(cell.parse().map_err(|_| Error::Grammar {
+                    detail: format!("BEACHDATA.DAT: {cell:?} is not an integer"),
+                })?),
+                Field::Float(_) => Field::Float(cell.parse().map_err(|_| Error::Grammar {
+                    detail: format!("BEACHDATA.DAT: {cell:?} is not a float"),
+                })?),
+            };
+            fields.push(field);
+        }
+        out.push(Beach { fields });
+    }
+    Ok(out)
+}
+
+/// Find a beach by its id, the first column.
+pub fn find<'a>(beaches: &'a [Beach], id: &str) -> Option<&'a Beach> {
+    beaches.iter().find(|b| b.id().eq_ignore_ascii_case(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: &str = "ANTARCTICA, ANTARCTICA, ANTARCTI, ANTARCTICA, ANTARCTICA, BOTTOM, \
+        BOTTOM_WALL, 1, 0, 1, .33, 9.6, .6, 108, .6, .6, 1.25, 1.8, 1.5, -.64, 225, -8, 175, \
+        -100, -95, 10, 328, -1056, 112, -64, 16, 116, 0, 1000, -3500, 1, -1091.4, 3886.55, \
+        3178.38, 180, 0, 0, 1, 1, 30, 1, .6, 0xFF0A2B1E, 0xFF304251, 1, 0, 0, 1, .5, 0, 0, .8, \
+        1, -1, 0, .3, 0xff808080, 4, -.3, 0, .3, 1, .13, 0xFF233234, 0xFF607285, 2, 0, .5, 0, \
+        1, -1, 0xff808080, 4, -.3, 0, .3, 1, 1, 0xFF2891A1, 10, 0, .75, 1,";
+
+    #[test]
+    fn parses_a_row_with_every_field_kind() {
+        let beaches = parse(ROW.as_bytes()).expect("parse");
+        assert_eq!(beaches.len(), 1);
+        let b = &beaches[0];
+        assert_eq!(b.fields.len(), FIELDS);
+        assert_eq!(b.id(), "ANTARCTICA");
+        assert_eq!(b.stash(), "ANTARCTI");
+        // the underwater set, constant on every shipped line
+        assert_eq!(b.fields[5], Field::Name("BOTTOM".into()));
+        assert_eq!(b.fields[6], Field::Name("BOTTOM_WALL".into()));
+        assert_eq!(b.fields[7], Field::Int(1));
+        assert_eq!(b.fields[18], Field::Float(1.5));
+        assert_eq!(b.fields[47], Field::Hex(0xFF0A_2B1E));
+        assert_eq!(b.fields[61], Field::Hex(0xff80_8080));
+    }
+
+    /// A trailing comma gives every line an empty last cell. Treating that as
+    /// a field would make every row one too long.
+    #[test]
+    fn the_trailing_comma_is_not_a_field() {
+        let beaches = parse(ROW.as_bytes()).expect("parse");
+        assert_eq!(beaches[0].fields.len(), FIELDS);
+        let without = ROW.trim_end_matches(',');
+        assert_eq!(parse(without.as_bytes()).expect("parse")[0].fields.len(), FIELDS);
+    }
+
+    #[test]
+    fn a_short_row_is_refused() {
+        assert!(parse(b"ONE, TWO, THREE,").is_err());
+    }
+
+    #[test]
+    fn lookup_is_case_insensitive() {
+        let beaches = parse(ROW.as_bytes()).expect("parse");
+        assert!(find(&beaches, "antarctica").is_some());
+        assert!(find(&beaches, "NOWHERE").is_none());
+    }
+}

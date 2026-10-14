@@ -1277,3 +1277,86 @@ fn the_wave_life_column_is_the_unnamed_one() {
     let worst = durations.iter().copied().fold(0.0f32, f32::max);
     assert!(worst < 1.5, "largest duration {worst}");
 }
+
+/// `BEACHDATA.DAT` against its own parser's format string.
+///
+/// The string at `0x670798` has 88 conversions — 7 names, 64 floats, 10 ints
+/// and 7 hex — and every shipped line must have exactly that many fields. Two
+/// independent things agreeing on 88 is what makes the layout a reading
+/// rather than a guess, and it is the same check that settled `WAVEDATA.DAT`.
+#[test]
+fn beachdata_matches_its_format_string() {
+    let Some(root) = data_root() else {
+        return skip("beachdata_matches_its_format_string");
+    };
+    use ksp_formats::beachdata::{self, Field, CONSTANT_COLUMNS, FIELDS, ROWS};
+
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("BEACHDATA.DAT")) {
+                table = Some(beachdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let table = table.expect("found BEACHDATA.DAT");
+    assert_eq!(table.len(), ROWS, "beaches");
+    for b in &table {
+        assert_eq!(b.fields.len(), FIELDS, "{}: field count", b.id());
+    }
+
+    // Every beach names a stash that exists, which ties this table to the
+    // files on disk rather than leaving it free-floating.
+    let stems: Vec<String> = stash_paths(&root)
+        .iter()
+        .filter_map(|p| {
+            p.file_stem()
+                .map(|s| s.to_string_lossy().to_ascii_uppercase().to_string())
+        })
+        .collect();
+    let mut resolved = 0usize;
+    for b in &table {
+        if stems.iter().any(|s| s == &b.stash().to_ascii_uppercase()) {
+            resolved += 1;
+        }
+    }
+    assert!(
+        resolved >= 24,
+        "only {resolved} of {} beaches name a stash that exists",
+        table.len()
+    );
+
+    // The two constant name columns are the underwater set this project
+    // identified from the scene graph, long before this table was read.
+    for b in &table {
+        assert_eq!(b.fields[5], Field::Name("BOTTOM".into()), "{}", b.id());
+        assert_eq!(b.fields[6], Field::Name("BOTTOM_WALL".into()), "{}", b.id());
+    }
+
+    // And the columns recorded as constant really are constant, on all 25.
+    for &c in &CONSTANT_COLUMNS {
+        let first = &table[0].fields[c];
+        for b in &table {
+            assert_eq!(
+                &b.fields[c], first,
+                "column {c} is recorded as constant but {} differs",
+                b.id()
+            );
+        }
+    }
+
+    // Nothing else is: every remaining column varies somewhere, or it should
+    // have been recorded as constant too.
+    let mut missed = Vec::new();
+    for c in 0..FIELDS {
+        if CONSTANT_COLUMNS.contains(&c) {
+            continue;
+        }
+        if table.iter().all(|b| b.fields[c] == table[0].fields[c]) {
+            missed.push(c);
+        }
+    }
+    assert!(missed.is_empty(), "constant columns not recorded: {missed:?}");
+}

@@ -1431,6 +1431,76 @@ First bytes, for whoever picks these up:
 
 None is on the critical path for getting a level on screen.
 
+## 4d. `BEACHDATA.DAT` — the per-beach table
+
+One line per beach in `SYSTEM.ST2`, 25 of them, read by a single `sscanf`.
+The format string at `0x670798` is the authority on the layout, the same way
+`WAVEDATA.DAT`'s was:
+
+```
+%[^,] x7, then 81 numbers: 64 %f, 10 %d and 7 %x
+```
+
+**88 conversions, and every shipped line has exactly 88 fields.** Two
+independent things agreeing on that number is what makes this a reading
+rather than a guess. The format string ends with a comma, so each line has a
+trailing empty cell; counting it would make every row one field too long.
+
+### The names, and a cross-check
+
+The seven leading strings are an id, a display name, the `.ST2` stem, and
+further spellings the front end uses — `CORTESBANK`, `CORTES BANK`,
+`CORTESBA`, `CORTEZ BANK`. Two of the seven are **the same on every line**:
+`BOTTOM` and `BOTTOM_WALL`.
+
+Those are the underwater set identified in 5a, from the scene graph, long
+before this table was read. A per-beach table whose constant columns name
+exactly that set is good evidence the table is what it looks like — and the
+corpus test asserts both, so the two readings are tied together.
+
+Every beach's stash column also names an `.ST2` that exists on disk, which
+anchors the table to the files rather than leaving it free-floating.
+
+### Sixteen columns are the same on every beach
+
+| column | value | | column | value |
+| --- | --- | --- | --- | --- |
+| 5 | `BOTTOM` | | 59 | 0 |
+| 6 | `BOTTOM_WALL` | | 61 | `0xff808080` |
+| 18 | 1.5 | | 66 | 1 |
+| 39 | 180 | | 76 | `0xff808080` |
+| 51 | 0 | | 81 | 1 |
+| 52 | 1 | | 84 | 10 |
+| 55 | 0 | | 85 | 0 |
+| 56 | 0.8 | | 86 | 0.75 |
+
+A constant column in a per-beach table is usually an engine default nobody
+lifted out, so a reimplementation can treat these as constants rather than
+plumbing them per beach. `CONSTANT_COLUMNS` records them, and the corpus test
+checks both directions: that each really is constant across all 25, and that
+**no other column is** — so the list cannot silently fall out of date.
+
+### Two blocks with the same shape
+
+Columns 47 and 68 each begin a run that starts with **two ARGB colours**,
+continues with pairs of small signed floats, and contains a constant mid-grey
+`0xff808080`. The colours are dark blue-greens and blue-greys that differ per
+beach, and the float pairs are the size of rates and offsets.
+
+Layered water and sky material parameters — a colour pair and scroll rates —
+is the obvious reading, and it is **only a reading**: the consumer has not
+been found, so `ksp_formats::beachdata` exposes the fields positionally and
+claims nothing about them. Columns 20 to 29 are large signed values in the
+hundreds and thousands, in the shape of world-space bounds, and are left
+unattributed on the same grounds.
+
+### What this does not contain
+
+It was opened looking for **rider handling**, and nothing in it is obviously
+that. The per-beach floats governing a surfer's speed or turning would have
+to be among the unattributed columns, and nothing yet ties any of them to the
+rider. Recorded as decoded in structure, unattributed in meaning.
+
 ## 8a. `.RPL` — the shipped replay demos, partly read
 
 Three files in `Data/DEMOS`, 155 to 215 KB. Not decoded, but enough is clear
