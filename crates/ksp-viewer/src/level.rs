@@ -107,11 +107,51 @@ fn index_meshes(stash: &st2::Stash) -> HashMap<String, String> {
     out
 }
 
+/// Build a material for one texture name.
+///
+/// Blending comes from the texture's own pixel format: an alpha-bearing DDS is
+/// blended, anything else is opaque. Nothing is back-face culled, because the
+/// level art leans on double-sided quads for spray, shafts and foliage.
+fn material_for(
+    texture: &str,
+    index: &mut TextureIndex,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    let found = (!texture.is_empty())
+        .then(|| index.resolve(texture))
+        .flatten();
+    let blended = found
+        .as_ref()
+        .is_some_and(|(b, _)| crate::textures::has_alpha(b));
+    let image = found
+        .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+        .map(|image| images.add(image));
+    materials.add(StandardMaterial {
+        base_color: if image.is_some() {
+            Color::WHITE
+        } else {
+            Color::srgb(0.7, 0.7, 0.68)
+        },
+        base_color_texture: image,
+        perceptual_roughness: 0.9,
+        reflectance: 0.04,
+        alpha_mode: if blended {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Opaque
+        },
+        cull_mode: None,
+        ..default()
+    })
+}
+
 /// Load every placed entity of a scene into the world.
 #[allow(clippy::too_many_arguments)]
 pub fn load(
     stash: &st2::Stash,
     scene: &scene::Scene,
+    terrain: &scene::Terrain,
     index: &mut TextureIndex,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -132,6 +172,56 @@ pub fn load(
         cutoff: 0.0,
     };
     let mut pieces: Vec<Piece> = Vec::new();
+
+    // The terrain's own region meshes first: for a beach this is the distant
+    // sea plane, and without it the scene has no ground at all.
+    for region in &terrain.regions {
+        let Some(name) = &region.meshfile else {
+            continue;
+        };
+        let Some(asset) = by_mesh_name.get(&name.to_ascii_uppercase()) else {
+            out.missing.push(name.clone());
+            continue;
+        };
+        let Some(entry) = stash.find(asset) else {
+            continue;
+        };
+        let Ok(payload) = stash.payload(entry) else {
+            continue;
+        };
+        let Ok(file) = xbmesh::MeshFile::parse(payload) else {
+            continue;
+        };
+        let Some(mesh) = file
+            .meshes
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        out.drawn += 1;
+        for section in &mesh.sections {
+            let Some(converted) = crate::section_mesh(&file, mesh, section) else {
+                continue;
+            };
+            out.triangles += converted.indices().map_or(0, |i| i.len()) / 3;
+            out.sections += 1;
+            let texture = file
+                .material(section)
+                .ok()
+                .and_then(|m| m.used().next().map(|t| t.name.clone()))
+                .unwrap_or_default();
+            let material = cache
+                .entry(texture.clone())
+                .or_insert_with(|| material_for(&texture, index, images, materials))
+                .clone();
+            commands.spawn((
+                Mesh3d(meshes.add(converted)),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+            ));
+        }
+    }
 
     for placement in scene.geometry() {
         // The entity file names the mesh; without it there is nothing to draw.
@@ -198,28 +288,7 @@ pub fn load(
                     .unwrap_or_default();
                 let material = cache
                     .entry(texture.clone())
-                    .or_insert_with(|| {
-                        let image = (!texture.is_empty())
-                            .then(|| index.resolve(&texture))
-                            .flatten()
-                            .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
-                            .map(|image| images.add(image));
-                        materials.add(StandardMaterial {
-                            base_color: if image.is_some() {
-                                Color::WHITE
-                            } else {
-                                Color::srgb(0.7, 0.7, 0.68)
-                            },
-                            base_color_texture: image,
-                            perceptual_roughness: 0.9,
-                            reflectance: 0.04,
-                            // Level art uses alpha for foliage, spray and the
-                            // like, and double-sided geometry is common.
-                            alpha_mode: AlphaMode::Mask(0.5),
-                            cull_mode: None,
-                            ..default()
-                        })
-                    })
+                    .or_insert_with(|| material_for(&texture, index, images, materials))
                     .clone();
                 commands.spawn((
                     Mesh3d(meshes.add(converted)),

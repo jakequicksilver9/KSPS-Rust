@@ -378,9 +378,23 @@ fn load_mesh(
         let text = String::from_utf8_lossy(stash.payload(scn).expect("payload")).into_owned();
         match scene::Scene::parse(&text) {
             Ok(parsed) => {
+                // The terrain file is named by the scene and lives in the same
+                // stash. For a beach its region mesh is the distant sea plane,
+                // and without it the level has no ground at all.
+                let terrain = stash
+                    .find(&parsed.terrain.to_ascii_uppercase())
+                    .and_then(|e| stash.payload(e).ok())
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+                    .and_then(|t| {
+                        scene::Terrain::parse(&t)
+                            .inspect_err(|err| warn!("terrain: {err}"))
+                            .ok()
+                    })
+                    .unwrap_or_default();
                 let loaded = level::load(
                     &stash,
                     &parsed,
+                    &terrain,
                     &mut index,
                     &mut commands,
                     &mut meshes,
@@ -390,9 +404,11 @@ fn load_mesh(
                 let size = loaded.max - loaded.min;
                 let centre = (loaded.min + loaded.max) * 0.5;
                 info!(
-                    "{}: terrain {}, {} placements, {} drawn, {} sections, {} triangles",
+                    "{}: terrain {} ({} region(s)), {} placements, {} drawn, \
+                     {} sections, {} triangles",
                     scn.name().unwrap_or_default(),
                     parsed.terrain,
+                    terrain.regions.len(),
                     loaded.placements,
                     loaded.drawn,
                     loaded.sections,

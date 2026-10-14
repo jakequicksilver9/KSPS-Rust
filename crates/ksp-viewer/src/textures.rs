@@ -239,6 +239,27 @@ fn sampler() -> ImageSampler {
     })
 }
 
+/// Does this DDS carry meaningful alpha?
+///
+/// Decided from the pixel format rather than guessed: DXT3 and DXT5 store an
+/// alpha channel, DXT1 at most one bit of it, and the uncompressed 32bpp
+/// surfaces have one too. The game's scrolling water, spray, cloud and light-
+/// shaft art relies on it, and drawing those opaque is what turns them into
+/// black quads.
+pub fn has_alpha(bytes: &[u8]) -> bool {
+    if bytes.len() < 0x58 || &bytes[..4] != b"DDS " {
+        return false;
+    }
+    let pf_flags = u32::from_le_bytes([bytes[0x50], bytes[0x51], bytes[0x52], bytes[0x53]]);
+    let four_cc = &bytes[0x54..0x58];
+    // DDPF_FOURCC
+    if pf_flags & 0x4 != 0 {
+        return matches!(four_cc, b"DXT3" | b"DXT5");
+    }
+    // DDPF_ALPHAPIXELS on an uncompressed surface
+    pf_flags & 0x1 != 0
+}
+
 /// Decode texture bytes into a Bevy image.
 ///
 /// `is_srgb` is true because these are base-colour maps: the game authored them
