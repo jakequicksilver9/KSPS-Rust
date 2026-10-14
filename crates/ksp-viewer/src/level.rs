@@ -286,31 +286,28 @@ pub fn load(
             };
             out.triangles += converted.indices().map_or(0, |i| i.len()) / 3;
             out.sections += 1;
-            // This is the sky dome's floor, not the sea. It sits at y = -624.6
+            // Drawn through the ordinary material path, with no special
+            // casing. This mesh is the sky dome's floor: it sits at y = -624.6
             // in Jaws, just below the dome's own base at -531.8, while the
-            // water surface is y = 0 -- the mountain card's bottom edge, the
-            // top of the bottom wall and the whitecaps sheet all sit there.
-            // The real ocean surface is the .WAVE simulation plus the
-            // shorebreak and whitecaps sheets, so nothing here is water.
+            // water line is y = 0 -- where the mountain card's bottom edge, the
+            // top of the bottom wall and the whitecaps sheet all are.
             //
-            // Drawn flat, deliberately. The region mesh's texture coordinates
-            // are generated at runtime rather than authored: the Jaws plane
-            // tiles the 256x256 `sky` texture five to nine times, which is a
-            // reflection and not a diffuse map, and the engine has texture
-            // transform paths for exactly this -- gated on mesh flag 0x40 in
-            // FUN_005f9470, with a coordinate offset on 0x200000. Tiling it as
-            // a diffuse map puts a grid of suns on the water, so until that
-            // transform is understood a flat colour is the honest stand-in.
+            // Drawing it as opaque water was worse than drawing it faithfully.
+            // A finite plane 624 units below eye level has its far edge about
+            // four degrees *below* the horizon, so it invented a false horizon
+            // under the mountains and made their bases look like they floated.
+            // Its own texture is the same `sky` the dome uses, which is what it
+            // should look like.
+            let parsed = file.material(section).ok();
+            let texture = parsed
+                .as_ref()
+                .and_then(|m| m.used().next().map(|t| t.name.clone()))
+                .unwrap_or_default();
+            let flags = parsed.as_ref().map_or(0, |m| m.flags);
+            let soft = has_vertex_alpha(&file, mesh, section);
             let material = cache
-                .entry("<terrain>".to_string())
-                .or_insert_with(|| {
-                    materials.add(StandardMaterial {
-                        base_color: Color::srgb(0.10, 0.22, 0.32),
-                        perceptual_roughness: 0.35,
-                        reflectance: 0.25,
-                        ..default()
-                    })
-                })
+                .entry(format!("{texture}/{flags:08x}/{soft}"))
+                .or_insert_with(|| material_for(&texture, flags, soft, index, images, materials))
                 .clone();
             commands.spawn((
                 Mesh3d(meshes.add(converted)),

@@ -173,7 +173,13 @@ fn input(
         motion.clear();
     }
     for scrolled in wheel.read() {
-        view.distance = (view.distance * (1.0 - scrolled.y * 0.12)).clamp(0.2, 40.0);
+        // Clamp relative to what is being looked at. A fixed 0.2..40 range
+        // suited a 1.6-unit surfer and broke completely on a level framed at
+        // around 2,250 units: the first scroll snapped to 40 and there was
+        // effectively one zoom setting.
+        let framed = framing.as_ref().map_or(10.0, |f| f.radius).max(0.1);
+        view.distance =
+            (view.distance * (1.0 - scrolled.y * 0.12)).clamp(framed * 0.004, framed * 12.0);
     }
 
     if keys.just_pressed(KeyCode::Space) {
