@@ -898,4 +898,13 @@ pub fn wave_phase(clock: f32, life: f32) -> WavePhase {
 /// How long a wave lives in this viewer, so the whole arc is visible.
 ///
 /// A viewing choice, not a recovered value: see [`wave_phase`].
-pub const DEMO_WAVE_LIFE: f32 = 30.0;
+///
+/// Long enough that the **standing** phase dominates, because the engine's
+/// own proportions are lopsided: building and closing are five seconds each
+/// and sweep the whole crest in that time, while a break cycle takes 22.5
+/// seconds to sweep a comparable distance. So the two phase sweeps are about
+/// four times faster than the break, and at a 30-second life they were a
+/// third of everything on screen -- the wave appeared to accelerate into its
+/// closeout and then restart. At 60 they are brief punctuation either side of
+/// two full break cycles, which is the shape of a real ride.
+pub const DEMO_WAVE_LIFE: f32 = 60.0;

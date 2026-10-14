@@ -73,7 +73,7 @@ fn main() {
         // the two surface oscillators.
         let (wphase, rphase, oscs) = if mode_name == "auto" {
             (
-                WavePhase::at(at_time.unwrap_or(0.0).rem_euclid(30.0), 30.0),
+                WavePhase::at(at_time.unwrap_or(0.0).rem_euclid(60.0), 60.0),
                 at_time.unwrap_or(0.0),
                 osc,
             )

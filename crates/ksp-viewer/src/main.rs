@@ -125,7 +125,7 @@ impl Default for View {
             wave_regions: false,
             wave_markers: false,
             wave_break_band: false,
-            time_scale: 4.0,
+            time_scale: 3.0,
             isolate: None,
         }
     }
