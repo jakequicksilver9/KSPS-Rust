@@ -553,6 +553,33 @@ fn load_wave(
             );
         }
         let ripple = ksp_formats::wavemode::Ripple::build(&surface.index_to_x);
+        // A board to ride it. Wave coordinates, so it starts partway along
+        // the crest and partway up the face.
+        let rows = (grid.z_samples - 1) as f32;
+        let start_x = surface.index_to_x.eval((grid.x_samples - 1) as f32 * 0.55);
+        commands.insert_resource(crate::surf::Surfer::new(start_x, rows));
+        commands.insert_resource(crate::surf::Handling::default());
+        commands.spawn((
+            Mesh3d(meshes.add(crate::surf::board_mesh())),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                // Unlit, so the board reads against the water from any angle.
+                // Its generated mesh has every normal pointing up, so lit it
+                // goes black as soon as the camera is behind it.
+                base_color: Color::srgb(0.98, 0.78, 0.16),
+                unlit: true,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            })),
+            Transform::IDENTITY,
+            crate::surf::Board,
+            crate::Piece("SURFBOARD".to_string()),
+        ));
+        info!(
+            "board: arrow keys to ride -- left/right drive along the crest, \
+             up/down climb and drop the face"
+        );
+
         commands.insert_resource(crate::wave::WarpState {
             grid: grid.clone(),
             surface,

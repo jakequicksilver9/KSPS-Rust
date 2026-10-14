@@ -680,6 +680,59 @@ pub const WARP_COLUMNS: usize = 72;
 /// Where `line` runs ahead of `x` the profile is drawn from further along the
 /// wave, which stacks steep water over flat and is what makes the lip pitch.
 /// The warp is the engine's; the column count is this viewer's.
+/// Everything needed to place a point on the wave as it is currently drawn.
+///
+/// The warped surface is rebuilt every frame from the breaking line, so
+/// anything riding it has to be sampled through the **same** chain or it will
+/// float above or sink through the water.
+#[derive(Clone, Copy)]
+pub struct WaveSample<'a> {
+    pub surface: &'a Surface,
+    pub curve: Option<(&'a ModeCurve, Stage, bool)>,
+    pub phase: WavePhase,
+    pub ripple: Option<(&'a Ripple, f32)>,
+    pub osc: (f32, f32),
+}
+
+impl WaveSample<'_> {
+    /// The breaking line at a crest position: which x the profile is read at.
+    pub fn line(&self, x: f32) -> f32 {
+        match self.curve {
+            Some((c, at, mirrored)) => {
+                let (r, ph) = match self.ripple {
+                    Some((r, ph)) => (Some(r), ph),
+                    None => (None, 0.0),
+                };
+                c.breaking_line_rippled(x, at, mirrored, self.phase, r, ph)
+            }
+            None => x,
+        }
+    }
+
+    /// World position at a crest position and a fractional row.
+    pub fn at(&self, x: f32, row: f32) -> Vec3 {
+        let p = self
+            .surface
+            .profile(self.line(x), self.osc.0, self.osc.1)
+            .at(row);
+        Vec3::new(x, p.0, p.1)
+    }
+
+    /// Surface normal there, by central differences along both axes.
+    pub fn normal(&self, x: f32, row: f32) -> Vec3 {
+        let dx = 1.0;
+        let dr = 0.25;
+        let along = self.at(x + dx, row) - self.at(x - dx, row);
+        let up = self.at(x, row + dr) - self.at(x, row - dr);
+        up.cross(along).try_normalize().unwrap_or(Vec3::Y)
+    }
+
+    /// The row range the grid covers.
+    pub fn rows(&self) -> f32 {
+        (self.surface.z_samples - 1) as f32
+    }
+}
+
 pub fn rebuild_warped(
     grid: &Wave,
     surface: &Surface,

@@ -17,6 +17,7 @@
 
 mod anim;
 mod level;
+mod surf;
 mod textures;
 mod wave;
 
@@ -97,6 +98,12 @@ struct View {
     wave_markers: bool,
     /// Show the moving band where the recovered curve puts the break.
     wave_break_band: bool,
+    /// Follow the board instead of orbiting the wave.
+    ///
+    /// On by default when there is a board: a surfboard is about 2 units long
+    /// on a wave 210 units wide, so from a camera framing the whole wave it is
+    /// a few pixels, which is correct and unplayable.
+    chase: bool,
     /// How fast the wave clock runs against real time.
     ///
     /// Purely a viewing aid. `1.0` is the engine's own rate, which is real
@@ -125,6 +132,7 @@ impl Default for View {
             wave_regions: false,
             wave_markers: false,
             wave_break_band: false,
+            chase: true,
             time_scale: 3.0,
             isolate: None,
         }
@@ -138,7 +146,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [r] reset";
+                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -202,6 +210,7 @@ fn main() -> AppExit {
                 run_timeline,
                 break_band,
                 warp_surface,
+                ride,
             )
                 .chain(),
         )
@@ -312,6 +321,17 @@ fn input(
                 "  (the engine's own rate)"
             } else {
                 ""
+            }
+        );
+    }
+    if keys.just_pressed(KeyCode::KeyV) {
+        view.chase = !view.chase;
+        info!(
+            "camera {}",
+            if view.chase {
+                "follows the board"
+            } else {
+                "orbits the wave (drag to look around)"
             }
         );
     }
@@ -1021,9 +1041,39 @@ fn isolate(mut view: ResMut<View>, mut pieces: Query<(&Piece, &mut Visibility)>)
 fn orbit(
     time: Res<Time>,
     framing: Option<Res<Framing>>,
+    board: Query<&Transform, (With<surf::Board>, Without<Orbit>)>,
     mut view: ResMut<View>,
     mut camera: Query<&mut Transform, With<Orbit>>,
 ) {
+    // Chase the board when there is one. Dragging still steers the camera:
+    // yaw and pitch swing it around the rider rather than around the wave.
+    if view.chase && let Ok(target) = board.single() {
+        // The board's own axes. Bevy's `forward()` is -Z, while the board's
+        // rotation is built with its travel direction as +Z, so asking for
+        // `forward()` puts the camera on the wrong side of the rider -- which
+        // is how it ended up inside the water.
+        let along = (target.rotation * Vec3::Z).normalize_or(Vec3::X);
+        let yaw = Quat::from_rotation_y(view.yaw * 0.35);
+        // Back and up, and swung a little off the line of travel so the
+        // board is seen against the face rather than edge-on down the wave.
+        let side = Vec3::Y.cross(along).normalize_or(Vec3::Z);
+        let eye = target.translation + yaw * (-along * 13.0 + side * 5.0)
+            + Vec3::Y * (6.0 + view.pitch.clamp(-0.4, 1.2) * 5.0);
+        let look = target.translation + along * 3.0 + Vec3::Y * 0.5;
+        for mut transform in &mut camera {
+            // Ease toward the ideal spot so the wave's motion under the board
+            // does not jolt the camera -- but snap if we are nowhere near it,
+            // which is the case on the first frame.
+            let k = if transform.translation.distance(eye) > 40.0 {
+                1.0
+            } else {
+                (time.delta_secs() * 6.0).min(1.0)
+            };
+            transform.translation = transform.translation.lerp(eye, k);
+            transform.look_at(look, Vec3::Y);
+        }
+        return;
+    }
     let Some(framing) = framing else { return };
     if view.spinning {
         view.yaw += time.delta_secs() * TAU / 12.0;
@@ -1404,4 +1454,77 @@ fn capture_frames(
     info!("captured {}", path.display());
     capture.taken += 1;
     capture.next = time.elapsed_secs() + capture.every;
+}
+
+/// Ride the board: read the keys, drive it, and place it on the wave.
+///
+/// Runs after `warp_surface` so the board is sampled from the same breaking
+/// line the mesh was just built from. Sampling it from anything else would
+/// leave the board floating above the water or buried in it.
+// A Bevy system takes its dependencies as parameters, so the count is set by
+// what the board needs to be placed on the wave, not by anything that could be
+// factored out.
+#[allow(clippy::too_many_arguments)]
+fn ride(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    view: Res<View>,
+    timeline: Option<Res<wave::Timeline>>,
+    curves: Option<Res<wave::BreakCurves>>,
+    warp: Option<Res<wave::WarpState>>,
+    oscillators: Option<Res<wave::WaveOscillators>>,
+    handling: Option<Res<surf::Handling>>,
+    surfer: Option<ResMut<surf::Surfer>>,
+    mut board: Query<(&mut Transform, &mut Visibility), With<surf::Board>>,
+) {
+    let (Some(warp), Some(handling), Some(mut surfer)) = (warp, handling, surfer) else {
+        return;
+    };
+    // The board belongs on the breaking surface; on the other views it would
+    // sit on geometry that is not what it is riding.
+    let shown = view.wave_surface == 3 && view.isolate.is_none();
+    for (_, mut visibility) in &mut board {
+        let want = if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
+    }
+    if !shown {
+        return;
+    }
+
+    let current = timeline
+        .as_ref()
+        .and_then(|t| t.current().map(|m| (m, t.stage_of(m))));
+    let curve = match (&curves, current) {
+        (Some(c), Some((m, at))) => c.get(m).map(|c| (c, at, warp.mirrored)),
+        _ => None,
+    };
+    let accum = timeline.as_ref().map_or(0.0, |t| t.clock);
+    let sample = wave::WaveSample {
+        surface: &warp.surface,
+        curve,
+        phase: wave::wave_phase(accum, warp.life),
+        ripple: warp.ripple.as_ref().map(|r| (r, accum)),
+        osc: oscillators
+            .and_then(|o| o.0)
+            .map_or((1.0, 0.0), |o| (o.scale(accum), o.offset(accum))),
+    };
+
+    let steer = (keys.pressed(KeyCode::ArrowRight) as i32 as f32)
+        - (keys.pressed(KeyCode::ArrowLeft) as i32 as f32);
+    // Up the face is toward the crest, which is the lower row index.
+    let climb = (keys.pressed(KeyCode::ArrowDown) as i32 as f32)
+        - (keys.pressed(KeyCode::ArrowUp) as i32 as f32);
+
+    let dt = time.delta_secs().min(0.05);
+    surf::drive(&mut surfer, &handling, &sample, steer, climb, dt);
+    let placed = surf::transform(&surfer, &sample);
+    for (mut transform, _) in &mut board {
+        *transform = placed;
+    }
 }
