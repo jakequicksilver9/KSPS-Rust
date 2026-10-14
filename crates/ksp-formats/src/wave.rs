@@ -246,6 +246,82 @@ impl Wave {
         Some([p.pos[0], p.pos[1] * scale, p.pos[2]])
     }
 
+    /// The marker-1 points, in the order `FUN_005bc3e0` collects them.
+    ///
+    /// That walk steps the marker plane with x on the outer loop and z on the
+    /// inner, which is this reader's own point order, and gathers
+    /// `(x_table[x], z_table[z])` for every point whose marker is 1. The pairs
+    /// are then handed to the engine's spline fitter, so they are knots and
+    /// values of a curve: a path along the crest.
+    ///
+    /// Each pair is `[x, z]`, with no `y`. The fit really is two-dimensional —
+    /// the fitter takes one value array — so this is a path over the water's
+    /// plan view, and the height at any point on it has to come from the grid
+    /// separately.
+    ///
+    /// # What the shipped data guarantees
+    ///
+    /// Measured over all 27 shipped `.WAVE` files: the number of marker-1
+    /// points always equals the number of distinct x columns they occupy, and
+    /// the x sequence is always *strictly* increasing — 9 to 14 points out of
+    /// 15 columns. So there is at most one marker-1 point per column, which is
+    /// what makes these usable as spline knots at all. A fit needs ordered,
+    /// distinct knots, and the authors supplied them that way in every file.
+    pub fn marker_path(&self) -> Vec<[f32; 2]> {
+        self.points
+            .iter()
+            .filter(|p| p.marker == 1)
+            .map(|p| [p.pos[0], p.pos[2]])
+            .collect()
+    }
+
+    /// Fit the engine's spline through [`Wave::marker_path`].
+    ///
+    /// Returns `None` when a file has fewer than three marker-1 points, which
+    /// no shipped file does. Knots are de-duplicated first, the way the
+    /// engine's own fit sites do, although the shipped corpus never needs it.
+    pub fn marker_spline(&self) -> Option<crate::spline::Spline> {
+        let path = self.marker_path();
+        if path.len() < 3 {
+            return None;
+        }
+        let xs: Vec<f32> = path.iter().map(|p| p[0]).collect();
+        let zs: Vec<f32> = path.iter().map(|p| p[1]).collect();
+        crate::spline::Spline::fit(&crate::spline::Spline::dedup_knots(&xs), &zs).ok()
+    }
+
+    /// The points carrying marker `m`, as grid indices paired with position.
+    ///
+    /// Markers 2 and 3 are read differently from marker 1: the engine tracks
+    /// only the lowest and highest x *index* at which each appears, plus the z
+    /// position, which it binary-searches back into a z index. So each one
+    /// delimits a span of the crest rather than tracing a curve. They are
+    /// distinguished from one another but not named by anything in the loader.
+    ///
+    /// Every shipped file carries exactly 5 marker-2 points and exactly 2
+    /// marker-3 points — rigid counts across all 27, so the structure is
+    /// authored deliberately rather than incidental.
+    pub fn marker_points(&self, m: u8) -> Vec<(usize, usize, [f32; 3])> {
+        let mut out = Vec::new();
+        for xi in 0..self.x_samples {
+            for zi in 0..self.z_samples {
+                if let Some(p) = self.point(xi, zi).filter(|p| p.marker == m) {
+                    out.push((xi, zi, p.pos));
+                }
+            }
+        }
+        out
+    }
+
+    /// The span of x indices over which marker `m` appears, as the engine
+    /// records it, or `None` if it appears nowhere.
+    pub fn marker_span(&self, m: u8) -> Option<(usize, usize)> {
+        let pts = self.marker_points(m);
+        let lo = pts.iter().map(|p| p.0).min()?;
+        let hi = pts.iter().map(|p| p.0).max()?;
+        Some((lo, hi))
+    }
+
     /// `max(y) - min(y)` over the scaled grid: the wave's height, exactly as
     /// the loader records it.
     pub fn height_span(&self, scale: f32) -> f32 {

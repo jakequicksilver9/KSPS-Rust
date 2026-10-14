@@ -30,6 +30,11 @@ pub struct WaveSurface {
 #[derive(Component)]
 pub struct TimelineText;
 
+/// Marks the marker-plane overlay: the fitted marker-1 path and the marker 2
+/// and 3 positions.
+#[derive(Component)]
+pub struct MarkerOverlay;
+
 /// What was drawn, for the status line.
 pub struct WaveInfo {
     pub beach: String,
@@ -247,6 +252,102 @@ fn surface(grid: &Wave, scale: f32, regions: bool) -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
+/// The grid's height at an arbitrary `(x, z)`, by bilinear interpolation.
+///
+/// The grid is separable — every point in a column shares one x and every
+/// point in a row shares one z — which is exactly why the engine keeps two
+/// one-dimensional coordinate tables and binary-searches them independently.
+/// That is what makes a plain bilinear lookup correct here despite the
+/// non-uniform spacing.
+fn height_at(grid: &Wave, scale: f32, x: f32, z: f32) -> f32 {
+    let xs: Vec<f32> = (0..grid.x_samples)
+        .map(|i| grid.point(i, 0).expect("in range").pos[0])
+        .collect();
+    let zs: Vec<f32> = (0..grid.z_samples)
+        .map(|i| grid.point(0, i).expect("in range").pos[2])
+        .collect();
+    let bracket = |t: f32, table: &[f32]| -> (usize, usize, f32) {
+        if t <= table[0] {
+            return (0, 0, 0.0);
+        }
+        let last = table.len() - 1;
+        if t >= table[last] {
+            return (last, last, 0.0);
+        }
+        let hi = table.iter().position(|&v| v >= t).unwrap_or(last);
+        let lo = hi.saturating_sub(1);
+        let span = table[hi] - table[lo];
+        let f = if span.abs() < f32::EPSILON {
+            0.0
+        } else {
+            (t - table[lo]) / span
+        };
+        (lo, hi, f)
+    };
+    let (x0, x1, fx) = bracket(x, &xs);
+    let (z0, z1, fz) = bracket(z, &zs);
+    let y = |ix: usize, iz: usize| grid.point(ix, iz).expect("in range").pos[1] * scale;
+    let a = y(x0, z0) + (y(x0, z1) - y(x0, z0)) * fz;
+    let b = y(x1, z0) + (y(x1, z1) - y(x1, z0)) * fz;
+    a + (b - a) * fx
+}
+
+/// Build the marker overlay: the fitted marker-1 path, plus a stick at each
+/// marker-2 and marker-3 point.
+///
+/// The path is drawn from the engine's own spline fit through the marker-1
+/// points, sampled densely. The curve itself is two-dimensional — the fitter
+/// takes a single value array, so it maps x to z and says nothing about
+/// height — so the height used to place it on the surface is this viewer's
+/// bilinear lookup, a presentation choice and not a recovered one. The small
+/// lift above the surface is likewise so the line stays visible.
+fn marker_overlay(grid: &Wave, scale: f32) -> Option<Mesh> {
+    let spline = grid.marker_spline()?;
+    let lift = 0.04 * (grid.height_span(scale).max(1.0));
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    // The fitted path, as a strip of line segments.
+    const STEPS: usize = 160;
+    let (x_lo, x_hi) = (spline.x[0], spline.span());
+    let mut prev: Option<u32> = None;
+    for s in 0..=STEPS {
+        let x = x_lo + (x_hi - x_lo) * (s as f32 / STEPS as f32);
+        let z = spline.eval(x);
+        let id = positions.len() as u32;
+        positions.push([x, height_at(grid, scale, x, z) + lift, z]);
+        colors.push([1.0, 0.85, 0.15, 1.0]);
+        if let Some(p) = prev {
+            indices.extend_from_slice(&[p, id]);
+        }
+        prev = Some(id);
+    }
+
+    // A vertical stick at each marker-2 and marker-3 point, so the two spans
+    // the engine derives from them are visible as what they are: a set of
+    // columns, not a curve.
+    for (m, color) in [(2u8, [0.2, 1.0, 0.4, 1.0]), (3u8, [1.0, 0.3, 0.3, 1.0])] {
+        for (_, _, pos) in grid.marker_points(m) {
+            let base = [pos[0], pos[1] * scale, pos[2]];
+            let top = [base[0], base[1] + lift * 6.0, base[2]];
+            let id = positions.len() as u32;
+            positions.push(base);
+            positions.push(top);
+            colors.push(color);
+            colors.push(color);
+            indices.extend_from_slice(&[id, id + 1]);
+        }
+    }
+
+    Some(
+        Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+            .with_inserted_indices(Indices::U32(indices)),
+    )
+}
+
 /// Spawn both views of a wave grid, with the tinted one visible.
 ///
 /// Returns the triangle count and world bounds so the caller can frame and
@@ -308,5 +409,34 @@ pub fn spawn(
             )),
         ));
     }
+
+    if let Some(mesh) = marker_overlay(grid, scale) {
+        let segments = mesh.indices().map_or(0, |i| i.len()) / 2;
+        let path = grid.marker_path();
+        info!(
+            "marker overlay: {} marker-1 points fitted into a {}-segment natural \
+             cubic spline, {} marker-2 and {} marker-3 sticks, {segments} line segments\n  \
+             marker-1 x spans {:.2}..{:.2}; the fit is the engine's own (FUN_004f0b30)",
+            path.len(),
+            path.len().saturating_sub(1),
+            grid.marker_points(2).len(),
+            grid.marker_points(3).len(),
+            path.first().map_or(0.0, |p| p[0]),
+            path.last().map_or(0.0, |p| p[0]),
+        );
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::WHITE,
+                unlit: true,
+                ..default()
+            })),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            MarkerOverlay,
+            crate::Piece(format!("WAVE {label} (marker path)")),
+        ));
+    }
+
     (triangles, min, max)
 }

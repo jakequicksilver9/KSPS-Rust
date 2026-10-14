@@ -447,7 +447,7 @@ wave's record. No shipped file has more than **7** distinct times, so the
 authors stayed inside the limit with a slot spare. The reader reports an
 overflow rather than imitating the overrun.
 
-### Three shipped bugs
+### Four shipped bugs
 
 - **`JEFFERSONBAY2_C.BREAK` does nothing at all.** All twelve of its `break`
   lines spell the modes `tongue`, `surge` and `rush` in lower case, the engine
@@ -464,13 +464,28 @@ overflow rather than imitating the overrun.
 - **The three `Big*` modes are never used.** Zero occurrences across all 95
   files, including `JAWSBIG` and `MAVBIG`, which use the plain names. Half the
   mode table is dead.
+- **`MAVERICKS_C.BREAK` lost a space, and with it a break.** Its last line is
+  `break Rush 1450.25`, where the author meant `break Rush 145 .25`. Two
+  things in the same file prove the intent: the event list fires `tube_spit`
+  at 145 with no break to pair with, and the line above is
+  `break Rush 110 .25` -- the same weight. The damage is double. The break
+  intended at 145 never exists, and a spurious keyframe appears at **1450.25**,
+  roughly eight times later than any other keyframe in the game, so it never
+  fires either. It also carries Rush at weight **1.0** rather than 0.25,
+  because the swallowed `.25` left the third column absent and the parser
+  defaults it to 1.0.
+
+  This is the only keyframe time in the game that is not a multiple of 5 --
+  out of 1,060 `break` lines -- which is what made it findable at all.
 
 ### Corpus
 
 `every_break_script_is_conformant` asserts 95 files, 395 keyframes, every
 total at or below 1.0, 41 at exactly 1.0, exactly one clamped insertion, a
 largest script of 7 keyframes, zero use of the `Big*` modes, keyframes in time
-order, and `JEFFERSONBAY2_C.BREAK` as the one inert file.
+order, and `JEFFERSONBAY2_C.BREAK` as the one inert file. It also pins the
+`MAVERICKS_C.BREAK` typo: exactly one keyframe time in the corpus is not a
+multiple of 5, and it is that one.
 
 The sampler has its own tests, including statistical ones: over 200,000 draws
 Jaws' first keyframe produces Rush, Surge and Tongue within 1% of the authored
@@ -485,11 +500,21 @@ Until it is, no reimplementation can deform a wave, and the viewer deliberately
 does not try: it tints the surface by the current mode instead of inventing a
 deformation.
 
-**The unit of `time`.** Values run 10 to 165 in steps of 5 and hold that range
-regardless of a wave's physical extent -- Sebastian's grid spans x -38..77 but
-its breaks reach 165 -- so it is a position along the ride, not a distance
-along the crest. That reading was tested and the distance one ruled out. The
-viewer's clock rate is therefore a presentation choice, labelled as such.
+**The unit of `time`.** Values run **10 to 175** in steps of 5, plus the single
+malformed 1450.25 above, and that range holds regardless of a wave's physical
+extent: Sebastian's grid spans x -38..77 while its breaks reach 160 and 165.
+So it is a position along the ride, not a distance along the crest. The
+distance reading was tested and ruled out, and re-tested against the marker
+path rather than the grid once that path was recovered -- the marker-1 path
+turns out to share the grid's x extent exactly in all 27 files, so it gives
+no different answer. The viewer's clock rate is therefore a presentation
+choice, labelled as such.
+
+An earlier pass recorded this range as 10 to 165. That was wrong in two ways:
+the true ceiling among the well-formed times is 175, and the corpus maximum is
+the malformed 1450.25. The conclusion it supported is unaffected, since it
+rests on Sebastian's breaks exceeding its grid's extent, which they do either
+way.
 
 ## 4c. The breaking line — what a mode actually is
 
@@ -530,8 +555,12 @@ the next scheduled break.
 The six mode pointers in `PTR_DAT_00684508` all land in the wave's own BSS
 (`0x92bcd8`, `0x90d5f0`, `0x92c370`, `0x951fd0`, `0x951bf8`, `0x90e0d0`), which
 is now explained: they are **constructed C++ objects**, not static tables, so
-their vtable pointers are written at run time and cannot be read out of the
-shipped image. Finding each mode's curve means finding the constructors.
+their vtable pointers are written at run time.
+
+An earlier pass concluded from that those pointers "cannot be read out of the
+shipped image". That was wrong, and the next section shows why: each object's
+vtable is installed by a one-line static initialiser whose immediate operand
+is the vtable address, sitting in plain sight in `.text`.
 
 ### The breaking line
 
@@ -570,14 +599,18 @@ and `FUN_005be2b0(x)` is the line itself, in four stages:
 That last stage is the motion. A phase subtracted from a normalised position
 along the wave, with one variant advancing and clamping and another retreating
 and cutting off, is a **break travelling along the crest** — and the six stage
-times scheduled in `FUN_005bd8d0` are what drive it. This reading is an
-inference from the arithmetic and the schedule, not from watching a frame
-update, so it is recorded as such.
+times scheduled in `FUN_005bd8d0` are what drive it.
 
-### The constructors, and where each mode's curve lives
+This was first recorded as an inference from the arithmetic and the schedule
+alone. It is no longer only that: decoding the vtable methods below shows the
+same six stages driving the curve's own domain across the crest, from a
+separate piece of code, so two independent mechanisms agree on the direction of
+travel. It still has not been watched frame by frame.
+
+### The six vtables, and what a mode's three methods are
 
 The vtables are reachable after all. Mode 0's object at `0x92bcd8` has three
-references besides the table itself, and two of them are outside the wave
+references besides the pointer table, and two of them lie outside the wave
 subsystem because Ghidra never recognised them as code. At `0x5ba118` the
 bytes are:
 
@@ -586,59 +619,214 @@ c7 05 d8 bc 92 00  a8 d1 63 00     mov dword [0x92bcd8], 0x63d1a8
 c3                                 ret
 ```
 
-A one-line static initialiser installing the vtable, so **mode 0's vtable is
-at `0x63d1a8`**. It holds three entries repeated twice:
+A one-line static initialiser installing the vtable. Scanning for the same
+`mov dword [object], imm32` against each of the six objects -- read out of
+`PTR_DAT_00684508` rather than transcribed -- finds all six:
 
-| slot | address |
+| mode | object | initialiser | vtable | slot 0 | slot 1 | slot 2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 Rush | `0x92bcd8` | `0x5ba118` | `0x63d1a8` | `5c6a60` | `5c6d50` | `5c6df0` |
+| 1 BigRush | `0x90d5f0` | `0x5ba1a8` | `0x63d1b4` | `5c6a60` | `5c6d50` | `5c6df0` |
+| 2 Surge | `0x92c370` | `0x5ba238` | `0x63d1c0` | `5c6a60` | `5c6be0` | `5c6c40` |
+| 3 BigSurge | `0x951fd0` | `0x5ba2c8` | `0x63d1cc` | `5c6a60` | `5c6be0` | `5c6c40` |
+| 4 Tongue | `0x951bf8` | `0x5ba376` | `0x63d1d8` | `5c6f10` | `5c7240` | `5c6c40` |
+| 5 BigTongue | `0x90e0d0` | `0x5ba426` | `0x63d1e4` | `5c6f10` | `5c7240` | `5c6c40` |
+
+The vtables are **12 bytes apart and consecutive in mode order**, so each holds
+exactly three methods. Two things follow immediately.
+
+First, **each `Big*` mode's vtable is byte-identical to its plain
+counterpart**, and the pairing falls exactly on (0,1), (2,3), (4,5). That is an
+independent confirmation of the mode order the string table gave, from a
+completely different structure. There are only three distinct behaviours; a
+`Big*` mode differs from its twin in data, not in code -- which is consistent
+with the `Big*` names going unused in every shipped `.BREAK`.
+
+Second, it corrects an earlier reading. Mode 0's vtable was recorded as "three
+entries repeated twice". It is not: that was Rush's three entries followed by
+BigRush's identical three.
+
+### Slot 1 is the stage machine, slot 2 is the curve
+
+`FUN_005be2b0` calls **slot 1**, and slot 1 is not the curve -- it dispatches
+on `DAT_0090e3d4` and makes a further virtual call to **slot 2**. Decoding all
+three slot-1 implementations gives the same shape with per-family
+choreography. Writing `c(x)` for slot 2 and `k` for `DAT_0090e0b8`:
+
+| stage | Rush (`5c6d50`) | Surge (`5c6be0`) | Tongue (`5c7240`) |
+| --- | --- | --- | --- |
+| 0, >5 | `x` | `x` | `x` |
+| 1 | `(c(x)-x)*k^2 + x` | `c(x)` | `(1-k)*x + k*r` |
+| 2 | `c(x)` | `c(x)` | `r` |
+| 3 | `c(x)` | `c(x)` | `k*c(x) + (1-k)*r` |
+| 4 | `c(x)` | `c(x)` | `c(x)` |
+| 5 | `(c(x)-x)*(1-k)^2 + x` | `(c(x)-x)*(1-k)^2 + x` | `(c(x)-x)*(1-k)^2 + x` |
+
+Rush fades its displacement in quadratically; Surge snaps straight to the full
+curve. Tongue is the elaborate one: it evaluates **a second spline of its own**,
+`r`, and crossfades identity -> `r` -> `c` across stages 1 to 4. Tongue is the
+only mode with three shapes, and correspondingly the only one whose slot 0
+fits two splines (two calls to the fitter, at `0x5c708f` and `0x5c71e2`).
+
+**This identifies the style selector.** `DAT_0090e3d4` is the break's
+**lifecycle stage, 0 to 5**, and `DAT_0090e0b8` is progress within the current
+stage. Stage 0 is "not breaking yet" -- every mode returns the input unchanged,
+and the ripple in `FUN_005be2b0` plays alone. Stages 2 to 4 are the full
+curve. Stages 1 and 5 ease in and out. That is exactly six stages, matching the
+**six cumulative stage times** `FUN_005bd8d0` writes to `+0x08..+0x1c`, so the
+schedule and the selector are the same six things.
+
+### The curve itself
+
+Slot 2 has two implementations, and they differ by a single instruction.
+`FUN_005c6c40` (Surge and Tongue) is:
+
+```
+s     = stage==1 ? k : stage==5 ? k+1.0 : 1.0
+u     = (x - this->0x250) + (s - 1.0) * SPAN       ; SPAN = this->0x1d4
+t     = clamp(u, 0.0, SPAN)
+i     = binary search of t over 6 knots at this->0x1c0
+dx    = t - knot[i]
+r     = ((C3[i]*dx + C2[i])*dx + C1[i])*dx + C0[i]
+return r + x
+```
+
+`FUN_005c6df0` (Rush and BigRush) is byte-for-byte the same but for one extra
+6-byte instruction, giving `s = 2.0 - k` at stage 1 instead of `s = k`.
+
+Since the domain is shifted by `(s-1)*SPAN`, that one instruction is the
+difference between entering from one end of the crest and the other:
+
+| stage | Rush shift | Surge/Tongue shift |
+| --- | --- | --- |
+| 1 | `+SPAN` down to `0` | `-SPAN` up to `0` |
+| 2-4 | `0` | `0` |
+| 5 | `0` up to `+SPAN` | `0` up to `+SPAN` |
+
+So **the break front slides along the crest, entering from one side and leaving
+by the other**, driven by the scheduled stage times. The motion no longer has
+to be inferred from arithmetic alone; it is the stage machine.
+
+Two further details are load-bearing. `this->0x1d4` is `0x1c0 + 5*4`, the
+**last knot**, so the clamp is to the spline's own domain rather than to an
+unrelated constant. And the closing `+ x` means the curve returns a
+**displacement in the same space as its input** -- which is consistent with
+`FUN_005be2b0` clamping the result to `[b4, b8]`, the same pair the mirror
+identifies as the input's extent.
+
+### The object layout
+
+Slot 0 is a rebuild method, called on all six modes from the top of
+`FUN_005bd140`:
+
+```
+ppuVar17 = &PTR_DAT_00684508;
+do { (**(code ***)*ppuVar17)(); ppuVar17++; } while (ppuVar17 < 0x684520);
+```
+
+`0x684508 + 6*4 = 0x684520`, so exactly six calls. Its own call to the spline
+fitter, at `0x5c6bcf`, names every table at once:
+
+```
+push [esi+0x238] ; a      push [esi+0x220] ; b
+push [esi+0x208] ; c      push [esi+0x1f0] ; d
+push 6           ; n
+push [esi+0x1d8] ; y      push [esi+0x1c0] ; x
+call 0x4f0b30 ; add esp, 0x1c
+```
+
+which pins the mode object:
+
+| offset | contents |
 | --- | --- |
-| 0 | `0x5c6a60` |
-| 1 | `0x5c6d50` |
-| 2 | `0x5c6df0` |
+| `+0x00` | vtable |
+| `+0x04` | pointer to float parameters; `[0]` receives the duration |
+| `+0x08`..`+0x1c` | six cumulative stage times |
+| `+0x20` | count of baked breakpoints |
+| `+0x24`/`+0x28`/`+0x2c` | pointers to breakpoint positions, widths, run lengths |
+| `+0x1b8`, `+0x1bc` | the two parameters slot 0 samples an engine spline at |
+| `+0x1c0` | spline knots, 6 floats |
+| `+0x1d8` | spline values, 6 floats |
+| `+0x1f0`/`+0x208`/`+0x220`/`+0x238` | cubic, quadratic, linear, constant terms |
+| `+0x250` | the origin slot 2 subtracts from `x` |
+| `+0x25c`.. | Tongue only: a second six-table group, same layout |
 
-Slot 1 is the one `FUN_005be2b0` calls, and it is **not** the curve. Its bytes
-decode to a dispatcher:
+Six tables of six floats, `0x18` apart, then a scalar. The table at `+0x1d8`,
+unaccounted for until the fit call was read, is the spline's **y values**.
+
+### The fitter: `FUN_004f0b30`
+
+One routine fits every curve in the subsystem, from eleven call sites. Three
+of those sites sit inside the unrecognised vtable methods, which is why a
+caller list under-reports it -- Ghidra names five functions, and a byte scan
+for `call rel32` targeting `0x4f0b30` finds eleven sites.
+
+It is a **natural cubic spline** solved by the Thomas algorithm, and the
+boundary condition is explicit rather than inferred: `param_4[0] = 0.0` and
+`param_5[n-1] = 0` zero the second derivative at both ends. The back
+substitution carries the classic thirds (`0.33333334` appears literally).
 
 ```
-push ecx
-mov  eax, [0x90e3d4]              ; the same style selector
-dec  eax ; cmp eax, 4 ; ja default
-jmp  [0x5c6dd4 + eax*4]           ; jump table, five cases
-...
-fld  dword [0x90e0b8]
-fmul dword [0x90e0b8]             ; k squared
-mov  eax, [esp+8] ; mov edx, [eax]
-call [edx+8]                      ; a further virtual call -- slot 2
-fsub / fmul / fadd                ; blend that result against the input by k
-ret  4
+FUN_004f0b30(x, y, n, d, c, b, a)
+    s(t) = a[i] + b[i]*dt + c[i]*dt^2 + d[i]*dt^3,   dt = t - x[i]
 ```
 
-So slot 1 is shared boilerplate that applies the `DAT_0090e3d4` style and
-blends by `DAT_0090e0b8`, and **slot 2 is the per-mode curve**. The
-five-case jump table at `0x5c6dd4` is the same style enumeration seen in
-`FUN_005be2b0`, which is consistent: the style is applied in both places.
+The order `d, c, b, a` is confirmed twice over, by two unrelated sites: the
+call pushes the tables in that order, and slot 2 reads them back by Horner's
+method as the cubic, quadratic, linear and constant terms. It is reimplemented
+in `ksp_formats::spline`, which also reproduces the engine's binary search and
+its `f32` array rounding.
+
+`FUN_005bd140` also builds the **ripple** spline the same way -- knots
+`0x948c18`, values `0x948c30`, coefficients `0x948c48`/`c60`/`c78`/`c90`, with
+the period `DAT_00948c2c` being `0x948c18 + 5*4`, the last knot. "The span is
+the final knot" therefore appears at two unrelated sites and is a convention of
+this engine, not a coincidence. Both fit sites also **de-duplicate equal knots**
+first, nudging a repeat upward, because the fit divides by the knot spacing.
+
+### The marker planes, measured
+
+`FUN_005bc3e0` fits the marker-1 points at `0x5bc72b`, with knots at
+`0x949078` and coefficient tables at `0x951178`/`1b8`/`1f8`/`238` -- a
+**different** spline from the one slot 0 samples, so the two must not be
+conflated.
+
+The marker-1 points make a fittable path only if the data cooperates, which is
+a claim about the shipped files. Measured over all 27:
+
+- the number of marker-1 points **equals** the number of distinct x columns
+  they occupy, in every file: at most one per column;
+- the x sequence is **strictly increasing**, in every file;
+- counts run 9 to 14 of 15 columns, 310 points across the corpus;
+- the marker-1 x extent **equals the grid's x extent** in every file, so the
+  path always includes the first and last column and spans the whole crest;
+- **marker 2 appears exactly 5 times and marker 3 exactly 2 times in all 27
+  files.** Nothing in the loader enforces either number, so those are
+  authored structure.
+
+`every_marker_path_is_fittable` asserts all of that, and additionally fits
+each file's path with the engine's own spline and checks it interpolates its
+knots.
 
 ### What this leaves
 
-Each mode's `z(x)` at its vtable's slot 2 — `0x5c6df0` for mode 0. Six of
-them, none of which Ghidra marks as a function, since nothing calls them
-directly. Reading them means decoding x87 by hand or getting the provider to
-define the functions first. The route is now fully mapped, so this is
-mechanical rather than exploratory:
+**The per-mode constants.** The curve is fully understood as a function of the
+object's tables, but those tables are built at run time from `this->0x1b8` and
+`this->0x1bc` plus the six stage durations in the parameter block at `+0x04`.
+Those are per-mode constants set during initialisation, and they are the last
+thing standing between this account and a wave that moves correctly. The
+viewer therefore still does not deform the grid.
 
-```
-mode i object  = (&PTR_DAT_00684508)[i]      0x92bcd8, 0x90d5f0, 0x92c370,
-                                             0x951fd0, 0x951bf8, 0x90e0d0
-its vtable     = the imm32 in the `mov dword [object], imm32` initialiser
-its curve      = vtable slot 2
-```
+**Which spline slot 0 samples.** It evaluates a spline with knots at
+`0x94edc0` and coefficients at `0x9385c8`/`608`/`648`/`688`, `n` taken from the
+wave's x sample count, after mapping its parameter through `FUN_005be270`.
+That is *not* the marker-1 fit, whose tables are elsewhere. `FUN_005be090`
+fits across the grid with knots at `0x949848`, the x coordinate table, so
+there are several splines in play and this one's identity is still open.
 
-Also still open: what `FUN_005be520(x, z, buffer, 1)` computes. It is the
-per-point surface query the physics would use for the height under a surfer,
-and it takes the mode buffer, so it is the other half of the same story.
-
-Also still open: what `FUN_005be520(x, z, buffer, 1)` computes — it is the
-per-point surface query the physics would use for the height under a surfer,
-and it takes the mode buffer, so it is the other half of the same story.
+**`FUN_005be520(x, z, buffer, 1)`**, the per-point surface query the physics
+would use for the height under a surfer. It takes the mode buffer and fits a
+spline of its own.
 
 ## 5. `.TER` and `.SCN` — the level graph
 

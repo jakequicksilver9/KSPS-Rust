@@ -89,6 +89,9 @@ struct View {
     play_clip: bool,
     /// Show the wave's region ids instead of its authored tint.
     wave_regions: bool,
+    /// Show the marker-plane overlay: the fitted marker-1 path and the
+    /// marker 2 and 3 positions.
+    wave_markers: bool,
     /// `None` shows everything; otherwise the index of the only piece shown.
     isolate: Option<usize>,
 }
@@ -104,6 +107,7 @@ impl Default for View {
             unlit: false,
             play_clip: true,
             wave_regions: false,
+            wave_markers: false,
             isolate: None,
         }
     }
@@ -116,7 +120,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] wave colouring, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
+                        [b] show all, [w] wave colouring, [m] marker path, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -246,6 +250,13 @@ fn input(
             } else {
                 "authored tint"
             }
+        );
+    }
+    if keys.just_pressed(KeyCode::KeyM) {
+        view.wave_markers = !view.wave_markers;
+        info!(
+            "marker path {}",
+            if view.wave_markers { "shown" } else { "hidden" }
         );
     }
     if keys.just_pressed(KeyCode::KeyF)
@@ -890,9 +901,23 @@ fn orbit(
 /// This runs after `isolate`, which revives every labelled piece when nothing
 /// is isolated -- including both wave views at once. While a piece *is*
 /// isolated, leave the choice alone: the user asked for exactly that one.
-fn wave_view(view: Res<View>, mut surfaces: Query<(&wave::WaveSurface, &mut Visibility)>) {
+fn wave_view(
+    view: Res<View>,
+    mut surfaces: Query<(&wave::WaveSurface, &mut Visibility)>,
+    mut markers: Query<&mut Visibility, (With<wave::MarkerOverlay>, Without<wave::WaveSurface>)>,
+) {
     if view.isolate.is_some() {
         return;
+    }
+    for mut visibility in &mut markers {
+        let want = if view.wave_markers {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
     }
     for (surface, mut visibility) in &mut surfaces {
         let want = if surface.regions == view.wave_regions {

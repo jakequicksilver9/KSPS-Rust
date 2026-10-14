@@ -653,6 +653,8 @@ fn every_break_script_is_conformant() {
     let mut dead = Vec::new();
     let mut dropped = Vec::new();
     let mut big_used = 0usize;
+    let mut odd_times = Vec::new();
+    let mut latest = 0.0f32;
     for path in stash_paths(&root) {
         let bytes = fs::read(&path).expect("read stash");
         let stash = st2::Stash::parse(&bytes).expect("parse stash");
@@ -696,6 +698,12 @@ fn every_break_script_is_conformant() {
                 script.keyframes.windows(2).all(|w| w[0].time <= w[1].time),
                 "{name}: keyframes out of order"
             );
+            for frame in &script.keyframes {
+                if frame.time % 5.0 != 0.0 {
+                    odd_times.push(format!("{name} @ {}", frame.time));
+                }
+                latest = latest.max(frame.time);
+            }
         }
     }
     assert_eq!((files, keyframes), (95, 395), "break files and keyframes");
@@ -719,4 +727,99 @@ fn every_break_script_is_conformant() {
     // lower case and the engine's comparison is exact.
     assert_eq!(dead, ["JEFFERSONBAY2_C.BREAK"], "files that do nothing");
     assert_eq!(dropped.len(), 1, "{dropped:#?}");
+
+    // Every keyframe time in the game is a multiple of 5 -- with exactly one
+    // exception, and that exception is a dropped space.
+    //
+    // `MAVERICKS_C.BREAK` ends with `break Rush 1450.25`, where the author
+    // meant `break Rush 145 .25`. Two things in the same file prove the
+    // intent: its event list fires `tube_spit` at 145 with no break to pair
+    // with, and the line above it is `break Rush 110 .25`, the same weight.
+    //
+    // The damage is double. The break intended at 145 does not exist, and a
+    // spurious keyframe appears at 1450.25 -- roughly eight times later than
+    // any other in the game, so it never fires -- carrying Rush at weight
+    // 1.0, because the swallowed `.25` left the third column absent and the
+    // parser defaults it to 1.0.
+    assert_eq!(
+        odd_times,
+        ["MAVERICKS_C.BREAK @ 1450.25"],
+        "keyframe times that are not multiples of 5"
+    );
+    assert_eq!(latest, 1450.25, "the latest keyframe in the corpus");
+}
+
+/// The marker planes are the input to the engine's spline fitter, and a fit
+/// needs ordered, distinct knots. That is a claim about the shipped data, not
+/// about the code, so it is measured here across every file.
+///
+/// The rigid counts are the interesting part: marker 2 appears exactly 5 times
+/// and marker 3 exactly 2 times in all 27 files. Nothing in the loader
+/// enforces either number, so they are authored structure.
+#[test]
+fn every_marker_path_is_fittable() {
+    let Some(root) = data_root() else {
+        return skip("every_marker_path_is_fittable");
+    };
+    use ksp_formats::wave;
+    let mut files = 0usize;
+    let mut m1_total = 0usize;
+    let mut counts = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".WAVE")) {
+                continue;
+            }
+            let name = e.name().expect("name");
+            let grid = wave::Wave::parse(stash.payload(e).expect("payload")).expect("parse wave");
+            let path_pts = grid.marker_path();
+
+            // One marker-1 point per column, strictly ordered in x.
+            let xs: Vec<f32> = path_pts.iter().map(|p| p[0]).collect();
+            let mut distinct = xs.clone();
+            distinct.dedup();
+            assert_eq!(
+                distinct.len(),
+                xs.len(),
+                "{name}: a column carries two marker-1 points"
+            );
+            assert!(
+                xs.windows(2).all(|w| w[1] > w[0]),
+                "{name}: marker-1 x is not strictly increasing"
+            );
+            assert!(
+                xs.len() >= 3 && xs.len() <= grid.x_samples,
+                "{name}: {} marker-1 points over {} columns",
+                xs.len(),
+                grid.x_samples
+            );
+
+            // It therefore fits, and the fit interpolates its knots.
+            let spline = grid
+                .marker_spline()
+                .unwrap_or_else(|| panic!("{name}: marker path did not fit"));
+            for (i, p) in path_pts.iter().enumerate() {
+                let got = spline.eval(p[0]);
+                assert!(
+                    (got - p[1]).abs() < 1e-2,
+                    "{name}: knot {i} at x={} gave z={got}, authored {}",
+                    p[0],
+                    p[1]
+                );
+            }
+            assert_eq!(spline.span(), xs[xs.len() - 1], "{name}: span is last knot");
+
+            counts.push((grid.marker_points(2).len(), grid.marker_points(3).len()));
+            m1_total += xs.len();
+            files += 1;
+        }
+    }
+    assert_eq!(files, 27, "wave files");
+    assert_eq!(m1_total, 310, "marker-1 points across the corpus");
+    assert!(
+        counts.iter().all(|&(two, three)| two == 5 && three == 2),
+        "marker 2 must be 5 and marker 3 must be 2 in every file: {counts:?}"
+    );
 }
