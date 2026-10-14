@@ -1431,6 +1431,47 @@ First bytes, for whoever picks these up:
 
 None is on the critical path for getting a level on screen.
 
+## 8a. `.RPL` — the shipped replay demos, partly read
+
+Three files in `Data/DEMOS`, 155 to 215 KB. Not decoded, but enough is clear
+to be worth recording, and one thing in them corroborates a finding made
+elsewhere.
+
+The header is two `u32` ids followed by a NUL-padded beach name — `Bells`,
+`Pipeline 2`, `Mundaka Cloudy` — and the record stream starts at byte
+**144**. From there the data is 74 to 78% plausible floats.
+
+The records are **three floats each**, and two of the three are a clock:
+
+```
+-1264.99426   0.05006   0.05006
+-1264.99719   0.06674   0.06674
+-1265.00110   0.08344   0.08344
+```
+
+Those second and third columns advance by **exactly 1/60 per record**, which
+is the same tick `FUN_005bb5d0` advances the wave clock by (`DAT_0071c078` =
+`0x3c888889`). So a replay is sampled once per frame at a fixed 60 Hz, from
+a completely different direction than the disassembly — a shipped data file
+agreeing with a constant read out of the code.
+
+The first column drifts smoothly: -1265 to -1722 over the first forty
+seconds, about -11.4 units a second. That is far outside a wave's x extent of
+roughly -46..165 but ordinary for a world coordinate on a level whose beach
+card is 1,325 units across, so it reads as something moving steadily through
+the level rather than a rider carving a wave.
+
+**Where it stops.** The three-float structure holds for about seventy seconds
+and then breaks: the clock columns stop matching each other and the ramp
+fails in 13,947 of 18,120 records overall. So either the stream is not
+uniform — several sections, or variable-length records — or 144 is the right
+start for only the first section. Not resolved.
+
+**Why it matters.** If these record rider state rather than input, they are
+ground truth for the physics: a real trajectory over a known beach, against
+which a reimplementation can be checked instead of tuned by feel. That is the
+reason to come back to them.
+
 ## 9. Evidence
 
 | What | Where | Evidence ID |
