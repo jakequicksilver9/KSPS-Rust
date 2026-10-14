@@ -111,28 +111,41 @@ impl Timeline {
         self.clock = 0.0;
     }
 
+    /// The mode currently installed.
+    ///
+    /// `FUN_005bddf0` rolls the whole timeline at wave start and immediately
+    /// schedules the **first** break, so a mode is installed from t = 0 — not
+    /// only once the first keyframe is reached. Each later keyframe swaps
+    /// which mode is installed; it does not start one from nothing.
+    ///
+    /// Returning `None` before the first keyframe was a real bug: the viewer
+    /// skipped the breaking line entirely and the wave sat frozen for the
+    /// first fifteen seconds of Jaws, with not even the ripple running.
     pub fn current(&self) -> Option<Mode> {
-        self.script.mode_at(self.clock, &self.rolls)
+        self.script
+            .mode_at(self.clock, &self.rolls)
+            .or_else(|| self.rolls.iter().flatten().next().copied())
     }
 
-    /// Where `mode` is in its lifecycle right now.
+    /// Where the stage machine is, on one continuous schedule.
     ///
-    /// The wait before stage 1 is the gap from the keyframe that started this
-    /// break to the clock, which is what `FUN_005bd8d0` is handed when it
-    /// schedules the stages. After that the mode's own durations take over.
+    /// The machine starts at wave start with a wait equal to the first
+    /// keyframe's time — `FUN_005bddf0` passes exactly
+    /// `keyframe[0].time - DAT_00949840` to `FUN_005bd8d0` — and from then on
+    /// it cycles without interruption, as `FUN_005beec0` shows.
+    ///
+    /// It is **not** restarted at each keyframe. An earlier version measured
+    /// the stage from the most recent keyframe, which reset the machine five
+    /// times a ride and chopped every cycle short.
     pub fn stage_of(&self, mode: Mode) -> Stage {
-        let started = self
+        let first = self
             .script
             .keyframes
             .iter()
             .zip(&self.rolls)
-            .filter(|(f, r)| r.is_some() && self.clock >= f.time)
-            .map(|(f, _)| f.time)
-            .next_back()
-            .unwrap_or(0.0);
-        // Stage 0 is the wait; give it none, since by the time a mode is in
-        // effect the break it was scheduled for has already arrived.
-        ModeCurve::stage_at(mode, 0.0, self.clock - started)
+            .find(|(_, r)| r.is_some())
+            .map_or(0.0, |(f, _)| f.time);
+        ModeCurve::stage_at(mode, first, self.clock)
     }
 
     /// One line saying what the wave is doing right now.

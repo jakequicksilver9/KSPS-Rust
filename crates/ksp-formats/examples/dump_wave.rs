@@ -27,14 +27,32 @@ fn main() {
         "Tongue" => Mode::Tongue,
         _ => Mode::Surge,
     };
-    let curve = ModeCurve::build(&grid, mode).expect("curve");
-    let at = match at_time {
-        Some(t) => ModeCurve::stage_at(mode, 1.0, t),
-        None => Stage { stage, k },
+    // `auto` drives mode and stage from the .BREAK timeline exactly as the
+    // viewer does, so a frame here is a frame there.
+    let (mode, at) = match (mode_name.as_str(), at_time) {
+        ("auto", Some(t)) => {
+            let script = find_break(&root, "JAWS_B.BREAK").expect("break script");
+            let mut rng = ksp_formats::breakfile::Lcg::new(0x2545_f491);
+            let rolls = script.roll(&mut rng);
+            let m = script
+                .mode_at(t, &rolls)
+                .or_else(|| rolls.iter().flatten().next().copied())
+                .expect("a mode");
+            let first = script
+                .keyframes
+                .iter()
+                .zip(&rolls)
+                .find(|(_, r)| r.is_some())
+                .map_or(0.0, |(f, _)| f.time);
+            (m, ModeCurve::stage_at(m, first, t))
+        }
+        (_, Some(t)) => (mode, ModeCurve::stage_at(mode, 1.0, t)),
+        _ => (mode, Stage { stage, k }),
     };
     if at_time.is_some() {
         eprintln!("t={:?} -> stage {} k {:.2}", at_time, at.stage, at.k);
     }
+    let curve = ModeCurve::build(&grid, mode).expect("curve");
     let (b4, b8) = curve.extent;
 
     const COLS: usize = 96;
@@ -78,6 +96,26 @@ fn find(root: &str, wanted: &str) -> Option<wave::Wave> {
                 let Ok(name) = entry.name() else { continue };
                 if name.ends_with(wanted) {
                     return wave::Wave::parse(stash.payload(entry).ok()?).ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_break(root: &str, wanted: &str) -> Option<ksp_formats::breakfile::BreakScript> {
+    let mut stack = vec![std::path::PathBuf::from(root)];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() { stack.push(p); continue; }
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) { continue; }
+            let Ok(bytes) = std::fs::read(&p) else { continue };
+            let Ok(stash) = st2::Stash::parse(&bytes) else { continue };
+            for entry in &stash.entries {
+                let Ok(name) = entry.name() else { continue };
+                if name.ends_with(wanted) {
+                    return ksp_formats::breakfile::BreakScript::parse(stash.payload(entry).ok()?).ok();
                 }
             }
         }
