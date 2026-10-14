@@ -15,6 +15,9 @@ fn main() {
     let mode_name = args.next().unwrap_or_else(|| "Surge".into());
     let stage: u32 = args.next().unwrap_or_else(|| "2".into()).parse().expect("stage");
     let k: f32 = args.next().unwrap_or_else(|| "0.5".into()).parse().expect("k");
+    // When a time is given, run the real stage machine instead of a fixed
+    // stage: that exercises the cycling, which a fixed stage cannot.
+    let at_time: Option<f32> = args.next().and_then(|v| v.parse().ok());
 
     let grid = find(&root, &wanted).expect("wave not found");
     let surface = Surface::build(&grid, 1.0).expect("surface");
@@ -25,7 +28,13 @@ fn main() {
         _ => Mode::Surge,
     };
     let curve = ModeCurve::build(&grid, mode).expect("curve");
-    let at = Stage { stage, k };
+    let at = match at_time {
+        Some(t) => ModeCurve::stage_at(mode, 1.0, t),
+        None => Stage { stage, k },
+    };
+    if at_time.is_some() {
+        eprintln!("t={:?} -> stage {} k {:.2}", at_time, at.stage, at.k);
+    }
     let (b4, b8) = curve.extent;
 
     const COLS: usize = 96;
