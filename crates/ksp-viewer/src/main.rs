@@ -15,6 +15,7 @@
 //!
 //! `KSP_DATA` overrides where `Game/Data` is found.
 
+mod anim;
 mod textures;
 
 use std::collections::{BTreeSet, HashMap};
@@ -26,7 +27,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 
-use ksp_formats::{st2, xbmesh};
+use ksp_formats::{anmx, chunk, st2, xbmesh};
 
 /// What the viewer was asked to show, resolved before Bevy starts so a bad
 /// path fails immediately with a clear message rather than on a blank window.
@@ -34,6 +35,7 @@ use ksp_formats::{st2, xbmesh};
 struct Request {
     stash: PathBuf,
     mesh: Option<String>,
+    clip: Option<String>,
 }
 
 /// The model's bounding sphere, used to frame the camera and set orbit scale.
@@ -60,6 +62,7 @@ struct View {
     spinning: bool,
     textured: bool,
     unlit: bool,
+    play_clip: bool,
 }
 
 impl Default for View {
@@ -71,6 +74,7 @@ impl Default for View {
             spinning: true,
             textured: true,
             unlit: false,
+            play_clip: false,
         }
     }
 }
@@ -81,8 +85,7 @@ struct Palette {
     materials: Vec<(Handle<StandardMaterial>, Option<Handle<Image>>)>,
 }
 
-const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, \
-                        [space] pause spin, [t] texture, [u] unlit, [r] reset";
+const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, \n                        [t] texture, [u] unlit, [p] play clip, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -99,6 +102,7 @@ fn main() -> AppExit {
     let mut args = std::env::args().skip(1);
     let stash_arg = args.next().unwrap_or_else(|| "SURFERS/KELLYSLA.ST2".into());
     let mesh = args.next();
+    let clip = args.next();
 
     let root = data_root();
     let stash = if Path::new(&stash_arg).is_file() {
@@ -126,7 +130,7 @@ fn main() -> AppExit {
             }),
             ..default()
         }))
-        .insert_resource(Request { stash, mesh })
+        .insert_resource(Request { stash, mesh, clip })
         .insert_resource(GlobalAmbientLight {
             brightness: 220.0,
             ..default()
@@ -135,6 +139,12 @@ fn main() -> AppExit {
         .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
         .add_systems(Update, (input, orbit).chain())
+        .add_systems(
+            Update,
+            (anim::follow_view, anim::pose)
+                .chain()
+                .run_if(resource_exists::<anim::Rig>),
+        )
         .run()
 }
 
@@ -167,6 +177,13 @@ fn input(
 
     if keys.just_pressed(KeyCode::Space) {
         view.spinning = !view.spinning;
+    }
+    if keys.just_pressed(KeyCode::KeyP) {
+        view.play_clip = !view.play_clip;
+        info!(
+            "clip {} (the pose is known to be wrong - see anim.rs)",
+            if view.play_clip { "playing" } else { "stopped" }
+        );
     }
     if keys.just_pressed(KeyCode::KeyR) {
         // Reset the framing, but scaled to this model: a fixed distance would
@@ -308,51 +325,6 @@ fn section_mesh(
     Some(converted)
 }
 
-/// The skinning rig: the inverse bind matrices and one entity per bone.
-///
-/// `mesh.bone[i]` is the **inverse bind matrix**. That is not a guess: the
-/// engine's draw path combines a per-instance bone array with the mesh's own
-/// and uploads the product, which is the standard
-/// `animated_world * inverse_bind` skinning matrix.
-///
-/// The file stores each matrix as D3D does — row-major, row-vector convention,
-/// translation in the last row. glam is column-vector, so reading the same 16
-/// floats as *columns* performs the transpose for free, and
-/// `Mat4::from_cols_array` is exactly the right call.
-///
-/// Setting each joint to the bind pose — the inverse of its inverse bind
-/// matrix — makes every skinning matrix the identity, so the skinned result
-/// must be identical to the unskinned one. That is the check that the rig is
-/// wired up correctly, independently of any animation.
-fn build_rig(
-    file: &xbmesh::MeshFile,
-    mesh: &xbmesh::Mesh,
-    commands: &mut Commands,
-    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
-) -> Option<SkinnedMesh> {
-    if !mesh.skinned() {
-        return None;
-    }
-    let mut inverse = Vec::with_capacity(mesh.bone_count);
-    let mut joints = Vec::with_capacity(mesh.bone_count);
-    for i in 0..mesh.bone_count {
-        let matrix = Mat4::from_cols_array(&file.bone(mesh, i).ok()?);
-        inverse.push(matrix);
-        joints.push(
-            commands
-                .spawn((
-                    Transform::from_matrix(matrix.inverse()),
-                    Visibility::default(),
-                ))
-                .id(),
-        );
-    }
-    Some(SkinnedMesh {
-        inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(inverse)),
-        joints,
-    })
-}
-
 // Same reason as `input`: a Bevy system names every resource it uses.
 #[allow(clippy::too_many_arguments)]
 fn load_mesh(
@@ -426,7 +398,60 @@ fn load_mesh(
     for mesh in &file.meshes {
         center = Vec3::from(mesh.bounds.center);
         radius = mesh.bounds.radius.max(0.001);
-        let rig = build_rig(&file, mesh, &mut commands, &mut bindposes);
+        // The entity file in this stash declares which animation node drives
+        // which bone. Without it a skinned mesh still renders, in bind pose.
+        // The entity file is named after the mesh: KELLYSLATER.XBMESH is
+        // described by KELLYSLATER.ENT. Taking the first .ENT in the index
+        // instead picks an unrelated entity from some other stash.
+        let entity_name = format!(
+            "{}.ENT",
+            mesh.name.trim_end_matches(|c: char| c.is_ascii_digit())
+        );
+        let entity = index.exact(&entity_name).and_then(|bytes| {
+            chunk::parse_entity(&String::from_utf8_lossy(&bytes))
+                .inspect_err(|err| warn!("entity file: {err}"))
+                .ok()
+        });
+        let clip_name = request
+            .clip
+            .clone()
+            .unwrap_or_else(|| "ALL_AIR_ALLEY_OOP_1.ANMX".to_string());
+        let clip_name = if clip_name.to_ascii_uppercase().ends_with(".ANMX") {
+            clip_name.to_ascii_uppercase()
+        } else {
+            format!("{}.ANMX", clip_name.to_ascii_uppercase())
+        };
+        let clip = index.exact(&clip_name).and_then(|bytes| {
+            anmx::Animation::parse(&bytes)
+                .inspect_err(|err| warn!("{clip_name}: {err}"))
+                .ok()
+        });
+        let built = anim::build(
+            &file,
+            mesh,
+            entity.as_ref(),
+            clip,
+            clip_name.clone(),
+            &mut commands,
+        );
+        let rig = built.as_ref().map(|(rig, inverse)| SkinnedMesh {
+            inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(inverse.clone())),
+            joints: rig.joints.clone(),
+        });
+        if let Some((built_rig, _)) = built {
+            let posed = built_rig.bones.iter().filter(|b| b.node.is_some()).count();
+            info!(
+                "rig: {} bones, {posed} driven by {}{}",
+                built_rig.bones.len(),
+                built_rig.clip_name,
+                if built_rig.clip.is_none() {
+                    " (clip not found - holding bind pose)"
+                } else {
+                    ""
+                }
+            );
+            commands.insert_resource(built_rig);
+        }
         for section in &mesh.sections {
             let Some(converted) = section_mesh(&file, mesh, section) else {
                 continue;

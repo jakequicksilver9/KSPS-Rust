@@ -94,7 +94,12 @@ impl TextureIndex {
         self.cache.get(key).map(Vec::as_slice)
     }
 
-    /// Every variant an `.IFL` lists, as bare stems and in file order.
+    /// Fetch one asset by its exact indexed name, e.g. `KELLYSLATER.ENT`.
+    pub fn exact(&mut self, name: &str) -> Option<Vec<u8>> {
+        let key = name.to_ascii_uppercase();
+        self.read(&key).map(<[u8]>::to_vec)
+    }
+
     pub fn variants(&mut self, name: &str) -> Vec<String> {
         let key = format!("{}.IFL", name.to_ascii_uppercase());
         let Some(bytes) = self.read(&key) else {
@@ -163,7 +168,9 @@ fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
         let Some((stem, ext)) = name.rsplit_once('.') else {
             continue;
         };
-        if !matches!(ext, "DDS" | "TGA" | "IFL") {
+        // Animations and entities are indexed too: the viewer has to find
+        // a clip and an entity file that may live in another stash entirely.
+        if !matches!(ext, "DDS" | "TGA" | "IFL" | "ANMX" | "ENT") {
             continue;
         }
         let (offset, size) = entry.payload_range(&header);
