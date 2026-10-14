@@ -176,22 +176,51 @@ pub fn drive(
         surfer.x = b4;
     }
 
+    // Kept for the camera, which wants a steady up rather than one that
+    // pitches with every contact point.
     let n = sample.normal(surfer.x, surfer.row);
     surfer.up = surfer.up.lerp(n, (dt * 8.0).min(1.0)).normalize_or(Vec3::Y);
     let _ = here;
 }
 
+/// Half the board's length, in the crest direction, for the contact points.
+const HALF_LEN: f32 = 1.05 * BOARD_SCALE;
+
+/// How close to the water counts as being on it, `_DAT_0068402c`.
+///
+/// One of the few rider-side numbers recovered so far: `FUN_005b6230`
+/// computes a point's height above the wave and sets a contact flag when it
+/// falls below this.
+pub const CONTACT_HEIGHT: f32 = 0.2;
+
 /// The board's world transform, from its wave coordinates.
 pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
-    let pos = sample.at(surfer.x, surfer.row);
-    // Point the board along the crest, the way it is travelling, and lay it
-    // flat against the water.
-    let along = Vec3::new(surfer.facing, 0.0, 0.0);
-    let right = surfer.up.cross(along).normalize_or(Vec3::Z);
-    let forward = right.cross(surfer.up).normalize_or(Vec3::X);
+    // Three contact points -- nose, middle, tail -- each put on the water,
+    // and the board laid through them. `FUN_005acd90` does exactly this with
+    // the board's three points, which is the engine's own account of how a
+    // board meets the wave: a single point and a surface normal cannot show
+    // the nose lifting over a steepening face or the tail dropping into a
+    // trough, and that difference is most of how a board reads.
+    let nose_x = surfer.x + surfer.facing * HALF_LEN;
+    let tail_x = surfer.x - surfer.facing * HALF_LEN;
+    let nose = sample.at(nose_x, surfer.row);
+    let tail = sample.at(tail_x, surfer.row);
+    let mid = sample.at(surfer.x, surfer.row);
+
+    // Along the board: nose minus tail, so it pitches with the water under it.
+    let along = (nose - tail).normalize_or(Vec3::new(surfer.facing, 0.0, 0.0));
+    // Across it: from the surface, so it banks with the face.
+    let across = sample.at(surfer.x, surfer.row + 0.4) - sample.at(surfer.x, surfer.row - 0.4);
+    let up = along.cross(across).normalize_or(Vec3::Y);
+    let up = if up.y < 0.0 { -up } else { up };
+    let right = up.cross(along).normalize_or(Vec3::Z);
+
+    // Sit the board on the mean of its contact points rather than on its
+    // middle, so a board spanning a crest rides it instead of cutting in.
+    let seat = (nose + tail + mid) / 3.0;
     Transform {
-        translation: pos + surfer.up * 0.12,
-        rotation: Quat::from_mat3(&Mat3::from_cols(right, surfer.up, forward)),
+        translation: seat + up * CONTACT_HEIGHT,
+        rotation: Quat::from_mat3(&Mat3::from_cols(right, up, along)),
         scale: Vec3::splat(BOARD_SCALE),
     }
 }

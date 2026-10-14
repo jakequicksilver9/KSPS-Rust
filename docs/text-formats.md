@@ -1472,6 +1472,77 @@ ground truth for the physics: a real trajectory over a known beach, against
 which a reimplementation can be checked instead of tuned by feel. That is the
 reason to come back to them.
 
+## 8b. The rider: what is recovered so far
+
+Hunting the board physics. The integrator is **not found yet**; this records
+what the search did turn up, including two things that close older questions.
+
+### The region plane's consumer — found
+
+`docs` has listed this as unidentified since the `.WAVE` work. The
+closest-point solver `FUN_005c0cd0` takes a request record whose flags select
+its outputs, and **bit 6 reads the region plane**: it indexes
+`PTR_DAT_006840f4 + ((row + 0x80) * 0x10 + col) * 4`, which is byte offset
+`0x2000 + row*0x40 + col*4` — the `region` values at `+0x2000` in the wave
+slot. So a region id is what you get back when you ask where a point sits on
+the wave, and it is **overridden with `0xf` or `0x10` when the point is near
+the breaking line**. It is a surface classification for whatever is touching
+the water.
+
+### Projecting a point onto the wave
+
+`FUN_005c0cd0` is a closest-point solver: Newton's method on `d(dist²)/drow`,
+stepping `row += -num/den` with `num = 2(dy·y' + dz·z')`, falling back to a
+signed step halving from `DAT_0090ccb0 = 0.56` when Newton misbehaves. It
+converges at `|step| < 0.0002` with an iteration cap of `DAT_0068455c = 25`,
+raised by 25 on a retry.
+
+`FUN_005b6230` uses it to compute **how far a point is above the water**,
+storing the height per entity and setting a contact flag when it falls below
+`_DAT_0068402c` = **0.2**. Its caller is the audio update, so that particular
+copy drives wave sound rather than motion — but the test itself is the
+engine's definition of touching the water, and 0.2 is a real recovered
+number.
+
+### Three contact points
+
+`FUN_005acd90` snaps the board's **nose, middle and tail** to the wave every
+frame. Its callers are both spray functions, so this is emission geometry
+rather than a physics constraint — but it is still the engine's own account
+of how a board meets a wave, and the viewer now orients the board through
+three points for that reason: a single point and a normal cannot show a nose
+lifting over a steepening face.
+
+### Where the tuning lives, and where it does not
+
+- **`SURFERDATA.DAT`** (`SYSTEM.ST2`, 14 rows, format `sssssssddddddddssdddsd`
+  at `0x677508`) holds four **integer ratings** per surfer — Kelly Slater
+  `9, 12, 12, 9`, the unlockable Tiki God a maxed `14, 14, 14, 14`. Integers
+  on a 14-point scale, so they scale constants held elsewhere rather than
+  being physics values themselves.
+- **`BEACHDATA.DAT`** (`SYSTEM.ST2`, 25 rows, **89 fields**) is the much
+  richer table: seven names then 64 floats and ints per beach. Two of its
+  name columns are constants, `BOTTOM` and `BOTTOM_WALL` — the same
+  underwater set this document identifies in 5a, which is a pleasing
+  cross-check that the table is what it looks like. Several numeric columns
+  are **identical across all 25 beaches**, which is the signature of engine
+  constants parked in a per-beach table.
+- **`.ENT` does not carry rider physics.** The engine's property-name table
+  at `0x65dbb8` includes `GRAVITY`, `GRAVITY_MULTIPLIER`, `MASS`,
+  `BOUNCE_FACTOR`, `SLIDE_FACTOR`, `MAX_TURN_RATE` and `AI_RUN_SPEED`, but
+  searching all 432 shipped `.ENT` payloads for every one of them gives
+  **zero hits**. They belong to the generic NGL engine, shared with
+  Treyarch's other titles, and KSP's entities do not set them. A negative
+  result, and worth recording so nobody searches twice.
+
+### What is still missing
+
+The velocity integrator. The obvious routes — everything that queries the
+wave surface — lead to spray, audio and the render mesh, not to the rider.
+The next place to look is the constant pool around `0x66a134` and the
+functions near `0x4e2000`–`0x4e6700` that multiply by its entries, and
+`BEACHDATA.DAT`'s 64 numeric columns from the data side.
+
 ## 9. Evidence
 
 | What | Where | Evidence ID |
