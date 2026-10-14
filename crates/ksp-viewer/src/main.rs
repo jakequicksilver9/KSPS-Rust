@@ -49,6 +49,14 @@ struct Framing {
 #[derive(Component)]
 struct Orbit;
 
+/// One drawn piece of a level, labelled so it can be isolated.
+///
+/// Reasoning about which entity a visual artefact belongs to turned out to be
+/// unreliable -- several rounds of inference about some black rectangles got
+/// nowhere. Being able to show one piece at a time answers it in seconds.
+#[derive(Component)]
+pub struct Piece(pub String);
+
 /// Camera state, and the display toggles.
 ///
 /// The toggles exist to tell one kind of artefact from another. A line on the
@@ -64,6 +72,8 @@ struct View {
     textured: bool,
     unlit: bool,
     play_clip: bool,
+    /// `None` shows everything; otherwise the index of the only piece shown.
+    isolate: Option<usize>,
 }
 
 impl Default for View {
@@ -76,6 +86,7 @@ impl Default for View {
             textured: true,
             unlit: false,
             play_clip: true,
+            isolate: None,
         }
     }
 }
@@ -86,7 +97,7 @@ struct Palette {
     materials: Vec<(Handle<StandardMaterial>, Option<Handle<Image>>)>,
 }
 
-const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, \n                        [t] texture, [u] unlit, [p] play clip, [r] reset";
+const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, [b] show all, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -139,7 +150,7 @@ fn main() -> AppExit {
         .init_resource::<View>()
         .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
-        .add_systems(Update, (input, orbit).chain())
+        .add_systems(Update, (input, orbit, isolate).chain())
         .add_systems(
             Update,
             (anim::follow_view, anim::pose)
@@ -184,6 +195,12 @@ fn input(
 
     if keys.just_pressed(KeyCode::Space) {
         view.spinning = !view.spinning;
+    }
+    if keys.just_pressed(KeyCode::KeyN) {
+        view.isolate = Some(view.isolate.map_or(0, |i| i + 1));
+    }
+    if keys.just_pressed(KeyCode::KeyB) {
+        view.isolate = None;
     }
     if keys.just_pressed(KeyCode::KeyP) {
         view.play_clip = !view.play_clip;
@@ -692,6 +709,41 @@ fn spawn_viewpoint(commands: &mut Commands, center: Vec3, radius: f32, reach_to:
             .looking_at(center, Vec3::Y),
         Orbit,
     ));
+}
+
+/// Show one labelled piece at a time, so an artefact can be attributed.
+fn isolate(mut view: ResMut<View>, mut pieces: Query<(&Piece, &mut Visibility)>) {
+    let Some(wanted) = view.isolate else {
+        for (_, mut visibility) in &mut pieces {
+            if *visibility != Visibility::Inherited {
+                *visibility = Visibility::Inherited;
+            }
+        }
+        return;
+    };
+    // Collect and sort by name so the cycle order is stable between runs.
+    let mut names: Vec<String> = pieces.iter().map(|(p, _)| p.0.clone()).collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return;
+    }
+    let wanted = wanted % names.len();
+    if view.isolate != Some(wanted) {
+        view.isolate = Some(wanted);
+        info!("showing only {}", names[wanted]);
+    }
+    let shown = &names[wanted];
+    for (piece, mut visibility) in &mut pieces {
+        let want = if piece.0 == *shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
+    }
 }
 
 /// Slowly orbit the model, so its silhouette can be read from every side.

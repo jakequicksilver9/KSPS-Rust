@@ -371,6 +371,7 @@ pub fn load(
                     Mesh3d(meshes.add(converted)),
                     MeshMaterial3d(material),
                     Transform::from_matrix(world),
+                    crate::Piece(format!("{} ({})", placement.kind, mesh_name)),
                 ));
             }
         }
