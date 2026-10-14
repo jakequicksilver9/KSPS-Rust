@@ -816,33 +816,67 @@ failure to call it a function does not hide it. Scanning per field recovers
 every constant. The six records sit back to back: 0x38 bytes apart for the
 four simple modes, 0x68 for the two Tongues, which carry a second spline.
 
-One record is `+0x1b8`, `+0x1bc`, six stage parameters, then six monotonic
-floats. The stage loop in `FUN_005bd8d0` consumes the first five parameters as
-cumulative durations, but **overwrites the first with the wait until the
-scheduled break**, so only four are really constants:
+One record is `+0x1b8`, `+0x1bc`, six stage parameters, then six multipliers.
+`FUN_005bd8d0` lays the stage *start* times out as running sums of the first
+five parameters, and the per-frame machine `FUN_005bece0` indexes the array
+**by the current stage** to get that stage's length:
 
-| mode | `+0x1b8` | `+0x1bc` | stage 1 | 2 | 3 | 4 | `p5` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Rush | 5.0 | 10.3 | 10 | 2.5 | **0** | **0** | 10 |
-| BigRush | 4.5 | 11.0 | 12 | 2.5 | **0** | **0** | 12 |
-| Surge | 5.0 | 10.3 | 10 | 2.5 | **0** | **0** | 10 |
-| BigSurge | 4.5 | 11.0 | 10 | 2.5 | **0** | **0** | 12 |
-| Tongue | 4.5 | 11.0 | 8 | 1 | **8** | **1** | 10 |
-| BigTongue | 4.7 | 11.5 | 8 | 1 | **8** | **1** | 12 |
+```
+dur = params[stage]
+if (dur == 0) k = 1.0                               // advance immediately
+else k = (clock - stage_start[stage]) / dur
+```
 
-Two things make this table trustworthy rather than merely transcribed.
+So entry `n` is stage `n`'s duration. The engine overwrites entry 0 at install
+time with the wait until the scheduled break, leaving five real constants:
+
+| mode | `+0x1b8` | `+0x1bc` | stage 1 | 2 | 3 | 4 | 5 | whole break |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Rush | 5.0 | 10.3 | 10 | 2.5 | **0** | **0** | 10 | 22.5 |
+| BigRush | 4.5 | 11.0 | 12 | 2.5 | **0** | **0** | 12 | 26.5 |
+| Surge | 5.0 | 10.3 | 10 | 2.5 | **0** | **0** | 10 | 22.5 |
+| BigSurge | 4.5 | 11.0 | 10 | 2.5 | **0** | **0** | 12 | 24.5 |
+| Tongue | 4.5 | 11.0 | 8 | 1 | **8** | **1** | 10 | 28 |
+| BigTongue | 4.7 | 11.5 | 8 | 1 | **8** | **1** | 12 | 30 |
+
+Three things make this table trustworthy rather than merely transcribed.
 
 **The zeros line up with the code.** A mode's stages carry non-zero length
 exactly where its vtable slot 1 does something different. Rush and Surge
 collapse stages 2 to 4 into one behaviour and are given no time for 3 and 4;
 Tongue is the only mode whose dispatch distinguishes all four, and the only one
 given time for all four. The dispatch lives in code, the durations in a data
-table, and they agree about which stages exist.
+table, and they agree about which stages exist. A zero-length stage is not
+skipped by a special case either — `FUN_005bece0` divides by the duration, so
+zero yields `k = 1.0` and the machine steps past in one frame.
 
-**`p5` is what separates a `Big*` mode from its twin**: 10 for every plain
-mode, 12 for every `Big*` one, with no exceptions. Since each `Big*` vtable is
-byte-identical to its counterpart's, the difference between them had to be
-data, and this is the datum.
+**The totals fit the keyframe spacing.** A whole break runs 22.5 units for
+Rush and Surge and 28 for Tongue. Jaws' keyframes sit 20 to 35 units apart, so
+each break finishes about as the next falls due — which is what you would
+expect of durations and would be a coincidence otherwise.
+
+**Stage 5's duration is what separates a `Big*` mode from its twin**: 10 for
+every plain mode, 12 for every `Big*` one, with no exceptions. Since each
+`Big*` vtable is byte-identical to its counterpart's, the difference between
+them had to be data, and this is the datum.
+
+### Correction
+
+An earlier pass recorded that last value as a `big_marker` — a name taken from
+its *values*, 10 against 12, rather than from its role. It is stage 5's
+duration, indexed by `FUN_005bece0` exactly like the other four, and the
+look-ahead test at `0x5bee2d` adds it to `stage_start[5]` to get the moment the
+whole break ends, which only makes sense for a length.
+
+Reading it as a marker had a visible consequence, which is how it was caught.
+With no duration for stage 5, the reimplementation left the stage machine
+parked at stage 5 with `k = 0` — **full displacement, frozen**. The wave
+snapped to broken within a second of the first keyframe and stayed that way,
+so what should have been a break travelling and releasing looked like a slight
+initial shudder. Past the end of stage 5 the break is now over, reported as
+stage **6**, the same "no mode" value the roulette sampler uses when it falls
+through, and every mode returns to the identity so the water rests between
+breaks.
 
 A third field, at `this+0x1b4`, points at six multipliers. Read from each
 mode's own pointer rather than by assuming a stride, they are **identical for

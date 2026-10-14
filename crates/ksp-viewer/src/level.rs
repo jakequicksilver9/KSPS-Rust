@@ -522,13 +522,15 @@ fn load_wave(
             let (lo, hi) = c.plateau(ksp_formats::wavemode::Stage { stage: 2, k: 0.0 });
             info!(
                 "mode curve {:<9} delta {:7.2}  origin {:8.2}  span {:7.2}  \
-                 plateau at rest x {:7.2}..{:7.2}",
+                 plateau at rest x {:7.2}..{:7.2}  break lasts {:.1} units",
                 ksp_formats::breakfile::MODE_NAMES[i],
                 c.delta,
                 c.origin,
                 c.span,
                 lo,
-                hi
+                hi,
+                ksp_formats::breakfile::Mode::from_index(i)
+                    .map_or(0.0, ksp_formats::wavemode::ModeCurve::break_length)
             );
         }
     }

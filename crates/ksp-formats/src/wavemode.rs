@@ -209,34 +209,46 @@ impl ModeCurve {
         (lo + self.origin - shift, hi + self.origin - shift)
     }
 
-    /// Cumulative stage boundaries, measured from the moment the break is
-    /// scheduled, given the wait before it starts.
+    /// Cumulative stage boundaries plus the moment the break ends.
     ///
     /// `FUN_005bd8d0` lays six running sums forward from the wave clock,
     /// taking stage 0's length from the install-time wait and the rest from
-    /// the mode's constants.
-    pub fn stage_bounds(mode: Mode, wait: f32) -> [f32; 6] {
+    /// the mode's constants. The seventh entry here is
+    /// `stage_start[5] + params[5]`, the end of the whole break — the same sum
+    /// the look-ahead test in `FUN_005bece0` takes.
+    pub fn stage_bounds(mode: Mode, wait: f32) -> [f32; 7] {
         let d = MODE_PARAMS[mode as usize].stage_durations;
-        let mut out = [0.0f32; 6];
+        let mut out = [0.0f32; 7];
         out[0] = 0.0;
         out[1] = wait;
-        for i in 2..6 {
+        for i in 2..7 {
             out[i] = out[i - 1] + d[i - 2];
         }
         out
     }
 
     /// Which stage a time falls in, and how far through it.
+    ///
+    /// Reproduces `FUN_005bece0`'s own arithmetic: `k` is the fraction of the
+    /// current stage's duration elapsed, and a stage with **zero** duration
+    /// yields `k = 1.0` so the machine steps straight past it. Past the end of
+    /// stage 5 the break is over, reported as stage **6** — the same "no mode"
+    /// value the roulette sampler uses when it falls through — so every mode
+    /// returns to the identity and the water rests between breaks.
     pub fn stage_at(mode: Mode, wait: f32, t: f32) -> Stage {
         let b = Self::stage_bounds(mode, wait);
+        if t >= b[6] {
+            return Stage { stage: 6, k: 0.0 };
+        }
         for s in (0..6).rev() {
             if t >= b[s] {
-                let end = if s + 1 < 6 { b[s + 1] } else { f32::INFINITY };
-                let len = end - b[s];
-                let k = if len.is_finite() && len > 0.0 {
+                let len = b[s + 1] - b[s];
+                // A zero-length stage is complete the moment it starts, which
+                // is how Rush and Surge skip stages 3 and 4 in one frame.
+                let k = if len > 0.0 {
                     ((t - b[s]) / len).clamp(0.0, 1.0)
                 } else {
-                    0.0
+                    1.0
                 };
                 return Stage {
                     stage: s as u32,
@@ -245,6 +257,11 @@ impl ModeCurve {
             }
         }
         Stage { stage: 0, k: 0.0 }
+    }
+
+    /// How long a whole break lasts, after the wait.
+    pub fn break_length(mode: Mode) -> f32 {
+        MODE_PARAMS[mode as usize].stage_durations.iter().sum()
     }
 }
 
@@ -288,17 +305,26 @@ mod tests {
     #[test]
     fn stage_bounds_are_cumulative_and_skip_unused_stages() {
         let b = ModeCurve::stage_bounds(Mode::Rush, 5.0);
-        // wait 5, then 10, 2.5, 0, 0
-        assert_eq!(b, [0.0, 5.0, 15.0, 17.5, 17.5, 17.5]);
+        // wait 5, then 10, 2.5, 0, 0, and 10 to ease out
+        assert_eq!(b, [0.0, 5.0, 15.0, 17.5, 17.5, 17.5, 27.5]);
         // Stages 3 and 4 have no extent, so a time at 17.5 is already stage 5.
         assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 17.5).stage, 5);
         assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 0.0).stage, 0);
         assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 10.0).stage, 1);
+        // A zero-length stage reports k = 1.0, so the machine steps past it.
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 16.0).stage, 2);
+
+        // Stage 5 now runs its course and the break ends, rather than parking
+        // at full displacement forever.
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 22.5).k, 0.5);
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 27.5).stage, 6);
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 999.0).stage, 6);
+        assert_eq!(ModeCurve::break_length(Mode::Rush), 22.5);
 
         // Tongue uses every stage, so each one is reachable.
         let b = ModeCurve::stage_bounds(Mode::Tongue, 4.0);
-        assert_eq!(b, [0.0, 4.0, 12.0, 13.0, 21.0, 22.0]);
-        for (t, want) in [(2.0, 0u32), (6.0, 1), (12.5, 2), (15.0, 3), (21.5, 4)] {
+        assert_eq!(b, [0.0, 4.0, 12.0, 13.0, 21.0, 22.0, 32.0]);
+        for (t, want) in [(2.0, 0u32), (6.0, 1), (12.5, 2), (15.0, 3), (21.5, 4), (25.0, 5)] {
             assert_eq!(
                 ModeCurve::stage_at(Mode::Tongue, 4.0, t).stage,
                 want,

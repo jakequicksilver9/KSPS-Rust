@@ -148,20 +148,29 @@ pub struct ModeParams {
     /// The two values the mode's vtable slot 0 samples an engine spline at
     /// when it rebuilds its curve, from `this+0x1b8` and `this+0x1bc`.
     pub sample_at: [f32; 2],
-    /// Durations of lifecycle stages 1 to 4.
+    /// Durations of lifecycle stages 1 to 5.
     ///
-    /// `FUN_005bd8d0` lays six cumulative stage times forward from the wave
-    /// clock, taking each stage's length from this parameter array. The
-    /// *first* entry is not included here because the engine overwrites it at
-    /// install time with the wait until the scheduled break, so its value in
-    /// the image is a placeholder.
-    pub stage_durations: [f32; 4],
-    /// The one parameter that separates a `Big*` mode from its twin: 10 for
-    /// every plain mode and 12 for every `Big*` one.
+    /// The per-frame stage machine `FUN_005bece0` indexes this array **by the
+    /// current stage**:
     ///
-    /// Each `Big*` vtable is byte-identical to its counterpart's, so the
-    /// difference between them has to be data, and this is it.
-    pub big_marker: f32,
+    /// ```text
+    /// dur = params[stage]
+    /// if (dur == 0) k = 1.0                              // advance at once
+    /// else k = (clock - stage_start[stage]) / dur
+    /// ```
+    ///
+    /// so entry `n` is stage `n`'s length. Stage 0's is omitted here because
+    /// the engine overwrites it at install time with the wait until the
+    /// scheduled break, making its value in the image a placeholder.
+    ///
+    /// The last entry is stage 5's, the ease-out. It is 10 for every plain
+    /// mode and 12 for every `Big*` one, and an earlier pass recorded it as a
+    /// `big_marker` on exactly that basis — a name read off the values rather
+    /// than the role. `FUN_005bece0` indexes it like every other duration,
+    /// and the look-ahead test at `0x5bee2d` adds `params[5]` to
+    /// `stage_start[5]` to get the moment the whole break ends, which only
+    /// makes sense for a length.
+    pub stage_durations: [f32; 5],
     /// The six multipliers at `this+0x1b4` that slot 0 scales its curve by.
     ///
     /// All six modes share the same table, so this is the same array six
@@ -192,47 +201,46 @@ pub const NUDGED_KNOT: usize = 3;
 /// the only mode whose code distinguishes all four and the only one given a
 /// non-zero duration for each. The dispatch table and this data table
 /// corroborate each other.
+///
+/// Summing a mode's five durations gives the whole break's length: 22.5 units
+/// for Rush and Surge, 28 for Tongue. Jaws' keyframes are 20 to 35 units
+/// apart, so each break finishes just about as the next is due — which is a
+/// structural check on reading these as durations at all.
 pub const MODE_PARAMS: [ModeParams; 6] = [
     // Rush
     ModeParams {
         sample_at: [5.0, 10.3],
-        stage_durations: [10.0, 2.5, 0.0, 0.0],
-        big_marker: 10.0,
+        stage_durations: [10.0, 2.5, 0.0, 0.0, 10.0],
         multipliers: MULTIPLIERS,
     },
     // BigRush
     ModeParams {
         sample_at: [4.5, 11.0],
-        stage_durations: [12.0, 2.5, 0.0, 0.0],
-        big_marker: 12.0,
+        stage_durations: [12.0, 2.5, 0.0, 0.0, 12.0],
         multipliers: MULTIPLIERS,
     },
     // Surge
     ModeParams {
         sample_at: [5.0, 10.3],
-        stage_durations: [10.0, 2.5, 0.0, 0.0],
-        big_marker: 10.0,
+        stage_durations: [10.0, 2.5, 0.0, 0.0, 10.0],
         multipliers: MULTIPLIERS,
     },
     // BigSurge
     ModeParams {
         sample_at: [4.5, 11.0],
-        stage_durations: [10.0, 2.5, 0.0, 0.0],
-        big_marker: 12.0,
+        stage_durations: [10.0, 2.5, 0.0, 0.0, 12.0],
         multipliers: MULTIPLIERS,
     },
     // Tongue
     ModeParams {
         sample_at: [4.5, 11.0],
-        stage_durations: [8.0, 1.0, 8.0, 1.0],
-        big_marker: 10.0,
+        stage_durations: [8.0, 1.0, 8.0, 1.0, 10.0],
         multipliers: MULTIPLIERS,
     },
     // BigTongue
     ModeParams {
         sample_at: [4.7, 11.5],
-        stage_durations: [8.0, 1.0, 8.0, 1.0],
-        big_marker: 12.0,
+        stage_durations: [8.0, 1.0, 8.0, 1.0, 12.0],
         multipliers: MULTIPLIERS,
     },
 ];
@@ -651,6 +659,7 @@ mod mode_param_tests {
             assert!(p.stage_durations[1] > 0.0, "{m:?} stage 2");
             assert_eq!(p.stage_durations[2], 0.0, "{m:?} stage 3 must be unused");
             assert_eq!(p.stage_durations[3], 0.0, "{m:?} stage 4 must be unused");
+            assert!(p.stage_durations[4] > 0.0, "{m:?} stage 5 eases out");
         }
         // Tongue is the only mode whose slot 1 distinguishes all four, and the
         // only one given time for all four.
@@ -664,16 +673,19 @@ mod mode_param_tests {
         }
     }
 
-    /// Each `Big*` mode shares its twin's vtable byte for byte, so whatever
-    /// separates them must be data. `big_marker` is it, and nothing else in
-    /// the stage parameters splits the six that way.
+    /// Stage 5's duration is the one value that separates each `Big*` mode
+    /// from its code-identical twin: 10 for plain, 12 for `Big*`.
+    ///
+    /// That is a fact about the values, not their role. `FUN_005bece0` indexes
+    /// this array by stage like any other duration, which is why it is stored
+    /// as one.
     #[test]
-    fn big_marker_is_what_separates_the_big_modes() {
+    fn stage_five_is_what_separates_the_big_modes() {
         for (i, p) in MODE_PARAMS.iter().enumerate() {
             let expect = if i % 2 == 1 { 12.0 } else { 10.0 };
             assert_eq!(
-                p.big_marker, expect,
-                "{:?} marker",
+                p.stage_durations[4], expect,
+                "{} stage 5",
                 MODE_NAMES[i]
             );
         }
@@ -681,7 +693,7 @@ mod mode_param_tests {
         // matches its twin's, which is why the vtables can be identical.
         for pair in [(0usize, 1usize), (2, 3), (4, 5)] {
             let (a, b) = (MODE_PARAMS[pair.0], MODE_PARAMS[pair.1]);
-            let shape = |d: [f32; 4]| d.map(|v| v > 0.0);
+            let shape = |d: [f32; 5]| d.map(|v| v > 0.0);
             assert_eq!(
                 shape(a.stage_durations),
                 shape(b.stage_durations),
@@ -690,6 +702,13 @@ mod mode_param_tests {
                 MODE_NAMES[pair.1]
             );
         }
+        // A whole break runs 22.5 units for Rush and Surge and 28 for Tongue,
+        // against Jaws' keyframe gaps of 20 to 35: each break completes about
+        // as the next falls due.
+        let total = |m: Mode| MODE_PARAMS[m as usize].stage_durations.iter().sum::<f32>();
+        assert_eq!(total(Mode::Rush), 22.5);
+        assert_eq!(total(Mode::Surge), 22.5);
+        assert_eq!(total(Mode::Tongue), 28.0);
     }
 
     /// All six modes share one multiplier table, and its repeat is the
