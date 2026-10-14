@@ -505,14 +505,24 @@ impl ModeCurve {
     ///
     /// Reproduces `FUN_005bece0`'s own arithmetic: `k` is the fraction of the
     /// current stage's duration elapsed, and a stage with **zero** duration
-    /// yields `k = 1.0` so the machine steps straight past it. Past the end of
-    /// stage 5 the break is over, reported as stage **6** — the same "no mode"
-    /// value the roulette sampler uses when it falls through — so every mode
-    /// returns to the identity and the water rests between breaks.
+    /// yields `k = 1.0` so the machine steps straight past it.
+    ///
+    /// Once stage 5 has run its course the break is over and the machine is
+    /// back at **stage 0**, waiting for the next one. Stage 0 is not "nothing
+    /// happening": the mode curve is gated off there, but
+    /// `FUN_005be2b0` takes the **ripple alone** at stage 0, so between breaks
+    /// the water still moves.
+    ///
+    /// An earlier version reported a stage **6** past the end, borrowed from
+    /// the roulette sampler's "no mode" value. That was a confusion of two
+    /// different things — 6 is a mode index, not a stage, and the stage
+    /// machine only has 0 to 5 — and it had a visible consequence: stage 6
+    /// fell through the ripple's blend to the plain value, so the wave sat
+    /// perfectly still between breaks instead of rippling.
     pub fn stage_at(mode: Mode, wait: f32, t: f32) -> Stage {
         let b = Self::stage_bounds(mode, wait);
         if t >= b[6] {
-            return Stage { stage: 6, k: 0.0 };
+            return Stage { stage: 0, k: 1.0 };
         }
         for s in (0..6).rev() {
             if t >= b[s] {
@@ -592,8 +602,10 @@ mod tests {
         // Stage 5 now runs its course and the break ends, rather than parking
         // at full displacement forever.
         assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 22.5).k, 0.5);
-        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 27.5).stage, 6);
-        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 999.0).stage, 6);
+        // Past the end the machine is back at stage 0, waiting -- which is
+        // also where the ripple plays alone.
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 27.5).stage, 0);
+        assert_eq!(ModeCurve::stage_at(Mode::Rush, 5.0, 999.0).stage, 0);
         assert_eq!(ModeCurve::break_length(Mode::Rush), 22.5);
 
         // Tongue uses every stage, so each one is reachable.
@@ -793,7 +805,7 @@ mod phase_tests {
     #[test]
     fn the_standing_phase_changes_nothing() {
         let c = curve();
-        let at = Stage { stage: 6, k: 0.0 };
+        let at = Stage { stage: 0, k: 0.0 };
         for x in [0.0f32, 25.0, 50.0, 99.0] {
             let got = c.breaking_line(x, at, false, WavePhase::STANDING);
             assert!((got - x).abs() < 1e-3, "x={x} became {got}");
@@ -806,7 +818,7 @@ mod phase_tests {
     #[test]
     fn the_building_phase_sweeps_in_from_the_far_end() {
         let c = curve();
-        let at = Stage { stage: 6, k: 0.0 };
+        let at = Stage { stage: 0, k: 0.0 };
         // At progress 0 every position reads the far edge.
         for x in [0.0f32, 25.0, 50.0, 99.0] {
             let got = c.breaking_line(x, at, false, WavePhase { phase: 0, progress: 0.0 });
@@ -832,7 +844,7 @@ mod phase_tests {
     #[test]
     fn the_closing_phase_shuts_down_from_the_near_end() {
         let c = curve();
-        let at = Stage { stage: 6, k: 0.0 };
+        let at = Stage { stage: 0, k: 0.0 };
         assert!(
             (c.breaking_line(50.0, at, false, WavePhase { phase: 2, progress: 0.0 }) - 50.0).abs()
                 < 1e-3

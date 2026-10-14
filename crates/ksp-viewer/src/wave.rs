@@ -836,16 +836,23 @@ pub struct WarpState {
 /// Where the wave is in its own lifecycle.
 ///
 /// The phase layout and both durations are the engine's: five units building,
-/// five closing, the remainder standing, over a life floored at fifteen units
-/// (`ksp_formats::wavemode::MIN_WAVE_LIFE`). At that floor the split is an
-/// even 5/5/5.
+/// five closing, and the remainder standing.
 ///
-/// What is **not** recovered is where a wave's actual length comes from. The
-/// engine takes it from field 0 of its wave-slot record and raises it to the
-/// floor; what fills that field is unread. This viewer therefore runs waves at
-/// exactly the floor and loops them, so successive waves roll through the way
-/// a set would. That choice is the viewer's; the 5/5/5 inside it is not.
-pub fn wave_phase(clock: f32, _span: f32) -> WavePhase {
-    let life = ksp_formats::wavemode::MIN_WAVE_LIFE;
-    WavePhase::at(clock.rem_euclid(life), life)
+/// The wave's **length** is not recovered — the engine takes it from field 0
+/// of its wave-slot record, and what fills that field is unread. This viewer
+/// uses the `.BREAK` script's span, which is data from the same beach and is
+/// very likely the same clock: keyframe times run 10 to 175 across the
+/// corpus, so a wave's life must be of that order for its breaks to fall
+/// inside it at all.
+///
+/// An earlier version of this looped the wave at
+/// `ksp_formats::wavemode::MIN_WAVE_LIFE` instead. That was wrong twice over:
+/// fifteen units is the **floor** applied to unusually short waves, not a
+/// typical length, and at the viewer's clock rate it made every wave live
+/// 1.25 seconds. Taking the floor for the common case also hid the fact that
+/// the five-unit phases are a brief lead-in and lead-out rather than a third
+/// of the ride each.
+pub fn wave_phase(clock: f32, span: f32) -> WavePhase {
+    let life = span.max(ksp_formats::wavemode::MIN_WAVE_LIFE);
+    WavePhase::at(clock.clamp(0.0, life), life)
 }
