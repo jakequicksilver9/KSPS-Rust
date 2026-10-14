@@ -110,6 +110,19 @@ pub struct TextureRef {
     /// Extension-less, lowercase. `nglLoadTexture` tries four extensions and
     /// clears the slot's flag bit if none resolves.
     pub name: String,
+    /// The slot's blend operation, at `+0x20`. The engine reads it:
+    /// `FUN_005fcbd0` branches on `material + 0x38`, which is slot 0's copy of
+    /// this field, according to whether it is 0 or 1 versus higher.
+    ///
+    /// Across the corpus it is a small enum, and the sets are coherent:
+    /// 0 for ordinary geometry (1,228 materials: rooms, boats, surfers, sky),
+    /// 1 for surfboards (40), 2 for beaches, shorebreak and crowds (479),
+    /// **3 for additive glow** (146: lightshafts, whitecaps, animclouds, and
+    /// the three meshes named `icon_glow_*`), 4 for fog and starfield (4).
+    pub blend_op: u32,
+    /// The slot's reference value, at `+0x24`. 255 almost everywhere; 127 on
+    /// the animated clouds, which suggests an intensity or alpha reference.
+    pub reference: u32,
 }
 
 /// A 224-byte material. Only slot 0 is ever used in shipped PC data.
@@ -133,6 +146,8 @@ impl Material {
                     slot,
                     used: flags & (0x10 << slot) != 0,
                     name: read_name(data, off + so)?,
+                    blend_op: data.u32_at(off + so + 0x20, "texture slot")?,
+                    reference: data.u32_at(off + so + 0x24, "texture slot")?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;

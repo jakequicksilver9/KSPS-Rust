@@ -150,6 +150,7 @@ fn has_vertex_alpha(
 fn material_for(
     texture: &str,
     flags: u32,
+    op: u32,
     soft: bool,
     index: &mut TextureIndex,
     images: &mut Assets<Image>,
@@ -171,11 +172,32 @@ fn material_for(
     // anyway is what turned the fish-school billboards into black rectangles,
     // since a flat quad facing away from the sun has nothing to catch.
     let lit = flags & 0x100000 != 0;
-    // Bit 0x8000 is not named by that function. It is absent on 48 of 1,938
-    // materials, belonging to exactly lightshafts, bottom_wall and
-    // northernlights -- all additive glow or haze -- which is suggestive enough
-    // to act on but is a correlation, not a decode.
-    let additive = flags & 0x8000 == 0;
+    // Additive comes from the texture slot's own blend op, at slot+0x20,
+    // which the engine reads: FUN_005fcbd0 branches on material+0x38 -- slot
+    // 0's +0x20 -- according to whether it is 0 or 1 versus higher.
+    //
+    // Across the corpus it is a small enum, and op 3 is unambiguous:
+    //
+    //   op 0  1228 materials  room, boat, cameraman, surfers, skyclouds
+    //   op 1    40            surfboards
+    //   op 2   479            beach, shorebreak, crowds, bottom_wall
+    //   op 3   146            lightshafts, whitecaps, animclouds, bottom,
+    //                         icon_glow_circle / _square / _triangle
+    //   op 4     4            fog, starfield
+    //
+    // The op 3 set includes three meshes named "glow", which is as close to a
+    // label as this format gives. It also separates whitecaps (3) from
+    // shorebreak (2), which the material flags cannot: those two have
+    // identical flags of 0x209413, and whitecap.dds is an opaque texture whose
+    // mean colour is (9, 9, 11) -- near black, with bright foam streaks. Drawn
+    // any other way it is a black rectangle; added, only the foam shows.
+    //
+    // This replaces an earlier guess that the absence of material bit 0x8000
+    // meant additive. That correlated with lightshafts, bottom_wall and
+    // northernlights, but it put bottom_wall in and left whitecaps out, and
+    // both were wrong.
+    let additive = op == 3;
+
     let found = (!texture.is_empty())
         .then(|| index.resolve(texture))
         .flatten();
@@ -360,11 +382,15 @@ pub fn load(
                     .and_then(|m| m.used().next().map(|t| t.name.clone()))
                     .unwrap_or_default();
                 let flags = parsed.as_ref().map_or(0, |m| m.flags);
+                let op = parsed
+                    .as_ref()
+                    .and_then(|m| m.used().next().map(|t| t.blend_op))
+                    .unwrap_or(0);
                 let soft = has_vertex_alpha(&file, mesh, section);
                 let material = cache
-                    .entry(format!("{texture}/{flags:08x}/{soft}"))
+                    .entry(format!("{texture}/{flags:08x}/{op}/{soft}"))
                     .or_insert_with(|| {
-                        material_for(&texture, flags, soft, index, images, materials)
+                        material_for(&texture, flags, op, soft, index, images, materials)
                     })
                     .clone();
                 commands.spawn((

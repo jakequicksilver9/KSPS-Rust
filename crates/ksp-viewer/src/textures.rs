@@ -286,12 +286,19 @@ pub fn uses_alpha(bytes: &[u8]) -> bool {
                 .0
                 .iter()
                 .any(|block| block[..8].iter().any(|&b| b != 0xFF)),
-            // DXT1 only has alpha in punch-through blocks, which are flagged by
-            // the first colour endpoint not exceeding the second.
+            // DXT1 carries alpha only where a punch-through block (first
+            // endpoint not exceeding the second) actually selects index 3.
+            // Testing the mode alone is too loose and was wrong: whitecap.dds
+            // has 15 of 1,024 blocks in punch-through mode and not one of them
+            // uses the transparent index, so it is fully opaque.
             b"DXT1" => data.as_chunks::<8>().0.iter().any(|block| {
                 let c0 = u16::from_le_bytes([block[0], block[1]]);
                 let c1 = u16::from_le_bytes([block[2], block[3]]);
-                c0 <= c1
+                if c0 > c1 {
+                    return false;
+                }
+                let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+                (0..16).any(|t| (indices >> (2 * t)) & 3 == 3)
             }),
             _ => false,
         };
