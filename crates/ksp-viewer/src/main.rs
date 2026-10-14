@@ -596,6 +596,15 @@ fn load_mesh(
                     // spots in the real order, Mav Big and Cortes Bank at the
                     // top and Sebastian Inlet last.
                     info!(
+                        "wave life {:.0} s{}; breaks fire at wave-clock seconds",
+                        w.life,
+                        if w.life >= 1000.0 {
+                            " (a sentinel: the ride ends by other means)"
+                        } else {
+                            ""
+                        }
+                    );
+                    info!(
                         "that is {:.1} surfers tall, about {:.0} ft of face",
                         w.height / 1.59,
                         w.height / 1.59 * 5.8
@@ -618,6 +627,10 @@ fn load_mesh(
                     );
                     spawn_timeline_overlay(&mut commands, &timeline);
                     commands.insert_resource(timeline);
+                    commands.insert_resource(load_oscillators(
+                        &data_root(),
+                        loaded.wave.as_ref().map_or("", |w| w.wavedata.as_str()),
+                    ));
                 }
                 if let Some(w) = &loaded.wave {
                     commands.insert_resource(WaveFraming {
@@ -1124,6 +1137,7 @@ fn warp_surface(
     timeline: Option<Res<wave::Timeline>>,
     curves: Option<Res<wave::BreakCurves>>,
     warp: Option<Res<wave::WarpState>>,
+    oscillators: Option<Res<wave::WaveOscillators>>,
     view: Res<View>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -1147,17 +1161,90 @@ fn warp_surface(
     let phase = timeline
         .as_ref()
         .map_or(ksp_formats::wavemode::WavePhase::STANDING, |t| {
-            wave::wave_phase(t.clock, t.span)
+            wave::wave_phase(t.clock, warp.life)
         });
     // The ripple's phase accumulator, DAT_00938758, is a running total that
-    // also drives the two surface oscillators. The wave clock stands in for
-    // it here.
-    let ripple = warp
-        .ripple
-        .as_ref()
-        .map(|r| (r, timeline.as_ref().map_or(0.0, |t| t.clock)));
-    let mesh = wave::rebuild_warped(&warp.grid, &warp.surface, curve, phase, ripple, warp.scale);
+    // also drives the two surface oscillators -- one clock for all three.
+    let accum = timeline.as_ref().map_or(0.0, |t| t.clock);
+    let ripple = warp.ripple.as_ref().map(|r| (r, accum));
+    let osc = oscillators
+        .and_then(|o| o.0)
+        .map_or((1.0, 0.0), |o| (o.scale(accum), o.offset(accum)));
+    let mesh =
+        wave::rebuild_warped(&warp.grid, &warp.surface, curve, phase, ripple, osc, warp.scale);
     if let Some(mut slot) = meshes.get_mut(&warp.mesh) {
         *slot = mesh;
     }
+}
+
+/// Find this beach's `WAVEDATA.DAT` record and read its two oscillators.
+///
+/// The table lives in `SYSTEM.ST2`, not in the beach's own stash, which is
+/// why this is done by the caller rather than inside the level loader.
+fn load_oscillators(root: &std::path::Path, wanted: &str) -> wave::WaveOscillators {
+    use ksp_formats::wavemode::Oscillators;
+    if wanted.is_empty() {
+        return wave::WaveOscillators(None);
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("SYSTEM.ST2"))
+            {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(stash) = st2::Stash::parse(&bytes) else {
+                continue;
+            };
+            for entry in &stash.entries {
+                if !entry
+                    .name()
+                    .is_ok_and(|n| n.ends_with("WAVEDATA.DAT"))
+                {
+                    continue;
+                }
+                let Ok(payload) = stash.payload(entry) else {
+                    continue;
+                };
+                let Ok(table) = ksp_formats::wavedata::parse(payload) else {
+                    continue;
+                };
+                let Some(record) = ksp_formats::wavedata::find(&table, wanted) else {
+                    warn!("no WAVEDATA.DAT record named {wanted}");
+                    return wave::WaveOscillators(None);
+                };
+                let osc = Oscillators::from_record(record);
+                if let Some(o) = osc {
+                    info!(
+                        "surface oscillators for {wanted}: scale 1.0 +/- {:.3} at rate {:.2}, \
+                         offset {:+.3} at rate {:.2}{}",
+                        o.scale_amp,
+                        o.scale_rate,
+                        o.offset_amp,
+                        o.offset_rate,
+                        if o.is_inert() {
+                            "  (inert: this beach does not move)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                return wave::WaveOscillators(osc);
+            }
+        }
+    }
+    wave::WaveOscillators(None)
 }

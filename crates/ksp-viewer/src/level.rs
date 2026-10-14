@@ -562,10 +562,13 @@ fn load_wave(
             // something not yet identified; left false until it is.
             mirrored: false,
             ripple,
+            life: row.life,
         });
     }
     Some(crate::wave::WaveInfo {
         beach: beach_name,
+        wavedata: row.wavedata.clone(),
+        life: row.life,
         grid: format!("{wanted} {}x{}", grid.x_samples, grid.z_samples),
         scale: row.scale,
         duration: row.duration,

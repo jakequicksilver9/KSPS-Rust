@@ -664,6 +664,72 @@ pub fn sine_table(i: usize) -> f32 {
 /// Entries in the engine's sine table.
 pub const SINE_ENTRIES: usize = 1000;
 
+/// The two sinusoids that `FUN_005be520` applies to the surface.
+///
+/// One scales the surface and one displaces it, and each takes a **pair** of
+/// `WAVEDATA.DAT` slots: a rate inside the sine's argument and an amplitude on
+/// its output.
+///
+/// ```text
+/// FUN_005be820:  scale  = 1.0 - SINE[(phase/TAU * scale_rate  * 1000) % 1000] * scale_amp
+/// FUN_005be8f0:  offset =       SINE[(phase/TAU * offset_rate * 1000) % 1000] * offset_amp
+/// ```
+///
+/// The `1.0 -` on one and not the other is what makes the scale oscillate
+/// about unity and the offset about zero.
+///
+/// The phase is `DAT_00938758`, a single accumulator that also drives the
+/// ripple, so all three share one clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Oscillators {
+    pub offset_amp: f32,
+    pub offset_rate: f32,
+    pub scale_amp: f32,
+    pub scale_rate: f32,
+}
+
+impl Oscillators {
+    /// Read the four slots out of a `WAVEDATA.DAT` record.
+    pub fn from_record(record: &crate::wavedata::Record) -> Option<Oscillators> {
+        let s = crate::wavedata::OSC_SLOTS;
+        Some(Oscillators {
+            offset_amp: record.float(s.offset_amp)?,
+            offset_rate: record.float(s.offset_rate)?,
+            scale_amp: record.float(s.scale_amp)?,
+            scale_rate: record.float(s.scale_rate)?,
+        })
+    }
+
+    /// The engine's sine lookup: normalise the phase by `TAU`, scale by the
+    /// rate, take 1000 buckets of it and index the table.
+    ///
+    /// The truncation and the wrap are the original's, including that a
+    /// negative result is brought back into range rather than clamped.
+    fn sine(phase: f32, rate: f32) -> f32 {
+        let cycles = (phase / core::f32::consts::TAU) * rate;
+        let i = (cycles * SINE_ENTRIES as f32).trunc() as i64;
+        let i = i.rem_euclid(SINE_ENTRIES as i64) as usize;
+        sine_table(i)
+    }
+
+    /// The multiplicative term, oscillating about 1.0.
+    pub fn scale(&self, phase: f32) -> f32 {
+        1.0 - Self::sine(phase, self.scale_rate) * self.scale_amp
+    }
+
+    /// The additive term, oscillating about 0.0.
+    pub fn offset(&self, phase: f32) -> f32 {
+        Self::sine(phase, self.offset_rate) * self.offset_amp
+    }
+
+    /// Whether either term can move the surface at all.
+    ///
+    /// `OPEN SEA`, the flat-water beach, has both amplitudes at exactly zero.
+    pub fn is_inert(&self) -> bool {
+        self.offset_amp == 0.0 && self.scale_amp == 0.0
+    }
+}
+
 /// A separable bicubic surface over the wave grid, as `FUN_005be520` builds it.
 ///
 /// The engine stores one cubic in x per z row, evaluates every row at the
@@ -922,6 +988,53 @@ mod surface_tests {
         let shifted = s.column(4.0, 1.0, 5.0).eval(3.0);
         assert!((scaled - plain * 2.0).abs() < 1e-3, "scale");
         assert!((shifted - (plain + 5.0)).abs() < 1e-3, "offset");
+    }
+
+    /// The scale oscillates about unity and the offset about zero, which is
+    /// the whole point of the asymmetric `1.0 -`.
+    #[test]
+    fn the_oscillators_sit_about_unity_and_zero() {
+        let o = Oscillators {
+            offset_amp: 0.3,
+            offset_rate: 0.8,
+            scale_amp: 0.1,
+            scale_rate: 0.3,
+        };
+        let mut s_lo = f32::INFINITY;
+        let mut s_hi = f32::NEG_INFINITY;
+        let mut o_lo = f32::INFINITY;
+        let mut o_hi = f32::NEG_INFINITY;
+        for i in 0..2000 {
+            let phase = i as f32 * 0.05;
+            let s = o.scale(phase);
+            let f = o.offset(phase);
+            s_lo = s_lo.min(s);
+            s_hi = s_hi.max(s);
+            o_lo = o_lo.min(f);
+            o_hi = o_hi.max(f);
+        }
+        // Scale swings within its amplitude of 1.0, offset within its own of 0.
+        assert!(s_lo > 1.0 - 0.1 - 1e-3 && s_hi < 1.0 + 0.1 + 1e-3, "{s_lo}..{s_hi}");
+        assert!(s_lo < 0.95 && s_hi > 1.05, "scale should actually swing: {s_lo}..{s_hi}");
+        assert!(o_lo > -0.3 - 1e-3 && o_hi < 0.3 + 1e-3, "{o_lo}..{o_hi}");
+        assert!(o_lo < -0.2 && o_hi > 0.2, "offset should actually swing: {o_lo}..{o_hi}");
+    }
+
+    /// A beach with zero amplitudes cannot move, whatever the phase.
+    #[test]
+    fn zero_amplitudes_are_inert() {
+        let o = Oscillators {
+            offset_amp: 0.0,
+            offset_rate: 0.8,
+            scale_amp: 0.0,
+            scale_rate: 0.2,
+        };
+        assert!(o.is_inert());
+        for i in 0..200 {
+            let phase = i as f32 * 0.37;
+            assert_eq!(o.scale(phase), 1.0, "scale must stay at unity");
+            assert_eq!(o.offset(phase), 0.0, "offset must stay at zero");
+        }
     }
 
     /// The sine table is the shipped one: midpoint-sampled, and periodic.

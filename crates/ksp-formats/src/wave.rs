@@ -407,10 +407,26 @@ pub struct BeachWave {
     pub wavedata: String,
     /// The factor the loader multiplies every y by.
     pub scale: f32,
-    /// Seconds, per the file's own comment.
+    /// Column 6. The file's header comment calls this seconds, but it is
+    /// **not** the wave's life: the parser at `0x4aa730` sends it to
+    /// `FUN_005c2830(counter, value)`, indexed by a per-`wave`-line counter,
+    /// and what that does is unresolved. Values run 0.3 to 1.4, which could
+    /// not be a ride length in seconds anyway.
     pub duration: f32,
-    /// Trailing columns the header comment does not name. 1000 throughout the
-    /// shipped files.
+    /// Column 7, which the header comment does not name: the wave's **life in
+    /// seconds**.
+    ///
+    /// This is the value the parser passes to `FUN_005bda70` as `param_6`,
+    /// which stores it to field 0 of the wave slot — the quantity
+    /// `FUN_005bdd10` reads as the wave's end time. It is **1000** in every
+    /// shipped row, so in practice a sentinel meaning the wave never expires:
+    /// the phase layout comes out 5 seconds building, ~990 standing, and a
+    /// closing sweep that never runs.
+    ///
+    /// The 15-second floor `_DAT_006840e8` therefore never binds on shipped
+    /// data.
+    pub life: f32,
+    /// Any further trailing columns.
     pub rest: Vec<String>,
 }
 
@@ -455,6 +471,7 @@ pub fn parse_beach(text: &[u8]) -> Result<Vec<BeachWave>> {
             wavedata: f[4].to_string(),
             scale: num(f[5])?,
             duration: num(f[6])?,
+            life: f.get(7).and_then(|v| v.parse().ok()).unwrap_or(0.0),
             rest: f[7..].iter().map(|s| s.to_string()).collect(),
         });
     }

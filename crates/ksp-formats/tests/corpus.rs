@@ -1228,3 +1228,51 @@ fn the_flat_beach_has_no_surface_oscillation() {
         }
     }
 }
+
+/// The `.BEACH` column that actually holds a wave's life, and the one that
+/// does not.
+///
+/// The header comment names column 6 "duration" and calls it seconds, but the
+/// parser sends that value somewhere else entirely; column 7, which the
+/// comment does not name at all, is what reaches the wave slot as its end
+/// time. Measuring both settles which is which: a ride cannot last 0.3
+/// seconds, and 1000 seconds is a sentinel rather than a length.
+#[test]
+fn the_wave_life_column_is_the_unnamed_one() {
+    let Some(root) = data_root() else {
+        return skip("the_wave_life_column_is_the_unnamed_one");
+    };
+    use ksp_formats::wave;
+
+    let mut rows = 0usize;
+    let mut durations = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".BEACH")) {
+                continue;
+            }
+            let name = e.name().expect("name");
+            let payload = stash.payload(e).expect("payload");
+            for w in wave::parse_beach(payload).expect("parse beach") {
+                // Every shipped row carries the same sentinel life.
+                assert_eq!(w.life, 1000.0, "{name} {} life", w.score);
+                // And the "duration" column is far too small to be one.
+                assert!(
+                    (0.2..=1.5).contains(&w.duration),
+                    "{name} {} duration {}",
+                    w.score,
+                    w.duration
+                );
+                durations.push(w.duration);
+                rows += 1;
+            }
+        }
+    }
+    assert_eq!(rows, 96, "wave rows");
+    // The two columns cannot be the same quantity: one is constant at 1000
+    // and the other never exceeds 1.5.
+    let worst = durations.iter().copied().fold(0.0f32, f32::max);
+    assert!(worst < 1.5, "largest duration {worst}");
+}

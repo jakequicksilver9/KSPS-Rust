@@ -18,7 +18,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use ksp_formats::breakfile::{BreakScript, Lcg, Mode};
 use ksp_formats::wave::Wave;
-use ksp_formats::wavemode::{ModeCurve, Ripple, Stage, Surface, WavePhase};
+use ksp_formats::wavemode::{ModeCurve, Oscillators, Ripple, Stage, Surface, WavePhase};
 
 /// Marks a spawned wave surface, and which of the two views it is.
 #[derive(Component)]
@@ -40,6 +40,11 @@ pub struct MarkerOverlay;
 pub struct WaveInfo {
     pub beach: String,
     pub grid: String,
+    /// The wave's life in seconds, from the `.BEACH` row.
+    pub life: f32,
+    /// The `WAVEDATA.DAT` record this beach names, which carries the surface
+    /// oscillators' amplitudes and rates.
+    pub wavedata: String,
     pub scale: f32,
     pub duration: f32,
     pub triangles: usize,
@@ -52,11 +57,6 @@ pub struct WaveInfo {
 }
 
 /// The break timeline, rolled and running.
-///
-/// The clock's rate is a **viewer choice**, not a recovered fact: the unit of
-/// a keyframe's time is still unattributed (see `ksp_formats::breakfile`), so
-/// this advances at a rate that makes a whole timeline watchable and labels
-/// the axis as units rather than seconds.
 #[derive(Resource)]
 pub struct Timeline {
     pub script: BreakScript,
@@ -69,8 +69,17 @@ pub struct Timeline {
     pub running: bool,
 }
 
-/// Units of keyframe time per real second.
-pub const CLOCK_RATE: f32 = 12.0;
+/// Seconds of wave clock per real second.
+///
+/// This is no longer a presentation choice. The engine advances its wave clock
+/// by `DAT_0071c078` once per frame, and that delta is set to
+/// `0x3c888889` — exactly **1/60** — so the clock runs in real seconds at a
+/// fixed 60 Hz step. `.BREAK` keyframe times are the same seconds, unscaled:
+/// `FUN_005bddf0` subtracts the clock from a keyframe time directly.
+///
+/// An earlier version ran at 12.0, chosen to make a whole timeline watchable
+/// while the unit was unknown. That made everything run twelve times too fast.
+pub const CLOCK_RATE: f32 = 1.0;
 
 impl Timeline {
     pub fn new(script: BreakScript, name: String, seed: u32) -> Timeline {
@@ -695,9 +704,10 @@ pub fn rebuild_warped(
     curve: Option<(&ModeCurve, Stage, bool)>,
     phase: WavePhase,
     ripple: Option<(&Ripple, f32)>,
+    osc: (f32, f32),
     scale: f32,
 ) -> Mesh {
-    warped_mesh(grid, surface, curve, phase, ripple, scale)
+    warped_mesh(grid, surface, curve, phase, ripple, osc, scale)
 }
 
 fn warped_mesh(
@@ -706,6 +716,7 @@ fn warped_mesh(
     curve: Option<(&ModeCurve, Stage, bool)>,
     phase: WavePhase,
     ripple: Option<(&Ripple, f32)>,
+    osc: (f32, f32),
     scale: f32,
 ) -> Mesh {
     let nz = grid.z_samples;
@@ -731,7 +742,7 @@ fn warped_mesh(
             }
             None => x,
         };
-        let column = surface.column(line, 1.0, 0.0);
+        let column = surface.column(line, osc.0, osc.1);
         for iz in 0..nz {
             let row = iz as f32;
             positions.push([x, column.eval(row), surface.index_to_z.eval(row)]);
@@ -800,7 +811,7 @@ pub fn spawn_warped(
     materials: &mut Assets<StandardMaterial>,
 ) -> Option<Handle<Mesh>> {
     let surface = Surface::build(grid, scale)?;
-    let mesh = warped_mesh(grid, &surface, None, WavePhase::STANDING, None, scale);
+    let mesh = warped_mesh(grid, &surface, None, WavePhase::STANDING, None, (1.0, 0.0), scale);
     let handle = meshes.add(mesh);
     commands.spawn((
         Mesh3d(handle.clone()),
@@ -831,28 +842,38 @@ pub struct WarpState {
     pub mirrored: bool,
     /// The ripple, which is a seventh mode object built from this wave.
     pub ripple: Option<Ripple>,
+    /// The wave's life in seconds, from the `.BEACH` row.
+    pub life: f32,
 }
 
-/// Where the wave is in its own lifecycle.
+/// This beach's surface oscillators, looked up in `WAVEDATA.DAT`.
 ///
-/// The phase layout and both durations are the engine's: five units building,
-/// five closing, and the remainder standing.
+/// Kept apart from [`WarpState`] because the record lives in `SYSTEM.ST2`
+/// rather than the beach's own stash, so only the caller that knows the data
+/// root can find it.
+#[derive(Resource, Default)]
+pub struct WaveOscillators(pub Option<Oscillators>);
+
+/// Where the wave is in its own lifecycle, in seconds.
 ///
-/// The wave's **length** is not recovered — the engine takes it from field 0
-/// of its wave-slot record, and what fills that field is unread. This viewer
-/// uses the `.BREAK` script's span, which is data from the same beach and is
-/// very likely the same clock: keyframe times run 10 to 175 across the
-/// corpus, so a wave's life must be of that order for its breaks to fall
-/// inside it at all.
+/// Everything here is the engine's: five seconds building, five closing, the
+/// remainder standing, over the life the beach supplies.
 ///
-/// An earlier version of this looped the wave at
-/// `ksp_formats::wavemode::MIN_WAVE_LIFE` instead. That was wrong twice over:
-/// fifteen units is the **floor** applied to unusually short waves, not a
-/// typical length, and at the viewer's clock rate it made every wave live
-/// 1.25 seconds. Taking the floor for the common case also hid the fact that
-/// the five-unit phases are a brief lead-in and lead-out rather than a third
-/// of the ride each.
-pub fn wave_phase(clock: f32, span: f32) -> WavePhase {
-    let life = span.max(ksp_formats::wavemode::MIN_WAVE_LIFE);
+/// With the shipped life of 1000 seconds that means a wave builds over its
+/// first five seconds and then stands for the rest of the ride, and the
+/// closing sweep never runs — the ride ends by other means long before the
+/// sentinel does. So the big sweep is a one-off lead-in, and what carries the
+/// rest is the ripple and the breaks.
+///
+/// Two earlier versions of this were wrong. One invented fractional phases
+/// because the durations were unknown; the other looped the wave at
+/// `MIN_WAVE_LIFE`, which is the floor for unusually short waves rather than a
+/// typical length, and made every wave live 1.25 seconds.
+pub fn wave_phase(clock: f32, life: f32) -> WavePhase {
+    let life = if life > 0.0 {
+        life
+    } else {
+        ksp_formats::wavemode::MIN_WAVE_LIFE
+    };
     WavePhase::at(clock.clamp(0.0, life), life)
 }
