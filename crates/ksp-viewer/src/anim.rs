@@ -16,24 +16,51 @@
 //! what matters: at the bind pose every skinning matrix is the identity by
 //! construction, and the animation perturbs it from there.
 //!
-//! **Unresolved:** applying the clip's rotations breaks the pose. The bind
-//! pose itself is exact — skinning it reproduces the mesh's own vertices to
-//! 0.000 — so the inverse bind matrices, the hierarchy, the palette remap and
-//! the weight blending are all right. But with the clip applied, the
-//! extremities fly apart, and the severity tracks depth in the chain: fingers
-//! worst, then hands and forearms, then feet. Thirty-two combinations of
-//! quaternion order, conjugation, replace/pre/post composition, bind-pose
-//! versus entity `po` rest, and local versus model-space rotation all fail the
-//! same way, with 99th-percentile edge stretch of 35x to 88x while the median
-//! stays exactly 1.000.
+//! **Unresolved, and the cause is now identified.** Applying the clip's
+//! rotations tears the model apart. The reason is the bind pose, not the
+//! rotations: rotating a rigid skeleton cannot stretch it, so a 30x to 112x
+//! edge stretch means the *pivots* are wrong.
 //!
-//! The lead worth chasing is in the engine's own `animation.txt` dumper, which
-//! prints `start_quaternion`, `start_position` and `start_scale` beside the
-//! current values. That suggests a clip is evaluated **relative to a start
-//! pose** captured when it begins, rather than giving absolute joint
-//! orientations — which would make applying the keys directly meaningless, and
-//! would explain why no amount of convention-shuffling helps. Reading the
-//! engine's evaluator is the way to settle it, not more guessing.
+//! This corrects something stated in an earlier commit. I claimed the space the
+//! bone matrices live in "does not block animation" because the rig stays
+//! self-consistent at rest. That was wrong, and here is why: deriving the rest
+//! pose from the bind matrices and recomposing it reproduces them *by
+//! construction*, for any reading of the matrices, so the bind pose rendering
+//! correctly proves only the algebra. Eight different conventions reproduce it
+//! exactly. The errors cancel at rest and are exposed the moment anything
+//! rotates.
+//!
+//! What the bind pose actually looks like when recovered as
+//! `inverse(bone[i]).translation`: right in places — all 17 left/right pairs
+//! mirror exactly, the pelvis-to-head chain measures 0.63 m, median bone length
+//! 0.134 m — and wrong in ten bones, which come in exact left/right pairs with
+//! identical lengths: 1.063 m toes, 0.893 m fingers, 0.862 m clavicles, 0.735 m
+//! hands, 0.565 m feet. Self-consistent, so not corrupt data, but not anatomy
+//! either. All 40 matrices are proper rotations with no reflections.
+//!
+//! The decisive measurement: fitting a least-squares affine map from those
+//! matrix origins onto each bone's skin-weighted vertex centroid — ground truth
+//! the mesh supplies for free — gives a median residual of 0.53 m and a matrix
+//! that is nowhere near a rotation (row lengths 0.10, 0.40, 0.26). So there is
+//! no frame, rigid or affine, in which `inverse(bone).translation` is the bone
+//! origin. The misreading is structural, not a convention swap, and no amount
+//! of permuting axes or multiplication orders will fix it.
+//!
+//! Things ruled out by measurement, so that nobody repeats them: 96
+//! combinations of quaternion order, conjugation, replace/pre/post composition,
+//! bind-pose versus entity `po` rest, local versus model-space rotation, matrix
+//! read as rows versus columns, parent-times-local versus the reverse, and both
+//! skinning multiplication orders. Also rotations taken relative to each
+//! stream's own first key, which is exact at t=0 by construction and breaks
+//! identically after it. Treating the matrices as parent-local rather than
+//! global makes the skeleton worse, not better (median bone length 0.573 m).
+//!
+//! The way forward is the engine, not the data: find the function that fills
+//! the per-instance bone array the draw path reads at `instance + 0x104` and
+//! see what it actually composes. A secondary lead is the `animation.txt`
+//! dumper printing `start_quaternion` / `start_position` / `start_scale`
+//! alongside the current values, which suggests a clip is evaluated relative to
+//! a pose captured when it starts.
 //!
 //! Quaternions are stored **scalar first**, `(w, x, y, z)`. Over 40,561
 //! sampled keys the first component is the largest 73.5% of the time, which is
