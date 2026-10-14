@@ -737,11 +737,14 @@ fn warped_mesh(
             Some(th) => grid.zone_at(line, th),
             None => (0, 0.0),
         };
+        // Zone 2 is the band just ahead of the break, 3 and 1 the breaking
+        // bands. Weight them so the whitewater reads as a band with an edge.
+        // Only the two breaking bands are whitewater. Zone 2 is the face
+        // just ahead of the break and zone 0 is open water; foaming either
+        // puts most of the crest in white and hides the band that moves.
         let foam = match zone {
-            // 3 and 1 are the two bands, fading across each.
-            3 => weight,
-            1 => 0.5 * weight,
-            2 => 1.0,
+            3 => 0.55 + 0.45 * weight,
+            1 => 0.35 + 0.45 * weight,
             _ => 0.0,
         };
         for iz in 0..nz {
@@ -758,15 +761,18 @@ fn warped_mesh(
             // Foam rides the top of the water, so weight it by height too.
             let up = ((y - 0.0) / 6.0).clamp(0.0, 1.0);
             let w = (foam * (0.35 + 0.65 * up)).clamp(0.0, 1.0);
-            let base = [
+            // Deep water to white foam. The authored tint modulates the
+            // water, and the zone weight takes it to white.
+            let tint = [
                 f32::from(p.tint[0]) / 128.0,
                 f32::from(p.tint[1]) / 128.0,
                 f32::from(p.tint[2]) / 128.0,
             ];
+            let water = [0.06 * tint[0], 0.26 * tint[1], 0.42 * tint[2]];
             colors.push([
-                base[0] + (1.6 - base[0]) * w,
-                base[1] + (1.7 - base[1]) * w,
-                base[2] + (1.8 - base[2]) * w,
+                water[0] + (1.0 - water[0]) * w,
+                water[1] + (1.0 - water[1]) * w,
+                water[2] + (1.0 - water[2]) * w,
                 1.0,
             ]);
         }
@@ -826,7 +832,10 @@ pub fn spawn_warped(
     commands.spawn((
         Mesh3d(handle.clone()),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.10, 0.30, 0.42),
+            // White, so the per-vertex colour carries the whole thing: a
+            // dark base multiplied by vertex colour swallowed the foam
+            // entirely, which is why the water looked uniform.
+            base_color: Color::WHITE,
             unlit: false,
             perceptual_roughness: 0.5,
             double_sided: true,

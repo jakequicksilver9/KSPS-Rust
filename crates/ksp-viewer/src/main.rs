@@ -172,8 +172,8 @@ fn main() -> AppExit {
         return AppExit::error();
     }
 
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: format!(
                     "KSP viewer — {}",
@@ -191,6 +191,7 @@ fn main() -> AppExit {
         .init_resource::<View>()
         .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
+        .add_systems(Update, capture_frames)
         .add_systems(
             Update,
             (
@@ -209,8 +210,25 @@ fn main() -> AppExit {
             (anim::follow_view, anim::pose)
                 .chain()
                 .run_if(resource_exists::<anim::Rig>),
-        )
-        .run()
+        );
+    if let Some(dir) = std::env::var_os("KSP_CAPTURE") {
+        let every = std::env::var("KSP_CAPTURE_EVERY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2.0f32);
+        let count = std::env::var("KSP_CAPTURE_COUNT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(6usize);
+        app.insert_resource(Capture {
+            dir: std::path::PathBuf::from(dir),
+            every,
+            count,
+            taken: 0,
+            next: 1.5,
+        });
+    }
+    app.run()
 }
 
 /// Mouse and keyboard: orbit, zoom, and the display toggles.
@@ -356,13 +374,18 @@ fn input(
     if keys.just_pressed(KeyCode::KeyR) {
         // Reset the framing, but scaled to this model: a fixed distance would
         // put a surfboard off screen and bury a level in the camera.
-        let spinning = view.spinning;
-        let distance = framing.as_ref().map_or(3.0, |f| f.radius * 3.0);
+        // Keep the wave framing on reset. Restoring the generic default put
+        // the camera back to yaw 0 / pitch 0.2, which looks at a wave
+        // edge-on, and left the spin running over it.
+        let distance = framing.as_ref().map_or(3.0, |f| f.radius * 1.5);
         *view = View {
-            spinning,
+            spinning: false,
             distance,
+            yaw: 2.50,
+            pitch: 0.30,
             ..default()
         };
+        info!("view reset: yaw 2.50 pitch 0.30, spin off");
     }
     let textured = keys.just_pressed(KeyCode::KeyT);
     let unlit = keys.just_pressed(KeyCode::KeyU);
@@ -713,8 +736,23 @@ fn load_mesh(
                     view.yaw = 2.50;
                     view.pitch = 0.30;
                     view.spinning = false;
-                    view.distance = start_radius * 1.5;
+                        view.distance = start_radius * 1.5;
                 }
+                info!(
+                    "camera: yaw {:.2} pitch {:.2} distance {:.1} spinning {}  |                       wave view {} ({}), speed {:.1}x",
+                    view.yaw,
+                    view.pitch,
+                    view.distance,
+                    view.spinning,
+                    view.wave_surface,
+                    match view.wave_surface {
+                        1 => "region ids",
+                        2 => "engine surface",
+                        3 => "breaking wave",
+                        _ => "flat grid",
+                    },
+                    view.time_scale
+                );
                 info!("{CONTROLS}");
                 spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
                 return;
@@ -1322,4 +1360,48 @@ fn load_oscillators(root: &std::path::Path, wanted: &str) -> wave::WaveOscillato
         }
     }
     wave::WaveOscillators(None)
+}
+
+/// Capture frames from the running viewer, so what is on screen can be looked
+/// at rather than inferred.
+///
+/// Set `KSP_CAPTURE=<dir>` to write `frame_00.png` onward, one every
+/// `KSP_CAPTURE_EVERY` seconds (default 2), then exit after
+/// `KSP_CAPTURE_COUNT` (default 6). Without the variable this does nothing.
+///
+/// This exists because offline renders of the same geometry kept disagreeing
+/// with what the viewer actually showed, and there is no way to settle that
+/// except by photographing the window.
+#[derive(Resource)]
+struct Capture {
+    dir: std::path::PathBuf,
+    every: f32,
+    count: usize,
+    taken: usize,
+    next: f32,
+}
+
+fn capture_frames(
+    mut commands: Commands,
+    time: Res<Time>,
+    capture: Option<ResMut<Capture>>,
+    mut writer: MessageWriter<AppExit>,
+) {
+    let Some(mut capture) = capture else {
+        return;
+    };
+    if time.elapsed_secs() < capture.next {
+        return;
+    }
+    if capture.taken >= capture.count {
+        writer.write(AppExit::Success);
+        return;
+    }
+    let path = capture.dir.join(format!("frame_{:02}.png", capture.taken));
+    commands
+        .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+        .observe(bevy::render::view::screenshot::save_to_disk(path.clone()));
+    info!("captured {}", path.display());
+    capture.taken += 1;
+    capture.next = time.elapsed_secs() + capture.every;
 }
