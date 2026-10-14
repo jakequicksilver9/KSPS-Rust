@@ -441,3 +441,135 @@ fn every_scene_resolves_its_parts() {
     assert_eq!(resolved, 273, "every geometry entity resolves to an .ENT");
     assert!(meshrefs > 200, "only {meshrefs} entities name a mesh");
 }
+
+#[test]
+fn every_wave_grid_is_conformant() {
+    let Some(root) = data_root() else {
+        return skip("every_wave_grid_is_conformant");
+    };
+    use ksp_formats::wave;
+    let mut files = 0usize;
+    let mut points = 0usize;
+    let mut neutral_alpha = 0usize;
+    // The axis reading: a run of consecutive lines is one column at a fixed x.
+    let mut worst_dx = 0.0f32;
+    let mut least_dz = f32::INFINITY;
+    let mut jaws_span = None;
+    let mut problems = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".WAVE")) {
+                continue;
+            }
+            let name = e.name().expect("name");
+            let grid = match wave::Wave::parse(stash.payload(e).expect("payload")) {
+                Ok(w) => w,
+                Err(err) => {
+                    problems.push(format!("{name}: {err}"));
+                    continue;
+                }
+            };
+            files += 1;
+            points += grid.points.len();
+            if grid.magic != wave::MAGIC {
+                problems.push(format!("{name}: magic {:#x}", grid.magic));
+            }
+            if (grid.version, grid.z_samples, grid.x_samples) != (2, 15, 15) {
+                problems.push(format!(
+                    "{name}: version {} grid {}x{}",
+                    grid.version, grid.x_samples, grid.z_samples
+                ));
+            }
+            for p in &grid.points {
+                if p.tint[3] == 128 {
+                    neutral_alpha += 1;
+                }
+                if p.region > 14 || p.marker > 3 {
+                    problems.push(format!("{name}: region {} marker {}", p.region, p.marker));
+                }
+            }
+            for x_index in 0..grid.x_samples {
+                let col: Vec<&wave::Point> = (0..grid.z_samples)
+                    .map(|z| grid.point(x_index, z).expect("in range"))
+                    .collect();
+                let span = |axis: usize| {
+                    let vals = col.iter().map(|p| p.pos[axis]);
+                    let hi = vals.clone().fold(f32::NEG_INFINITY, f32::max);
+                    hi - vals.fold(f32::INFINITY, f32::min)
+                };
+                worst_dx = worst_dx.max(span(0));
+                least_dz = least_dz.min(span(2));
+            }
+            if name.ends_with("JAWS.WAVE") && !name.contains("BIG") {
+                jaws_span = Some(grid.height_span(1.0));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert_eq!((files, points), (27, 6075), "wave files and control points");
+    assert_eq!(neutral_alpha, 6075, "the fourth trailing value is always 128");
+    // Within a column x barely moves while z sweeps the whole wave. If these
+    // ever crossed, the inner loop would not be the across-the-wave axis and
+    // every geometric claim in `wave.rs` would need re-deriving.
+    assert!(worst_dx < 0.03, "x drifts {worst_dx} within a column");
+    assert!(least_dz > 33.0, "z only spans {least_dz} within a column");
+    // The height the engine would report for Jaws' middle wave.
+    let span = jaws_span.expect("found JAWS.WAVE");
+    assert!(
+        (span - 8.724_192).abs() < 1e-4,
+        "Jaws height span {span}, expected 8.724192"
+    );
+}
+
+#[test]
+fn every_beach_names_a_wave() {
+    let Some(root) = data_root() else {
+        return skip("every_beach_names_a_wave");
+    };
+    use ksp_formats::wave;
+    let mut files = 0usize;
+    let mut rows = 0usize;
+    let mut resolved = 0usize;
+    let mut scales = std::collections::BTreeMap::new();
+    let mut unresolved = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.ends_with(".BEACH")) {
+                continue;
+            }
+            let beach = wave::parse_beach(stash.payload(e).expect("payload")).expect("parse beach");
+            files += 1;
+            for w in &beach {
+                rows += 1;
+                *scales.entry(format!("{:.2}", w.scale)).or_insert(0usize) += 1;
+                assert_eq!(w.rest, ["1000"], "trailing column");
+                let wanted = format!("{}.WAVE", w.wave.to_ascii_uppercase());
+                if stash.find(&wanted).is_some() {
+                    resolved += 1;
+                } else {
+                    unresolved.push(format!("{}: {wanted}", e.name().expect("name")));
+                }
+            }
+        }
+    }
+    assert_eq!((files, rows), (33, 96), "beach files and wave rows");
+    // The three misses are one shipped-asset bug: TEA EVE.BEACH spells its
+    // grid `teaeve`, while the stash ships it as `TEA EVE.WAVE`, with the
+    // space. Same class of slip as LENSFLARE.ENT's missing `chunkend`.
+    assert_eq!(resolved, 93, "rows resolving in their own stash");
+    assert!(
+        unresolved.iter().all(|u| u.contains("TEA EVE")),
+        "{unresolved:#?}"
+    );
+    assert_eq!(
+        scales,
+        [("0.80", 1), ("0.95", 29), ("1.00", 36), ("1.05", 29), ("1.20", 1)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect()
+    );
+}

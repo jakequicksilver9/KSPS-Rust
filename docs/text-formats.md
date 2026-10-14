@@ -89,6 +89,22 @@ wave	B		jaws	jaws_B		jaws		1	.74	1000
 
 It also points at a `Beach Files.doc` that did not ship.
 
+The table is not all a `.BEACH` holds. It may also carry `spawn` and
+`billboard` commands in the same vocabulary as a `.BREAK`, and
+`SEBASTIAN.BEACH` builds its entire pier that way — eleven
+`spawn static_entity items\SEBASTIAN_PIER` lines placing `SEBASTIAN_PIER`,
+`_EXTRA`, `_MIDDLE` and `_END` sections at descending z.
+
+**That accounts for the last four unresolved `animid` values.** §7a reports
+1,519 of 1,523 resolving to an animation node, with `PIER`, `PIER_END`,
+`PIER_EXTRA` and `PIER_MIDDLE` left over. Those are exactly the suffixes of
+the pier's runtime spawn names, so they are matched against a name built at
+load time rather than against anything shipped — not missing data.
+
+Seven stashes ship both `NAME.BEACH` and `NAME2.BEACH`. For Jaws the two name
+the same grid at the same three scales and differ only in their `.BREAK`
+scripts and durations, so the `2` is a second wave personality for one spot.
+
 `.BREAK` carries a full command reference — roughly 40 lines of it — then the
 data. Reproducing the essentials:
 
@@ -106,22 +122,120 @@ data. Reproducing the essentials:
 One comment is worth preserving verbatim: `dont_rotate: don't make the
 billboard face the camera (long story, don't ask)`.
 
-## 4. `.WAVE` — the wave control grid
+## 4. `.WAVE` — the wave you ride
+
+This is the asset the game is about, and it is fully solved: the loader
+`FUN_005bb1e0` parses it with `sscanf` against format strings still present in
+the binary, and writes into a struct whose every byte is accounted for.
 
 ```
-adf654ad, 2
-15, 15
--38.000381, 0.000000, -13.549957, 4, 0, 128, 128, 128, 128
-...
+adf654ad, 2                                            magic, version
+15, 15                                                 z samples, x samples
+-46.189327, 0.004155, -24.271996, 4, 0, 128, 128, 128, 128
+...                                                    one line per point
 ```
 
-A hex id and a flag, then grid dimensions, then one row per grid point: an
-`xyz` position and six integers (the last four look like a colour, given the
-`128, 128, 128, 128`).
+- first line, `"%x, %d
+"` — a magic and a version. The magic is `0xadf654ad`
+  in **all 27 files** and the loader reads it into a local and never looks at
+  it again. The version is 2 everywhere.
+- second line, `"%d, %d
+"` — the inner and outer loop counts.
+- each remaining line, `"%f, %f, %f, %d, %d, %d, %d, %d, %d
+"` at version 2,
+  or `"%f, %f, %f, %d, %d
+"` below it, in which case the trailing four keep
+  their default of 128.
 
-Verified across all 27 files: **every one is a 15x15 grid and the row count
-equals `width * height` exactly**, 225 rows apiece, 9 fields each, 6,075 rows
-in total. So the wave is a fixed-resolution deformable sheet, not a mesh.
+If the first line does not yield two fields the loader defaults the grid to
+16 x 11 and reads points from the very first line, with no header. Nothing
+ships that way.
+
+### The struct, and where the 16 x 16 ceiling comes from
+
+The loader does not keep points together. Each field goes into its own
+0x400-byte plane of 16 x 16 four-byte cells, indexed
+`4 * x_index + 0x40 * z_index`:
+
+| offset | contents |
+| --- | --- |
+| `0x0000` | 16 x 16 records of five floats (20 B): the four trailing values, then an unused slot |
+| `0x1400` | x |
+| `0x1800` | y |
+| `0x1c00` | z |
+| `0x2000` | the first trailing int — `region` |
+| `0x2400` | the second — `marker` |
+| `0x2800` | z sample count (the inner loop) |
+| `0x2804` | x sample count (the outer loop) |
+
+That totals `0x2808`, which is exactly the per-wave stride the loader uses to
+index its slots, and exactly what its load-failure path zero-fills (`0xa02`
+dwords). Nothing is left over, so there is no hidden field.
+
+### Which axis is which
+
+The inner loop strides 0x40 and the outer strides 4, so a file's lines arrive
+in columns. The data confirms it: over all 27 files **x varies by at most
+0.0298 within a run of consecutive lines** — by exactly 0 in 14 of them —
+while z varies by 33 to 158 over the same run. Grouping the other way inverts
+and ruins both figures.
+
+So **z runs offshore to onshore**, the direction of travel, and **x runs along
+the crest**. Neither axis is evenly spaced; both concentrate samples in the
+middle where the wave pitches. `JAWS.WAVE` steps 10 units between its
+outermost z samples and 0.6 through the lip.
+
+The heights bear that out. Jaws has a trough at y = -3.19 immediately offshore
+of a crest at y = +5.53, tapering toward both ends of the grid — a wave peaking
+over a reef. `OPEN SEA.WAVE` is the control case: its y spread is **0.00 on
+every axis**, a flat grid, which is right for the level with no wave.
+
+### What the loader does to the data
+
+Two things that matter for fidelity:
+
+1. It multiplies every y by a per-slot scale, which is the `scale` column of
+   the `.BEACH`. Jaws ships three waves off one grid at 0.95, 1.0 and 1.05.
+2. It records `max(y) - min(y)` over the scaled grid. That is the wave's
+   height, and the binary carries a `wave_height_meter` readout for it. For
+   Jaws at scale 1.0 it is **8.724192**.
+
+### Still unattributed
+
+`region` (the first trailing int) takes every value from 0 to 14 and forms
+contiguous, roughly rectangular patches over the grid — a segmentation of the
+surface, with 4 along the whole offshore edge and 0 over the flat water
+behind. It is authored per beach: 24 distinct files hold **18 distinct region
+planes**, shared only between variants of one break (`BELLS`/`BELLSNIGHT`, the
+three Teahupoo entries, and four beaches that reused one template). Its
+consumer is not yet identified.
+
+`marker` is 0 almost everywhere, taking values 1 to 3 on the two or three z
+rows at the lip — a per-point feature flag on the breaking line.
+
+The four trailing values default to 128 and the engine widens them to floats.
+The fourth is **128 in all 6,075 shipped points** while the first three range
+over 0 to 255 and are equal in 78% of points. Read with 128 as unity — the
+convention a doubling blend mode wants — that is an RGB tint with an unused
+alpha.
+
+The 81 references to the loaded struct all sit between `0x5bb1e0` and
+`0x5c70a0`: a contiguous wave subsystem, so far unread, which is where the
+answers to the above are and where the wave's motion must live. The static
+grid is a shape, not an animation; `.BREAK` and the `wavedata` column drive it.
+
+### Corpus
+
+`every_wave_grid_is_conformant` and `every_beach_names_a_wave` assert: 27
+grids, all magic `0xadf654ad`, all version 2, all 15 x 15, **6,075 points**,
+the fourth trailing value 128 in every one, x drift under 0.03 and z span over
+33 within every column, and Jaws' height span 8.724192. Then 33 `.BEACH`
+files, 96 wave rows, scales {0.80: 1, 0.95: 29, 1.00: 36, 1.05: 29, 1.20: 1},
+the unnamed trailing column `1000` in all 96, and **93 of 96** rows resolving
+their grid in their own stash. The three misses are one shipped-asset bug:
+`TEA EVE.BEACH` spells its grid `teaeve` while the file is `TEA EVE.WAVE`,
+with the space — the same class of slip as `LENSFLARE.ENT`'s missing
+`chunkend`.
 
 ## 5. `.TER` and `.SCN` — the level graph
 

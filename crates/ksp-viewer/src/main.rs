@@ -18,6 +18,7 @@
 mod anim;
 mod level;
 mod textures;
+mod wave;
 
 use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::TAU;
@@ -72,6 +73,8 @@ struct View {
     textured: bool,
     unlit: bool,
     play_clip: bool,
+    /// Show the wave's region ids instead of its authored tint.
+    wave_regions: bool,
     /// `None` shows everything; otherwise the index of the only piece shown.
     isolate: Option<usize>,
 }
@@ -86,6 +89,7 @@ impl Default for View {
             textured: true,
             unlit: false,
             play_clip: true,
+            wave_regions: false,
             isolate: None,
         }
     }
@@ -97,7 +101,8 @@ struct Palette {
     materials: Vec<(Handle<StandardMaterial>, Option<Handle<Image>>)>,
 }
 
-const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, [b] show all, [r] reset";
+const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
+                        [b] show all, [w] wave regions, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -150,7 +155,7 @@ fn main() -> AppExit {
         .init_resource::<View>()
         .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
-        .add_systems(Update, (input, orbit, isolate).chain())
+        .add_systems(Update, (input, orbit, isolate, wave_view).chain())
         .add_systems(
             Update,
             (anim::follow_view, anim::pose)
@@ -210,6 +215,17 @@ fn input(
                 "playing"
             } else {
                 "stopped (bind pose)"
+            }
+        );
+    }
+    if keys.just_pressed(KeyCode::KeyW) {
+        view.wave_regions = !view.wave_regions;
+        info!(
+            "wave {}",
+            if view.wave_regions {
+                "region ids"
+            } else {
+                "authored tint"
             }
         );
     }
@@ -472,6 +488,16 @@ fn load_mesh(
                     loaded.play_centre.z,
                     loaded.play_radius
                 );
+                if let Some(w) = &loaded.wave {
+                    info!(
+                        "wave from {}: {} at scale {:.2}, {} triangles, height {:.2}, duration {:.2}s",
+                        w.beach, w.grid, w.scale, w.triangles, w.height, w.duration
+                    );
+                    info!(
+                        "wave spans x {:.0}..{:.0}  y {:.2}..{:.2}  z {:.0}..{:.0}; [w] shows its region ids",
+                        w.min.x, w.max.x, w.min.y, w.max.y, w.min.z, w.max.z
+                    );
+                }
                 if let Some(region) = &loaded.skipped_region {
                     info!(
                         "not drawing the region mesh {region}: horizon backdrop with engine-generated texture coordinates"
@@ -768,5 +794,26 @@ fn orbit(
     for mut transform in &mut camera {
         transform.translation = framing.center + offset;
         transform.look_at(framing.center, Vec3::Y);
+    }
+}
+
+/// Pick which of the two wave surfaces is shown.
+///
+/// This runs after `isolate`, which revives every labelled piece when nothing
+/// is isolated -- including both wave views at once. While a piece *is*
+/// isolated, leave the choice alone: the user asked for exactly that one.
+fn wave_view(view: Res<View>, mut surfaces: Query<(&wave::WaveSurface, &mut Visibility)>) {
+    if view.isolate.is_some() {
+        return;
+    }
+    for (surface, mut visibility) in &mut surfaces {
+        let want = if surface.regions == view.wave_regions {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
     }
 }

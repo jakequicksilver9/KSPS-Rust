@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use ksp_formats::{chunk, scene, st2, xbmesh};
+use ksp_formats::{chunk, scene, st2, wave, xbmesh};
 
 use crate::textures::TextureIndex;
 
@@ -35,6 +35,8 @@ pub struct Loaded {
     pub play_radius: f32,
     /// The terrain region mesh, named but not drawn. See the note in `load`.
     pub skipped_region: Option<String>,
+    /// The wave this beach gives you, if the stash names one we can resolve.
+    pub wave: Option<crate::wave::WaveInfo>,
 }
 
 /// One drawn piece's bounding sphere, in world space.
@@ -280,6 +282,7 @@ pub fn load(
         play_centre: Vec3::ZERO,
         play_radius: 0.0,
         skipped_region: None,
+        wave: None,
     };
     // The scene says where its camera belongs: CAMERA_CAPSULE is a 2.3-radius
     // marker the game places at the surfable area. Framing on it instead of on
@@ -402,6 +405,25 @@ pub fn load(
             }
         }
     }
+    // The wave itself. A beach does not place it like scenery -- there is no
+    // entity for it in the .SCN -- because it is not part of the set: the
+    // .BEACH table lists two or three waves the game can hand you off one
+    // grid, differing in the scale it multiplies every height by and in the
+    // .BREAK script that drives them.
+    //
+    // Of those, draw the one nearest scale 1.0, so the shape on screen is as
+    // close to as-authored as the beach offers.
+    if let Some(info) = load_wave(stash, &terrain_stem(scene), commands, meshes, materials) {
+        pieces.push(Piece {
+            centre: (info.min + info.max) * 0.5,
+            radius: (info.max - info.min).length() * 0.5,
+        });
+        out.triangles += info.triangles;
+        out.sections += 1;
+        out.drawn += 1;
+        out.wave = Some(info);
+    }
+
     let (min, max, backdrops, cutoff) = substantive_bounds(&pieces);
     out.min = min;
     out.max = max;
@@ -424,4 +446,79 @@ pub fn load(
         .unwrap_or(10.0)
         .clamp(10.0, 1200.0);
     out
+}
+
+/// Find this stash's `.BEACH`, pick a wave from it, and draw that grid.
+///
+/// Returns `None` when the stash has no `.BEACH` (the front end and `COSMOS`
+/// do not), when its rows are unreadable, or when the grid it names is not in
+/// the stash -- which happens for exactly one shipped beach, `TEA EVE`, whose
+/// table spells the grid `teaeve` while the file is `TEA EVE.WAVE`.
+fn load_wave(
+    stash: &st2::Stash,
+    stem: &str,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Option<crate::wave::WaveInfo> {
+    // Seven stashes ship both `NAME.BEACH` and `NAME2.BEACH`. For Jaws the two
+    // tables name the same grid at the same three scales and differ only in
+    // their `.BREAK` scripts and durations, so the `2` is a second wave
+    // personality for one spot rather than a different beach. Prefer the one
+    // named after the scene; the `2` is reachable by its own scene.
+    let wanted_beach = format!("{stem}.BEACH");
+    let beach_entry = stash
+        .entries
+        .iter()
+        .find(|e| e.name().is_ok_and(|n| n == wanted_beach))
+        .or_else(|| {
+            stash
+                .entries
+                .iter()
+                .find(|e| e.name().is_ok_and(|n| n.ends_with(".BEACH")))
+        })?;
+    let beach_name = beach_entry.name().ok()?;
+    let rows = wave::parse_beach(stash.payload(beach_entry).ok()?).ok()?;
+    let row = rows
+        .iter()
+        .min_by(|a, b| (a.scale - 1.0).abs().total_cmp(&(b.scale - 1.0).abs()))?;
+
+    let wanted = format!("{}.WAVE", row.wave.to_ascii_uppercase());
+    let Some(entry) = stash.find(&wanted) else {
+        warn!("{beach_name} names {wanted}, which is not in this stash");
+        return None;
+    };
+    let grid = match wave::Wave::parse(stash.payload(entry).ok()?) {
+        Ok(g) => g,
+        Err(err) => {
+            warn!("{wanted}: {err}");
+            return None;
+        }
+    };
+    let label = format!("{wanted} {}", row.score);
+    let (triangles, min, max) =
+        crate::wave::spawn(&grid, row.scale, &label, commands, meshes, materials);
+    Some(crate::wave::WaveInfo {
+        beach: beach_name,
+        grid: format!("{wanted} {}x{}", grid.x_samples, grid.z_samples),
+        scale: row.scale,
+        duration: row.duration,
+        triangles,
+        height: grid.height_span(row.scale),
+        min,
+        max,
+    })
+}
+
+/// The scene's own name, taken from the terrain file it names.
+///
+/// `.SCN` files do not record their own name, but every one names a `.TER`
+/// alongside it -- `JAWS.SCN` names `Jaws.ter` -- and the `.BEACH` shares that
+/// stem. Uppercased, because stash names are.
+fn terrain_stem(scene: &scene::Scene) -> String {
+    scene
+        .terrain
+        .rsplit_once('.')
+        .map_or(scene.terrain.as_str(), |(stem, _)| stem)
+        .to_ascii_uppercase()
 }

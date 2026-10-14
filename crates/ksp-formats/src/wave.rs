@@ -1,0 +1,366 @@
+//! `.WAVE` — the surfable wave, and the `.BEACH` table that selects one.
+//!
+//! This is the one asset the whole game is about: a deformable control grid
+//! whose shape is the wave you ride. The loader is `FUN_005bb1e0`, and it is
+//! unusually generous about what it tells us, because it parses the file with
+//! `sscanf` against literal format strings that are still in the binary and it
+//! writes the result into a fixed-size struct whose every byte is accounted
+//! for.
+//!
+//! ## The file
+//!
+//! ```text
+//! adf654ad, 2                                       magic, version
+//! 15, 15                                            z samples, x samples
+//! -46.189327, 0.004155, -24.271996, 4, 0, 128, 128, 128, 128
+//! ...                                               one line per grid point
+//! ```
+//!
+//! The loader reads the first line with `"%x, %d\n"`, the second with
+//! `"%d, %d\n"`, and each remaining line with `"%f, %f, %f, %d, %d, %d, %d,
+//! %d, %d\n"` — or, when the version is below 2, with `"%f, %f, %f, %d, %d\n"`
+//! and no trailing four. All 27 shipped files are version 2, and the magic
+//! `0xadf654ad` is identical in every one: the loader reads it into a local and
+//! then never looks at it, so it is a courtesy marker rather than a check.
+//!
+//! If the first line does not yield two fields the loader falls back to a grid
+//! of 16 by 11 and starts reading points from the very first line, with no
+//! header at all. Nothing ships that way, but [`Wave::parse`] honours it,
+//! because it costs nothing and a format we only half-implement is a format we
+//! will mis-trust later.
+//!
+//! ## Point order, and which axis is which
+//!
+//! The loader's inner loop runs `z_samples` times at a stride of 0x40 bytes
+//! and its outer loop runs `x_samples` times at a stride of 4, so a file's
+//! points arrive in columns: the inner loop walks across the wave at a fixed
+//! distance along it. The data bears that out. Over all 27 files, x varies by
+//! at most 0.0298 within a run of consecutive lines — and by exactly 0 in 14
+//! of them — while z varies by 33 to 158 over the same run. Grouping the other
+//! way inverts and ruins both figures. So a run of lines is a column at one x,
+//! nominally straight, with its vertices nudged a few centimetres sideways.
+//!
+//! So `z` runs offshore to onshore, the direction the wave travels, and `x`
+//! runs along the crest. Neither axis is evenly spaced. Both concentrate their
+//! samples in the middle, where the wave pitches: in `JAWS.WAVE` the z samples
+//! step 10 units at the offshore edge and 0.6 units through the lip. The
+//! heights bear that reading out — a trough at y = -3.19 immediately offshore
+//! of a crest at y = +5.53, tapering off toward both ends of the grid, which
+//! is the shape of a wave peaking over a reef.
+//!
+//! ## The five planes, and the struct that holds them
+//!
+//! The engine does not keep points together. It scatters each field into its
+//! own 0x400-byte plane of 16x16 four-byte cells, indexed
+//! `4 * x_index + 0x40 * z_index`, which is where the 16x16 ceiling on the
+//! grid comes from:
+//!
+//! | offset | contents |
+//! | --- | --- |
+//! | `0x0000` | 16x16 records of five floats (20 B): the four trailing values, then an unused slot |
+//! | `0x1400` | x |
+//! | `0x1800` | y |
+//! | `0x1c00` | z |
+//! | `0x2000` | [`Point::region`] |
+//! | `0x2400` | [`Point::marker`] |
+//! | `0x2800` | z sample count |
+//! | `0x2804` | x sample count |
+//!
+//! That totals `0x2808`, which is the per-wave stride the loader uses when it
+//! indexes its three slots — and the load-failure path zero-fills exactly
+//! `0xa02` dwords, which is the same `0x2808` bytes. The whole struct is
+//! accounted for with nothing left over.
+//!
+//! ## What the loader does to the data
+//!
+//! Two things, both of which matter for fidelity:
+//!
+//! 1. It multiplies every y by a per-slot scale factor, which is the `scale`
+//!    column of the `.BEACH` file. Jaws ships three waves off one grid at
+//!    0.95, 1.0 and 1.05.
+//! 2. It records `max(y) - min(y)` over the scaled grid into the slot. That is
+//!    the wave's height, and the binary has a `wave_height_meter` debug
+//!    readout to display it.
+//!
+//! [`Wave::height_span`] computes the same quantity so it can be checked.
+//!
+//! ## What is still unattributed
+//!
+//! [`Point::region`] takes every value from 0 to 14 and forms contiguous,
+//! roughly rectangular patches over the grid — a segmentation of the wave
+//! surface into zones, with 4 along the whole offshore edge and 0 across the
+//! flat water behind. It is authored per beach: 24 distinct files hold 18
+//! distinct region planes, shared only between variants of one break
+//! (`BELLS`/`BELLSNIGHT`, the three Teahupoo entries, and four beaches that
+//! reused one template). What consumes it is not yet established.
+//!
+//! [`Point::marker`] is 0 almost everywhere, taking values 1 to 3 on the two
+//! or three z rows at the lip. It reads as a per-point feature flag on the
+//! breaking line.
+//!
+//! [`Point::tint`] defaults to 128 in all four components when a line omits
+//! them, and its fourth component is 128 in all 6,075 shipped points while the
+//! first three range over 0 to 255. Read as a colour with 128 for unity — the
+//! convention a doubling blend mode wants — that is an RGB tint with an unused
+//! alpha, and the first three are equal in 78% of points.
+
+use crate::{Error, Result};
+
+/// The magic in the first line. Identical in all 27 shipped files, and read
+/// but never checked by the engine.
+pub const MAGIC: u32 = 0xadf6_54ad;
+
+/// The grid dimension the planes can hold, in either axis.
+pub const MAX_SAMPLES: usize = 16;
+
+/// The byte size of the engine's in-memory wave slot.
+pub const SLOT_SIZE: usize = 0x2808;
+
+/// One control point of the grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    /// Position. `x` runs along the crest, `z` offshore to onshore, `y` up.
+    /// The `y` here is as authored; the engine scales it (see [`Wave::scaled`]).
+    pub pos: [f32; 3],
+    /// A surface-zone id, 0 to 14, forming contiguous patches over the grid.
+    /// Authored per beach. Its consumer is not yet identified.
+    pub region: u8,
+    /// 0 almost everywhere; 1 to 3 on the rows at the lip.
+    pub marker: u8,
+    /// Four values defaulting to 128, which the engine widens to floats. The
+    /// fourth is 128 in every shipped point.
+    pub tint: [u8; 4],
+}
+
+/// A parsed `.WAVE` control grid.
+#[derive(Debug, Clone)]
+pub struct Wave {
+    /// The first header field. [`MAGIC`] in every shipped file.
+    pub magic: u32,
+    /// The second header field. 2 in every shipped file; below 2 means each
+    /// point line carries five fields instead of nine.
+    pub version: u32,
+    /// Samples across the wave, offshore to onshore. The loader's inner loop.
+    pub z_samples: usize,
+    /// Samples along the crest. The loader's outer loop.
+    pub x_samples: usize,
+    /// `x_samples * z_samples` points in file order, which is column-major:
+    /// all the z samples of one x, then the next.
+    pub points: Vec<Point>,
+}
+
+impl Wave {
+    /// Parse a `.WAVE` file.
+    pub fn parse(text: &[u8]) -> Result<Wave> {
+        // The engine walks the text with `strchr` on newlines, so a point is a
+        // line and nothing may be skipped. Carriage returns are tolerated
+        // because `sscanf` stops at the first character a conversion rejects.
+        let text = core::str::from_utf8(text).map_err(|_| Error::Grammar {
+            detail: "wave: not text".into(),
+        })?;
+        let mut lines = text.lines();
+
+        let first = lines.next().unwrap_or("");
+        let header = parse_header(first);
+
+        let (magic, version, z_samples, x_samples, body) = match header {
+            Some((magic, version)) => {
+                let dims = lines.next().unwrap_or("");
+                let mut it = dims.split(',').map(str::trim);
+                let z = parse_count(it.next(), "wave: z sample count")?;
+                let x = parse_count(it.next(), "wave: x sample count")?;
+                (magic, version, z, x, lines.collect::<Vec<_>>())
+            }
+            // No header: the loader defaults the grid and reads points from the
+            // first line, which is why this restarts from `text`.
+            None => (0, 0, 16, 11, text.lines().collect::<Vec<_>>()),
+        };
+
+        if z_samples == 0 || z_samples > MAX_SAMPLES || x_samples == 0 || x_samples > MAX_SAMPLES {
+            return Err(Error::Invariant {
+                what: "wave",
+                detail: "grid exceeds the 16x16 the engine's planes hold",
+            });
+        }
+
+        let want = x_samples * z_samples;
+        let mut points = Vec::with_capacity(want);
+        for line in body {
+            if line.trim().is_empty() {
+                continue;
+            }
+            points.push(parse_point(line, version)?);
+            if points.len() == want {
+                break;
+            }
+        }
+        if points.len() != want {
+            return Err(Error::Grammar {
+                detail: format!(
+                    "wave: {} points for a {x_samples}x{z_samples} grid",
+                    points.len()
+                ),
+            });
+        }
+
+        Ok(Wave {
+            magic,
+            version,
+            z_samples,
+            x_samples,
+            points,
+        })
+    }
+
+    /// The point at a given position in the grid, or `None` if out of range.
+    pub fn point(&self, x_index: usize, z_index: usize) -> Option<&Point> {
+        if x_index >= self.x_samples || z_index >= self.z_samples {
+            return None;
+        }
+        self.points.get(x_index * self.z_samples + z_index)
+    }
+
+    /// The point's position with `y` scaled the way the loader scales it.
+    pub fn scaled(&self, x_index: usize, z_index: usize, scale: f32) -> Option<[f32; 3]> {
+        let p = self.point(x_index, z_index)?;
+        Some([p.pos[0], p.pos[1] * scale, p.pos[2]])
+    }
+
+    /// `max(y) - min(y)` over the scaled grid: the wave's height, exactly as
+    /// the loader records it.
+    pub fn height_span(&self, scale: f32) -> f32 {
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for p in &self.points {
+            let y = p.pos[1] * scale;
+            lo = lo.min(y);
+            hi = hi.max(y);
+        }
+        hi - lo
+    }
+}
+
+/// `"%x, %d"` over the first line. `None` when it would not yield two fields,
+/// which sends the loader down its headerless path.
+fn parse_header(line: &str) -> Option<(u32, u32)> {
+    let mut it = line.split(',').map(str::trim);
+    let magic = u32::from_str_radix(it.next()?, 16).ok()?;
+    let version = it.next()?.parse::<u32>().ok()?;
+    Some((magic, version))
+}
+
+fn parse_count(field: Option<&str>, what: &'static str) -> Result<usize> {
+    field
+        .and_then(|f| f.parse::<usize>().ok())
+        .ok_or(Error::Invariant {
+            what,
+            detail: "not a count",
+        })
+}
+
+fn parse_point(line: &str, version: u32) -> Result<Point> {
+    let mut it = line.split(',').map(str::trim);
+    let bad = || Error::Grammar {
+        detail: format!("wave: cannot read point from {line:?}"),
+    };
+    let mut next_f32 = || -> Result<f32> {
+        it.next()
+            .ok_or_else(bad)?
+            .parse::<f32>()
+            .map_err(|_| bad())
+    };
+    let pos = [next_f32()?, next_f32()?, next_f32()?];
+    let mut next_u8 = || -> Result<u8> {
+        let v = it
+            .next()
+            .ok_or_else(bad)?
+            .parse::<i32>()
+            .map_err(|_| bad())?;
+        u8::try_from(v).map_err(|_| bad())
+    };
+    let region = next_u8()?;
+    let marker = next_u8()?;
+    // Below version 2 the line stops here and the engine keeps its defaults.
+    let tint = if version < 2 {
+        [128; 4]
+    } else {
+        [next_u8()?, next_u8()?, next_u8()?, next_u8()?]
+    };
+    Ok(Point {
+        pos,
+        region,
+        marker,
+        tint,
+    })
+}
+
+/// One row of a `.BEACH` file: a wave the player can be given.
+///
+/// The columns are named by the file's own header comment:
+/// `wave <score> <.wave> <.break> <wavedata> <scale> <duration>`, followed by
+/// one more number the comment does not name.
+#[derive(Debug, Clone)]
+pub struct BeachWave {
+    /// `A`, `B` or `C`. The front end calls these "(Bonus) Wave A" and so on.
+    pub score: String,
+    /// The `.WAVE` grid to load.
+    pub wave: String,
+    /// The `.BREAK` script that drives it.
+    pub brk: String,
+    /// The `wavedata` set to use.
+    pub wavedata: String,
+    /// The factor the loader multiplies every y by.
+    pub scale: f32,
+    /// Seconds, per the file's own comment.
+    pub duration: f32,
+    /// Trailing columns the header comment does not name. 1000 throughout the
+    /// shipped files.
+    pub rest: Vec<String>,
+}
+
+/// Parse a `.BEACH` wave table. `//` starts a comment; blank lines and lines
+/// whose first token is not `wave` are skipped.
+///
+/// Those skipped lines are not noise. A `.BEACH` may also carry `spawn` and
+/// `billboard` commands in the same vocabulary as a `.BREAK` -- `SEBASTIAN`
+/// builds its whole pier that way, eleven `spawn static_entity` lines placing
+/// `SEBASTIAN_PIER`, `_EXTRA`, `_MIDDLE` and `_END` sections along z. That
+/// also accounts for the only four `animid` values in the entity corpus that
+/// never resolved to an animation node: `PIER`, `PIER_EXTRA`, `PIER_MIDDLE`
+/// and `PIER_END` are the suffixes of those runtime spawn names, so they are
+/// matched against something constructed at load time rather than shipped.
+/// Reading those commands is a separate job from the wave table, and this
+/// function does not attempt it.
+pub fn parse_beach(text: &[u8]) -> Result<Vec<BeachWave>> {
+    let text = core::str::from_utf8(text).map_err(|_| Error::Grammar {
+        detail: "beach: not text".into(),
+    })?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or("").trim();
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.first() != Some(&"wave") {
+            continue;
+        }
+        if f.len() < 7 {
+            return Err(Error::Grammar {
+                detail: format!("beach: {} columns in {line:?}", f.len()),
+            });
+        }
+        let num = |s: &str| -> Result<f32> {
+            s.parse::<f32>().map_err(|_| Error::Grammar {
+                detail: format!("beach: {s:?} is not a number"),
+            })
+        };
+        out.push(BeachWave {
+            score: f[1].to_string(),
+            wave: f[2].to_string(),
+            brk: f[3].to_string(),
+            wavedata: f[4].to_string(),
+            scale: num(f[5])?,
+            duration: num(f[6])?,
+            rest: f[7..].iter().map(|s| s.to_string()).collect(),
+        });
+    }
+    Ok(out)
+}

@@ -29,6 +29,7 @@ pub mod chunk;
 pub mod name;
 pub mod scene;
 pub mod st2;
+pub mod wave;
 pub mod xbmesh;
 
 use core::fmt;
