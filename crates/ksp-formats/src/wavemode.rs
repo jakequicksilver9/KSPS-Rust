@@ -335,3 +335,178 @@ mod tests {
         }
     }
 }
+
+/// The engine's sine table: 1000 entries at `0x63d228`, immediately followed
+/// by the `2*pi` constant it divides phases by.
+///
+/// Sampled at **bucket midpoints**, `sin(2*pi*(i + 0.5)/1000)`, which matches
+/// the shipped table to `f32` precision (worst error 3e-8; assuming whole
+/// buckets instead is off by 3.1e-3, the half-bucket itself).
+pub fn sine_table(i: usize) -> f32 {
+    let i = i % SINE_ENTRIES;
+    ((core::f64::consts::TAU * (i as f64 + 0.5)) / SINE_ENTRIES as f64).sin() as f32
+}
+
+/// Entries in the engine's sine table.
+pub const SINE_ENTRIES: usize = 1000;
+
+/// A separable bicubic surface over the wave grid, as `FUN_005be520` builds it.
+///
+/// The engine stores one cubic in x per z row, evaluates every row at the
+/// query x, and then fits a fresh cubic through those values over z. So the
+/// surface is a tensor product of two one-dimensional spline fits rather than
+/// a true bicubic patch, and reproducing it means doing the same two steps in
+/// the same order.
+///
+/// The second fit's knots are **row indices**, not z coordinates — the engine
+/// parameterises that axis by index (`DAT_0068421c` is zero, so it stores
+/// `(float)i`). Queries are therefore `(x coordinate, row index)`, which is
+/// why [`Surface::height`] takes a fractional row rather than a world z.
+#[derive(Debug, Clone)]
+pub struct Surface {
+    /// One cubic in x per z row, keyed by the wave's x coordinates.
+    pub rows: Vec<Spline>,
+    /// Row index to z coordinate, for placing a sample in the world.
+    pub index_to_z: Spline,
+    /// Column index to x coordinate.
+    pub index_to_x: Spline,
+    pub x_samples: usize,
+    pub z_samples: usize,
+}
+
+impl Surface {
+    /// Build the surface for `grid`, with `y` scaled as the loader scales it.
+    pub fn build(grid: &Wave, scale: f32) -> Option<Surface> {
+        if grid.x_samples < 3 || grid.z_samples < 3 {
+            return None;
+        }
+        let xs: Vec<f32> = (0..grid.x_samples)
+            .map(|i| grid.point(i, 0).expect("in range").pos[0])
+            .collect();
+        let mut rows = Vec::with_capacity(grid.z_samples);
+        for zi in 0..grid.z_samples {
+            let ys: Vec<f32> = (0..grid.x_samples)
+                .map(|xi| grid.point(xi, zi).expect("in range").pos[1] * scale)
+                .collect();
+            rows.push(Spline::fit(&xs, &ys).ok()?);
+        }
+        let z_idx: Vec<f32> = (0..grid.z_samples).map(|i| i as f32).collect();
+        let zs: Vec<f32> = (0..grid.z_samples)
+            .map(|i| grid.point(0, i).expect("in range").pos[2])
+            .collect();
+        let x_idx: Vec<f32> = (0..grid.x_samples).map(|i| i as f32).collect();
+        Some(Surface {
+            rows,
+            index_to_z: Spline::fit(&z_idx, &zs).ok()?,
+            index_to_x: Spline::fit(&x_idx, &xs).ok()?,
+            x_samples: grid.x_samples,
+            z_samples: grid.z_samples,
+        })
+    }
+
+    /// The cubic in z the engine leaves in its output buffer for one x.
+    ///
+    /// `scale` multiplies the first quantity and `offset` is added to the
+    /// second, exactly where `FUN_005be520` applies the two oscillators. With
+    /// the defaults (`1.0`, `0.0`) this is the resting surface, which is what
+    /// the query itself uses when its flag is clear.
+    pub fn column(&self, x: f32, scale: f32, offset: f32) -> Spline {
+        let vals: Vec<f32> = self
+            .rows
+            .iter()
+            .map(|r| r.eval(x) * scale + offset)
+            .collect();
+        let z_idx: Vec<f32> = (0..self.z_samples).map(|i| i as f32).collect();
+        Spline::fit(&z_idx, &vals).expect("row count already checked")
+    }
+
+    /// Surface height at an x coordinate and a fractional row index.
+    pub fn height(&self, x: f32, row: f32) -> f32 {
+        self.column(x, 1.0, 0.0).eval(row)
+    }
+
+    /// Where a `(column, row)` pair sits in the world, both fractional.
+    pub fn position(&self, col: f32, row: f32) -> [f32; 3] {
+        let x = self.index_to_x.eval(col);
+        [x, self.height(x, row), self.index_to_z.eval(row)]
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+
+    fn flat_grid() -> Vec<Vec<f32>> {
+        // A 5x5 bump, so interpolation has something to do.
+        (0..5)
+            .map(|z| (0..5).map(|x| ((x * z) as f32) * 0.5).collect())
+            .collect()
+    }
+
+    /// Both fits interpolate their inputs, so the surface must pass through
+    /// every grid point exactly. If the two steps were composed in the wrong
+    /// order this would fail.
+    #[test]
+    fn surface_passes_through_its_grid_points() {
+        let h = flat_grid();
+        let xs: Vec<f32> = (0..5).map(|i| i as f32 * 2.0).collect();
+        let rows: Vec<Spline> = (0..5)
+            .map(|z| Spline::fit(&xs, &h[z]).expect("row fit"))
+            .collect();
+        let idx: Vec<f32> = (0..5).map(|i| i as f32).collect();
+        let s = Surface {
+            rows,
+            index_to_z: Spline::fit(&idx, &idx).expect("z"),
+            index_to_x: Spline::fit(&idx, &xs).expect("x"),
+            x_samples: 5,
+            z_samples: 5,
+        };
+        for (zi, row) in h.iter().enumerate() {
+            for (xi, &want) in row.iter().enumerate() {
+                let got = s.height(xs[xi], zi as f32);
+                assert!(
+                    (got - want).abs() < 1e-3,
+                    "({xi},{zi}): got {got}, authored {want}"
+                );
+            }
+        }
+    }
+
+    /// The oscillators enter exactly where the query applies them: a scale on
+    /// the value and an offset added after.
+    #[test]
+    fn scale_and_offset_apply_as_the_query_applies_them() {
+        let h = flat_grid();
+        let xs: Vec<f32> = (0..5).map(|i| i as f32 * 2.0).collect();
+        let rows: Vec<Spline> = (0..5)
+            .map(|z| Spline::fit(&xs, &h[z]).expect("row fit"))
+            .collect();
+        let idx: Vec<f32> = (0..5).map(|i| i as f32).collect();
+        let s = Surface {
+            rows,
+            index_to_z: Spline::fit(&idx, &idx).expect("z"),
+            index_to_x: Spline::fit(&idx, &xs).expect("x"),
+            x_samples: 5,
+            z_samples: 5,
+        };
+        let plain = s.column(4.0, 1.0, 0.0).eval(3.0);
+        let scaled = s.column(4.0, 2.0, 0.0).eval(3.0);
+        let shifted = s.column(4.0, 1.0, 5.0).eval(3.0);
+        assert!((scaled - plain * 2.0).abs() < 1e-3, "scale");
+        assert!((shifted - (plain + 5.0)).abs() < 1e-3, "offset");
+    }
+
+    /// The sine table is the shipped one: midpoint-sampled, and periodic.
+    #[test]
+    fn sine_table_is_midpoint_sampled() {
+        assert!((sine_table(0) - 0.003_141_6).abs() < 1e-6);
+        assert!((sine_table(250) - 0.999_995).abs() < 1e-5);
+        assert!((sine_table(750) + 0.999_995).abs() < 1e-5);
+        assert_eq!(sine_table(1000), sine_table(0), "wraps");
+        // No entry reaches exactly 1.0, which is the giveaway that the table
+        // samples midpoints rather than whole buckets.
+        for i in 0..SINE_ENTRIES {
+            assert!(sine_table(i).abs() < 1.0, "entry {i} reached unity");
+        }
+    }
+}

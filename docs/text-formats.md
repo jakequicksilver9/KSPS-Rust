@@ -923,6 +923,79 @@ This is implemented in `ksp_formats::wavemode`, and the viewer animates it on
 recovered numbers. Its opacity and thickness are presentation; its position
 and width are not.
 
+### The surface query, and what `WAVEDATA.DAT` animates
+
+`FUN_005be520(_, x, out, flag)` is the per-point surface query, and it is a
+**separable bicubic**: one cubic in x per z row, every row evaluated at the
+query x, then a fresh cubic fitted through those values over z.
+
+```
+i = binary search of x in the x coordinate table;  dx = x - x_table[i]
+for each z row j:
+    A[j] = (((dx*c3 + c2)*dx + c1)*dx + c0) * scale     ; row stride 0x100
+    B[j] = (((dx*d3 + d2)*dx + d1)*dx + d0) + offset
+FUN_004f0b30(row_indices, A, z_count, out+0x00,  out+0x40,  out+0x80,  out+0xc0)
+FUN_004f0b30(row_indices, B, z_count, out+0x100, out+0x140, out+0x180, out+0x1c0)
+```
+
+So it leaves two cubics in z, as eight coefficient arrays — `0x200` bytes, or
+**128 floats**. That is exactly the payload `FUN_005c1c60` copies into its
+point record, which is an independent confirmation of the buffer's size and
+shape from a function that only consumes it.
+
+The second fit's knots are **row indices**, not z coordinates, so a query is
+`(x coordinate, row index)`.
+
+#### Two oscillators, driven by `WAVEDATA.DAT`
+
+The `scale` and `offset` above come from `FUN_005be820` and `FUN_005be8f0`,
+and both have the same shape: divide a phase by `2*pi` (`0x63e1c8`), scale it
+by a field of a record whose stride is **`0x248`** — the `WAVEDATA.DAT` record
+size — multiply by 1000, take the result modulo 1000, and index a table at
+`0x63d228`.
+
+That table is 1000 `f32` entries ending exactly where the `2*pi` constant
+begins, and it is a **sine table sampled at bucket midpoints**:
+`sin(2*pi*(i + 0.5)/1000)` matches it to 3e-8, while assuming whole buckets is
+out by 3.1e-3 — the half bucket itself. No entry reaches unity, which is the
+giveaway.
+
+So one quantity is multiplied by a sinusoid and the other has a sinusoid added.
+**This is the first identified consumer of `WAVEDATA.DAT`'s fields**: they set
+the amplitude and rate of two oscillators that animate the wave surface, one
+scaling it and one displacing it.
+
+#### The grid is separable in x but not in z
+
+`FUN_005bb870` builds its x table from plane `0x1400` stepping `i*4` — **row
+0's** x values — and its z table from plane `0x1c00` stepping `0x40` —
+**column 0's** z values. It then treats the grid as separable.
+
+Measured against the authored grids, that is nearly exact in x and badly wrong
+in z:
+
+| axis | worst deviation from the engine's table | where |
+| --- | --- | --- |
+| x | **0.029** | `BELLS.WAVE` (7,10) |
+| z | **25.2** | `MAVBIG.WAVE` (4,9) |
+
+The height field is reconstructed **exactly** at every one of the 6,075 grid
+points once the query is made at the engine's own x table entry rather than a
+point's authored x. But the engine's answer to "where in the world is row 9"
+comes from column 0 alone, and the authored columns disagree by up to 25 units.
+So the row-to-world-z mapping is an approximation the engine accepts, not a
+faithful reading of the grid.
+
+This matters for a reimplementation: the physics surface is the engine's
+separable one, not the grid as authored. `the_engine_surface_reproduces_every_
+grid_point` asserts the exact height reconstruction and both deviation bounds,
+including that z is *not* separable — a test that would fail if the shipped
+grids were more regular than measured.
+
+`ksp_formats::wavemode::Surface` implements it, and the viewer cycles to it on
+`[w]`: 6,272 triangles of the engine's own interpolation against the grid's
+392.
+
 ### What this leaves
 
 **What the breaking line is *for*.** The curve is now reproduced exactly, but

@@ -87,6 +87,9 @@ struct View {
     textured: bool,
     unlit: bool,
     play_clip: bool,
+    /// Which wave surface to show: 0 authored tint, 1 region ids, 2 the
+    /// engine's own interpolated surface.
+    wave_surface: u8,
     /// Show the wave's region ids instead of its authored tint.
     wave_regions: bool,
     /// Show the marker-plane overlay: the fitted marker-1 path and the
@@ -108,6 +111,7 @@ impl Default for View {
             textured: true,
             unlit: false,
             play_clip: true,
+            wave_surface: 0,
             wave_regions: false,
             wave_markers: false,
             wave_break_band: true,
@@ -123,7 +127,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] wave colouring, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
+                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -245,13 +249,14 @@ fn input(
         );
     }
     if keys.just_pressed(KeyCode::KeyW) {
-        view.wave_regions = !view.wave_regions;
+        view.wave_surface = (view.wave_surface + 1) % 3;
+        view.wave_regions = view.wave_surface == 1;
         info!(
             "wave {}",
-            if view.wave_regions {
-                "region ids"
-            } else {
-                "authored tint"
+            match view.wave_surface {
+                1 => "region ids",
+                2 => "the engine's interpolated surface (FUN_005be520)",
+                _ => "authored tint, flat-shaded grid",
             }
         );
     }
@@ -915,9 +920,20 @@ fn wave_view(
     view: Res<View>,
     mut surfaces: Query<(&wave::WaveSurface, &mut Visibility)>,
     mut markers: Query<&mut Visibility, (With<wave::MarkerOverlay>, Without<wave::WaveSurface>)>,
+    mut engine: Query<&mut Visibility, (With<wave::EngineSurface>, Without<wave::WaveSurface>)>,
 ) {
     if view.isolate.is_some() {
         return;
+    }
+    for mut visibility in &mut engine {
+        let want = if view.wave_surface == 2 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
     }
     for mut visibility in &mut markers {
         let want = if view.wave_markers {
@@ -930,7 +946,7 @@ fn wave_view(
         }
     }
     for (surface, mut visibility) in &mut surfaces {
-        let want = if surface.regions == view.wave_regions {
+        let want = if view.wave_surface < 2 && surface.regions == view.wave_regions {
             Visibility::Inherited
         } else {
             Visibility::Hidden

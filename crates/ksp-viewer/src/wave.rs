@@ -18,7 +18,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use ksp_formats::breakfile::{BreakScript, Lcg, Mode};
 use ksp_formats::wave::Wave;
-use ksp_formats::wavemode::{ModeCurve, Stage};
+use ksp_formats::wavemode::{ModeCurve, Stage, Surface};
 
 /// Marks a spawned wave surface, and which of the two views it is.
 #[derive(Component)]
@@ -384,6 +384,95 @@ fn marker_overlay(grid: &Wave, scale: f32) -> Option<Mesh> {
     )
 }
 
+/// Build the wave as the engine's own surface: a subdivided mesh sampled from
+/// the separable bicubic that `FUN_005be520` evaluates.
+///
+/// The authored grid gives 14x14 quads; this samples the same surface at
+/// `SUBDIV` times that in each direction. Every sample comes from the two
+/// spline fits the engine does, in the same order, so the extra smoothness is
+/// the engine's interpolation rather than a subdivision scheme of this
+/// viewer's choosing.
+///
+/// One honest limitation: the engine parameterises the z axis by **row
+/// index** and keeps only column 0's z coordinates, so placing a sample in
+/// world z goes through that same approximation. In x the grid is separable
+/// to within 0.03, but in z the authored columns disagree by up to 25 units,
+/// and this surface follows the engine rather than the grid.
+fn engine_surface(grid: &Wave, scale: f32) -> Option<Mesh> {
+    const SUBDIV: usize = 4;
+    let s = Surface::build(grid, scale)?;
+    let nx = (grid.x_samples - 1) * SUBDIV + 1;
+    let nz = (grid.z_samples - 1) * SUBDIV + 1;
+
+    let mut positions = Vec::with_capacity(nx * nz);
+    let mut colors = Vec::with_capacity(nx * nz);
+    for ix in 0..nx {
+        let col = ix as f32 / SUBDIV as f32;
+        let x = s.index_to_x.eval(col);
+        // One fit over z per column, as the engine does per query.
+        let column = s.column(x, 1.0, 0.0);
+        for iz in 0..nz {
+            let row = iz as f32 / SUBDIV as f32;
+            positions.push([x, column.eval(row), s.index_to_z.eval(row)]);
+            // Nearest authored point's tint, so the colouring stays data and
+            // only the geometry is interpolated.
+            let p = grid
+                .point(
+                    (col.round() as usize).min(grid.x_samples - 1),
+                    (row.round() as usize).min(grid.z_samples - 1),
+                )
+                .expect("in range");
+            colors.push([
+                f32::from(p.tint[0]) / 128.0,
+                f32::from(p.tint[1]) / 128.0,
+                f32::from(p.tint[2]) / 128.0,
+                1.0,
+            ]);
+        }
+    }
+
+    let mut indices = Vec::with_capacity((nx - 1) * (nz - 1) * 6);
+    let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
+    for ix in 0..nx - 1 {
+        for iz in 0..nz - 1 {
+            let (a, b, c, d) = (
+                vid(ix, iz),
+                vid(ix + 1, iz),
+                vid(ix + 1, iz + 1),
+                vid(ix, iz + 1),
+            );
+            indices.extend_from_slice(&[a, d, c, a, c, b]);
+        }
+    }
+
+    let at = |i: usize| Vec3::from(positions[i]);
+    let mut normals = Vec::with_capacity(positions.len());
+    for ix in 0..nx {
+        for iz in 0..nz {
+            let dx = at(ix.saturating_add(1).min(nx - 1) * nz + iz)
+                - at(ix.saturating_sub(1) * nz + iz);
+            let dz = at(ix * nz + iz.saturating_add(1).min(nz - 1))
+                - at(ix * nz + iz.saturating_sub(1));
+            normals.push(dz.cross(dx).try_normalize().unwrap_or(Vec3::Y).to_array());
+        }
+    }
+
+    Some(
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices)),
+    )
+}
+
+/// Marks the smooth engine-surface view of the wave.
+#[derive(Component)]
+pub struct EngineSurface;
+
 /// Spawn both views of a wave grid, with the tinted one visible.
 ///
 /// Returns the triangle count and world bounds so the caller can frame and
@@ -443,6 +532,28 @@ pub fn spawn(
                 "WAVE {label} ({})",
                 if regions { "regions" } else { "tint" }
             )),
+        ));
+    }
+
+    if let Some(mesh) = engine_surface(grid, scale) {
+        let tris = mesh.indices().map_or(0, |i| i.len()) / 3;
+        info!(
+            "engine surface: {tris} triangles from the separable bicubic              FUN_005be520 evaluates, against {} from the authored grid",
+            (grid.x_samples - 1) * (grid.z_samples - 1) * 2
+        );
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgb(0.08, 0.26, 0.38),
+                unlit: true,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            })),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            EngineSurface,
+            crate::Piece(format!("WAVE {label} (engine surface)")),
         ));
     }
 
