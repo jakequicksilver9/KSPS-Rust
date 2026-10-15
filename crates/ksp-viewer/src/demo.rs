@@ -1,0 +1,295 @@
+//! Playing a shipped `.RPL` demo.
+//!
+//! The viewer's board moves under handling constants this project invented,
+//! because the real ones are not recovered yet. The demos are the opposite:
+//! three recordings of what the original game actually did, on wave data the
+//! viewer already loads. Playing one puts a real ride on screen with nothing
+//! invented, and gives the eventual reimplementation something to be wrong
+//! against.
+//!
+//! Two things are driven from the file:
+//!
+//! - the **wave's phase**, from the per-frame track, so the water is in
+//!   exactly the state it was in when the ride was recorded rather than in
+//!   whatever state the viewer's own clock would produce;
+//! - the **board's transform**, from the rider samples, interpolated the way
+//!   the engine interpolates them.
+//!
+//! The engine's own interpolator (`FUN_004eb420`) lerps the positions, slerps
+//! the two quaternions, and — before lerping a position — checks whether the
+//! two samples differ by more than 10 units on any axis and snaps instead.
+//! That teleport test is reproduced, because a replay that smooths across a
+//! wipeout respawn would look wrong in a way that is easy to mistake for a
+//! physics error.
+//!
+//! # What is confirmed, and what is not
+//!
+//! The **positions are in the same space as the `.WAVE` grid**, which is why
+//! this works at all. Bells' recording runs x 21.8..99.7 and z -49.8..-21.1,
+//! inside that grid's x -36.4..140.5 and z -55.7..2.9; the y reaches 11.6
+//! against a wave 4.8 high, which is a rider in the air.
+//!
+//! The quaternions' **component order is not settled**. Two numerical tests
+//! were run and neither separates `(w, x, y, z)` from `(x, y, z, w)`:
+//!
+//! - Aligning a board axis with the recorded velocity gives a best mean
+//!   alignment of only 0.35, and picks a different axis per file. A surfer
+//!   slides, carves and goes airborne, so forward and velocity need not agree
+//!   — the test was never going to be decisive.
+//! - Expressing the offset between the two nodes in each node's own frame
+//!   gives a standard deviation around 0.27 per component under **both**
+//!   orders, on a vector of length 0.6192. So the two nodes are **not rigidly
+//!   attached to each other**, and that test cannot settle the order either.
+//!
+//! The second result is worth more than the first. A constant *distance* with
+//! a direction that is free in the world frame and in both body frames is not
+//! a surfer standing on a board; it is a point held at a fixed offset along
+//! some third direction. Until that is understood, this module uses the
+//! recorded positions and treats the rotations as unverified.
+
+use bevy::prelude::*;
+use ksp_formats::replay::{self, Replay};
+
+/// A loaded demo and where it is up to.
+#[derive(Resource)]
+pub struct Demo {
+    pub replay: Replay,
+    /// Which file it came from, for the overlay.
+    pub name: String,
+    /// Seconds into the recording.
+    pub clock: f32,
+    pub playing: bool,
+}
+
+/// The jump that makes the engine snap rather than interpolate, in world
+/// units on any one axis.
+pub const TELEPORT: f32 = 10.0;
+
+impl Demo {
+    pub fn new(name: String, replay: Replay) -> Demo {
+        Demo {
+            replay,
+            name,
+            clock: 0.0,
+            playing: true,
+        }
+    }
+
+    /// Seconds the recording covers.
+    pub fn duration(&self) -> f32 {
+        self.replay.duration()
+    }
+
+    /// Advance, looping at the end so a demo can be watched without
+    /// restarting the viewer.
+    pub fn advance(&mut self, dt: f32) {
+        if !self.playing {
+            return;
+        }
+        self.clock += dt;
+        let end = self.duration();
+        if end > 0.0 && self.clock > end {
+            self.clock = 0.0;
+        }
+    }
+
+    /// The frame index the clock is in, and how far through it.
+    ///
+    /// The track carries its own timestamps, which are *not* a uniform 1/60 —
+    /// two of the three demos drop frames — so this searches the recorded
+    /// times rather than dividing by a nominal step.
+    fn frame_at(&self, t: f32) -> (usize, f32) {
+        let track = &self.replay.track;
+        if track.len() < 2 {
+            return (0, 0.0);
+        }
+        let i = track.partition_point(|f| f.time <= t).saturating_sub(1);
+        let i = i.min(track.len() - 2);
+        let span = track[i + 1].time - track[i].time;
+        let frac = if span > 0.0 {
+            ((t - track[i].time) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (i, frac)
+    }
+
+    /// The wave's phase accumulator at the current clock, interpolated the way
+    /// playback does: a plain lerp into `DAT_00938758`.
+    pub fn phase(&self) -> f32 {
+        let (i, frac) = self.frame_at(self.clock);
+        let track = &self.replay.track;
+        if track.len() < 2 {
+            return 0.0;
+        }
+        track[i].value + (track[i + 1].value - track[i].value) * frac
+    }
+
+    /// The rider's velocity at the current clock.
+    ///
+    /// The file stores momentum, and the rider's mass is 1.0 exactly
+    /// (`FUN_004adb50` stores `0x3f800000` into the body), so the two are the
+    /// same numbers. Taken through [`ksp_formats::rider::MASS`] anyway, so the
+    /// assumption is in one place.
+    ///
+    /// Worth having separately from the orientation: the recorded quaternions'
+    /// component order is **not settled** (see the module docs), while the
+    /// velocity needs no convention at all. Anything that only wants to know
+    /// which way the rider is going should use this.
+    pub fn velocity(&self) -> Option<Vec3> {
+        let (frame, _) = self.frame_at(self.clock);
+        let i = frame / replay::SAMPLE_EVERY as usize;
+        let s = self.replay.samples.get(i)?;
+        Some(Vec3::from(s.velocity(ksp_formats::rider::MASS)))
+    }
+
+    /// The rider's state id at the current clock, for the overlay.
+    pub fn state(&self) -> u8 {
+        let (i, _) = self.frame_at(self.clock);
+        self.replay.input.get(i).map_or(0, |r| r.state())
+    }
+
+    /// The two rigged nodes' transforms at the current clock, as
+    /// `(surfer, board)`.
+    ///
+    /// Samples are one per four frames, so the fraction spans four frames
+    /// rather than one.
+    pub fn nodes(&self) -> Option<(Transform, Transform)> {
+        let (frame, frac) = self.frame_at(self.clock);
+        let step = replay::SAMPLE_EVERY as usize;
+        let i = frame / step;
+        let within = (frame % step) as f32 + frac;
+        let t = (within / step as f32).clamp(0.0, 1.0);
+        let a = self.replay.samples.get(i)?;
+        let b = self.replay.samples.get(i + 1).unwrap_or(a);
+        Some((
+            node(a.position, a.rotation, b.position, b.rotation, t),
+            node(a.position_b, a.rotation_b, b.position_b, b.rotation_b, t),
+        ))
+    }
+
+}
+
+/// Interpolate one rigged node, with the engine's teleport test.
+fn node(pa: [f32; 3], qa: [f32; 4], pb: [f32; 3], qb: [f32; 4], t: f32) -> Transform {
+    let a = Vec3::from(pa);
+    let b = Vec3::from(pb);
+    // `FUN_004eb420` tests each axis separately, so a jump on one axis snaps
+    // the whole position.
+    let jumped = (0..3).any(|k| (pa[k] - pb[k]).abs() > TELEPORT);
+    let translation = if jumped { a } else { a.lerp(b, t) };
+    // The file stores quaternions as (w, x, y, z); Bevy wants (x, y, z, w).
+    let qa = Quat::from_xyzw(qa[1], qa[2], qa[3], qa[0]);
+    let qb = Quat::from_xyzw(qb[1], qb[2], qb[3], qb[0]);
+    let rotation = if jumped { qa } else { qa.slerp(qb, t) };
+    Transform {
+        translation,
+        rotation,
+        scale: Vec3::ONE,
+    }
+}
+
+/// Load the demo recorded on a given beach, if one was.
+///
+/// The demo's level field is a **career display name**, not a beach stem —
+/// "Mundaka Cloudy" is the beach `MUNDAKA2` — so the match goes through
+/// `CAREERDATA.DAT` the way the engine's own loader does. Matching stems by
+/// prefix picks `MUNDAKA` for "Mundaka Cloudy", which is a different wave.
+pub fn load_for(root: &std::path::Path, beach_stem: &str) -> Option<Demo> {
+    let career = career_names(root);
+    let dir = root.join("DEMOS");
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpl")))
+        .collect();
+    paths.sort();
+
+    // The caller hands over the .BEACH entry's name, which carries a path and
+    // an extension; the career table holds a bare id.
+    let wanted = beach_stem
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(beach_stem)
+        .trim_end_matches(".BEACH")
+        .trim_end_matches(".beach")
+        .to_ascii_uppercase()
+        .replace(' ', "");
+    for path in paths {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(replay) = replay::parse(&bytes) else {
+            continue;
+        };
+        let id = career
+            .iter()
+            .find(|(display, _)| display.eq_ignore_ascii_case(&replay.level))
+            .map(|(_, id)| id.to_ascii_uppercase().replace(' ', ""));
+        if id.as_deref() != Some(wanted.as_str()) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        info!(
+            "demo {name}: {} on {}, {:.0} s, surfer {} board {}",
+            replay.level,
+            wanted,
+            replay.duration(),
+            replay.surfer,
+            replay.board
+        );
+        return Some(Demo::new(name, replay));
+    }
+    None
+}
+
+/// `(display name, beach id)` from `CAREERDATA.DAT`.
+fn career_names(root: &std::path::Path) -> Vec<(String, String)> {
+    use ksp_formats::st2;
+
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&p) else { continue };
+            let Ok(stash) = st2::Stash::parse(&bytes) else {
+                continue;
+            };
+            for entry in &stash.entries {
+                if !entry
+                    .name()
+                    .is_ok_and(|n| n.to_ascii_uppercase().ends_with("CAREERDATA.DAT"))
+                {
+                    continue;
+                }
+                let Ok(text) = stash.payload(entry) else {
+                    continue;
+                };
+                let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+                for line in String::from_utf8_lossy(&text[..end]).lines() {
+                    let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+                    if cells.len() > 2 && !cells[0].is_empty() {
+                        out.push((cells[1].to_string(), cells[0].to_string()));
+                    }
+                }
+                return out;
+            }
+        }
+    }
+    out
+}

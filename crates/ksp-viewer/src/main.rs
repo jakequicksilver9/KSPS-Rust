@@ -16,6 +16,7 @@
 //! `KSP_DATA` overrides where `Game/Data` is found.
 
 mod anim;
+mod demo;
 mod level;
 mod surf;
 mod textures;
@@ -150,7 +151,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [r] reset";
+                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [g] play the demo, [r] reset";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -215,6 +216,7 @@ fn main() -> AppExit {
                 break_band,
                 warp_surface,
                 ride,
+                play_demo,
             )
                 .chain(),
         )
@@ -257,6 +259,7 @@ fn input(
     mut framing: Option<ResMut<Framing>>,
     wave_framing: Option<Res<WaveFraming>>,
     mut timeline: Option<ResMut<wave::Timeline>>,
+    mut demo: Option<ResMut<demo::Demo>>,
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -327,6 +330,14 @@ fn input(
                 ""
             }
         );
+    }
+    if keys.just_pressed(KeyCode::KeyG)
+        && let Some(d) = demo.as_mut()
+    {
+        d.playing = !d.playing;
+        if !d.playing {
+            info!("demo {} paused at {:.1} s", d.name, d.clock);
+        }
     }
     if keys.just_pressed(KeyCode::KeyV) {
         view.chase = !view.chase;
@@ -714,6 +725,12 @@ fn load_mesh(
                         &data_root(),
                         loaded.wave.as_ref().map_or("", |w| w.wavedata.as_str()),
                     ));
+                    // A shipped demo for this beach, if there is one. It is
+                    // the only ride in the project that is not invented.
+                    let beach = loaded.wave.as_ref().map_or("", |w| w.beach.as_str());
+                    if let Some(d) = demo::load_for(&data_root(), beach) {
+                        commands.insert_resource(d);
+                    }
                 }
                 if let Some(w) = &loaded.wave {
                     // Frame the part of the grid the wave occupies, not the
@@ -1046,6 +1063,7 @@ fn orbit(
     time: Res<Time>,
     framing: Option<Res<Framing>>,
     board: Query<&Transform, (With<surf::Board>, Without<Orbit>)>,
+    demo: Option<Res<demo::Demo>>,
     mut view: ResMut<View>,
     mut camera: Query<&mut Transform, With<Orbit>>,
 ) {
@@ -1056,7 +1074,16 @@ fn orbit(
         // rotation is built with its travel direction as +Z, so asking for
         // `forward()` puts the camera on the wrong side of the rider -- which
         // is how it ended up inside the water.
-        let along = (target.rotation * Vec3::Z).normalize_or(Vec3::X);
+        // With a demo playing, take the direction of travel from the recorded
+        // velocity instead. The recorded quaternions' component order is not
+        // settled, and a camera placed along an axis of an unverified rotation
+        // ends up somewhere arbitrary; a velocity needs no convention.
+        let along = demo
+            .as_ref()
+            .and_then(|d| d.velocity())
+            .filter(|v| v.length() > 1.0)
+            .map(|v| v.normalize())
+            .unwrap_or_else(|| (target.rotation * Vec3::Z).normalize_or(Vec3::X));
         let yaw = Quat::from_rotation_y(view.yaw * 0.35);
         // Back and up, and swung a little off the line of travel so the
         // board is seen against the face rather than edge-on down the wave.
@@ -1198,6 +1225,7 @@ fn run_timeline(
     mut timeline: Option<ResMut<wave::Timeline>>,
     warp: Option<Res<wave::WarpState>>,
     oscillators: Option<Res<wave::WaveOscillators>>,
+    demo: Option<Res<demo::Demo>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1224,7 +1252,22 @@ fn run_timeline(
         );
     }
     for mut t in &mut text {
-        t.0 = timeline.report();
+        t.0 = match &demo {
+            // With a demo playing, the clock on screen is the recording's, and
+            // the state is the rider's own state id out of the file -- so what
+            // is shown is what the original game did, not what this viewer
+            // computed.
+            Some(d) => format!(
+                "{}    demo {} {:.0}/{:.0} s  state {:#04x}{}",
+                timeline.report(),
+                d.name,
+                d.clock,
+                d.duration(),
+                d.state(),
+                if d.playing { "" } else { "  [paused]" }
+            ),
+            None => timeline.report(),
+        };
     }
     // Retint only the water view; the region view stays as the region ids.
     for (surface, material) in &surfaces {
@@ -1487,6 +1530,45 @@ fn capture_frames(
 /// Ride the board: read the keys, drive it, and place it on the wave.
 ///
 /// Runs after `warp_surface` so the board is sampled from the same breaking
+/// Put the board where a shipped demo recorded it.
+///
+/// This runs after [`ride`] and overrides it, so with a demo loaded the arrow
+/// keys do nothing and the board follows the recording instead. That is the
+/// point: the arrow-key ride uses handling constants this project invented,
+/// and this one uses none at all.
+///
+/// The wave is driven from the recording too — the demo's per-frame track is
+/// the engine's own phase accumulator, so the water is in exactly the state it
+/// was in when the ride happened rather than in whatever state the viewer's
+/// clock would produce.
+fn play_demo(
+    time: Res<Time>,
+    view: Res<View>,
+    demo: Option<ResMut<demo::Demo>>,
+    timeline: Option<ResMut<wave::Timeline>>,
+    mut board: Query<&mut Transform, With<surf::Board>>,
+) {
+    let Some(mut demo) = demo else {
+        return;
+    };
+    if view.wave_surface != 3 || view.isolate.is_some() {
+        return;
+    }
+    demo.advance(time.delta_secs().min(0.05) * view.time_scale);
+    if let Some(mut timeline) = timeline {
+        timeline.phase = demo.phase();
+    }
+    // The board is the second rigged node; the first is the surfer, who has no
+    // mesh in this viewer yet.
+    if let Some((_surfer, board_node)) = demo.nodes() {
+        for mut transform in &mut board {
+            transform.translation = board_node.translation;
+            transform.rotation = board_node.rotation;
+            transform.scale = Vec3::splat(surf::BOARD_SCALE);
+        }
+    }
+}
+
 /// line the mesh was just built from. Sampling it from anything else would
 /// leave the board floating above the water or buried in it.
 // A Bevy system takes its dependencies as parameters, so the count is set by
