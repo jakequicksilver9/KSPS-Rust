@@ -1532,11 +1532,17 @@ fn ride(
         (Some(c), Some((m, at))) => c.get(m).map(|c| (c, at, warp.mirrored)),
         _ => None,
     };
+    // Two different quantities, and they stopped being the same number when
+    // the accumulator started running at the wave's speed: the wave's place
+    // in its life comes from the clock, the oscillators and ripple from the
+    // accumulator. Mixing them puts the board on a surface the mesh was not
+    // built from, and the board floats.
     let accum = timeline.as_ref().map_or(0.0, |t| t.phase);
+    let clock = timeline.as_ref().map_or(0.0, |t| t.clock);
     let sample = wave::WaveSample {
         surface: &warp.surface,
         curve,
-        phase: wave::wave_phase(accum, warp.life),
+        phase: wave::wave_phase(clock, warp.life),
         ripple: warp.ripple.as_ref().map(|r| (r, accum)),
         osc: oscillators
             .and_then(|o| o.0)

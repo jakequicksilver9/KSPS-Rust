@@ -31,11 +31,11 @@
 //!
 //! `FUN_004aefb0` divides the triple at `+0x6c` by `+0x00` to get a velocity,
 //! which is what establishes that the stored quantity is momentum. The shipped
-//! demos are consistent with a **mass of 1**: regressing the recorded triple
-//! against a finite difference of the recorded positions gives a scale of
-//! 0.9866 to 1.0199 on the one demo whose frame pacing is clean. The field
-//! that sets the mass has not been found, so [`MASS`] is that measurement and
-//! not a read value.
+//! demos put the mass at 1, and it is **exactly 1.0**: `FUN_004adb50`, slot 4 of the motion object's
+//! vtable, stores `0x3f800000` into the body's `+0x00`. It was a measurement
+//! first — the demos give 0.9866 to 1.0199 — and the two agreeing is why the
+//! momentum-versus-velocity question could never have been settled from the
+//! data alone.
 //!
 //! # The integrator
 //!
@@ -91,20 +91,40 @@
 //!   `-4.5` is *not* a gravity vector: it has 113, 59 and 61 writers spread
 //!   across `0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No
 //!   dedicated gravity constant was found in `0x4af000`..`0x4af740`.
-//! - **Drag, and any limit on speed.** There is no term proportional to `-v`
-//!   and no clamp on `|v|` in the function that integrates it. The rider's top
-//!   speed comes from somewhere else, and it is not in any shipped `.DAT`
-//!   table keyed by surfer or board — all eight were swept.
-//! - **The position step.** `FUN_004aefb0` does not write position.
-//! - **The mass setter**, and the `+0xe0` turn gain.
+//! - **The position step.** `FUN_004aefb0` does not write position, and the
+//!   demos show the recorded momentum *is* each rigged node's velocity to
+//!   within 2%, so something advances those nodes' transforms. It has not been
+//!   found. Two scans for a write to the body's `+0x20` or a matrix's `+0x3c`
+//!   near a read of `+0x6c` both came back empty, and **that is not evidence
+//!   of absence**: this engine does vector maths through helper calls, so a
+//!   step written as `pos = add(pos, scale(vel, dt))` never puts the two
+//!   offsets in the same basic block as float operations.
+//! - **The `+0xe0` turn gain.**
 //! - **What puts the body in state 7**, or in 4, 5 or `0x12`.
+//!
+//! # There is no speed limit
+//!
+//! Not as a constant, anyway. No clamp on `|v|` and no term proportional to
+//! `-v` has been found anywhere read so far, and the rider's top speed is not
+//! in any shipped `.DAT` table keyed by surfer or board — all eight were
+//! swept. What exists instead is thrust against a collection of state-gated
+//! multiplicative decays and per-axis clamps, listed in [`VERTICAL_MODEL`]. On
+//! current evidence the limit is **emergent**, and a reimplementation that
+//! reaches for a `top_speed` constant is reaching for something the original
+//! does not have.
 
-/// The rider's mass, as measured rather than read.
+/// The rider's mass, read out of the binary.
 ///
-/// The field it comes from is `*(float *)*(player + 0x374)`, and nothing found
-/// so far writes it. The shipped demos put it within about 1.5% of 1.0; see
-/// the module docs. A reimplementation that needs a different value should
-/// pass it explicitly rather than changing this.
+/// `FUN_004adb50` is slot 4 of the motion object's vtable at `0x6335ec`, and
+/// it opens by storing `0x3f800000` — exactly 1.0 — into the body's `+0x00`
+/// and `+0x04`.
+///
+/// It was a measurement first: regressing the demos' recorded momentum against
+/// a finite difference of their recorded positions gives 0.9866 to 1.0199 on
+/// the one demo with clean frame pacing. Finding the store turned that into an
+/// exact fact, and the agreement between the two is worth keeping — it is the
+/// reason the momentum-versus-velocity question could not be settled from data
+/// alone.
 pub const MASS: f32 = 1.0;
 
 /// Acceleration per unit of the caller's `amount`, in units per second
@@ -164,6 +184,74 @@ pub const HANDLING_DEFAULTS: [(u32, f32, bool); 12] = [
     (0x6682dc, 8.2, false),
     (0x66a270, 1.0, true),
     (0x66a274, 0.6, true),
+];
+
+/// The rider's vertical motion, which is not a gravity term.
+///
+/// No per-frame gravity was found: the only global triple that looked like one
+/// turned out to be general-purpose scratch with over a hundred writers. What
+/// `FUN_004af8d0` does instead is apply **state-gated one-shots** to the
+/// body's velocity, none of them scaled by `dt`, and all of them in units of
+/// 12 to 25 — which is velocity-sized, and independent support for the mass
+/// being 1.
+///
+/// Gated on `*(int *)(*(this + 0x9c0) + 0x2c)`:
+///
+/// | state | effect |
+/// | --- | --- |
+/// | `0x58`, `this[0xf5] == 0` | `z = -3.5`, `y = +3.5`, `x *= 0.5` |
+/// | `0x12`, dot ≤ 0.93 or `FUN_004b2250()` false | `x -= 0.28 * this[0x9e8]`, `z = 0`, `y += 20.0`, `y = FUN_004c8d20(0) * y * 0.59`, `x *= 0.85`, then re-orthogonalise preserving `|v|` |
+/// | `0x12`, otherwise | the same but `y += 25.0`, then `z = -4.5` (or 0 under a further test) |
+/// | fallthrough, `this + 0x9a8` in {1, 2} or `this[0xf4]` | `y += 12.0`, `z -= 4.5`, `y *= 0.8` |
+/// | fallthrough, `this[0xf5] == 0`, and a state or up-dot test | add a rotated `(0, 7.5, 0)`; else `y = 9.5`, `z = -1.4`; then `z = min(z, 0)`, `y *= 0.75` |
+/// | fallthrough, `this[0xf5] != 0` | `z *= 0.65`, `y += DAT_006ecee0`, `z += -2.5`, `z = min(z, 0)`, then `y` into `[0.9, 5.0]`, `x *= 0.6` |
+///
+/// Recorded as a table rather than as code because the gates reference object
+/// fields whose meanings are unknown, and writing it as a function would imply
+/// those are understood.
+pub const VERTICAL_MODEL: &str = "see the module docs: FUN_004af8d0, state-gated one-shots";
+
+/// The decay factors the vertical model applies, for reference.
+pub const DECAYS: [f32; 7] = [0.5, 0.59, 0.6, 0.65, 0.75, 0.8, 0.85];
+
+/// The one term found anywhere that reduces forward speed, `DAT_00669f44`.
+///
+/// `x -= 0.28 * this[0x9e8]`, inside the `0x12` branch — so not a per-frame
+/// drag.
+pub const SPEED_REDUCTION: f32 = 0.28;
+
+/// The motion object's own tuning block, from `FUN_004adb50`.
+///
+/// Slot 4 of the vtable at `0x6335ec`, so these are fields of
+/// `player + 0x36c`, written as immediates at construction. The same function
+/// sets the body's mass to 1.0 and the object's `+0x04` to 17.0.
+///
+/// `(offset, value)`. None of the fields is attributed; the block is recorded
+/// because a constructor full of float immediates on the rider's motion object
+/// is where handling constants live, and knowing where they are is most of
+/// finding out what they do.
+pub const MOTION_DEFAULTS: [(u32, f32); 21] = [
+    (0x34, 45.0),
+    (0x38, 4.0),
+    (0x3c, 52.0),
+    (0x40, 6.0),
+    (0x44, 50.0),
+    (0x48, 9.5),
+    (0x4c, 60.0),
+    (0x50, 6.5),
+    (0x58, 12.0),
+    (0x60, 12.0),
+    (0x68, 8.0),
+    (0x74, 65.0),
+    (0x78, 12.0),
+    (0x80, 13.0),
+    (0x90, 11.0),
+    (0x98, 11.0),
+    (0xac, 59.0),
+    (0xb8, 2.5),
+    (0xc4, 16.5),
+    (0xcc, 33.0),
+    (0xd4, 20.0),
 ];
 
 /// One application of the linear force stage, `FUN_004aefb0`'s `state == 7`
@@ -265,6 +353,13 @@ mod tests {
         assert_eq!(t, -TURN_LIMIT * 2.0);
         // And zero means zero, by the engine's early-out.
         assert_eq!(turn_rate(2.0, 20.0, 0.0, FRAME_STEP, false), 0.0);
+    }
+
+    #[test]
+    fn the_motion_defaults_are_in_offset_order() {
+        for w in MOTION_DEFAULTS.windows(2) {
+            assert!(w[0].0 < w[1].0, "{:#x} then {:#x}", w[0].0, w[1].0);
+        }
     }
 
     #[test]

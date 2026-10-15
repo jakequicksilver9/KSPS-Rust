@@ -1645,11 +1645,48 @@ returns true. Each is
 the body's own reading predicts.
 
 **The data confirms it, and bounds it.** The demos' states max out at exactly
-87 = `0x57`, 79 and 78, all under the machine's highest state `0x5e` = 94, and
-a seven-bit field could not hold more. The commonest values include 1, `0xb`,
-`0x11` and `0x4a`, which are arms. But only **21 to 52% of frames** are in a
-state the arms above account for, with 23 to 28 distinct states per demo — so
-the machine is **partly** read, and the rest of its arms are still to find.
+87 = `0x57`, 79 and 78, all under 94, and a seven-bit field could not hold
+more. The commonest values include 1, `0xb`, `0x11` and `0x4a`, which are arms.
+But only **21 to 52% of frames** are in a state the arms above account for,
+with 23 to 28 distinct states per demo.
+
+### Which turned out to be the structure, not a gap
+
+`FUN_004d48d0`'s switch is a two-level MSVC jump table and it is **fully
+recovered**: a 94-entry byte index table at `0x4d5b5c` selecting among ten
+dword targets at `0x4d5b34`, with `index = state - 1`. Nine arms and a default
+that is just the epilogue, which reproduces the decompiler case for case. So
+**85 of 94 states are no-ops there**, and nothing was hidden.
+
+The reason is that `FUN_004d48d0` is a **secondary** dispatcher. Scanning for
+`mov reg, [reg + 0x2c]` followed by `jmp [reg*4 + disp32]` finds **six**
+functions switching on that one state variable:
+
+| dispatcher | dword table | byte table | bias | states | arms |
+| --- | --- | --- | --- | --- | --- |
+| `0x4b0e0a` | `0x4b11c4` | `0x4b11dc` | 0 | 0–16 | 5 |
+| `0x4cde0a` | `0x4ce88c` | — | 3 | 3–7 | 4 |
+| `0x4ce94c` | `0x4cf404` | `0x4cf418` | 29 | 29–62 | 4 |
+| **`0x4cfe6a`** in **`FUN_004cf580`** | `0x4d45e4` | `0x4d46c8` | 2 | 2–95 | **56** |
+| `0x4d4958` in `FUN_004d48d0` | `0x4d5b34` | `0x4d5b5c` | 1 | 1–94 | 9 |
+| `0x4d61f6` | `0x4d636c` | — | 0 | 0–3 | 3 |
+
+**`FUN_004cf580` is the real rider state machine** — 20.5 KB against
+`FUN_004d48d0`'s 4.7 KB, and it owns `0x3d`, the single most common state in
+the Bells demo. The demos' hot states distribute across the six: `0x3d`,
+`0x14`, `0x18`, `0x1c`, `0x32`, `0x4a`, `0x2` and `0xe` to `FUN_004cf580`;
+`0x1d`, `0x2f`, `0x3e` to `0x4ce94c`; 1, 2, 4, `0xe` to `0x4b0e0a`; 4 and 5 to
+`0x4cde0a`; 1, `0xb`, `0x11` to `FUN_004d48d0`. `0x4c` and `0x4f` have no arm
+in any of the six.
+
+So the rider update is **split across several dispatchers over one shared
+state**, and the 21–52% figure was measuring how much of it one function
+covers rather than how much of the machine is understood.
+
+One reading error is worth recording with it. Reading the dword table as if it
+had 94 entries yields 94 plausible-looking addresses that are really
+instruction bytes — the byte index table is what bounds it. A jump table that
+decodes without complaining is not a jump table that decoded correctly.
 
 ### A test that could not have worked
 
@@ -1769,8 +1806,7 @@ comparison, so it cannot quietly stop being true.
 
 ### What is still open
 
-- **Most of the rider state machine.** Eleven arms read, and only 21 to 52%
-  of recorded frames fall in them.
+- **`FUN_004cf580`'s 56 arms**, which are the bulk of the rider update.
 - **The sub-state's five values**, 2 and 4 to 7.
 - **Floats 15 and 16** of a rider sample.
 - **The second player's arrays.** The writer emits them only when a flag that
@@ -1906,13 +1942,22 @@ they are not followed twice.
 velocity, which makes `+0x00` the **mass** and `+0x6c..+0x74` **momentum**
 rather than velocity.
 
-The demos are consistent with a mass of **1**: regressing the recorded triple
-against a finite difference of the recorded positions gives a scale of 0.9866
-to 1.0199 on `REPLAY8`, the one demo whose frame pacing is clean (1.006 keys
-per frame, against 1.55 and 1.48 for the other two, which is why those two
-give about 0.57 and cannot be used). Unit mass is also why the data alone
-could never distinguish momentum from velocity, and why reading the code was
-necessary.
+The mass is **1.0 exactly**. It was a measurement first: regressing the
+recorded triple against a finite difference of the recorded positions gives a
+scale of 0.9866 to 1.0199 on `REPLAY8`, the one demo whose frame pacing is
+clean (1.006 keys per frame, against 1.55 and 1.48 for the other two, which is
+why those give about 0.57 and cannot be used). Then `FUN_004adb50` — slot 4 of
+the motion object's vtable at `0x6335ec` — turned out to store `0x3f800000`
+into the body's `+0x00` outright. The two agreeing is worth as much as either:
+unit mass is why the data alone could never distinguish momentum from
+velocity, and why reading the code was necessary.
+
+That same function is the `0x4adc34` block this document earlier recorded as an
+unattributed defaults initialiser. It is a method on `player + 0x36c`, so the
+block **is** rider tuning — 21 float immediates from `+0x34` to `+0xd4`, now in
+`ksp_formats::rider::MOTION_DEFAULTS` with nothing claimed about the individual
+fields. The earlier negative was right that the `12.0`s are not a clamp and
+wrong to leave the block unowned.
 
 The integrator is in the same function's `state == 7` branch, and it is
 **explicit Euler on velocity**:
@@ -1966,17 +2011,53 @@ unattributed ones recorded as values and nothing claimed about them.
 
 ### What is still missing
 
-- **Gravity.** The global triple at `0x6e91e0` that `0x4d5785` scales by
-  `-4.5` is *not* a gravity vector: it has 113, 59 and 61 writers across
-  `0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No dedicated
-  gravity constant is in `0x4af000`..`0x4af740`.
-- **Drag, and any limit on speed.** No term proportional to `-v` and no clamp
-  on `|v|` in the function that integrates it. A rider's top speed comes from
-  somewhere else, and it is not in any shipped `.DAT` table keyed by surfer or
-  board — all eight were swept.
-- **The position step**, which `FUN_004aefb0` does not perform.
-- **The mass setter**, and the `+0xe0` turn gain.
-- **What puts the body in state 7**, or in 4, 5 or `0x12`.
+### There is no gravity term, and no speed limit
+
+Both are negatives, and both are findings rather than gaps.
+
+**Gravity.** The global triple at `0x6e91e0` that `0x4d5785` scales by `-4.5`
+is not a gravity vector: it has 113, 59 and 61 writers across
+`0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No dedicated gravity
+constant is in `0x4af000`..`0x4af740`. What the engine does instead is
+`FUN_004af8d0`, a set of **state-gated one-shots** on the body's velocity,
+gated on `*(int *)(*(this + 0x9c0) + 0x2c)`:
+
+| state | effect |
+| --- | --- |
+| `0x58`, `this[0xf5] == 0` | `z = -3.5`, `y = +3.5`, `x *= 0.5` |
+| `0x12`, dot ≤ 0.93 or `FUN_004b2250()` false | `x -= 0.28 * this[0x9e8]`, `z = 0`, `y += 20.0`, `y = FUN_004c8d20(0) * y * 0.59`, `x *= 0.85`, then re-orthogonalise preserving `\|v\|` |
+| `0x12`, otherwise | the same but `y += 25.0`, then `z = -4.5` |
+| fallthrough, `this + 0x9a8` in {1, 2} or `this[0xf4]` | `y += 12.0`, `z -= 4.5`, `y *= 0.8` |
+| fallthrough, `this[0xf5] == 0`, with a state or up-dot test | add a rotated `(0, 7.5, 0)`; else `y = 9.5`, `z = -1.4`; then `z = min(z, 0)`, `y *= 0.75` |
+| fallthrough, `this[0xf5] != 0` | `z *= 0.65`, `y += DAT_006ecee0`, `z += -2.5`, `z = min(z, 0)`, then `y` into `[0.9, 5.0]`, `x *= 0.6` |
+
+**None of these is scaled by `dt`**, and they are in units of 12 to 25, which
+is velocity-sized — independent support for the mass being 1, arrived at before
+the `1.0` store was found.
+
+**The speed limit.** No clamp on `|v|` and no term proportional to `-v` exists
+anywhere read so far, and the rider's top speed is not in any shipped `.DAT`
+table keyed by surfer or board — all eight were swept, by both keys. What
+exists is thrust at `40 * amount` against the decays above —
+`x *= 0.5 / 0.6 / 0.85`, `y *= 0.59 / 0.75 / 0.8`, `z *= 0.65` — the
+`z = min(z, 0)` clamps, and a single `-0.28 * this[0x9e8]` term. So the limit
+is **emergent**, and a reimplementation reaching for a `top_speed` constant is
+reaching for something the original does not have.
+
+### What is still missing
+
+- **The position step.** The demos show the recorded momentum *is* each rigged
+  node's velocity to within 2%, so something advances those nodes' transforms,
+  and it is not on the body. Two scans for a write to `+0x20` or to a matrix's
+  `+0x3c` near a read of `+0x6c` came back empty — and **that is not evidence
+  of absence**: this engine does its vector maths through helper calls
+  (`FUN_00403440` construct, `FUN_00406ba0` copy, `FUN_004025b0` scale,
+  `FUN_00402630` normalise, `FUN_004026c0` dot), so a step written as
+  `pos = add(pos, scale(vel, dt))` never puts the two offsets in one basic
+  block as float operations. The scan that would find it looks for a `lea` of
+  the body plus `0x6c` near a call to one of those five.
+- **`FUN_004cf580`'s 56 arms.**
+- **The `+0xe0` turn gain**, and what puts the body in state 7, 4, 5 or `0x12`.
 
 ## 9. Evidence
 
