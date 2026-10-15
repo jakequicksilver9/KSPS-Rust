@@ -1633,12 +1633,14 @@ fn ride(
 
     let steer = (keys.pressed(KeyCode::ArrowRight) as i32 as f32)
         - (keys.pressed(KeyCode::ArrowLeft) as i32 as f32);
-    // Up the face is toward the crest, which is the lower row index.
-    let climb = (keys.pressed(KeyCode::ArrowDown) as i32 as f32)
-        - (keys.pressed(KeyCode::ArrowUp) as i32 as f32);
+    // Up and down are thrust now, not climb. In the engine one analog input
+    // feeds either the thrust or the turn depending on the rider state; the
+    // viewer has no state machine, so it splits them across the two axes.
+    let thrust = (keys.pressed(KeyCode::ArrowUp) as i32 as f32)
+        - (keys.pressed(KeyCode::ArrowDown) as i32 as f32);
 
     let dt = time.delta_secs().min(0.05);
-    surf::drive(&mut surfer, &handling, &sample, steer, climb, dt);
+    surf::drive(&mut surfer, &handling, &sample, steer, thrust, dt);
     let placed = surf::transform(&surfer, &sample);
     for (mut transform, _) in &mut board {
         *transform = placed;

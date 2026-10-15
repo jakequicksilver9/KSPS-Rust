@@ -163,6 +163,22 @@
 //! reaches for a `top_speed` constant is reaching for something the original
 //! does not have.
 
+/// How fast the body's horizontal position closes on its wave-surface target,
+/// per second. `DAT_0062e328`.
+///
+/// The step is `pos -= (pos - target) * dt * CONSTRAINT_RATE`, on x and z only
+/// — the y line is a multiply by `DAT_0062e2b0` = 0.0 that the compiler kept,
+/// so vertical position is not sprung at all.
+///
+/// At a 1/60 tick this closes 6.7% of the gap per frame: a time constant of
+/// **0.25 seconds**. The board is always about a quarter-second behind the
+/// wave, and that lag is most of how the ride reads.
+///
+/// The form is linearised rather than exponential and nothing clamps it, so a
+/// frame longer than 0.25 s would overshoot. In normal play it never does, and
+/// a reimplementation should keep the linear form rather than "improving" it.
+pub const CONSTRAINT_RATE: f32 = 4.0;
+
 /// The rider's mass, read out of the binary.
 ///
 /// `FUN_004adb50` is slot 4 of the motion object's vtable at `0x6335ec`, and
@@ -403,6 +419,35 @@ mod tests {
         assert_eq!(t, -TURN_LIMIT * 2.0);
         // And zero means zero, by the engine's early-out.
         assert_eq!(turn_rate(2.0, 20.0, 0.0, FRAME_STEP, false), 0.0);
+    }
+
+    /// The quarter-second time constant is the number that matters, so it is
+    /// asserted rather than left in prose.
+    #[test]
+    fn the_constraint_has_a_quarter_second_time_constant() {
+        let mut gap = 1.0f32;
+        let dt = 1.0 / 60.0;
+        let mut t = 0.0;
+        while gap > 1.0 / std::f32::consts::E {
+            gap -= gap * dt * CONSTRAINT_RATE;
+            t += dt;
+        }
+        assert!((t - 0.25).abs() < 0.02, "time constant {t}");
+    }
+
+    /// The unrecovered `+0xe0` scales the proportional term and the clamp
+    /// together, but **not** the `TURN_RAMP` term, so it does not cancel out
+    /// of the shape of the turning. Asserting that rather than the convenient
+    /// opposite, which an earlier version of this comment claimed.
+    #[test]
+    fn the_unknown_gain_does_not_cancel() {
+        let a = turn_rate(1.0, 20.0, 0.25, FRAME_STEP, false) / TURN_LIMIT;
+        let b = turn_rate(7.0, 20.0, 0.25, FRAME_STEP, false) / (TURN_LIMIT * 7.0);
+        assert!((a - b).abs() > 1e-4, "{a} vs {b}");
+        // With the ramp term removed it would cancel, which is what makes the
+        // ramp the reason it does not.
+        let bare = |g: f32| TURN_COEFFICIENT * g * TURN_FACTOR * 0.25 * FRAME_STEP / (TURN_LIMIT * g);
+        assert!((bare(1.0) - bare(7.0)).abs() < 1e-6);
     }
 
     #[test]

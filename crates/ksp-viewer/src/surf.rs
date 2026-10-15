@@ -29,29 +29,55 @@ pub const BOARD_SCALE: f32 = 3.0;
 #[derive(Component)]
 pub struct Board;
 
-/// How the board handles. **Invented, not recovered** — see the module docs.
+/// What is still invented about the board.
+///
+/// The **mechanism** is no longer invented. The engine does not integrate the
+/// rider at all; the chain, recovered end to end, is
+///
+/// ```text
+/// input -> thrust      v += 40 * amount * dt
+///       -> |v|         -> turn gain, 1.5 above a speed of 5, else 1.0
+///       -> turn rate   2000 * g * 0.6 * gain * amount / 60, clamped to +-21 * g
+///       -> orientation -> wave query -> surface target
+///       -> position    pos += (target - pos) * 4.0 * dt, x and z only
+/// ```
+///
+/// So **going faster lets you turn harder, and turning is the only thing that
+/// moves you**: turning aims a query at the wave and the board springs to
+/// wherever that query lands. [`drive`] follows that, with the engine's own
+/// constants from [`ksp_formats::rider`].
+///
+/// Two quantities are still unrecovered, and they are the only invented
+/// numbers left in the board:
+///
+/// - **`turn_gain`** is the engine's `+0xe0`, which scales the turn rate and
+///   its clamp together. Its units are unknown, so its absolute value is a
+///   guess even though the formula around it is not — and it does **not**
+///   cancel, because the rate's `+ 300 * amount * dt` term does not scale with
+///   it. So this number changes how the turning feels, not just how fast it
+///   is.
+/// - **`carve`** stands in for whatever moves the query across the face. The
+///   engine walks a scalar cached at the rider's `+0x998`, and what advances
+///   it has not been read.
+///
+/// Three things that used to be here are gone, deleted rather than retuned,
+/// because the original turns out not to have them: a gravity constant (there
+/// is no gravity term), a drag coefficient, and a top speed (no `|v|` clamp
+/// and no `-v` term exists anywhere, so the limit is emergent).
 #[derive(Resource, Clone, Copy)]
 pub struct Handling {
-    /// Crest-direction acceleration from steering, units/s².
-    pub drive: f32,
-    /// How hard gravity pulls the board down the face.
-    pub gravity: f32,
-    /// Speed lost per second to drag, as a fraction.
-    pub drag: f32,
-    /// How fast the rider can climb or drop the face, rows/s.
+    /// The engine's `+0xe0`. **Unrecovered**; see the type docs.
+    pub turn_gain: f32,
+    /// How fast steering moves the query across the face, rows/s.
+    /// **Invented.**
     pub carve: f32,
-    /// Largest speed along the crest.
-    pub top_speed: f32,
 }
 
 impl Default for Handling {
     fn default() -> Self {
         Handling {
-            drive: 22.0,
-            gravity: 18.0,
-            drag: 0.9,
+            turn_gain: 4.0,
             carve: 2.2,
-            top_speed: 42.0,
         }
     }
 }
@@ -63,8 +89,17 @@ pub struct Surfer {
     pub x: f32,
     /// Position across the face, as a fractional grid row.
     pub row: f32,
-    /// Speed along the crest.
+    /// Speed, from the thrust stage. No limit: the engine has none.
     pub speed: f32,
+    /// Which way the board is pointing, in radians about the wave's up axis.
+    pub heading: f32,
+    /// Where the board actually is, in world space.
+    ///
+    /// Not the same as the query point: the engine springs this toward the
+    /// surface target rather than placing it there, so the board lags.
+    pub at: Vec3,
+    /// Whether [`Surfer::at`] has been placed yet.
+    pub placed: bool,
     /// Which way the board points along the crest: +1 or -1.
     pub facing: f32,
     /// Smoothed world transform, so the board does not jitter on the mesh.
@@ -78,6 +113,9 @@ impl Surfer {
             x,
             row: rows * 0.62,
             speed: 0.0,
+            heading: std::f32::consts::PI,
+            at: Vec3::ZERO,
+            placed: false,
             facing: -1.0,
             up: Vec3::Y,
         }
@@ -130,42 +168,60 @@ pub fn board_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Advance the board and place it on the wave.
+/// Advance the board the way the engine does.
 ///
-/// The one piece of real physics is that **gravity acts along the face**: the
-/// steeper the water under the board, the harder it is pulled down the wave,
-/// which is what makes dropping in accelerate you. The slope comes from the
-/// recovered surface, so that part follows the wave even though the handling
-/// constants do not.
+/// Four stages, in the engine's order, with its constants:
+///
+/// 1. **Thrust.** `v += 40 * amount * dt`, from `FUN_004aefb0`'s `state == 7`
+///    branch. Nothing limits it — there is no drag and no clamp in the
+///    original, so the speed a rider reaches is emergent.
+/// 2. **Turn.** The rate is `2000 * g * 0.6 * gain * amount / 60`, clamped to
+///    `+-21 * g`, where `gain` is 1.5 once the speed passes 5 and 1.0 below.
+///    This is the part that makes speed matter: you cannot turn hard until you
+///    are moving.
+/// 3. **Query.** The heading walks a point across the wave, and the surface is
+///    sampled there. In the engine this is a 540-byte query record built from
+///    the body's orientation matrix; here it is the heading directly, which is
+///    the one arrow in the chain that has not been read.
+/// 4. **Constraint.** `pos += (target - pos) * 4.0 * dt`, on **x and z only**
+///    — the engine's y line is a multiply by zero the compiler kept. About
+///    6.7% of the gap per frame: a quarter-second time constant. That lag is
+///    most of what gives the ride its weight, and it is why tuning forces
+///    never produced anything that felt right.
+///
+/// The one departure: vertical position follows the target instead of the
+/// engine's state-gated one-shot impulses, which are recorded in
+/// [`ksp_formats::rider`] but need a state machine this viewer does not have.
+/// Without them the board would never leave the water, which is a better
+/// failure than inventing a gravity the original lacks.
 pub fn drive(
     surfer: &mut Surfer,
     handling: &Handling,
     sample: &WaveSample,
     steer: f32,
-    climb: f32,
+    thrust: f32,
     dt: f32,
 ) {
+    use ksp_formats::rider;
+
+    // 1. Thrust. Unlimited, as in the engine.
+    surfer.speed += rider::ACCEL_PER_UNIT * thrust * dt;
+
+    // 2. Turn, gated on speed through the engine's own gain.
+    let rate = rider::turn_rate(handling.turn_gain, surfer.speed, steer, dt, false);
+    surfer.heading += rate.to_radians() * dt;
+
+    // 3. The query walks across the wave along the heading. The crest is x and
+    // the face is the row axis, so the heading resolves into the two.
     let rows = sample.rows();
-
-    // Climb or drop the face under rider control.
-    surfer.row = (surfer.row + climb * handling.carve * dt).clamp(0.6, rows - 0.6);
-
-    // Gravity along the crest, from the slope the wave actually has here.
-    let ahead = sample.at(surfer.x + 2.0, surfer.row);
-    let behind = sample.at(surfer.x - 2.0, surfer.row);
-    let here = sample.at(surfer.x, surfer.row);
-    let fall = (behind.y - ahead.y) / 4.0;
-
-    surfer.speed += (steer * handling.drive + fall * handling.gravity) * dt;
-    surfer.speed -= surfer.speed * handling.drag * dt;
-    surfer.speed = surfer.speed.clamp(-handling.top_speed, handling.top_speed);
+    surfer.x += surfer.speed * surfer.heading.cos() * dt;
+    surfer.row = (surfer.row + surfer.speed * surfer.heading.sin() * dt * handling.carve * 0.1)
+        .clamp(0.6, rows - 0.6);
     if surfer.speed.abs() > 1.0 {
-        surfer.facing = surfer.speed.signum();
+        surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };
     }
 
-    surfer.x += surfer.speed * dt;
-
-    // Stay on the wave: run off either end and you come back on at the other.
+    // Wrap at the ends of the crest rather than sliding off it.
     let (b4, b8) = (
         sample.surface.index_to_x.eval(0.0),
         sample.surface.index_to_x.eval((sample.surface.x_samples - 1) as f32),
@@ -176,11 +232,23 @@ pub fn drive(
         surfer.x = b4;
     }
 
+    // 4. The constraint, toward the surface point under the query.
+    let target = sample.at(surfer.x, surfer.row);
+    if !surfer.placed {
+        surfer.at = target;
+        surfer.placed = true;
+    }
+    // The linearised form is the engine's; kept rather than written as an
+    // exponential, which would differ on a long frame.
+    let k = (dt * rider::CONSTRAINT_RATE).min(1.0);
+    surfer.at.x -= (surfer.at.x - target.x) * k;
+    surfer.at.z -= (surfer.at.z - target.z) * k;
+    surfer.at.y = target.y;
+
     // Kept for the camera, which wants a steady up rather than one that
     // pitches with every contact point.
     let n = sample.normal(surfer.x, surfer.row);
     surfer.up = surfer.up.lerp(n, (dt * 8.0).min(1.0)).normalize_or(Vec3::Y);
-    let _ = here;
 }
 
 /// Half the board's length, in the crest direction, for the contact points.
@@ -217,7 +285,14 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
 
     // Sit the board on the mean of its contact points rather than on its
     // middle, so a board spanning a crest rides it instead of cutting in.
-    let seat = (nose + tail + mid) / 3.0;
+    // The board sits at its sprung position, not at the query point: the gap
+    // between the two is the quarter-second lag, which is the whole point of
+    // the constraint.
+    let seat = if surfer.placed {
+        surfer.at
+    } else {
+        (nose + tail + mid) / 3.0
+    };
     Transform {
         translation: seat + up * CONTACT_HEIGHT,
         rotation: Quat::from_mat3(&Mat3::from_cols(right, up, along)),
