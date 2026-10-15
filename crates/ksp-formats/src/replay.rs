@@ -310,10 +310,9 @@ impl Replay {
 
 /// One frame of the packed per-frame record.
 ///
-/// Calling this "controller input" would be half right. Word 0's low eleven
-/// bits are sampled off the player's input fields, with the previous frame
-/// kept beside the current — the edge-detect idiom. The rest is animation
-/// commands and event flags.
+/// Word 0's low eleven bits are sampled off the player each frame, with the
+/// previous frame kept beside the current. The rest is animation commands and
+/// event flags.
 ///
 /// What settles the split is a one-line function. `FUN_004eb830` does
 /// `word1 &= 0x3e1fc000`, which **keeps** bits 14..20 and 25..29 and
@@ -333,9 +332,11 @@ impl Replay {
 /// - the four-bit field never takes the value 3, which is the one value
 ///   playback has a special case for — so that branch is dead in all three.
 ///
-/// **No button or axis is named.** Nothing read so far ties a bit of
-/// [`FrameRecord::buttons`] to a physical control, and an invented name would
-/// be worse than a positional one.
+/// None of this is controller input, as it turns out. The seven-bit field is
+/// the rider's **state id** and the four-bit field its sub-state; see
+/// [`FrameRecord::state`]. A replay therefore replays the state machine's
+/// output rather than the player's hands, which is why it can be played back
+/// without re-simulating anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameRecord {
     /// The three words as stored.
@@ -343,20 +344,48 @@ pub struct FrameRecord {
 }
 
 impl FrameRecord {
-    /// Word 0 bits 0..7: a seven-bit mask whose bits toggle independently,
-    /// from the player's `+0x2c` with the previous frame at `+0x30`.
+    /// Word 0 bits 0..7: the **rider's state id**, from the player's `+0x2c`
+    /// with the previous frame at `+0x30`.
     ///
-    /// All seven are used somewhere in each shipped demo.
-    pub fn buttons(&self) -> u8 {
+    /// `FUN_004d48d0(dt)` is the rider state machine: it switches on this
+    /// field and copies `+0x2c` to `+0x30` and `+0x34` to `+0x38` as the
+    /// previous frame's values. So what the replay records here is the state
+    /// machine, not the controller.
+    ///
+    /// Its arms and assigned states are 1, `0xb`, `0xc`, `0x11`, `0x12`,
+    /// `0x25`, `0x4a`, `0x57`, `0x58`, `0x59` and `0x5e`. **`0x11` is the main
+    /// riding state** — the arm that calls the integrator and, on entry,
+    /// zeroes the body's momentum.
+    ///
+    /// The demos agree: their most frequent values are 1, 11, 17, 28, 50, 61,
+    /// 74 and 79, and the **maximum observed is exactly 87 = `0x57`**, a state
+    /// the machine assigns. A seven-bit field also implies every state is
+    /// under 128, and the highest in the code is `0x5e` = 94.
+    ///
+    /// An earlier reading had this as a seven-bit button mask, on the evidence
+    /// that each bit toggled independently at a frequency between 0.06 and
+    /// 0.75. A **dense enum over 1..94 produces the same statistic**, so that
+    /// test could never have told the two apart; only the consumer could.
+    pub fn state(&self) -> u8 {
         (self.words[0] & 0x7f) as u8
     }
 
-    /// Word 0 bits 7..11: from the player's `+0x34`, previous frame at
-    /// `+0x38`. Only 2, 4, 5, 6 and 7 occur in the shipped demos; the switch
-    /// on it has not been read.
-    pub fn mode(&self) -> u8 {
+    /// Word 0 bits 7..11: the sub-state, from the player's `+0x34` with the
+    /// previous frame at `+0x38`. The state machine writes `= 2` to it in
+    /// several arms. Only 2, 4, 5, 6 and 7 occur in the shipped demos, and
+    /// what they mean is not known.
+    ///
+    /// It is **not** the state that gates the integrator: that gate includes
+    /// `0x12` = 18, which does not fit in four bits. The better candidate for
+    /// that one is the player's `+0xdb4`, which the state machine tests
+    /// against 0, 3, 5, 7, 9, `0xb` and `0xc` — and whose `== 9` comparison is
+    /// word 1 bit 27 of this very record.
+    pub fn substate(&self) -> u8 {
         ((self.words[0] >> 7) & 0xf) as u8
     }
+
+    /// The highest rider state the machine can produce, `0x5e`.
+    pub const MAX_STATE: u8 = 0x5e;
 
     /// Word 0 bits 11..21: the **clip id for animation channel A**, stored at
     /// the player's `+0x210`.
@@ -718,8 +747,8 @@ mod tests {
         let r = FrameRecord {
             words: [w0, w1, 0],
         };
-        assert_eq!(r.buttons(), 0x55);
-        assert_eq!(r.mode(), 0xd);
+        assert_eq!(r.state(), 0x55);
+        assert_eq!(r.substate(), 0xd);
         assert_eq!(r.clip_a(), 0x2a9);
         assert_eq!(r.clip_b(), 0x3c);
         assert_eq!(r.blend_seconds(), [0.25, 0.35]);

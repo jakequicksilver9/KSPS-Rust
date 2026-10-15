@@ -1438,19 +1438,33 @@ fn every_replay_is_conformant() {
             "{name}: word 0's top three bits are not always clear"
         );
         assert!(
-            r.input.iter().all(|i| i.mode() != 3),
-            "{name}: the enum takes the value playback special-cases"
+            r.input.iter().all(|i| i.substate() != 3),
+            "{name}: the sub-state takes the value playback special-cases"
         );
-        let modes: std::collections::BTreeSet<u8> = r.input.iter().map(|i| i.mode()).collect();
+        let subs: std::collections::BTreeSet<u8> = r.input.iter().map(|i| i.substate()).collect();
         assert!(
-            modes.iter().all(|m| [2, 4, 5, 6, 7].contains(m)),
-            "{name}: unexpected enum values {modes:?}"
+            subs.iter().all(|m| [2, 4, 5, 6, 7].contains(m)),
+            "{name}: unexpected sub-state values {subs:?}"
         );
-        // Every one of the seven button bits is used somewhere in a demo, and
-        // the analog fields stay inside their masks' range by construction, so
-        // what is worth asserting is that they are not simply dead.
-        let pressed = r.input.iter().fold(0u8, |a, i| a | i.buttons());
-        assert_eq!(pressed, 0x7f, "{name}: button bits never set: {pressed:#04x}");
+        // The seven-bit field is the rider's state id, and the state machine's
+        // highest state is 0x5e. A demo must stay inside that, and must spend
+        // most of its time in 0x11, the riding state.
+        let states: Vec<u8> = r.input.iter().map(|i| i.state()).collect();
+        let worst = states.iter().copied().max().expect("states");
+        assert!(
+            worst <= replay::FrameRecord::MAX_STATE,
+            "{name}: state {worst:#x} is above the machine's highest"
+        );
+        // 0x11, the riding state, appears in every demo -- but it is far from
+        // the commonest. Only 21 to 52 percent of frames are in a state the
+        // arms read so far account for, so the machine is partly read and this
+        // records that honestly rather than asserting a majority that is not
+        // there.
+        assert!(
+            states.contains(&0x11),
+            "{name}: never enters the riding state"
+        );
+        assert!(states.iter().all(|s| *s > 0), "{name}: a zero state");
         // The animation channels name real clips, and a demo uses many of
         // them: a stuck id would mean the field boundary is wrong.
         let clips: std::collections::BTreeSet<u16> = r.input.iter().map(|i| i.clip_a()).collect();

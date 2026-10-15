@@ -132,7 +132,11 @@ impl Default for View {
             wave_regions: false,
             wave_markers: false,
             wave_break_band: false,
-            chase: true,
+            // Captures are compared frame to frame, and a camera that
+            // follows the board makes every pixel move whether the water
+            // does or not. KSP_ORBIT pins it so a capture measures the
+            // surface and nothing else.
+            chase: std::env::var_os("KSP_ORBIT").is_none(),
             time_scale: 3.0,
             isolate: None,
         }

@@ -1585,8 +1585,8 @@ during the frame by whatever performs the event, and wiped before the next.
 
 | word | bits | what | evidence |
 | --- | --- | --- | --- |
-| 0 | 0–6 | a seven-bit button mask | player `+0x2c`, previous frame `+0x30` |
-| 0 | 7–10 | a four-bit field | player `+0x34`, previous frame `+0x38` |
+| 0 | 0–6 | the **rider's state id** | player `+0x2c`, previous frame `+0x30` |
+| 0 | 7–10 | its sub-state | player `+0x34`, previous frame `+0x38` |
 | 0 | 11–20 | animation channel A clip id | player `+0x210`; compared, then `FUN_004ccc70` starts it |
 | 0 | 21–28 | channel B clip id | player `+0x216`; `FUN_004ccdf0` |
 | 0 | 29–31 | untouched by both sides | constant 0 |
@@ -1612,11 +1612,59 @@ alone supported it — a 10-bit field spanning 7 to 711 beside an 8-bit field
 capping near 100 reads as an angle and a percentage until you find the
 consumer.
 
-**No button is named.** Nothing read so far ties a bit of the seven-bit mask to
-a physical control, and the obvious search — code reading both `+0x2c` and
-`+0x30` with a bit operation — returns 286 sites, because those displacements
-are far too generic. The way in is the class behind `DAT_006ee5d0 + 0x140`:
-find its vtable, then the accessor that pairs the two.
+### The seven-bit field is the rider's state, not buttons
+
+`FUN_004d48d0(dt)` is the **rider state machine**. It switches on `+0x2c` and
+copies `+0x2c` to `+0x30` and `+0x34` to `+0x38` as the previous frame's
+values — which is where the two "current and previous" pairs in the record
+come from. So a replay records the state machine's output, not the player's
+hands, and that is why it can be played back without re-simulating anything.
+
+It is the player object: it uses `+0x374` (the rigid body), `+0x454`, `+0xdb4`
+and `+0x15b0`, and it *sets* `*(player + 0x15b0) = 1` at the top of every
+update — which is exactly the field the packer samples into word 1 bit 29,
+observed set in 93% of frames.
+
+Its arms and assigned states are 1, `0xb`, `0xc`, `0x11`, `0x12`, `0x25`,
+`0x4a`, `0x57`, `0x58`, `0x59` and `0x5e`:
+
+| state | what the arm does |
+| --- | --- |
+| `0x11` | **the riding state.** Calls the integrator `FUN_004aefb0`; on entry picks clip `0x13` or `0x14` by `+0xd9c & 4` and zeroes the body's momentum |
+| `0x5e` | also calls the integrator; on entry *sets* momentum to `DAT_006e9768..70 × mass` |
+| `0x12` | clip `0x10e`; accumulates `+0x200` against a 0.25 s threshold |
+| `0x25` | clip `0x113`; on exit sets state `0xc` and `+0x1e0 = 2 × FUN_004b5e80()` |
+| `0x58` | clip `0x105` or `0x10e` by `+0x461`; falls through to `0x59` |
+| `0x59` | ramps `+0x1960` toward `+0x1964`; exits to `0x11` when `+0x454 == 0` |
+| 1, `0xb`, `0xc` | `FUN_004d6620`, with `FUN_004d6380` shared by both |
+
+The three impulse sites `0x4d57ca`, `0x4d59a3` and `0x4d5ab4` are all inside
+this function, in the `0x11` and `0x5e` arms, fired when `FUN_004cd070()`
+returns true. Each is
+`momentum += DAT_006e91e0..e8 × -4.5 × mass` — the same triple-times-mass form
+the body's own reading predicts.
+
+**The data confirms it, and bounds it.** The demos' states max out at exactly
+87 = `0x57`, 79 and 78, all under the machine's highest state `0x5e` = 94, and
+a seven-bit field could not hold more. The commonest values include 1, `0xb`,
+`0x11` and `0x4a`, which are arms. But only **21 to 52% of frames** are in a
+state the arms above account for, with 23 to 28 distinct states per demo — so
+the machine is **partly** read, and the rest of its arms are still to find.
+
+### A test that could not have worked
+
+An earlier reading had the seven-bit field as a button mask, on the evidence
+that each bit toggled independently at a frequency between 0.06 and 0.75.
+
+That evidence was worthless, and it is worth saying why: a **dense enum over
+1 to 94 produces exactly the same statistic**. Low bits of a dense counter
+flip often, high bits rarely, and nothing about the distribution distinguishes
+it from seven independent switches. Only finding the consumer could settle it.
+The same trap as the `0x3ff`/`0xff` pair reading as a stick — twice in one
+session, the shape of the data alone looked like evidence and was not.
+
+**No physical control has been found yet.** The state machine is downstream of
+input, so the controller is read somewhere this document has not reached.
 
 **The rider samples** are 80 bytes, twenty floats. The interpolator
 `FUN_004eb420(a, b, out, t)` lerps most of the record componentwise but hands
@@ -1721,8 +1769,9 @@ comparison, so it cannot quietly stop being true.
 
 ### What is still open
 
-- **The seven button bits and the four-bit field** of the per-frame record.
-  Boundaries known, meanings not.
+- **Most of the rider state machine.** Eleven arms read, and only 21 to 52%
+  of recorded frames fall in them.
+- **The sub-state's five values**, 2 and 4 to 7.
 - **Floats 15 and 16** of a rider sample.
 - **The second player's arrays.** The writer emits them only when a flag that
   is not in the file is set, and no shipped demo has them: `alt_samples` is
