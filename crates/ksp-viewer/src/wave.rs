@@ -18,7 +18,9 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use ksp_formats::breakfile::{BreakScript, Lcg, Mode};
 use ksp_formats::wave::Wave;
-use ksp_formats::wavemode::{ModeCurve, Oscillators, Ripple, Stage, Surface, WavePhase};
+use ksp_formats::wavemode::{
+    ModeCurve, Oscillators, Ripple, Stage, Surface, WavePhase, WaveVelocity,
+};
 
 /// Marks a spawned wave surface, and which of the two views it is.
 #[derive(Component)]
@@ -68,6 +70,17 @@ pub struct Timeline {
     pub rolls: Vec<Option<Mode>>,
     pub seed: u32,
     pub clock: f32,
+    /// The engine's wave phase accumulator, `DAT_00938758`.
+    ///
+    /// Not the clock. Both surface oscillators and the ripple read this, and
+    /// the engine advances it at the **wave's velocity**, which eases up to
+    /// the beach's `SpeedZ` — 10 or 12 on the beaches the shipped demos
+    /// cover. Feeding the clock in instead, as this viewer used to, runs the
+    /// water about eleven times too slowly and skips the ramp entirely.
+    ///
+    /// The shipped `.RPL` demos record this very quantity once per frame,
+    /// which is how its rate was recovered; see `ksp_formats::replay`.
+    pub phase: f32,
     pub span: f32,
     pub running: bool,
 }
@@ -98,6 +111,7 @@ impl Timeline {
             rolls,
             seed,
             clock: 0.0,
+            phase: 0.0,
             span,
             running: true,
         }
@@ -109,6 +123,28 @@ impl Timeline {
         let mut rng = Lcg::new(seed);
         self.rolls = self.script.roll(&mut rng);
         self.clock = 0.0;
+        self.phase = 0.0;
+    }
+
+    /// Step the clock and the phase accumulator by one frame.
+    ///
+    /// The phase moves at the wave's velocity for wherever the wave is in its
+    /// life, which is the engine's own arithmetic
+    /// ([`WaveVelocity`]). With no `WAVEDATA.DAT` record to read a speed from
+    /// there is nothing recovered to use, so the phase tracks the clock —
+    /// what this viewer did everywhere before the speed was known.
+    pub fn advance(&mut self, dt: f32, life: f32, velocity: Option<WaveVelocity>) {
+        self.clock += dt;
+        // Run a little past the last keyframe, then start the wave again.
+        if self.clock > self.span * 1.15 {
+            self.clock = 0.0;
+            self.phase = 0.0;
+        }
+        let rate = match velocity {
+            Some(v) => v.at(wave_phase(self.clock, life)).0,
+            None => 1.0,
+        };
+        self.phase += rate * dt;
     }
 
     /// The mode currently installed.
@@ -924,7 +960,7 @@ pub struct WarpState {
 /// rather than the beach's own stash, so only the caller that knows the data
 /// root can find it.
 #[derive(Resource, Default)]
-pub struct WaveOscillators(pub Option<Oscillators>);
+pub struct WaveOscillators(pub Option<Oscillators>, pub Option<WaveVelocity>);
 
 /// Where the wave is in its own lifecycle, in seconds.
 ///

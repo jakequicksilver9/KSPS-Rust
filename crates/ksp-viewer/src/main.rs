@@ -1187,10 +1187,13 @@ fn spawn_timeline_overlay(commands: &mut Commands, timeline: &wave::Timeline) {
 /// before the geometry moved. Now that the wave actually breaks, recolouring
 /// it every few seconds only obscures the shape, so the tint is off unless
 /// a grid view is selected.
+#[allow(clippy::too_many_arguments)]
 fn run_timeline(
     time: Res<Time>,
     view: Res<View>,
     mut timeline: Option<ResMut<wave::Timeline>>,
+    warp: Option<Res<wave::WarpState>>,
+    oscillators: Option<Res<wave::WaveOscillators>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1200,11 +1203,13 @@ fn run_timeline(
     };
     let was = timeline.current();
     if timeline.running {
-        timeline.clock += time.delta_secs() * wave::CLOCK_RATE * view.time_scale;
-        // Run a little past the last keyframe, then start the wave again.
-        if timeline.clock > timeline.span * 1.15 {
-            timeline.clock = 0.0;
-        }
+        let life = warp.as_ref().map_or(60.0, |w| w.life);
+        let velocity = oscillators.as_ref().and_then(|o| o.1);
+        timeline.advance(
+            time.delta_secs() * wave::CLOCK_RATE * view.time_scale,
+            life,
+            velocity,
+        );
     }
     let now = timeline.current();
     if now != was {
@@ -1327,8 +1332,11 @@ fn warp_surface(
             wave::wave_phase(t.clock, warp.life)
         });
     // The ripple's phase accumulator, DAT_00938758, is a running total that
-    // also drives the two surface oscillators -- one clock for all three.
-    let accum = timeline.as_ref().map_or(0.0, |t| t.clock);
+    // also drives the two surface oscillators -- one accumulator for all
+    // three. It is NOT the clock: it advances at the wave's velocity, which
+    // eases up to the beach's SpeedZ. The shipped demos record it per frame,
+    // which is how its rate was recovered.
+    let accum = timeline.as_ref().map_or(0.0, |t| t.phase);
     let ripple = warp.ripple.as_ref().map(|r| (r, accum));
     let osc = oscillators
         .and_then(|o| o.0)
@@ -1347,7 +1355,7 @@ fn warp_surface(
 fn load_oscillators(root: &std::path::Path, wanted: &str) -> wave::WaveOscillators {
     use ksp_formats::wavemode::Oscillators;
     if wanted.is_empty() {
-        return wave::WaveOscillators(None);
+        return wave::WaveOscillators(None, None);
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -1387,7 +1395,7 @@ fn load_oscillators(root: &std::path::Path, wanted: &str) -> wave::WaveOscillato
                 };
                 let Some(record) = ksp_formats::wavedata::find(&table, wanted) else {
                     warn!("no WAVEDATA.DAT record named {wanted}");
-                    return wave::WaveOscillators(None);
+                    return wave::WaveOscillators(None, None);
                 };
                 let osc = Oscillators::from_record(record);
                 if let Some(o) = osc {
@@ -1405,11 +1413,27 @@ fn load_oscillators(root: &std::path::Path, wanted: &str) -> wave::WaveOscillato
                         }
                     );
                 }
-                return wave::WaveOscillators(osc);
+                let velocity = ksp_formats::wavemode::WaveVelocity::from_record(record);
+                if let Some(v) = velocity {
+                    info!(
+                        "wave velocity for {wanted}: SpeedZ {:+.1} (ease {:.1}), \
+                         SpeedX {:+.1} (ease {:.1}){}",
+                        v.speed_z,
+                        v.ease_z,
+                        v.speed_x,
+                        v.ease_x,
+                        if v.is_still() {
+                            "  (still: this wave does not travel)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                return wave::WaveOscillators(osc, velocity);
             }
         }
     }
-    wave::WaveOscillators(None)
+    wave::WaveOscillators(None, None)
 }
 
 /// Capture frames from the running viewer, so what is on screen can be looked
@@ -1504,7 +1528,7 @@ fn ride(
         (Some(c), Some((m, at))) => c.get(m).map(|c| (c, at, warp.mirrored)),
         _ => None,
     };
-    let accum = timeline.as_ref().map_or(0.0, |t| t.clock);
+    let accum = timeline.as_ref().map_or(0.0, |t| t.phase);
     let sample = wave::WaveSample {
         surface: &warp.surface,
         curve,
