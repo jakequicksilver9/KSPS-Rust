@@ -94,14 +94,12 @@
 //! The sign differs between beaches, which is the shape of a wave that can
 //! break either way.
 //!
-//! The second array is **packed controller input**: playback unpacks each
-//! record with a fixed set of masks and shifts and writes the results into the
-//! player’s input fields, keeping the previous frame’s alongside the current.
-//! This reader keeps the three raw words, because the field boundaries are
-//! known from the masks but what each field *is* has not been established.
+//! The second array is a **packed per-frame record** — partly controller
+//! state, partly animation commands, partly event flags. See [`FrameRecord`],
+//! which also explains how the split between the two kinds was established.
 //!
-//! An input stream together with the state it produced is exactly what a
-//! differential harness needs, which makes this the most useful array here.
+//! Controller state together with the state it produced is what a differential
+//! harness needs, which makes this the most useful array here.
 //!
 //! # The rider samples
 //!
@@ -215,8 +213,40 @@ pub struct Sample {
     pub wave_speed: f32,
     /// Floats 15 and 16. Unattributed.
     pub unknown: [f32; 2],
-    /// Floats 17..20.
-    pub velocity: [f32; 3],
+    /// Floats 17..20: the rider's **momentum**, mass times velocity.
+    ///
+    /// Read from `*(player + 0x374) + 0x6c`, a rigid body whose `+0x00` is its
+    /// mass: `FUN_004aefb0` divides this triple by that mass to get a
+    /// velocity, which is what makes it momentum rather than velocity.
+    ///
+    /// In the shipped demos the two are nearly the same thing. Regressing this
+    /// triple against a finite difference of the recorded positions gives a
+    /// scale of **0.9866 to 1.0199** on `REPLAY8`, the one file whose frame
+    /// pacing is clean, so the rider's mass is 1 or very near it. The other
+    /// two demos drop frames (1.55 and 1.48 keys per frame), which is why they
+    /// give a scale near 0.57 and cannot be used for this.
+    ///
+    /// Use [`Sample::velocity`] when a velocity is wanted, so the assumption
+    /// about mass is in one place.
+    pub momentum: [f32; 3],
+}
+
+impl Sample {
+    /// The rider's velocity, from [`Sample::momentum`] and a mass.
+    ///
+    /// The mass is a parameter because this crate has not recovered it: the
+    /// demos are consistent with 1.0 to about 1.5%, and the field it comes
+    /// from on the live player has not been traced to where it is set.
+    pub fn velocity(&self, mass: f32) -> [f32; 3] {
+        if mass == 0.0 {
+            return [0.0; 3];
+        }
+        [
+            self.momentum[0] / mass,
+            self.momentum[1] / mass,
+            self.momentum[2] / mass,
+        ]
+    }
 }
 
 /// A parsed `.RPL`.
@@ -235,9 +265,9 @@ pub struct Replay {
     pub tail_word: u32,
     /// One entry per frame.
     pub track: Vec<Frame>,
-    /// The second `frames * 12` array: packed controller input, one record
-    /// per frame, kept as its three raw words.
-    pub input: Vec<[u32; 3]>,
+    /// The second `frames * 12` array, one record per frame. See
+    /// [`FrameRecord`].
+    pub input: Vec<FrameRecord>,
     /// One entry per [`SAMPLE_EVERY`] frames.
     pub samples: Vec<Sample>,
     /// The two trailing manifests, as their 32-byte lines with padding
@@ -275,6 +305,123 @@ impl Replay {
     /// rule.
     pub fn sample_for_frame(&self, frame: usize) -> Option<&Sample> {
         self.samples.get(frame / SAMPLE_EVERY as usize)
+    }
+}
+
+/// One frame of the packed per-frame record.
+///
+/// Calling this "controller input" would be half right. Word 0's low eleven
+/// bits are sampled off the player's input fields, with the previous frame
+/// kept beside the current — the edge-detect idiom. The rest is animation
+/// commands and event flags.
+///
+/// What settles the split is a one-line function. `FUN_004eb830` does
+/// `word1 &= 0x3e1fc000`, which **keeps** bits 14..20 and 25..29 and
+/// **clears** bits 0..13, 21..24, 30 and 31 — and the bits it keeps are
+/// exactly the bits the packer `FUN_004eb840` writes, with no overlap and
+/// nothing left over. `FUN_004ed290` calls it at frame 0 and again for the
+/// next frame after each sample. So the cleared fields are not sampled from
+/// anything: they are **accumulated during the frame by whatever performs the
+/// event**, and wiped before the next one.
+///
+/// Three predictions of this map hold in the shipped data, which is what makes
+/// it worth exposing rather than merely plausible:
+///
+/// - word 2 is written by nothing and read by nothing, and is zero in every
+///   frame of all three demos;
+/// - word 0's top three bits are likewise untouched by both sides, and clear;
+/// - the four-bit field never takes the value 3, which is the one value
+///   playback has a special case for — so that branch is dead in all three.
+///
+/// **No button or axis is named.** Nothing read so far ties a bit of
+/// [`FrameRecord::buttons`] to a physical control, and an invented name would
+/// be worse than a positional one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRecord {
+    /// The three words as stored.
+    pub words: [u32; 3],
+}
+
+impl FrameRecord {
+    /// Word 0 bits 0..7: a seven-bit mask whose bits toggle independently,
+    /// from the player's `+0x2c` with the previous frame at `+0x30`.
+    ///
+    /// All seven are used somewhere in each shipped demo.
+    pub fn buttons(&self) -> u8 {
+        (self.words[0] & 0x7f) as u8
+    }
+
+    /// Word 0 bits 7..11: from the player's `+0x34`, previous frame at
+    /// `+0x38`. Only 2, 4, 5, 6 and 7 occur in the shipped demos; the switch
+    /// on it has not been read.
+    pub fn mode(&self) -> u8 {
+        ((self.words[0] >> 7) & 0xf) as u8
+    }
+
+    /// Word 0 bits 11..21: the **clip id for animation channel A**, stored at
+    /// the player's `+0x210`.
+    ///
+    /// `FUN_004ccae0` compares this against the stored id and, on a mismatch,
+    /// calls `FUN_004ccc70` to start the clip; on a match it advances the
+    /// playing one. Comparing an incoming id against a stored one and starting
+    /// a clip on mismatch is what makes this an id and not an axis. Values run
+    /// 7 to 711, with 75 to 92 distinct per demo.
+    pub fn clip_a(&self) -> u16 {
+        ((self.words[0] >> 11) & 0x3ff) as u16
+    }
+
+    /// Word 0 bits 21..29: the clip id for channel B, at the player's
+    /// `+0x216`, started through `FUN_004ccdf0`. Caps at 102 to 106.
+    pub fn clip_b(&self) -> u8 {
+        ((self.words[0] >> 21) & 0xff) as u8
+    }
+
+    /// Word 1 bits 0..7 and 7..14: the two channels' **blend times in
+    /// seconds**, each stored as hundredths.
+    ///
+    /// They reach `FUN_004ccc70` and `FUN_004ccdf0` as the crossfade argument.
+    /// In the shipped demos they run 0 to 0.41 and 0 to 0.30 seconds, which is
+    /// what an animation crossfade looks like — independent support for the
+    /// reading.
+    ///
+    /// Both are in the half of word 1 that `FUN_004eb830` clears each frame,
+    /// so they are set when a clip starts rather than sampled.
+    pub fn blend_seconds(&self) -> [f32; 2] {
+        [
+            (self.words[1] & 0x7f) as f32 * 0.01,
+            ((self.words[1] >> 7) & 0x7f) as f32 * 0.01,
+        ]
+    }
+
+    /// Word 1 bits 14..21: a field written to the player's `+0x1814`, packed
+    /// from the low half of `FUN_004d6170()`. Runs 3 to 127. Unattributed.
+    pub fn field_1814(&self) -> u8 {
+        ((self.words[1] >> 14) & 0x7f) as u8
+    }
+
+    /// Word 1 bits 21 and 22: force each channel to restart its clip rather
+    /// than continue it — they suppress `FUN_004ccae0`'s continue branch.
+    pub fn force_restart(&self) -> [bool; 2] {
+        [self.flag(21), self.flag(22)]
+    }
+
+    /// Word 1 bits 23 and 24: a further start flag per channel.
+    pub fn start_flags(&self) -> [bool; 2] {
+        [self.flag(23), self.flag(24)]
+    }
+
+    /// Any single-bit flag of word 1, by its shift.
+    ///
+    /// Beyond the animation flags above: 25 reaches the player's `+0xd74`, 26
+    /// its `+0x454`, 27 is `*(int *)(player + 0xdb4) == 9`, 28 its `+0x1910`
+    /// (which also gates the interpolator's snap test), 29 its `+0x15b0`, and
+    /// 30 and 31 call `FUN_005b41b0(0)` and `FUN_005bdfd0(1)`.
+    ///
+    /// In the shipped demos 25, 30 and 31 are always clear and 28 is always
+    /// set.
+    pub fn flag(&self, shift: u32) -> bool {
+        debug_assert!((21..=31).contains(&shift), "word 1 flags are bits 21..=31");
+        self.words[1] >> shift & 1 == 1
     }
 }
 
@@ -379,7 +526,9 @@ pub fn parse(bytes: &[u8]) -> Result<Replay> {
     let mut input = Vec::with_capacity(frames);
     for i in 0..frames {
         let o = second_at + i * TRACK_RECORD;
-        input.push([u32_at(bytes, o), u32_at(bytes, o + 4), u32_at(bytes, o + 8)]);
+        input.push(FrameRecord {
+            words: [u32_at(bytes, o), u32_at(bytes, o + 4), u32_at(bytes, o + 8)],
+        });
     }
 
     let mut out_samples = Vec::with_capacity(n_samples);
@@ -393,7 +542,7 @@ pub fn parse(bytes: &[u8]) -> Result<Replay> {
             rotation_b: [f(10), f(11), f(12), f(13)],
             wave_speed: f(14),
             unknown: [f(15), f(16)],
-            velocity: [f(17), f(18), f(19)],
+            momentum: [f(17), f(18), f(19)],
         });
     }
 
@@ -541,6 +690,61 @@ mod tests {
             ));
         }
         assert!(r.sample_for_frame(40).is_none());
+    }
+
+    #[test]
+    fn momentum_becomes_velocity_through_the_mass() {
+        let s = Sample {
+            position: [0.0; 3],
+            position_b: [0.0; 3],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            rotation_b: [1.0, 0.0, 0.0, 0.0],
+            wave_speed: 12.0,
+            unknown: [0.0; 2],
+            momentum: [6.0, -3.0, 1.5],
+        };
+        assert_eq!(s.velocity(1.0), [6.0, -3.0, 1.5]);
+        assert_eq!(s.velocity(3.0), [2.0, -1.0, 0.5]);
+        // A zero mass is the one case with no sensible answer.
+        assert_eq!(s.velocity(0.0), [0.0; 3]);
+    }
+
+    /// The field boundaries, checked against words with every field set to a
+    /// distinct value, so a transposed shift or mask shows up.
+    #[test]
+    fn frame_record_fields_sit_where_the_masks_say() {
+        let w0 = 0x55 | (0xd << 7) | (0x2a9 << 11) | (0x3c << 21);
+        let w1 = 0x19 | (0x23 << 7) | (0x4b << 14) | (1 << 22) | (1 << 26) | (1 << 28);
+        let r = FrameRecord {
+            words: [w0, w1, 0],
+        };
+        assert_eq!(r.buttons(), 0x55);
+        assert_eq!(r.mode(), 0xd);
+        assert_eq!(r.clip_a(), 0x2a9);
+        assert_eq!(r.clip_b(), 0x3c);
+        assert_eq!(r.blend_seconds(), [0.25, 0.35]);
+        assert_eq!(r.field_1814(), 0x4b);
+        assert_eq!(r.force_restart(), [false, true]);
+        assert_eq!(r.start_flags(), [false, false]);
+        assert!(r.flag(26));
+        assert!(r.flag(28));
+        assert!(!r.flag(29));
+    }
+
+    /// The mask `FUN_004eb830` applies keeps exactly the bits the packer
+    /// writes. That is the fact the field split rests on, so it is asserted
+    /// rather than left in a comment.
+    #[test]
+    fn the_reset_mask_keeps_exactly_the_packed_bits() {
+        const RESET: u32 = 0x3e1f_c000;
+        // kept: 14..=20 and 25..=29
+        for bit in (14..=20).chain(25..=29) {
+            assert!(RESET >> bit & 1 == 1, "bit {bit} should be kept");
+        }
+        // cleared: 0..=13, 21..=24, 30, 31
+        for bit in (0..=13).chain(21..=24).chain(30..=31) {
+            assert!(RESET >> bit & 1 == 0, "bit {bit} should be cleared");
+        }
     }
 
     #[test]

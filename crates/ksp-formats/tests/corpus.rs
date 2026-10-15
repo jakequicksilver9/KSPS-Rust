@@ -1423,6 +1423,46 @@ fn every_replay_is_conformant() {
             );
         }
 
+        // Three predictions the input field map makes, each of which would
+        // fail if a shift or mask were wrong. Word 2 is written by nothing and
+        // read by nothing; word 0's top three bits are likewise untouched; and
+        // the four-bit enum never takes the value 3, which is the one value
+        // playback has a special case for -- so that branch is dead in every
+        // shipped demo.
+        assert!(
+            r.input.iter().all(|i| i.words[2] == 0),
+            "{name}: word 2 is not always zero"
+        );
+        assert!(
+            r.input.iter().all(|i| i.words[0] >> 29 == 0),
+            "{name}: word 0's top three bits are not always clear"
+        );
+        assert!(
+            r.input.iter().all(|i| i.mode() != 3),
+            "{name}: the enum takes the value playback special-cases"
+        );
+        let modes: std::collections::BTreeSet<u8> = r.input.iter().map(|i| i.mode()).collect();
+        assert!(
+            modes.iter().all(|m| [2, 4, 5, 6, 7].contains(m)),
+            "{name}: unexpected enum values {modes:?}"
+        );
+        // Every one of the seven button bits is used somewhere in a demo, and
+        // the analog fields stay inside their masks' range by construction, so
+        // what is worth asserting is that they are not simply dead.
+        let pressed = r.input.iter().fold(0u8, |a, i| a | i.buttons());
+        assert_eq!(pressed, 0x7f, "{name}: button bits never set: {pressed:#04x}");
+        // The animation channels name real clips, and a demo uses many of
+        // them: a stuck id would mean the field boundary is wrong.
+        let clips: std::collections::BTreeSet<u16> = r.input.iter().map(|i| i.clip_a()).collect();
+        assert!(clips.len() > 40, "{name}: only {} distinct clip ids", clips.len());
+        assert!(clips.iter().all(|c| *c > 0), "{name}: a clip id is zero");
+        // Blend times are hundredths of a second, so a well-formed record
+        // keeps them inside a plausible crossfade.
+        assert!(
+            r.input.iter().all(|i| i.blend_seconds().iter().all(|b| *b <= 0.6)),
+            "{name}: a blend time is longer than 0.6 s"
+        );
+
         // Float 14 is the wave track's derivative, at the frame the sample
         // covers. Two arrays written independently, agreeing.
         let mut checked = 0usize;

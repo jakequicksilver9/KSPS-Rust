@@ -1570,13 +1570,53 @@ first float straight into `DAT_00938758`, the wave phase accumulator both
 surface oscillators and the ripple read. The other two floats go to the
 wave-clock module at `0x5778a0`/`0x5778c0`.
 
-**The second array is packed controller input.** Playback unpacks each record
-with a fixed set of masks and shifts and writes the results into the player's
-input fields, keeping the previous frame's beside the current. An input stream
-together with the state it produced is exactly what a differential harness
-needs, which makes this the most valuable array in the game's data. The field
-boundaries are known from the masks; what each field *is* is not, so
-`ksp_formats::replay` keeps the three raw words.
+**The second array is a packed per-frame record** — partly controller state,
+partly animation commands, partly event flags. Controller state together with
+the state it produced is what a differential harness needs, which makes this
+the most valuable array in the game's data.
+
+What splits the three kinds apart is a one-line function. `FUN_004eb830` does
+`word1 &= 0x3e1fc000`, which **keeps** bits 14–20 and 25–29 and **clears** bits
+0–13, 21–24, 30 and 31. The bits it keeps are exactly the bits the packer
+`FUN_004eb840` writes — no overlap, nothing left over — and `FUN_004ed290`
+calls it at frame 0 and again for the next frame after each sample. So the
+cleared fields are not sampled from the player at all: they are accumulated
+during the frame by whatever performs the event, and wiped before the next.
+
+| word | bits | what | evidence |
+| --- | --- | --- | --- |
+| 0 | 0–6 | a seven-bit button mask | player `+0x2c`, previous frame `+0x30` |
+| 0 | 7–10 | a four-bit field | player `+0x34`, previous frame `+0x38` |
+| 0 | 11–20 | animation channel A clip id | player `+0x210`; compared, then `FUN_004ccc70` starts it |
+| 0 | 21–28 | channel B clip id | player `+0x216`; `FUN_004ccdf0` |
+| 0 | 29–31 | untouched by both sides | constant 0 |
+| 1 | 0–6 | channel A blend time, hundredths of a second | the crossfade argument |
+| 1 | 7–13 | channel B blend time | likewise |
+| 1 | 14–20 | a field reaching `+0x1814` | from `FUN_004d6170()`'s low half |
+| 1 | 21, 22 | force each channel to restart | suppresses the continue branch |
+| 1 | 23, 24 | a further start flag per channel | |
+| 1 | 25–29 | flags reaching `+0xd74`, `+0x454`, a test on `+0xdb4`, `+0x1910`, `+0x15b0` | |
+| 1 | 30, 31 | call `FUN_005b41b0(0)` and `FUN_005bdfd0(1)` | constant 0 |
+| 2 | — | written by nothing, read by nothing | constant 0 |
+
+`FUN_004ccae0` is what settles the clip ids. Per channel it compares the
+incoming id against the stored one and, on a mismatch, starts a clip; on a
+match it advances the playing one. Comparing an id and starting a clip is not
+what an analog axis looks like, and the data agrees from the other side: the
+blend fields run 0 to 0.41 and 0 to 0.30 seconds, which is exactly an
+animation crossfade, and each demo uses 75 to 92 distinct channel-A ids.
+
+An earlier reading had the `0x3ff`/`0xff` pair as a stick's direction and
+magnitude. It was wrong, and it is recorded here because the shape of the data
+alone supported it — a 10-bit field spanning 7 to 711 beside an 8-bit field
+capping near 100 reads as an angle and a percentage until you find the
+consumer.
+
+**No button is named.** Nothing read so far ties a bit of the seven-bit mask to
+a physical control, and the obvious search — code reading both `+0x2c` and
+`+0x30` with a bit operation — returns 286 sites, because those displacements
+are far too generic. The way in is the class behind `DAT_006ee5d0 + 0x140`:
+find its vtable, then the accessor that pairs the two.
 
 **The rider samples** are 80 bytes, twenty floats. The interpolator
 `FUN_004eb420(a, b, out, t)` lerps most of the record componentwise but hands
@@ -1681,7 +1721,8 @@ comparison, so it cannot quietly stop being true.
 
 ### What is still open
 
-- **The input stream.** Field boundaries known, meanings not.
+- **The seven button bits and the four-bit field** of the per-frame record.
+  Boundaries known, meanings not.
 - **Floats 15 and 16** of a rider sample.
 - **The second player's arrays.** The writer emits them only when a flag that
   is not in the file is set, and no shipped demo has them: `alt_samples` is
@@ -1809,11 +1850,84 @@ they are not followed twice.
   `MiscSurfer | … | MS` — so `MS_WIP_FALL_*` are background surfers wiping
   out, not the player.
 
+### The body, and the integrator — found
+
+`*(player + 0x374)` is a **rigid body**. `FUN_004aefb0` opens by taking
+`1.0 / *(float *)body` and multiplying the triple at `+0x6c` by it to get a
+velocity, which makes `+0x00` the **mass** and `+0x6c..+0x74` **momentum**
+rather than velocity.
+
+The demos are consistent with a mass of **1**: regressing the recorded triple
+against a finite difference of the recorded positions gives a scale of 0.9866
+to 1.0199 on `REPLAY8`, the one demo whose frame pacing is clean (1.006 keys
+per frame, against 1.55 and 1.48 for the other two, which is why those two
+give about 0.57 and cannot be used). Unit mass is also why the data alone
+could never distinguish momentum from velocity, and why reading the code was
+necessary.
+
+The integrator is in the same function's `state == 7` branch, and it is
+**explicit Euler on velocity**:
+
+```
+inv = 1 / mass
+dv  = dt * 20.0 * DAT_006682cc * amount      // 0x6682cc = 2.0, so a = 40*amount
+v   = inv * momentum_z  ±dv                  // '-' when dir == 5, else '+'
+momentum_z = mass * v
+```
+
+Three things there are choices a reimplementation has to match rather than
+guess: it converts momentum out and back (a no-op at unit mass, kept because
+it is not at any other); the ordering is explicit rather than semi-implicit;
+and it touches **one axis** and does not touch position, so it is a force
+stage and not a full step.
+
+The **turn rate** is more completely recovered:
+
+```
+turn  = 2000 * gain * 0.6 * k * amount * (1/60)
+turn += 300 * amount * dt
+turn  = clamp(turn, ±21.0 * (1/mass) * gain)
+```
+
+with `k` a speed-dependent gain — 1.5 once `|v| * 0.3 > 1.5`, i.e. above a
+speed of 5, and 1.0 below, except in states 4 and 5 where it is 1.35. State
+`0x12` has its own limit of `±30 * gain` and integrates at `875 * amount * dt`.
+An `amount` of exactly zero zeroes the turn rate outright rather than letting
+it decay. `gain` is the object field `+0xe0`, whose source is not found.
+
+### The handling constants
+
+A contiguous block at `0x6682a4`, of which `FUN_004add10` overwrites five per
+index from the 532-byte-stride table at `0x6e991c` — which answers what that
+table is for:
+
+| address | value | | address | value |
+| --- | --- | --- | --- | --- |
+| `0x6682a4` | 0.1 ◂ | | `0x6682c8` | 2000 |
+| `0x6682a8` | 4.0 ◂ | | `0x6682cc` | 2.0 |
+| `0x6682ac` | 2.5 ◂ | | `0x6682d4` | 100 |
+| `0x6682b0` | 300 | | `0x6682d8` | 50 |
+| `0x6682c0` | 0.6 | | `0x6682dc` | 8.2 |
+| `0x66a270` | 1.0 ◂ | | `0x66a274` | 0.6 ◂ |
+
+◂ marks the five overwritten per index. Only two are attributed: `0x6682c8`
+and `0x6682cc` appear in the expressions above, and `0x66a274`'s 0.6 is the
+turn rate's second factor. `ksp_formats::rider` holds all of this, with the
+unattributed ones recorded as values and nothing claimed about them.
+
 ### What is still missing
 
-The velocity integrator itself: what writes `(player + 0x374) + 0x6c`. The
-next places to look are `FUN_004eb1a0`, which names each field's source on the
-live surfer, and whatever else reaches `player + 0x374`.
+- **Gravity.** The global triple at `0x6e91e0` that `0x4d5785` scales by
+  `-4.5` is *not* a gravity vector: it has 113, 59 and 61 writers across
+  `0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No dedicated
+  gravity constant is in `0x4af000`..`0x4af740`.
+- **Drag, and any limit on speed.** No term proportional to `-v` and no clamp
+  on `|v|` in the function that integrates it. A rider's top speed comes from
+  somewhere else, and it is not in any shipped `.DAT` table keyed by surfer or
+  board — all eight were swept.
+- **The position step**, which `FUN_004aefb0` does not perform.
+- **The mass setter**, and the `+0xe0` turn gain.
+- **What puts the body in state 7**, or in 4, 5 or `0x12`.
 
 ## 9. Evidence
 
