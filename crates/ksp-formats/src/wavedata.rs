@@ -73,11 +73,18 @@
 //!
 //! ## What is not known
 //!
-//! What any individual slot *means*. The loader reads all 138 positionally
-//! and never names one, so attributing them needs the readers in the wave
-//! subsystem (`0x5bb1e0`..`0x5c70a0`), which have not been read yet. This
-//! module therefore gives exact, typed access to every value and claims
-//! nothing about their semantics.
+//! What most individual slots *mean*. The loader reads all 138 positionally
+//! and never names one, so attributing them needs either the readers in the
+//! wave subsystem (`0x5bb1e0`..`0x5c70a0`) or a recording of the engine's own
+//! behaviour to compare against.
+//!
+//! Ten are attributed so far. The four oscillator slots ([`OSC_SLOTS`]) came
+//! from the surface evaluator. Slots 2, 3, 6, 7, 8 and 9 are the wave's
+//! velocity and its ease ([`SPEED_Z_SLOT`], [`SPEED_X_SLOT`],
+//! [`SPEED_EASE_SLOTS`], [`SPEED_SCALE_SLOTS`]) — two of them carry labels the
+//! game's own debug menu supplies — and slots 4 and 5 duplicate two of those
+//! ([`SPEED_DUPLICATE_SLOTS`]). Every other slot is exposed exactly and typed
+//! correctly, with nothing claimed about it.
 
 use crate::{Error, Result};
 
@@ -136,8 +143,91 @@ pub struct OscillatorSlots {
     pub scale_rate: usize,
 }
 
-/// Slots whose values the wave initialiser copies into globals, by the same
-/// `slot = (addr - 0x92c6e8) / 4` conversion. Their uses are not yet known.
+/// Slot 6: the wave's velocity along Z, **named `SpeedZ` by the game itself**.
+///
+/// `FUN_005baa60` registers each of these globals on the wave debug menu with
+/// `FUN_004eebf0(label, &global, -50.0, 50.0, 1.0)`, and the inline label
+/// block at `0x684b40` spells the names out: `StaticWave, ShowRegions,
+/// ShowGridLines, SpeedZ, SpeedX, Shadows, RestartWave, ReloadWave,
+/// ProfileYBias, ProfileIndex, PrintInfo, OneWave`. The global that gets
+/// `SpeedZ` is `0x6842bc`, which `FUN_005bba60` loads from this slot.
+///
+/// Attribution did not start from the name, though; it started from the
+/// shipped `.RPL` demos, which record the wave's phase every frame (see
+/// [`crate::replay`]). See [`SPEED_EASE_SLOTS`] for the measurement that ties
+/// the two together.
+pub const SPEED_Z_SLOT: usize = 6;
+
+/// Slot 7: the wave's velocity along X, the game's `SpeedX`.
+///
+/// Global `0x6842c0`. It reads `-7` on every beach in the shipped table, so
+/// the wave always drifts the same way in X; that it is a velocity component
+/// and not the other end of a range is settled by the code, which consumes
+/// slots 6 and 7 together and scales each by its own factor.
+pub const SPEED_X_SLOT: usize = 7;
+
+/// Slots 8 and 9: the ease applied to [`SPEED_Z_SLOT`] and [`SPEED_X_SLOT`]
+/// while the wave builds.
+///
+/// `FUN_005beac0` writes the wave's current velocity from the phase
+/// ([`crate::wavemode::WavePhase`]) as
+///
+/// ```text
+/// building:  v = base * p * (1 + ease * (1 - p))
+/// standing:  v = base
+/// closing:   v = base * (1 - p)
+/// ```
+///
+/// with `p` the progress through a phase whose duration is
+/// [`crate::wavemode::BUILD_DURATION`] = 5.0.
+///
+/// **This is the check that made the attribution stick.** Taking `SpeedZ` and
+/// the ease from this table and 5.0 from the binary, and evaluating that
+/// formula against the wave channel recorded in the demos — three files that
+/// had no hand in either — gives a mean error of **0.017 to 0.024** over the
+/// whole five-second build, under 0.2% of `SpeedZ`, with the standing phase
+/// flat to 0.1. Dropping the ease term multiplies the mean error by about 70.
+///
+/// | beach | `SpeedZ` | ease | predicted slope at t=0 | measured |
+/// | --- | --- | --- | --- | --- |
+/// | Mundaka Cloudy | 10 | 1.0 | 4.00 | 3.98 |
+/// | Pipeline 2 | 12 | 0.7 | 4.08 | 4.06 |
+/// | Bells | 12 | 0.5 | 3.60 | 3.51 |
+///
+/// `OPENSEA`, the flat-water entry whose oscillator amplitudes are also zero
+/// ([`OSC_SLOTS`]), has both the speed and the ease at 0 — no motion at all.
+pub const SPEED_EASE_SLOTS: [usize; 2] = [8, 9];
+
+/// Slots 2 and 3: the numerators that convert `SpeedZ` and `SpeedX` into grid
+/// units.
+///
+/// `FUN_005bbb30` forms `kz = ±slot2 / (x_last - x_first)` and
+/// `kx = slot3 / (0x6840c0 - 0x6840bc)`, then stores `SpeedZ * kz` and
+/// `SpeedX * kx`. The sign on `kz` comes from `DAT_00952a20`, the flag for
+/// which way the wave breaks — and the demos agree: the recorded phase rate is
+/// positive on two beaches and negative on the third.
+///
+/// The recorded rate matches **raw** `SpeedZ`, not the scaled value, and the
+/// ease table above only fits with the raw figure, so the quantity a replay
+/// records is the unscaled one.
+pub const SPEED_SCALE_SLOTS: [usize; 2] = [2, 3];
+
+/// Slots 4 and 5: bit-identical copies of [`SPEED_Z_SLOT`] and
+/// [`SPEED_X_SLOT`] on all 31 rows.
+///
+/// They are read by different code (`0x4b8960`, `0x4b8970`, and three sites in
+/// `0x515825`..`0x51583e`) and not by the wave module, so they are a second
+/// copy for another consumer rather than a different quantity. Which consumer,
+/// and whether it can ever disagree with slots 6 and 7, is not known.
+pub const SPEED_DUPLICATE_SLOTS: [usize; 2] = [4, 5];
+
+/// Slots whose values the wave initialiser `FUN_005bba60` copies into globals,
+/// by the same `slot = (addr - 0x92c6e8) / 4` conversion.
+///
+/// All six are now attributed: 2 and 3 are [`SPEED_SCALE_SLOTS`], 6 and 7 are
+/// [`SPEED_Z_SLOT`] and [`SPEED_X_SLOT`], 8 and 9 are [`SPEED_EASE_SLOTS`].
+/// Their globals are `0x6842e4`, `0x6842e8`, `0x6842bc`, `0x6842c0`,
+/// `0x6841d8` and `0x6841dc`.
 pub const COPIED_SLOTS: [usize; 6] = [2, 3, 6, 7, 8, 9];
 
 pub const HEX_SLOTS: [usize; 7] = [31, 32, 33, 61, 63, 91, 93];
@@ -228,7 +318,7 @@ pub fn parse(text: &[u8]) -> Result<Vec<Record>> {
     // The engine hands the payload to `sscanf` and `strchr` as a C string, so
     // the file ends at its first NUL. The stash payload carries the
     // terminator, and without this the trailing byte parses as a 32nd line.
-    let text = text.split(' ').next().unwrap_or("");
+    let text = text.split('\0').next().unwrap_or("");
     let mut out = Vec::new();
     for line in text.lines() {
         if line.trim().is_empty() {

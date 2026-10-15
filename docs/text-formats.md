@@ -1501,46 +1501,200 @@ that. The per-beach floats governing a surfer's speed or turning would have
 to be among the unattributed columns, and nothing yet ties any of them to the
 rider. Recorded as decoded in structure, unattributed in meaning.
 
-## 8a. `.RPL` — the shipped replay demos, partly read
+## 8a. `.RPL` — the shipped replay demos, decoded from their writer
 
-Three files in `Data/DEMOS`, 155 to 215 KB. Not decoded, but enough is clear
-to be worth recording, and one thing in them corroborates a finding made
-elsewhere.
+Three files in `Data/DEMOS`, 155 to 215 KB, which the attract mode plays in
+rotation. They matter out of proportion to their size: they are the only
+shipped artefact that records **what the game actually did over time**, so
+they are evidence about motion that no amount of reading tuning tables can
+supply.
 
-The header is two `u32` ids followed by a NUL-padded beach name — `Bells`,
-`Pipeline 2`, `Mundaka Cloudy` — and the record stream starts at byte
-**144**. From there the data is 74 to 78% plausible floats.
+An earlier pass guessed at a uniform three-float record and found the
+structure "holds for about seventy seconds and then breaks". That was the
+wrong shape. The file is sectioned, and the sections are not all floats.
 
-The records are **three floats each**, and two of the three are a clock:
+### The writer states the layout
+
+`FUN_004ec220` saves a replay by calling a write primitive
+`FUN_004a06d0(ptr, size)` field by field, so nothing here is inferred from
+the data:
 
 ```
--1264.99426   0.05006   0.05006
--1264.99719   0.06674   0.06674
--1265.00110   0.08344   0.08344
++0x00  u32      surfer id        <- object +0x08, from game +0x294
++0x04  u32      board id         <- object +0x0c, from game +0x28c
++0x08  32       the first 32 bytes of the career record at
+                0x6683a8 + level * 0xdc, which begin with its name
++0x28  76       object +0x74 .. +0xbf
++0x74  u32      frames           <- object +0x4c
++0x78  u32      samples          <- object +0x50
++0x7c  u32      alt_samples      <- object +0x54
++0x80  u32                       <- object +0x10
++0x84  frames  * 12   wave track      <- object +0x58
+       frames  * 12   input stream    <- object +0x5c
+       samples * 80   rider samples   <- object +0x64
+       [only when object +0x48 is set]
+           frames      * 12  third track
+           alt_samples * 80  second player's samples
+       u32 n, n bytes   32-byte text lines
+       u32 m, m bytes   32-byte text lines
 ```
 
-Those second and third columns advance by **exactly 1/60 per record**, which
-is the same tick `FUN_005bb5d0` advances the wave clock by (`DAT_0071c078` =
-`0x3c888889`). So a replay is sampled once per frame at a fixed 60 Hz, from
-a completely different direction than the disassembly — a shipped data file
-agreeing with a constant read out of the code.
+That arithmetic lands on the **exact byte length of all three files**, with
+the two trailing text blocks where it says and both their lengths multiples of
+32. Nothing is left over.
 
-The first column drifts smoothly: -1265 to -1722 over the first forty
-seconds, about -11.4 units a second. That is far outside a wave's x extent of
-roughly -46..165 but ordinary for a world coordinate on a level whose beach
-card is 1,325 units across, so it reads as something moving steadily through
-the level rather than a rider carving a wave.
+The loader `FUN_004b64c0` reads the header back and confirms it from the other
+side: it takes the NUL-terminated name at `+0x08`, looks it up in that same
+32-entry `0xdc`-stride career table, and passes `+0x00` to the surfer setter
+and `+0x04` to the board setter. The ids resolve to real people —
+`REPLAY4`'s surfer id 3 is row 3 of `SURFERDATA.DAT`, Kelly Slater — which is
+a third independent agreement on the same four bytes.
 
-**Where it stops.** The three-float structure holds for about seventy seconds
-and then breaks: the clock columns stop matching each other and the ramp
-fails in 13,947 of 18,120 records overall. So either the stream is not
-uniform — several sections, or variable-length records — or 144 is the right
-start for only the first section. Not resolved.
+The trailing text is a build manifest: 32-byte NUL-padded names ending
+`\r\n`, the first block all `PLACE HOLDER` and the second a list of board
+and animation assets. Its length differs between files because the build that
+recorded them shipped a different manifest, which is why it is read from its
+own length prefix.
 
-**Why it matters.** If these record rider state rather than input, they are
-ground truth for the physics: a real trajectory over a known beach, against
-which a reimplementation can be checked instead of tuned by feel. That is the
-reason to come back to them.
+### Playback names the arrays
+
+`FUN_004ec5d0(flag, dt)` is the replay tick, dispatching on a state word:
+record, play, stop. Playback keeps a frame cursor and indexes the two sample
+arrays as `cursor >> 2` and `cursor >> 3`. So "one sample per four frames" is
+a shift in the code, not a ratio fitted to three files — and `samples` really
+is `frames.div_ceil(4)` in all three.
+
+**The wave track** is one 12-byte record per frame: a value and *the same time
+twice*, bit-identical in every record of every file. Playback interpolates the
+first float straight into `DAT_00938758`, the wave phase accumulator both
+surface oscillators and the ripple read. The other two floats go to the
+wave-clock module at `0x5778a0`/`0x5778c0`.
+
+**The second array is packed controller input.** Playback unpacks each record
+with a fixed set of masks and shifts and writes the results into the player's
+input fields, keeping the previous frame's beside the current. An input stream
+together with the state it produced is exactly what a differential harness
+needs, which makes this the most valuable array in the game's data. The field
+boundaries are known from the masks; what each field *is* is not, so
+`ksp_formats::replay` keeps the three raw words.
+
+**The rider samples** are 80 bytes, twenty floats. The interpolator
+`FUN_004eb420(a, b, out, t)` lerps most of the record componentwise but hands
+**two four-float groups**, at floats 6 and 10, to a different routine — a
+slerp, which only makes sense for quaternions. Independently, every one of
+those groups in every shipped record has norm within `1.2e-6` of 1.
+
+| floats | what | how it is known |
+| --- | --- | --- |
+| 0..3 | a position | built into a transform with floats 6..10 |
+| 3..6 | a second position | built into a transform with floats 10..14 |
+| 6..10 | a unit quaternion | slerped, and unit to 1.2e-6 |
+| 10..14 | a second unit quaternion | likewise |
+| 14 | the wave's phase rate | equals the track's derivative, every record |
+| 15, 16 | two scalars | stored beside float 14 on the player |
+| 17..20 | a velocity | written to the player's motion sub-object |
+
+`FUN_004eb2f0(player)` is the assignment. It builds a transform from
+*(position, quaternion, unit scale)* twice — from floats 0 and 6, and from
+floats 3 and 10 — and sets each on a **different rigged node** of the player.
+Floats 14, 15 and 16 go to three adjacent player fields; floats 17..20 to the
+player's motion sub-object.
+
+That settles something measurement alone could not. The two positions keep a
+constant separation of **0.6192** whose *direction* varies freely, including in
+both quaternions' own body frames — so they are not two fixed points on one
+rigid body, but two independently oriented nodes a fixed distance apart, which
+is what a surfer and a board are.
+
+Floats 15 and 16 sit mostly in 0..10 and are uncorrelated with each other and
+with speed. Not attributed beyond where they are stored.
+
+One detail worth keeping: before interpolating a position, playback tests
+whether the two samples differ by more than **10.0** on any axis and snaps if
+so. A replay does not smooth across a teleport.
+
+### What the demos prove about the wave
+
+Float 14 equals the wave track's derivative at the matching frame in **100% of
+records in all three files** — two arrays the writer fills separately,
+agreeing. And that derivative is a clean, structured quantity: it eases up
+from rest over five seconds and then holds dead flat for the remaining 70 to
+90.
+
+Its ceiling is **10.0** on Mundaka Cloudy and **12.0** on Pipeline 2 and
+Bells. Sweeping all 139 columns of `WAVEDATA.DAT` against the row each beach's
+`.BEACH` names leaves exactly two reading 10, 12, 12 — slots 4 and 6 — and
+`OPENSEA`, the flat-water entry whose oscillator amplitudes are also zero,
+reads **0** there. Across the table the values run 0, 5, 5.5, 8, 10, 11, 12,
+14, 16, 30: Sebastian's pier 5.5, Teahupoo 12, Mavericks 14, the developer
+entry `test_big_wave` 30.
+
+That is where the data ran out and the disassembly took over. **The game names
+these itself.** `FUN_005baa60` registers the wave's globals on a debug menu
+with `FUN_004eebf0(label, &global, -50.0, 50.0, 1.0)`, and the inline label
+block at `0x684b40` reads
+
+```
+StaticWave, ShowRegions, ShowGridLines, SpeedZ, SpeedX, Shadows,
+RestartWave, ReloadWave, ProfileYBias, ProfileIndex, PrintInfo, OneWave
+```
+
+`0x6842bc`, which `FUN_005bba60` loads from **slot 6**, gets `SpeedZ`.
+`0x6842c0`, from **slot 7**, gets `SpeedX`. So slots 6 and 7 are the wave's
+velocity, slots 4 and 5 are a bit-identical duplicate read by other code
+(`0x4b8960`, `0x4b8970`, three sites around `0x515825`), and the pair is a 2D
+velocity rather than a range — `SpeedX` is `-7` on every beach.
+
+`FUN_005beac0` then writes the velocity from the wave's phase:
+
+```
+phase 0, building:  v = base * p * (1 + ease * (1 - p))
+phase 1, standing:  v = base
+phase 2, closing:   v = base * (1 - p)
+```
+
+with `ease` from slots 8 and 9, and `p` the progress through a phase whose
+building and closing durations are the 5.0 at `_DAT_006841bc` and
+`_DAT_006841c0` that section 4c already recovered.
+
+### The check
+
+Take `SpeedZ` and the ease from `WAVEDATA.DAT`, the 5.0 from the binary, and
+the formula from `FUN_005beac0`. Evaluate it against the wave channel recorded
+in the demos. Three sources, none of which had a hand in the others:
+
+| beach | `SpeedZ` | ease | predicted slope at t=0 | measured |
+| --- | --- | --- | --- | --- |
+| Mundaka Cloudy | 10 | 1.0 | 4.00 | 3.98 |
+| Pipeline 2 | 12 | 0.7 | 4.08 | 4.06 |
+| Bells | 12 | 0.5 | 3.60 | 3.51 |
+
+Over the whole five-second build the **mean error is 0.017 to 0.024** — under
+0.2% of `SpeedZ` — and the standing phase holds flat to 0.1. Dropping the ease
+term multiplies the mean error by about seventy. The sign of the rate differs
+between beaches, which is the shape of a wave that can break either way, and
+`FUN_005bbb30` takes exactly that sign from `DAT_00952a20`, the flag this
+document previously listed as unattributed.
+
+`the_wave_velocity_formula_reproduces_the_demos` in the corpus tests is this
+comparison, so it cannot quietly stop being true.
+
+### What is still open
+
+- **The input stream.** Field boundaries known, meanings not.
+- **Floats 15 and 16** of a rider sample.
+- **The second player's arrays.** The writer emits them only when a flag that
+  is not in the file is set, and no shipped demo has them: `alt_samples` is
+  non-zero in all three but is not `frames / 8`, so it is stale rather than
+  describing data that is present.
+- **The grid-unit scaling.** `FUN_005bbb30` also forms
+  `kz = ±slot2 / (x_last - x_first)` and `kx = slot3 / (0x6840c0 - 0x6840bc)`
+  and stores `SpeedZ * kz`, `SpeedX * kx`. The demos pin down the *unscaled*
+  quantity — the ease table above only fits the raw figure — so what consumes
+  the scaled pair is not settled.
+- **No handling constants.** Sweeping all eight shipped `.DAT` tables keyed by
+  both surfer id and board id finds no column reproducing the three demos'
+  ceilings. The ceiling is a wave property, not a rider one.
 
 ## 8b. The rider: what is recovered so far
 
@@ -1590,7 +1744,7 @@ lifting over a steepening face.
   `9, 12, 12, 9`, the unlockable Tiki God a maxed `14, 14, 14, 14`. Integers
   on a 14-point scale, so they scale constants held elsewhere rather than
   being physics values themselves.
-- **`BEACHDATA.DAT`** (`SYSTEM.ST2`, 25 rows, **89 fields**) is the much
+- **`BEACHDATA.DAT`** (`SYSTEM.ST2`, 25 rows, **88 fields**) is the much
   richer table: seven names then 64 floats and ints per beach. Two of its
   name columns are constants, `BOTTOM` and `BOTTOM_WALL` — the same
   underwater set this document identifies in 5a, which is a pleasing
@@ -1605,13 +1759,61 @@ lifting over a steepening face.
   Treyarch's other titles, and KSP's entities do not set them. A negative
   result, and worth recording so nobody searches twice.
 
+### Where the rider's state lives — found, through the replays
+
+The velocity integrator is still not found, but the **state it writes to** now
+is, and from an unexpected direction: replay playback has to put a recorded
+rider back together, so it names the fields. `FUN_004eb2f0(player)` (see 8a)
+reaches the player as `*(DAT_006ee5d0 + 0x140 + player*4)` and then:
+
+- builds a transform from *(position, quaternion, unit scale)* and pushes it
+  through vtable slot `+0x1c` on `player + 8`, and a second one on
+  `player + 0xe18` — the **two rigged nodes**, surfer and board;
+- stores the wave's phase rate and two further scalars at `player + 0xd54`,
+  `+0xd58`, `+0xd5c`;
+- stores the velocity at `(player + 0x374) + 0x6c`, `+0x70`, `+0x74`.
+
+So `player + 0x374` is the rider's motion sub-object and `+0x6c..0x74` its
+velocity. An integrator writes there, which is a much tighter place to look
+than "somewhere that touches the wave".
+
+The recorder is the mirror: `FUN_004eb1a0(player)` is called from
+`FUN_004ed290` exactly when `(frame & 3) == 0`, and reads the same twenty
+floats *out* of the live surfer. Whatever it reads is, by construction, the
+state the engine considers to define a rider.
+
+### Leads closed
+
+Three plausible-looking leads turned out to be nothing, and are recorded so
+they are not followed twice.
+
+- **The constant pool at `0x66a134` is camera tuning.** All 105 references to
+  `0x66a134`..`0x66a250` lie in `0x4e1000`..`0x4e8fff`, a module whose strings
+  are `camera`, `camera_dummy`, `target`, `fade`, `BIP01 HEAD`,
+  `BIP01 PELVIS` and the nineteen `<beach>_flyby.ANIM` paths. The `0.3` and
+  `0.2` are the fraction of positional error a camera keeps as lag when it
+  cuts; the surrounding code is a critically-damped smooth-damp clamping `dt`
+  to `[0.014, 0.1]` with `4·√3`. `FUN_004ca6e0` constructs the eighteen
+  cameras — `BEACH_CAM`, `AUTO_CAM`, `BIG_WAVE_CAM`, `LOOK_BACK_CAM`,
+  `SHOULDER_CAM`, `FLYBY_CAM`, `WIPEOUT_CAM`, `FOLLOW_CAM`, `BUOY_CAM`,
+  `DUCKDIVE_CAM`, `FPS_CAM`, `PHOTO_CAM` and the rest.
+- **The `12.0` cluster at `0x4adc34` is a defaults initialiser.** Forty-odd
+  immediate float stores into a fresh object, no comparison and no arithmetic;
+  the only float operation in the function is a normalise of `(0,0,0)` behind
+  a test that never passes. The whole span `0x4ad000`..`0x4ae400` contains no
+  speed clamp.
+- **`SURFER` is an AI locomotion type, not the player.** `FUN_00405600`
+  strcmps `"surfer"` and builds `FUN_004c36a0` with vtable `0x633838`, which
+  overrides six slots and is otherwise a stub. Relatedly, the `MS_` animation
+  prefix is **Misc Surfer** — `SURFERDATA.DAT` row 9 is literally
+  `MiscSurfer | … | MS` — so `MS_WIP_FALL_*` are background surfers wiping
+  out, not the player.
+
 ### What is still missing
 
-The velocity integrator. The obvious routes — everything that queries the
-wave surface — lead to spray, audio and the render mesh, not to the rider.
-The next place to look is the constant pool around `0x66a134` and the
-functions near `0x4e2000`–`0x4e6700` that multiply by its entries, and
-`BEACHDATA.DAT`'s 64 numeric columns from the data side.
+The velocity integrator itself: what writes `(player + 0x374) + 0x6c`. The
+next places to look are `FUN_004eb1a0`, which names each field's source on the
+live surfer, and whatever else reaches `player + 0x374`.
 
 ## 9. Evidence
 

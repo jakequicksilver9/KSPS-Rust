@@ -1360,3 +1360,241 @@ fn beachdata_matches_its_format_string() {
     }
     assert!(missed.is_empty(), "constant columns not recorded: {missed:?}");
 }
+
+/// Every shipped `.RPL` reads, and its internal invariants hold.
+///
+/// The one that matters: float 14 of each rider sample equals the derivative
+/// of the wave track at the matching frame. Those are two separately written
+/// arrays in the same file, so agreement between them is a check on the
+/// reading rather than on arithmetic this crate performed.
+#[test]
+fn every_replay_is_conformant() {
+    use ksp_formats::replay;
+
+    let Some(root) = data_root() else {
+        return skip("every_replay_is_conformant");
+    };
+    let dir = root.join("DEMOS");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return skip("every_replay_is_conformant");
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpl")))
+        .collect();
+    paths.sort();
+    assert_eq!(paths.len(), 3, "shipped demos");
+
+    for path in &paths {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let bytes = fs::read(path).expect("read replay");
+        let r = replay::parse(&bytes).expect(&name);
+
+        assert!(!r.level.is_empty(), "{name}: no level name");
+        assert_eq!(r.track.len(), r.input.len(), "{name}: input per frame");
+        assert_eq!(
+            r.samples.len(),
+            r.track.len().div_ceil(replay::SAMPLE_EVERY as usize),
+            "{name}: samples per frame"
+        );
+        assert!(r.duration() > 60.0, "{name}: {} s", r.duration());
+
+        // Both quaternion groups are unit, in every record.
+        for (i, s) in r.samples.iter().enumerate() {
+            for (which, q) in [("a", s.rotation), ("b", s.rotation_b)] {
+                let n = q.iter().map(|x| x * x).sum::<f32>().sqrt();
+                assert!(
+                    (n - 1.0).abs() < 2.0e-3,
+                    "{name}: sample {i} quaternion {which} has norm {n}"
+                );
+            }
+        }
+
+        // The two rigged nodes keep a constant separation.
+        for (i, s) in r.samples.iter().enumerate() {
+            let d = (0..3)
+                .map(|k| (s.position[k] - s.position_b[k]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!(
+                (d - replay::POSITION_SEPARATION).abs() < 0.02,
+                "{name}: sample {i} node separation {d}"
+            );
+        }
+
+        // Float 14 is the wave track's derivative, at the frame the sample
+        // covers. Two arrays written independently, agreeing.
+        let mut checked = 0usize;
+        for (i, s) in r.samples.iter().enumerate() {
+            // Frame 0 repeats the starting value, so its slope is zero and
+            // says nothing about the sample taken there.
+            if i == 0 {
+                continue;
+            }
+            let f = i * replay::SAMPLE_EVERY as usize;
+            if f + 1 >= r.track.len() {
+                continue;
+            }
+            let dt = r.track[f + 1].time - r.track[f].time;
+            if dt <= 0.0 {
+                continue;
+            }
+            let d = (r.track[f + 1].value - r.track[f].value) / dt;
+            assert!(
+                (d.abs() - s.wave_speed.abs()).abs() < 0.35,
+                "{name}: sample {i} says {} but the track slope is {d}",
+                s.wave_speed
+            );
+            checked += 1;
+        }
+        assert!(checked > 600, "{name}: only {checked} samples checked");
+    }
+}
+
+/// The engine's own wave-velocity formula reproduces the recorded demos.
+///
+/// This is the strongest cross-check in the project so far. `SpeedZ` and its
+/// ease come from `WAVEDATA.DAT`, the five-second build phase from a constant
+/// in the binary, and the formula from the code that writes the wave's
+/// velocity. The `.RPL` demos then record the wave's phase every frame. None
+/// of those three sources had any hand in the others, so if the formula did
+/// not describe the engine, the curves would not line up.
+///
+/// They line up to a fraction of a percent.
+#[test]
+fn the_wave_velocity_formula_reproduces_the_demos() {
+    use ksp_formats::wavedata;
+    use ksp_formats::wavemode::{WavePhase, WaveVelocity, BUILD_DURATION};
+    use ksp_formats::{replay, wave};
+
+    let Some(root) = data_root() else {
+        return skip("the_wave_velocity_formula_reproduces_the_demos");
+    };
+
+    // Three things are needed: the wavedata table, each beach file's wave
+    // rows, and the career table that turns a demo's level name into a beach
+    // id. The demo carries a *display* name, and the engine itself resolves it
+    // through the career table, so do the same -- matching beach stems by
+    // prefix picks MUNDAKA for "Mundaka Cloudy" when the answer is MUNDAKA2.
+    let mut table = None;
+    let mut beach_waves: Vec<(String, Vec<String>)> = Vec::new();
+    let mut career: Vec<(String, String)> = Vec::new();
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            let Ok(n) = e.name() else { continue };
+            let upper = n.to_ascii_uppercase();
+            if upper.ends_with("WAVEDATA.DAT") {
+                table = Some(wavedata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            } else if upper.ends_with("CAREERDATA.DAT") {
+                let text = stash.payload(e).expect("payload");
+                let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+                for line in String::from_utf8_lossy(&text[..end]).lines() {
+                    let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+                    if cells.len() > 2 && !cells[0].is_empty() {
+                        career.push((cells[1].to_string(), cells[0].to_string()));
+                    }
+                }
+            } else if upper.ends_with(".BEACH") {
+                let stem = upper
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .unwrap()
+                    .trim_end_matches(".BEACH")
+                    .to_string();
+                let text = stash.payload(e).expect("payload");
+                let beach = wave::parse_beach(text).unwrap_or_default();
+                let rows: Vec<String> = beach.iter().map(|w| w.wavedata.to_string()).collect();
+                if !rows.is_empty() {
+                    beach_waves.push((stem, rows));
+                }
+            }
+        }
+    }
+    let Some(table) = table else {
+        return skip("the_wave_velocity_formula_reproduces_the_demos");
+    };
+    assert_eq!(career.len(), 32, "career rows");
+
+    let dir = root.join("DEMOS");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return skip("the_wave_velocity_formula_reproduces_the_demos");
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpl")))
+        .collect();
+    paths.sort();
+
+    let mut tested = 0usize;
+    for path in &paths {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let bytes = fs::read(path).expect("read replay");
+        let r = replay::parse(&bytes).expect(&name);
+
+        // level name -> career id -> beach file -> wavedata row.
+        let id = career
+            .iter()
+            .find(|(display, _)| display.eq_ignore_ascii_case(&r.level))
+            .map(|(_, id)| id.to_ascii_uppercase().replace(' ', ""))
+            .unwrap_or_else(|| panic!("{name}: {:?} is not a career level", r.level));
+        let (_, rows) = beach_waves
+            .iter()
+            .find(|(stem, _)| stem.replace(' ', "") == id)
+            .unwrap_or_else(|| panic!("{name}: no .BEACH for {id}"));
+        let record = rows
+            .iter()
+            .find_map(|row| wavedata::find(&table, row))
+            .unwrap_or_else(|| panic!("{name}: {rows:?} names no wavedata row"));
+        let v = WaveVelocity::from_record(record).expect("velocity slots are floats");
+
+        let plateau = r.plateau_speed().expect("plateau");
+        assert!(
+            (plateau.abs() - v.speed_z.abs()).abs() < 0.2,
+            "{name}: settles at {plateau} but SpeedZ is {}",
+            v.speed_z
+        );
+        let sign = if plateau < 0.0 { -1.0 } else { 1.0 };
+
+        // Walk the build phase and compare the recorded rate against the
+        // formula, sample by sample.
+        let mut n = 0usize;
+        let mut total = 0.0f32;
+        let mut worst = 0.0f32;
+        for w in r.track.windows(2) {
+            let dt = w[1].time - w[0].time;
+            if dt <= 0.0 {
+                continue;
+            }
+            let mid = 0.5 * (w[0].time + w[1].time);
+            if mid > BUILD_DURATION {
+                break;
+            }
+            let measured = (w[1].value - w[0].value) / dt;
+            let predicted = WaveVelocity {
+                speed_z: sign * v.speed_z.abs(),
+                ..v
+            }
+            .at(WavePhase {
+                phase: 0,
+                progress: mid / BUILD_DURATION,
+            })
+            .0;
+            let err = (measured - predicted).abs();
+            total += err;
+            worst = worst.max(err);
+            n += 1;
+        }
+        assert!(n > 200, "{name}: only {n} samples in the build phase");
+        let mean = total / n as f32;
+        assert!(
+            mean < 0.05,
+            "{name}: mean error {mean} over {n} samples (worst {worst})"
+        );
+        tested += 1;
+    }
+    assert_eq!(tested, 3, "demos checked against the formula");
+}

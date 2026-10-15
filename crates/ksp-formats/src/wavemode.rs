@@ -72,9 +72,8 @@ pub struct Stage {
 /// down. Only phases 0 and 2 do anything, which is why a wave sitting in
 /// phase 1 shows the break modes and nothing else.
 ///
-/// The arithmetic here is recovered exactly. The phase *durations* are not:
-/// they live in those two tables, which have not been read, so a caller has
-/// to supply the progress itself.
+/// The arithmetic and the durations are both recovered exactly; see
+/// [`WavePhase::at`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WavePhase {
     /// 0 building, 1 standing, 2 closing out. Any other value behaves as 1.
@@ -151,6 +150,96 @@ pub const BUILD_DURATION: f32 = 5.0;
 
 /// Length of the closing phase, `DAT_006841c0`.
 pub const CLOSE_DURATION: f32 = 5.0;
+
+/// How fast the wave moves, and how it gets up to speed.
+///
+/// `FUN_005beac0` writes the wave's current velocity each frame from the
+/// phase. Written out, with `base` the beach's `SpeedZ`/`SpeedX` and `ease`
+/// its matching ease term:
+///
+/// ```text
+/// phase 0, building:  v = base * p * (1 + ease * (1 - p))
+/// phase 1, standing:  v = base
+/// phase 2, closing:   v = base * (1 - p)
+/// ```
+///
+/// So the wave eases in over [`BUILD_DURATION`], holds, and eases out over
+/// [`CLOSE_DURATION`]. The `(1 - p)` factor on the building term is why the
+/// acceleration falls off as the wave gets going, instead of the speed
+/// ramping linearly and then being clipped.
+///
+/// # How this was recovered, and checked
+///
+/// The constants come from `WAVEDATA.DAT` ([`crate::wavedata::SPEED_Z_SLOT`]
+/// and friends) and the durations from the binary. The *check* comes from the
+/// shipped `.RPL` demos, which record the wave's phase every single frame
+/// ([`crate::replay`]) and which had no hand in producing either. Evaluating
+/// this formula against the three recorded channels gives a mean error of
+/// **0.017 to 0.024** over the whole five-second build — under 0.2% of
+/// `SpeedZ` — and the standing phase holds flat to 0.1. Dropping the ease
+/// term multiplies the mean error by about seventy.
+///
+/// Two things are deliberately left out. The engine also scales these into
+/// grid units by a factor built from [`crate::wavedata::SPEED_SCALE_SLOTS`]
+/// and the grid's x extent, with the sign of the z factor taken from the flag
+/// for which way the wave breaks; and at the last lifecycle stage it adds a
+/// further term read through a pointer. Neither is reproduced here, because
+/// the quantity the demos pin down is the unscaled one, and that is the only
+/// part this type can claim to have checked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaveVelocity {
+    /// `SpeedZ`, raw from the table.
+    pub speed_z: f32,
+    /// `SpeedX`, raw from the table.
+    pub speed_x: f32,
+    /// The ease applied to `speed_z` while building.
+    pub ease_z: f32,
+    /// The ease applied to `speed_x` while building.
+    pub ease_x: f32,
+}
+
+impl WaveVelocity {
+    /// Read the four values out of a `WAVEDATA.DAT` record.
+    ///
+    /// `None` when any of the four slots is not a float, which would mean the
+    /// record is not the shape this reading describes.
+    pub fn from_record(record: &crate::wavedata::Record) -> Option<WaveVelocity> {
+        use crate::wavedata::{SPEED_EASE_SLOTS, SPEED_X_SLOT, SPEED_Z_SLOT};
+        Some(WaveVelocity {
+            speed_z: record.float(SPEED_Z_SLOT)?,
+            speed_x: record.float(SPEED_X_SLOT)?,
+            ease_z: record.float(SPEED_EASE_SLOTS[0])?,
+            ease_x: record.float(SPEED_EASE_SLOTS[1])?,
+        })
+    }
+
+    /// The velocity at a point in the wave's life, as `(z, x)`.
+    pub fn at(&self, phase: WavePhase) -> (f32, f32) {
+        (
+            Self::component(self.speed_z, self.ease_z, phase),
+            Self::component(self.speed_x, self.ease_x, phase),
+        )
+    }
+
+    fn component(base: f32, ease: f32, phase: WavePhase) -> f32 {
+        let p = phase.progress;
+        match phase.phase {
+            0 => base * p * (1.0 + ease * (1.0 - p)),
+            2 => base * (1.0 - p),
+            // Any other value behaves as the standing phase, as elsewhere in
+            // the wave code.
+            _ => base,
+        }
+    }
+
+    /// Whether this wave does not move at all.
+    ///
+    /// True for `OPENSEA`, the flat-water entry, whose oscillator amplitudes
+    /// are zero for the same reason.
+    pub fn is_still(&self) -> bool {
+        self.speed_z == 0.0 && self.speed_x == 0.0
+    }
+}
 
 /// The shortest life a wave is given, `_DAT_006840e8`.
 ///

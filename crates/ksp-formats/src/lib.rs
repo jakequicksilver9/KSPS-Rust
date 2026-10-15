@@ -29,6 +29,7 @@ pub mod beachdata;
 pub mod breakfile;
 pub mod chunk;
 pub mod name;
+pub mod replay;
 pub mod scene;
 pub mod spline;
 pub mod st2;
