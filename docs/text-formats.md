@@ -2044,20 +2044,74 @@ exists is thrust at `40 * amount` against the decays above —
 is **emergent**, and a reimplementation reaching for a `top_speed` constant is
 reaching for something the original does not have.
 
+### The board is a point constrained to the wave
+
+This is the answer, and it was reached by failing to find something. Four
+independent searches for a `position += velocity * dt` came back empty:
+(1) x87 writes to the body's `+0x20` co-located with reads of `+0x6c` — 58 and
+61 sites, none co-located; (2) the same for a matrix's translation row `+0x3c`
+— 49 sites, none; (3) a `lea` of `+0x6c/+0x70/+0x74` or `+0x3c` followed within
+twelve instructions by any of the five vector helpers — 124 leas, four hits,
+all plain copies; (4) a whole-image scan, `0x401000`–`0x62e000`, for any
+reference to both `{+0x6c, +0x70, +0x74}` and `{+0x20, +0x24, +0x28}` on the
+same base register within `0x200` bytes — 169 clusters, nine with float
+arithmetic on both sides, none an integrator. SIMD and fixed-point are excluded
+outright: this build is pure x87.
+
+There is no integrator because the rider is not integrated. At `0x4b5e17`:
+
+```
+body.position.x -= (body.position.x - target.x) * dt * 4.0
+body.position.y -= 0.0                       // DAT_0062e2b0, a deliberate no-op
+body.position.z -= (body.position.z - target.z) * dt * 4.0
+```
+
+a linearised approach at **4.0 per second**, with no velocity term. The gain is
+`FUN_004b5d40`'s second parameter, threaded down the motion chain in the
+position every other function in it takes `dt`. At a 1/60 tick the step is 6.7%
+of the gap, a **time constant of 0.25 seconds** — the board is always about a
+quarter-second behind the wave, and that lag is most of how the ride reads.
+
+The y line is a no-op the compiler kept as a multiply by zero, which is the
+point: **vertical position is not sprung at all.** It comes entirely from the
+state-gated one-shots above. The two halves of the motion model are separate —
+x and z sprung to the wave, y driven by events.
+
+`FUN_004af8d0` differences the same pair and sets a flag when the squared
+distance falls below `0x6682e0 = 4`; that flag is one of the two gates the
+constraint itself requires, so the spring only runs once the board has reached
+its target at least once.
+
+And the target, at `player + 0x36c + 0xa88`, is a **point on the wave
+surface**. It has exactly one direct store, a zero-init at `0x4ad9f4`; every
+real write is through the output argument of `FUN_005c22b0`, at `0x4b52cc`,
+`0x4b5312` and `0x4b2bdf`. That function binary-searches a knot array,
+evaluates `((D*dt + C)*dt + B)*dt + A` — the same cubic layout as the spline
+fitter in section 4c — and calls `FUN_005c1c60`, the 128-float surface
+evaluator from section 4c's surface query.
+
+So the chain is **input → turn rate → orientation → query point → surface
+target → position**, and the momentum at `body + 0x6c` does not move the
+rider. It is a faithful record of the motion — the demos show it equals each
+node's frame-to-frame velocity to within 2% — but the position does not come
+from it.
+
+The consequence for a reimplementation is the largest single thing this
+document contains: **matching how this game feels means matching the target
+computation and the gain, not tuning an integrator.** A board that is
+integrated and then pushed around by forces will not feel like this one
+however carefully the forces are chosen.
+
 ### What is still missing
 
-- **The position step.** The demos show the recorded momentum *is* each rigged
-  node's velocity to within 2%, so something advances those nodes' transforms,
-  and it is not on the body. Two scans for a write to `+0x20` or to a matrix's
-  `+0x3c` near a read of `+0x6c` came back empty — and **that is not evidence
-  of absence**: this engine does its vector maths through helper calls
-  (`FUN_00403440` construct, `FUN_00406ba0` copy, `FUN_004025b0` scale,
-  `FUN_00402630` normalise, `FUN_004026c0` dot), so a step written as
-  `pos = add(pos, scale(vel, dt))` never puts the two offsets in one basic
-  block as float operations. The scan that would find it looks for a `lea` of
-  the body plus `0x6c` near a call to one of those five.
-- **`FUN_004cf580`'s 56 arms.**
+- **`FUN_005c22b0`'s query position** — its first two arguments, which the
+  three sites pass as `player + 0x36c + 0x338`, `+0x554` and a stack local.
+  Those decide where on the wave the rider sits, so they are the steering.
+- **`FUN_004cf580`'s 56 arms** beyond the two read.
 - **The `+0xe0` turn gain**, and what puts the body in state 7, 4, 5 or `0x12`.
+- **`0x4a6a58` / `0x4a6c1b`**, the one cluster from the whole-image scan with
+  float arithmetic on both the position and velocity offsets that has not been
+  opened.
 
 ## 9. Evidence
 

@@ -22,30 +22,48 @@
 //! wipeout respawn would look wrong in a way that is easy to mistake for a
 //! physics error.
 //!
-//! # What is confirmed, and what is not
+//! # Coordinates and conventions
 //!
 //! The **positions are in the same space as the `.WAVE` grid**, which is why
 //! this works at all. Bells' recording runs x 21.8..99.7 and z -49.8..-21.1,
 //! inside that grid's x -36.4..140.5 and z -55.7..2.9; the y reaches 11.6
 //! against a wave 4.8 high, which is a rider in the air.
 //!
-//! The quaternions' **component order is not settled**. Two numerical tests
-//! were run and neither separates `(w, x, y, z)` from `(x, y, z, w)`:
+//! The quaternions are **`(w, x, y, z)`**, and the engine applies them as
+//! **matrix rows**. Both come from the code rather than from the data:
+//! `FUN_0049ee20` builds a 4x4 from a quaternion and reproduces the standard
+//! rotation matrix in all nine entries under that component order, with every
+//! off-diagonal sign matching; and `FUN_00599f50`'s multiply computes
+//! `v' = v . M`, the row-vector convention, with the translation in the last
+//! row. So a node's local axes are the matrix's **rows**, which under the
+//! usual column-vector formula is the **conjugate** rotation. That is what
+//! [`rotation`] applies.
 //!
-//! - Aligning a board axis with the recorded velocity gives a best mean
-//!   alignment of only 0.35, and picks a different axis per file. A surfer
-//!   slides, carves and goes airborne, so forward and velocity need not agree
-//!   — the test was never going to be decisive.
-//! - Expressing the offset between the two nodes in each node's own frame
-//!   gives a standard deviation around 0.27 per component under **both**
-//!   orders, on a vector of length 0.6192. So the two nodes are **not rigidly
-//!   attached to each other**, and that test cannot settle the order either.
+//! The data agrees, and it is a good check because the convention was decided
+//! without it. Taking each node's axes as rows rather than columns and scoring
+//! them against the recorded velocity direction lifts the best mean alignment
+//! from 0.08 to **0.44**, and — the part that matters — makes the answer the
+//! same in all three demos instead of a different axis in each: **node A's
+//! local -X and node B's local +Z are the direction of travel**, with
+//! identical scores, so the two nodes differ by a fixed quarter turn.
 //!
-//! The second result is worth more than the first. A constant *distance* with
-//! a direction that is free in the world frame and in both body frames is not
-//! a surfer standing on a board; it is a point held at a fixed offset along
-//! some third direction. Until that is understood, this module uses the
-//! recorded positions and treats the rotations as unverified.
+//! It is 0.44 and not 1.0 because a surfer carving across a wave genuinely
+//! does not point along their velocity. A board slides.
+//!
+//! # The two nodes
+//!
+//! What they are is **not** settled. The offset between them has a constant
+//! length of 0.6192 whose direction is free in the world frame and in both
+//! body frames, so they are not rigidly attached to each other, and 0.6192 is
+//! **not a constant anywhere in the executable** — a sweep of every float in
+//! `.rdata` and `.data` finds no match within 2e-4.
+//!
+//! That fits them being two bones of one rigged character, with the offset
+//! living in the model data as a rest-pose translation, which no quaternion in
+//! the snapshot would describe. The project already knows `BOARD` at
+//! `0x65df04` is a **bone name**, so the board is rigged to the surfer rather
+//! than being a separate object. Neither field's assignment has been found, so
+//! that remains a hypothesis.
 
 use bevy::prelude::*;
 use ksp_formats::replay::{self, Replay};
@@ -170,6 +188,16 @@ impl Demo {
 
 }
 
+/// A recorded quaternion as a Bevy rotation.
+///
+/// Two conversions at once. The file stores `(w, x, y, z)` and Bevy wants
+/// `(x, y, z, w)`; and the engine's local axes are its matrix's *rows*, so
+/// under Bevy's column-vector convention the rotation to apply is the
+/// **conjugate**. See the module docs for how both were established.
+pub fn rotation(q: [f32; 4]) -> Quat {
+    Quat::from_xyzw(-q[1], -q[2], -q[3], q[0])
+}
+
 /// Interpolate one rigged node, with the engine's teleport test.
 fn node(pa: [f32; 3], qa: [f32; 4], pb: [f32; 3], qb: [f32; 4], t: f32) -> Transform {
     let a = Vec3::from(pa);
@@ -178,9 +206,8 @@ fn node(pa: [f32; 3], qa: [f32; 4], pb: [f32; 3], qb: [f32; 4], t: f32) -> Trans
     // the whole position.
     let jumped = (0..3).any(|k| (pa[k] - pb[k]).abs() > TELEPORT);
     let translation = if jumped { a } else { a.lerp(b, t) };
-    // The file stores quaternions as (w, x, y, z); Bevy wants (x, y, z, w).
-    let qa = Quat::from_xyzw(qa[1], qa[2], qa[3], qa[0]);
-    let qb = Quat::from_xyzw(qb[1], qb[2], qb[3], qb[0]);
+    let qa = rotation(qa);
+    let qb = rotation(qb);
     let rotation = if jumped { qa } else { qa.slerp(qb, t) };
     Transform {
         translation,

@@ -1,5 +1,54 @@
 //! The rider's physics, as far as it is recovered.
 //!
+//! # The board is a point constrained to the wave
+//!
+//! This is the structural fact everything else hangs off, and it was reached
+//! the long way round: by failing, four times with four different methods, to
+//! find a `position += velocity * dt` anywhere in the image. There is none,
+//! because the rider is not integrated.
+//!
+//! What happens instead, each frame, at `0x4b5e17`:
+//!
+//! ```text
+//! body.position.x -= (body.position.x - target.x) * dt * 4.0
+//! body.position.y -= 0.0                // deliberate: DAT_0062e2b0 is 0.0
+//! body.position.z -= (body.position.z - target.z) * dt * 4.0
+//! ```
+//!
+//! — a linearised approach at **4.0 per second**, with no velocity term. At a
+//! 1/60 tick that is 6.7% of the gap per frame, giving a **time constant of
+//! 0.25 seconds**: the board is always about a quarter-second behind the wave,
+//! and that lag is most of how the ride reads.
+//!
+//! Note the axes. The constraint is **horizontal only** — the y line is a
+//! deliberate no-op the compiler kept as a multiply by zero. Vertical position
+//! is not sprung at all; it comes entirely from the state-gated one-shots in
+//! [`VERTICAL_MODEL`]. The two halves of the motion model are separate: **x
+//! and z sprung to the wave, y driven by events.**
+//!
+//! And the target, at `player + 0x36c + 0xa88`, is a
+//! **point on the wave surface**: its only three writers all pass it as the
+//! output argument of `FUN_005c22b0`, which binary-searches a knot array,
+//! evaluates a cubic `((D*dt + C)*dt + B)*dt + A` — the same
+//! `a + b*dt + c*dt^2 + d*dt^3` layout as [`crate::spline`] — and then calls
+//! `FUN_005c1c60`, the 128-float surface evaluator.
+//!
+//! So the chain is **input -> turn rate -> orientation -> query point ->
+//! surface target -> position**, and the momentum at `body + 0x6c` is not what
+//! moves the rider. It is a faithful record of the motion — the demos show it
+//! equals each node's frame-to-frame velocity — but the position does not come
+//! from it.
+//!
+//! The practical consequence for a reimplementation is large: reproducing how
+//! this game feels means reproducing **the target computation and the gain**,
+//! not tuning an integrator. A board that is integrated and then pushed around
+//! by forces will not feel like this one however the forces are tuned, which
+//! is the most useful negative result in this module.
+//!
+//! The step is `dt`-scaled, so it is frame-rate independent to first order.
+//! It is linearised rather than exponential and nothing clamps it, so a frame
+//! longer than 0.25 s would overshoot; in normal play it never does.
+//!
 //! This module is **deliberately incomplete**, and says so rather than filling
 //! the gaps with plausible numbers. What is here came out of the binary; what
 //! is not here is listed at the end so a caller knows what it is still
@@ -20,7 +69,13 @@
 //! player + 0x374      -> the rigid body
 //! ```
 //!
-//! and the body itself:
+//! and the body itself, which is a **generic rigid body**: mass at `+0x00`,
+//! position at `+0x20`, a 4x4 orientation at `+0x2c`, momentum at `+0x6c`.
+//! The scene node is a pure mirror of it — `0x4b035e` copies the body's matrix
+//! into the node and its position into the matrix's translation row, then
+//! calls the node's vtable slot `+0x1c`, which takes no arguments and is a
+//! "world transform is dirty" notification rather than a setter.
+//!
 //!
 //! ```text
 //! body + 0x00       mass
@@ -91,14 +146,9 @@
 //!   `-4.5` is *not* a gravity vector: it has 113, 59 and 61 writers spread
 //!   across `0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No
 //!   dedicated gravity constant was found in `0x4af000`..`0x4af740`.
-//! - **The position step.** `FUN_004aefb0` does not write position, and the
-//!   demos show the recorded momentum *is* each rigged node's velocity to
-//!   within 2%, so something advances those nodes' transforms. It has not been
-//!   found. Two scans for a write to the body's `+0x20` or a matrix's `+0x3c`
-//!   near a read of `+0x6c` both came back empty, and **that is not evidence
-//!   of absence**: this engine does vector maths through helper calls, so a
-//!   step written as `pos = add(pos, scale(vel, dt))` never puts the two
-//!   offsets in the same basic block as float operations.
+//! - **What `FUN_005c22b0`'s query position is**: the three call sites pass
+//!   `player + 0x36c + 0x338`, `+0x554` and a stack local. Those decide where
+//!   on the wave the rider sits, so they are the steering.
 //! - **The `+0xe0` turn gain.**
 //! - **What puts the body in state 7**, or in 4, 5 or `0x12`.
 //!
