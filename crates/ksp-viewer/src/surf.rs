@@ -51,11 +51,8 @@ pub struct Board;
 /// numbers left in the board:
 ///
 /// - **`turn_gain`** is the engine's `+0xe0`, which scales the turn rate and
-///   its clamp together. Its units are unknown, so its absolute value is a
-///   guess even though the formula around it is not — and it does **not**
-///   cancel, because the rate's `+ 300 * amount * dt` term does not scale with
-///   it. So this number changes how the turning feels, not just how fast it
-///   is.
+///   its clamp together. It is not read out of the binary — but the demos
+///   bound it, which is better than a guess. See [`Handling::turn_gain`].
 /// - **`carve`** stands in for whatever moves the query across the face. The
 ///   engine walks a scalar cached at the rider's `+0x998`, and what advances
 ///   it has not been read.
@@ -66,17 +63,34 @@ pub struct Board;
 /// and no `-v` term exists anywhere, so the limit is emergent).
 #[derive(Resource, Clone, Copy)]
 pub struct Handling {
-    /// The engine's `+0xe0`. **Unrecovered**; see the type docs.
+    /// The engine's `+0xe0`, which scales the turn rate and its clamp.
+    ///
+    /// Not read out of the binary, but **measured against the demos**, which
+    /// is what makes 1.0 a reading rather than a guess. `turn_rate` returns an
+    /// angle per frame, so the clamp is `21 * gain` degrees per frame — at
+    /// unity gain, 1260 degrees a second. The recorded rides turn at a median
+    /// of 170 to 290 degrees a second, a p90 of 300 to 490, and a maximum of
+    /// **968**, which sits just inside that clamp and nowhere near it at
+    /// typical input.
+    ///
+    /// A gain much above 1 would put the clamp far beyond anything a rider
+    /// ever does, and a gain much below it would make the fastest recorded
+    /// turns impossible. So 1.0 it is, pending the field's actual source.
     pub turn_gain: f32,
     /// How fast steering moves the query across the face, rows/s.
-    /// **Invented.**
+    ///
+    /// Still invented — nothing in the engine has been traced to it — but
+    /// sized against the demos rather than chosen freely: the recorded riders
+    /// cross the face at a median of 2 to 4 units a second over a face 23 to
+    /// 30 units wide, which at this grid's spacing is a couple of rows a
+    /// second.
     pub carve: f32,
 }
 
 impl Default for Handling {
     fn default() -> Self {
         Handling {
-            turn_gain: 4.0,
+            turn_gain: 1.0,
             carve: 2.2,
         }
     }
@@ -220,8 +234,13 @@ pub fn drive(
     surfer.speed += rider::ACCEL_PER_UNIT * thrust * dt;
 
     // 2. Turn, gated on speed through the engine's own gain.
-    let rate = rider::turn_rate(handling.turn_gain, surfer.speed, steer, dt, false);
-    surfer.heading += rate.to_radians() * dt;
+    //
+    // What `turn_rate` returns is an angle **per frame**, not per second: the
+    // engine's proportional term carries a hardcoded 1/60 while only its ramp
+    // term takes `dt`. So it is rescaled by the frame ratio here rather than
+    // multiplied by `dt` again, which would count the tick twice.
+    let per_frame = rider::turn_rate(handling.turn_gain, surfer.speed, steer, dt, false);
+    surfer.heading += per_frame.to_radians() * (dt / rider::FRAME_STEP);
 
     // 3. The query walks across the wave along the heading. The crest is x and
     // the face is the row axis, so the heading resolves into the two.

@@ -1,0 +1,131 @@
+//! How a real rider actually moves, measured from the shipped demos.
+//!
+//! Two numbers in this project's board are invented: the gain on the turn rate
+//! (the engine's `+0xe0`, whose value is not recovered) and whatever moves the
+//! rider across the face. Inventing them is unavoidable for now; inventing
+//! them *blind* is not, because the demos record where the rider was every
+//! fourth frame and what their velocity was.
+//!
+//! So this measures the ride itself — speed, how fast it changes, how quickly
+//! the rider turns, and how far they range across the face — and those
+//! measurements can be matched instead of guessed.
+//!
+//! The turn rate is read from the recorded quaternions, which is only possible
+//! because their convention is settled: `(w, x, y, z)`, applied as matrix
+//! rows, so a node's local axes are the conjugate rotation's axes. See
+//! `ksp_formats::replay`.
+//!
+//! Usage: `cargo run --example ridestats -- <data root>`
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ksp_formats::replay;
+
+/// Seconds between rider samples, at the engine's 60 Hz tick.
+const SAMPLE_SECONDS: f32 = replay::SAMPLE_EVERY as f32 / 60.0;
+
+fn main() {
+    let root = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "Kelly Slater's Pro Surfer/Game/Data".to_string());
+    let dir = Path::new(&root).join("DEMOS");
+    let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("DEMOS")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpl")))
+        .collect();
+    paths.sort();
+
+    for path in paths {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let bytes = fs::read(&path).expect("read replay");
+        let demo = replay::parse(&bytes).expect(&name);
+        println!("{}", "=".repeat(70));
+        println!("{name}  {}  ({} samples)", demo.level, demo.samples.len());
+
+        // Speed, from the recorded momentum. The mass is 1.0 exactly.
+        let speeds: Vec<f32> = demo
+            .samples
+            .iter()
+            .map(|s| {
+                let v = s.velocity(ksp_formats::rider::MASS);
+                (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+            })
+            .collect();
+        percentiles("speed", &speeds);
+
+        // How fast speed changes, which bounds any thrust a reimplementation
+        // applies. The engine's thrust is 40 per unit of analog input, so this
+        // says what fraction of that a rider actually uses.
+        let accel: Vec<f32> = speeds
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs() / SAMPLE_SECONDS)
+            .collect();
+        percentiles("|change in speed| /s", &accel);
+
+        // Turning, from the recorded rotations. The angle between successive
+        // orientations, per second.
+        let turns: Vec<f32> = demo
+            .samples
+            .windows(2)
+            .map(|w| {
+                let a = unit(w[0].rotation);
+                let b = unit(w[1].rotation);
+                // The quaternion dot gives the half-angle between them, and a
+                // sign flip is the same rotation.
+                let d: f32 = (0..4).map(|k| a[k] * b[k]).sum::<f32>().abs().min(1.0);
+                2.0 * d.acos().to_degrees() / SAMPLE_SECONDS
+            })
+            .collect();
+        percentiles("turn rate, deg/s", &turns);
+
+        // How far the rider ranges across the face, in world units, and how
+        // fast they cross it.
+        let across: Vec<f32> = demo.samples.iter().map(|s| s.position_b[2]).collect();
+        let (lo, hi) = (
+            across.iter().copied().fold(f32::MAX, f32::min),
+            across.iter().copied().fold(f32::MIN, f32::max),
+        );
+        println!("  across the face: {lo:.1} to {hi:.1}  (range {:.1})", hi - lo);
+        let crossing: Vec<f32> = across
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs() / SAMPLE_SECONDS)
+            .collect();
+        percentiles("crossing rate /s", &crossing);
+
+        // And along the crest, which is what the steering walks.
+        let along: Vec<f32> = demo
+            .samples
+            .windows(2)
+            .map(|w| (w[1].position_b[0] - w[0].position_b[0]).abs() / SAMPLE_SECONDS)
+            .collect();
+        percentiles("along-crest rate /s", &along);
+    }
+}
+
+fn unit(q: [f32; 4]) -> [f32; 4] {
+    let n = (q.iter().map(|x| x * x).sum::<f32>()).sqrt();
+    if n == 0.0 {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
+    [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+}
+
+fn percentiles(what: &str, v: &[f32]) {
+    if v.is_empty() {
+        return;
+    }
+    let mut s: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    s.sort_by(f32::total_cmp);
+    let n = s.len();
+    println!(
+        "  {what:<22} p10 {:7.2}  p50 {:7.2}  p90 {:7.2}  p99 {:7.2}  max {:7.2}",
+        s[n / 10],
+        s[n / 2],
+        s[n * 9 / 10],
+        s[n * 99 / 100],
+        s[n - 1]
+    );
+}

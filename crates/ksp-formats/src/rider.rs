@@ -355,8 +355,24 @@ pub fn turn_gain(speed: f32, states_4_or_5: bool) -> f32 {
 
 /// The turn rate, clamped the way the engine clamps it.
 ///
-/// `gain` is the object field `+0xe0`, which is not recovered — see the module
-/// docs. An `amount` of exactly zero gives exactly zero, which is the engine's
+/// **The result is an angle per frame, not per second.** The engine's
+/// proportional term carries a hardcoded `1/60` ([`FRAME_STEP`]) while only
+/// its ramp term takes `dt`, so a caller advancing a heading should scale this
+/// by `dt / FRAME_STEP` rather than by `dt`.
+///
+/// The units were settled against the demos. At unity gain the clamp is 21
+/// degrees per frame, or 1260 a second; the recorded rides turn at a median of
+/// 170 to 290 degrees a second and a maximum of 968, which sits just inside
+/// that and nowhere near it at typical input. Reading the result as degrees
+/// per *second* instead would put the clamp at 21 a second, which the shipped
+/// recordings exceed by a factor of forty.
+///
+/// `gain` is the object field `+0xe0`, whose source is not recovered. The same
+/// comparison bounds it to about 1.0: much higher and the clamp is beyond
+/// anything a rider does, much lower and the fastest recorded turns become
+/// impossible.
+///
+/// An `amount` of exactly zero gives exactly zero, which is the engine's
 /// early-out rather than a limit of the formula.
 pub fn turn_rate(gain: f32, speed: f32, amount: f32, dt: f32, states_4_or_5: bool) -> f32 {
     if amount == 0.0 {
@@ -408,6 +424,21 @@ mod tests {
         // States 4 and 5 ignore the speed entirely.
         assert_eq!(turn_gain(0.0, true), TURN_GAIN_STATES_4_5);
         assert_eq!(turn_gain(50.0, true), TURN_GAIN_STATES_4_5);
+    }
+
+    /// The units, pinned against the recorded rides so the reading cannot
+    /// quietly drift back to degrees per second.
+    #[test]
+    fn the_clamp_brackets_the_fastest_recorded_turn() {
+        // The fastest turn in any shipped demo, in degrees per second.
+        const FASTEST_RECORDED: f32 = 968.0;
+        let clamp_per_second = TURN_LIMIT * 1.0 / FRAME_STEP;
+        assert!(
+            clamp_per_second > FASTEST_RECORDED,
+            "the clamp {clamp_per_second} is below a turn the game actually made"
+        );
+        // And not absurdly above it: within a factor of two.
+        assert!(clamp_per_second < FASTEST_RECORDED * 2.0);
     }
 
     #[test]
