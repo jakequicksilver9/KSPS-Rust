@@ -2141,6 +2141,68 @@ every one of 567 probes.
   float arithmetic on both the position and velocity offsets that has not been
   opened.
 
+## 8c. `GLOBALTEXT.DAT` — the game's own control scheme
+
+What reads the controller has not been found in the binary, and the one field
+that looked like a button mask turned out to be the rider's state id (8a). But
+the game describes its own controls in its tutorial text, and that text ships.
+
+`GLOBALTEXT.DAT` writes buttons as `@` placeholders the front end substitutes
+a glyph for. Six codes appear: `@T` 38 times, `@C` 19, `@S` 18, `@X` 18, and
+`@A` and `@B` three each. The English lines say what each one does:
+
+```
+PADDLE BY HOLDING UP ON THE CONTROLLER.  WHEN THE WAVE BEGINS TO LIFT YOU UP,
+  TAP @T TO STAND UP.
+CARVING WILL INCREASE YOUR SPEED.  TO CARVE HOLD DOWN @S AND TURN LEFT OR
+  RIGHT UNTIL YOU PERFORM A CARVE.
+TO MAKE AN AGGRESSIVE TIGHT TURN HOLD DOWN @C AND TURN LEFT OR RIGHT UNTIL
+  YOU PERFORM A GRAB TURN.
+TO MAKE THE TIGHTEST TURN POSSIBLE, HOLD DOWN @T AND TURN LEFT OR RIGHT UNTIL
+  YOU ARE CREDITED FOR A TAIL SLIDE.
+HOLD DOWN @X AND POINT THE NOSE OF YOUR BOARD UP THE FACE OF THE WAVE.
+  RELEASE @X AT THE LIP OF THE WAVE.
+HOLD UP OR @X TO GAIN SPEED.  THIS WILL GET YOU OUT OF THE TUBE.
+PRESS A DIRECTION AND @T TO DO A TUBE TRICK.  HOLD @T DOWN FOR MORE POINTS.
+RIDE ALONG THE LIP OF THE WAVE AND PRESS THEN RELEASE @T.   (a floater)
+LAUNCH INTO THE AIR AND HOLD ANY DIRECTION AND @C.
+LAUNCH INTO THE AIR AND HOLD ANY DIAGONAL DIRECTION AND @S. (a flip)
+DOUBLE TAP @C ON THE FACE OF THE WAVE TO DO A TAIL CHUCK.
+DOUBLE TAP @T ON THE MIDDLE OF THE WAVE TO DO A REVERT CUTBACK.
+DOUBLE TAP @S WHEN YOU REACH THE LIP TO PERFORM A SNAP TURN.
+```
+
+So, collected:
+
+| code | hold | double tap | in the air |
+| --- | --- | --- | --- |
+| `@X` | gain speed; hold to launch, release at the lip | | |
+| `@S` | carve | snap turn | flip, with a diagonal |
+| `@C` | grab turn, "aggressive" | tail chuck | air trick, any direction |
+| `@T` | tail slide, "the tightest turn possible" | revert cutback | |
+| direction | turn; **up** paddles and gains speed | | |
+
+`@T` also stands the rider up from the paddle, and does tube tricks and
+floaters.
+
+### Which buttons they are
+
+`@A` and `@B` appear **only** in menu prompts — `@X,@A CONTINUE   @B BACK` —
+beside the Xbox memory-unit strings the PC build carries over from the console
+versions. The other four are the in-game ones, and the letters are the tell:
+`S`, `C`, `T` and `X` read as **Square, Circle, Triangle and Cross**, the
+PlayStation face buttons, which fits a PS2-led title.
+
+That last step is a **reading**, not something the data states. Everything
+above it is quoted.
+
+The three hold-modifiers also rank themselves, which is the part that connects
+to the recovered physics: a carve, then a grab turn ("aggressive"), then a tail
+slide ("the tightest turn possible"). The engine's turn rate is a formula with
+a gain in it (8b), and three buttons that progressively tighten a turn are
+three values for that gain. The **order** is the game's; what the three
+multipliers are is not recorded anywhere found so far.
+
 ## 9. Evidence
 
 | What | Where | Evidence ID |

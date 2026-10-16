@@ -18,6 +18,7 @@
 mod anim;
 mod demo;
 mod level;
+mod pad;
 mod surf;
 mod textures;
 mod wave;
@@ -151,7 +152,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [g] play the demo, [r] reset";
+                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [g] play the demo, [r] reset\n                        pad: left stick turns, up or [A] for speed, [X] carve, [B] grab turn, [Y] tail slide, right stick looks, [start] resets";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -217,6 +218,7 @@ fn main() -> AppExit {
                 warp_surface,
                 ride,
                 play_demo,
+                pad::announce,
             )
                 .chain(),
         )
@@ -268,6 +270,7 @@ fn input(
     wave_framing: Option<Res<WaveFraming>>,
     mut timeline: Option<ResMut<wave::Timeline>>,
     mut demo: Option<ResMut<demo::Demo>>,
+    pads: Query<&bevy::input::gamepad::Gamepad>,
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -339,7 +342,9 @@ fn input(
             }
         );
     }
-    if keys.just_pressed(KeyCode::KeyG)
+    // [back] on the pad does the same as [g], and [start] the same as [r].
+    let controls = pad::read(&pads, &keys);
+    if (keys.just_pressed(KeyCode::KeyG) || controls.toggle_demo)
         && let Some(d) = demo.as_mut()
     {
         d.playing = !d.playing;
@@ -414,7 +419,7 @@ fn input(
             timeline.running = !timeline.running;
         }
     }
-    if keys.just_pressed(KeyCode::KeyR) {
+    if keys.just_pressed(KeyCode::KeyR) || controls.reset {
         // Reset the framing, but scaled to this model: a fixed distance would
         // put a surfboard off screen and bury a level in the camera.
         // Keep the wave framing on reset. Restoring the generic default put
@@ -1067,14 +1072,24 @@ fn isolate(mut view: ResMut<View>, mut pieces: Query<(&Piece, &mut Visibility)>)
 }
 
 /// Slowly orbit the model, so its silhouette can be read from every side.
+#[allow(clippy::too_many_arguments)]
 fn orbit(
     time: Res<Time>,
     framing: Option<Res<Framing>>,
     board: Query<&Transform, (With<surf::Board>, Without<Orbit>)>,
     demo: Option<Res<demo::Demo>>,
+    pads: Query<&bevy::input::gamepad::Gamepad>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
     mut camera: Query<&mut Transform, With<Orbit>>,
 ) {
+    // The right stick swings the camera, the same way dragging does.
+    let controls = pad::read(&pads, &keys);
+    if controls.look != Vec2::ZERO {
+        let dt = time.delta_secs();
+        view.yaw += controls.look.x * 2.5 * dt;
+        view.pitch = (view.pitch + controls.look.y * 1.5 * dt).clamp(-1.2, 1.4);
+    }
     // Chase the board when there is one. Dragging still steers the camera:
     // yaw and pitch swing it around the rider rather than around the wave.
     if view.chase && let Ok(target) = board.single() {
@@ -1586,6 +1601,7 @@ fn play_demo(
 fn ride(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&bevy::input::gamepad::Gamepad>,
     view: Res<View>,
     timeline: Option<Res<wave::Timeline>>,
     curves: Option<Res<wave::BreakCurves>>,
@@ -1639,15 +1655,20 @@ fn ride(
             .map_or((1.0, 0.0), |o| (o.scale(accum), o.offset(accum))),
     };
 
-    let steer = (keys.pressed(KeyCode::ArrowRight) as i32 as f32)
-        - (keys.pressed(KeyCode::ArrowLeft) as i32 as f32);
-    // Up and down are thrust now, not climb. In the engine one analog input
-    // feeds either the thrust or the turn depending on the rider state; the
-    // viewer has no state machine, so it splits them across the two axes.
-    let thrust = (keys.pressed(KeyCode::ArrowUp) as i32 as f32)
-        - (keys.pressed(KeyCode::ArrowDown) as i32 as f32);
+    // In the engine one analog input feeds either the thrust or the turn
+    // depending on the rider state; this viewer has no state machine, so it
+    // splits them across two axes. See `pad` for where the mapping comes from.
+    let controls = pad::read(&pads, &keys);
+    let steer = controls.turn;
+    let thrust = controls.thrust;
 
     let dt = time.delta_secs().min(0.05);
+    // The hold-modifiers tighten the turn, in the order the game's own
+    // tutorial text ranks them.
+    let handling = surf::Handling {
+        turn_gain: handling.turn_gain * controls.tightness,
+        ..*handling
+    };
     surf::drive(
         &mut surfer,
         &handling,
