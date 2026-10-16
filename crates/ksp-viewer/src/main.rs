@@ -235,8 +235,16 @@ fn main() -> AppExit {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(6usize);
+        // Bevy's screenshot writer does not create the directory, and when it
+        // is missing it fails once per frame with an IO error rather than
+        // stopping, so a capture run looks like it worked and produces
+        // nothing. Make it here instead.
+        let dir = std::path::PathBuf::from(dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            error!("cannot make the capture directory {}: {e}", dir.display());
+        }
         app.insert_resource(Capture {
-            dir: std::path::PathBuf::from(dir),
+            dir,
             every,
             count,
             taken: 0,
