@@ -1,5 +1,43 @@
 //! The rider's physics, as far as it is recovered.
 //!
+//! # The rider's frame, in full
+//!
+//! `FUN_004b50e0(dt)` is the per-frame update on the motion object
+//! (`player + 0x36c`), and reading it settles what everything else had only
+//! bounded. In order:
+//!
+//! 1. A direction at `+0xc` is rebuilt from `+0xf8` through a rotation.
+//! 2. **The body's own position is the query point.** `FUN_00406ba0` copies
+//!    `body + 0x20` into the request record — so the rider projects *itself*
+//!    onto the wave, rather than aiming a query somewhere else.
+//! 3. The solver's search scale is `1 + |movement since last frame|`, from the
+//!    previous solved point cached at `+0x990..+0x998`.
+//! 4. `FUN_005c25d0` solves the closest point on the wave.
+//! 5. If the solved x falls inside a range table at `DAT_0090cd38`,
+//!    `FUN_005c22b0` replaces that point with the **marker-1 line's** point —
+//!    the authored ride line. Otherwise the same call runs against a
+//!    stack-local query record instead of the object's.
+//! 6. The 540-byte query record at `+0x338` is copied to `+0x11c`, which is
+//!    therefore the previous frame's.
+//! 7. `+0xa84` decays by `0.6 * DAT_006682c4 * dt` and is capped at **7.0**,
+//!    and the momentum is then **assigned**: `momentum = direction * +0xa84 *
+//!    mass`. A perpendicular correction, built from how far the target moved,
+//!    is accumulated on top.
+//! 8. The body's matrix and position are mirrored into the scene node.
+//! 9. **`body + 0x20` is assigned the solved point.**
+//!
+//! Step 9 is the one that matters, and it sharpens the earlier reading rather
+//! than overturning it. The dominant path does not spring the rider toward the
+//! wave at all — **it places them on it**. The `4.0`-per-second approach in
+//! `FUN_004b5d40` is a separate, gated path (`this[0xf0] && this[0xf2] &&
+//! !this[0xf6]`), so it is an adjustment layered on placement, not the main
+//! mechanism.
+//!
+//! Step 7 matters nearly as much: the momentum is *assigned* from a direction
+//! and a decaying scalar, not accumulated from forces. So the rider's velocity
+//! is an output of where the wave put them, which is why no integrator was
+//! ever going to turn up.
+//!
 //! # The board is a point constrained to the wave
 //!
 //! This is the structural fact everything else hangs off, and it was reached
@@ -146,9 +184,9 @@
 //!   `-4.5` is *not* a gravity vector: it has 113, 59 and 61 writers spread
 //!   across `0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No
 //!   dedicated gravity constant was found in `0x4af000`..`0x4af740`.
-//! - **What `FUN_005c22b0`'s query position is**: the three call sites pass
-//!   `player + 0x36c + 0x338`, `+0x554` and a stack local. Those decide where
-//!   on the wave the rider sits, so they are the steering.
+//! - **What steers.** The query point is the body's own position, so steering
+//!   has to enter through the direction at `+0xc`/`+0xf8` or through `+0xa84`,
+//!   and neither has been traced to an input.
 //! - **The `+0xe0` turn gain.**
 //! - **What puts the body in state 7**, or in 4, 5 or `0x12`.
 //!
@@ -163,8 +201,24 @@
 //! reaches for a `top_speed` constant is reaching for something the original
 //! does not have.
 
+/// The scalar the rider's momentum is assigned from, capped at this.
+///
+/// `FUN_004b50e0` decays `+0xa84` by `0.6 * DAT_006682c4 * dt`, caps it here,
+/// and then writes `momentum = direction * +0xa84 * mass`. So this is a limit
+/// on the *assignment*, not a clamp on an accumulated velocity — which is why
+/// searching for a `|v|` clamp found nothing.
+///
+/// It is also not a speed limit in world units: the shipped demos record
+/// speeds up to 30, four times this. The direction it multiplies is not a
+/// unit vector.
+pub const SPEED_SCALAR_CAP: f32 = 7.0;
+
 /// How fast the body's horizontal position closes on its wave-surface target,
-/// per second. `DAT_0062e328`.
+/// per second, on the **gated** path. `DAT_0062e328`.
+///
+/// Not the main mechanism: `FUN_004b50e0` assigns the body's position to the
+/// solved wave point outright. This approach runs in `FUN_004b5d40`, behind
+/// two flags, as an adjustment on top of that.
 ///
 /// The step is `pos -= (pos - target) * dt * CONSTRAINT_RATE`, on x and z only
 /// — the y line is a multiply by `DAT_0062e2b0` = 0.0 that the compiler kept,
@@ -480,6 +534,7 @@ mod tests {
         let bare = |g: f32| TURN_COEFFICIENT * g * TURN_FACTOR * 0.25 * FRAME_STEP / (TURN_LIMIT * g);
         assert!((bare(1.0) - bare(7.0)).abs() < 1e-6);
     }
+
 
     #[test]
     fn the_motion_defaults_are_in_offset_order() {

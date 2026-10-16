@@ -2044,6 +2044,44 @@ exists is thrust at `40 * amount` against the decays above —
 is **emergent**, and a reimplementation reaching for a `top_speed` constant is
 reaching for something the original does not have.
 
+### The rider's frame, read in full
+
+`FUN_004b50e0(dt)` is the per-frame update on the motion object
+(`player + 0x36c`). Reading it settles what the rest of this section had only
+bounded:
+
+1. A direction at `+0xc` is rebuilt from `+0xf8` through a rotation.
+2. **The body's own position is the query point** — `FUN_00406ba0` copies
+   `body + 0x20` into the request record. The rider projects *itself* onto the
+   wave.
+3. The solver's search scale is `1 + |movement since last frame|`, from the
+   previous solved point at `+0x990..+0x998`. (That is the `fsqrt`-then-`+1.0`
+   this document earlier left murky.)
+4. `FUN_005c25d0` solves the closest point on the wave.
+5. If the solved x falls inside a range table at `DAT_0090cd38`,
+   `FUN_005c22b0` replaces it with the **marker-1 line's** point.
+6. The 540-byte query record at `+0x338` is copied to `+0x11c`, so that is the
+   previous frame's.
+7. `+0xa84` decays by `0.6 * DAT_006682c4 * dt`, is capped at **7.0**, and the
+   momentum is then **assigned**: `momentum = direction * +0xa84 * mass`, plus
+   a perpendicular correction built from how far the target moved.
+8. The body's matrix and position are mirrored into the scene node.
+9. **`body + 0x20` is assigned the solved point.**
+
+Step 9 sharpens the reading below rather than overturning it: the dominant
+path does not spring the rider toward the wave, **it places them on it**. The
+4.0-per-second approach is a separate path behind two flags, an adjustment
+layered on placement.
+
+Step 7 matters nearly as much. The momentum is assigned from a direction and a
+decaying scalar, not accumulated from forces — so the rider's velocity is an
+*output* of where the wave put them, which is why no integrator was ever going
+to turn up, and why the 7.0 cap is not a speed limit (the demos reach 30).
+
+What steers is now the open question. The query point is the body's own
+position, so steering must enter through the direction at `+0xc`/`+0xf8` or
+through `+0xa84`, and neither has been traced to an input.
+
 ### The board is a point constrained to the wave
 
 This is the answer, and it was reached by failing to find something. Four
