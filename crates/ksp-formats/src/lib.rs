@@ -34,6 +34,7 @@ pub mod rider;
 pub mod scene;
 pub mod spline;
 pub mod st2;
+pub mod trickdata;
 pub mod wave;
 pub mod wavedata;
 pub mod wavemode;

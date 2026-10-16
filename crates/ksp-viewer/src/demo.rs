@@ -161,6 +161,18 @@ impl Demo {
         Some(Vec3::from(s.velocity(ksp_formats::rider::MASS)))
     }
 
+    /// The animation clip playing right now, by name.
+    ///
+    /// The recording carries a clip id per frame and its own first manifest is
+    /// the clip table, so a demo can say what trick the surfer is doing:
+    /// `ALL_TRK_TUBE_SPITOUT_1`, `ALL_AIR_ROASTBEEF`, and so on. Clips
+    /// prefixed with a surfer's initials rather than `ALL_` are that surfer's
+    /// own.
+    pub fn clip(&self) -> Option<&str> {
+        let (i, _) = self.frame_at(self.clock);
+        self.replay.clip_at(i)
+    }
+
     /// The rider's state id at the current clock, for the overlay.
     pub fn state(&self) -> u8 {
         let (i, _) = self.frame_at(self.clock);

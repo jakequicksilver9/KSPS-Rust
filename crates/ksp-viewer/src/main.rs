@@ -1281,13 +1281,17 @@ fn run_timeline(
             // is shown is what the original game did, not what this viewer
             // computed.
             Some(d) => format!(
-                "{}    demo {} {:.0}/{:.0} s  state {:#04x}{}",
+                "{}    demo {} {:.0}/{:.0} s  state {:#04x}{}
+{}",
                 timeline.report(),
                 d.name,
                 d.clock,
                 d.duration(),
                 d.state(),
-                if d.playing { "" } else { "  [paused]" }
+                if d.playing { "" } else { "  [paused]" },
+                // What the recorded surfer is actually doing, from the clip
+                // the recording plays.
+                d.clip().unwrap_or("")
             ),
             None => timeline.report(),
         };

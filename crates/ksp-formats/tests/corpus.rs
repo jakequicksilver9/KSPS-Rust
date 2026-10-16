@@ -1711,3 +1711,153 @@ fn the_marker_path_is_a_line_on_the_wave() {
     assert_eq!(waves, 27, "shipped waves");
     assert!(probes > 500, "{probes} probes");
 }
+
+/// `TRICKDATA.DAT` matches its format string, and names a PlayStation pad.
+#[test]
+fn trickdata_matches_its_format_string() {
+    use ksp_formats::trickdata::{self, Button, FIELDS, ROWS};
+
+    let Some(root) = data_root() else {
+        return skip("trickdata_matches_its_format_string");
+    };
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name()
+                .is_ok_and(|n| n.to_ascii_uppercase().ends_with("TRICKDATA.DAT"))
+            {
+                table = Some(trickdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let table = table.expect("found TRICKDATA.DAT");
+    assert_eq!(table.len(), ROWS, "tricks");
+    assert_eq!(FIELDS, 5);
+
+    // Every face button of a PlayStation pad is used, which is what makes the
+    // vocabulary a reading of the hardware rather than a guess.
+    let used: std::collections::BTreeSet<Button> =
+        table.iter().flat_map(|t| t.combo).collect();
+    for b in [Button::Square, Button::Circle, Button::Triangle, Button::Cross] {
+        assert!(used.contains(&b), "{b:?} never appears");
+    }
+    assert!(used.contains(&Button::L1) && used.contains(&Button::R1));
+    assert!(used.contains(&Button::Launch) && used.contains(&Button::Release));
+
+    // A combo never has a gap in it: PAD_NONE only ever pads the tail.
+    for (i, t) in table.iter().enumerate() {
+        let n = t.length();
+        for k in 0..n {
+            assert_ne!(t.combo[k], Button::None, "trick {i} has a gap");
+        }
+    }
+
+    // The unattributed first number tracks combo length, which is the only
+    // thing that can be said about it. Asserting the pattern keeps the claim
+    // honest if the reading ever changes.
+    for t in &table {
+        if t.length() == 3 {
+            assert!(t.threshold >= 20, "three-token combo with {}", t.threshold);
+        }
+    }
+    assert!(table.iter().all(|t| t.score >= 0 && t.score <= 2400));
+}
+
+/// The initials column of `SURFERDATA.DAT`, for a surfer index.
+fn surfer_initials(root: &Path, surfer: u32) -> Option<String> {
+    for path in stash_paths(root) {
+        let bytes = fs::read(&path).ok()?;
+        let Ok(stash) = st2::Stash::parse(&bytes) else {
+            continue;
+        };
+        for e in &stash.entries {
+            if !e
+                .name()
+                .is_ok_and(|n| n.to_ascii_uppercase().ends_with("SURFERDATA.DAT"))
+            {
+                continue;
+            }
+            let text = stash.payload(e).ok()?;
+            let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+            let text = String::from_utf8_lossy(&text[..end]).into_owned();
+            let line = text.lines().filter(|l| !l.trim().is_empty()).nth(surfer as usize)?;
+            // Column 6 is the two-letter code the clip names use.
+            return line.split(',').map(str::trim).nth(6).map(str::to_string);
+        }
+    }
+    None
+}
+
+/// A replay's first manifest is the animation clip table, in clip-id order.
+///
+/// Every clip id a demo uses must land on a real name. A wrong mask for the
+/// clip field would give ids that run past the table or hit placeholders, so
+/// this checks the field boundary as much as the manifest.
+#[test]
+fn every_replay_clip_id_names_an_animation() {
+    use ksp_formats::replay;
+
+    let Some(root) = data_root() else {
+        return skip("every_replay_clip_id_names_an_animation");
+    };
+    let dir = root.join("DEMOS");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return skip("every_replay_clip_id_names_an_animation");
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpl")))
+        .collect();
+    paths.sort();
+    assert_eq!(paths.len(), 3);
+
+    for path in &paths {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let bytes = fs::read(path).expect("read replay");
+        let r = replay::parse(&bytes).expect(&name);
+
+        let mut ids: Vec<u16> = r.input.iter().map(|i| i.clip_a()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert!(ids.len() > 50, "{name}: only {} distinct clips", ids.len());
+        // Clips are either shared (`ALL_`) or specific to one surfer, prefixed
+        // with that surfer's initials. So the per-surfer clips a demo plays
+        // must be its *own* surfer's -- which ties the replay header's surfer
+        // id, SURFERDATA.DAT's initials column and the clip table together.
+        let initials = surfer_initials(&root, r.surfer)
+            .unwrap_or_else(|| panic!("{name}: no surfer row {}", r.surfer));
+        let mut personal = 0usize;
+        for id in &ids {
+            let clip = r
+                .clip_name(*id)
+                .unwrap_or_else(|| panic!("{name}: clip id {id} names nothing"));
+            if clip.starts_with("ALL_") {
+                continue;
+            }
+            assert!(
+                clip.starts_with(&format!("{initials}_")),
+                "{name}: surfer {} is {initials}, but clip id {id} is {clip:?}",
+                r.surfer
+            );
+            personal += 1;
+        }
+        assert!(personal > 0, "{name}: no per-surfer clips at all");
+        // And the ones that matter are surfing clips, not menu assets.
+        let surfing = ids
+            .iter()
+            .filter_map(|i| r.clip_name(*i))
+            .filter(|c| {
+                c.contains("_TRK_") || c.contains("_AIR_") || c.contains("_BAS_")
+                    || c.contains("_TRN_")
+            })
+            .count();
+        assert!(
+            surfing * 2 > ids.len(),
+            "{name}: only {surfing} of {} clips are surfing clips",
+            ids.len()
+        );
+    }
+}

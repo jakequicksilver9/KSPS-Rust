@@ -2203,6 +2203,76 @@ a gain in it (8b), and three buttons that progressively tighten a turn are
 three values for that gain. The **order** is the game's; what the three
 multipliers are is not recorded anywhere found so far.
 
+## 8d. `TRICKDATA.DAT`, and what names a trick
+
+### The trick table
+
+95 lines in `SYSTEM.ST2`, read by one `sscanf` whose format string at
+`0x679034` is `%[^,], %[^,], %[^,], %d, %d,` — three button tokens then two
+integers, and all 95 rows have exactly those five fields.
+
+**The tokens settle what 8c could only read.** They are spelled out:
+
+```
+PAD_SQUARE  PAD_CIRCLE  PAD_TRIANGLE  PAD_CROSS   PAD_L1  PAD_R1
+PAD_U  PAD_D  PAD_L  PAD_R  PAD_UL  PAD_UR  PAD_DL  PAD_DR
+PAD_NONE  PAD_LAUNCH  PAD_RELEASE
+```
+
+Square, Circle, Triangle, Cross, L1 and R1 is a **PlayStation pad**. So the
+`@S`, `@C`, `@T` and `@X` of the tutorial text are those four face buttons —
+inferred from the letters in 8c, confirmed here by a second file that has
+nothing to do with the first.
+
+`PAD_LAUNCH` and `PAD_RELEASE` are moments rather than buttons, which matches
+the tutorial exactly: hold Cross up the face and *release it at the lip*.
+
+The first integer is small — 0, 4, 7, 8, 20, 26 or 35 — and tracks the combo's
+length: single-token rows are almost all 0, two-token rows 4 to 20,
+three-token rows 26 or 35. It reads as a difficulty or a timing window and is
+**not attributed**. The second is a score, 100 to 2400.
+
+The table is positional and carries no names, and a sweep of `GLOBALTEXT.DAT`
+finds no list of 95 trick names.
+
+### What does name them: the clip table
+
+The `.RPL` files' first manifest — 902 lines this document previously wrote
+off as a build manifest of placeholders — is the **animation clip table, in
+clip-id order**. 886 distinct names, in a clear scheme:
+
+```
+ALL_BAS_CROUCH          ALL_TRK_FACE_HEADSTAND_1   ALL_TRK_TUBE_SPITOUT_1
+ALL_TRK_AERIAL_HOP_DOWN ALL_TRK_FLOAT_B_C_1        ALL_AIR_ROASTBEEF
+ALL_TRN_GRAB_R_6        ALL_TRK_TUBE_LAYBACK_R_3   ALL_AIR_RODEO_1
+```
+
+`ALL_BAS_*` basics, `ALL_TRK_FACE_*` face tricks, `ALL_TRK_TUBE_*` tube
+tricks, `ALL_AIR_*` and `ALL_TRK_AERIAL_*` airs, `ALL_TRN_*` turns,
+`ALL_TRK_FLOAT_*` floaters, with `_L_n`/`_R_n` suffixes for left and right
+variants at increasing intensity.
+
+That the ids index it was a guess worth testing, and it held: **every** clip
+id used by every shipped demo is in range and resolves to a real animation —
+92, 75 and 92 distinct ids, none landing on a placeholder or past the end.
+That is also an independent check on the per-frame record's clip field, since
+a wrong mask would give ids that resolve to nonsense.
+
+### A three-way agreement
+
+Not every clip starts `ALL_`. The rest carry a **surfer's initials**:
+`RM_BAS_STAND_1`, `NF_TRN_L_2`. And the demo that plays them is that surfer's
+— `REPLAY0`'s header says surfer 6, which is row 6 of `SURFERDATA.DAT`, Rob
+Machado, initials `RM`; `REPLAY8` says 5, Nathan Fletcher, `NF`.
+
+So the replay header's surfer id, `SURFERDATA.DAT`'s initials column and the
+clip table all agree, and the corpus test
+`every_replay_clip_id_names_an_animation` asserts it: a demo's per-surfer
+clips must carry its own surfer's initials.
+
+The viewer's overlay now names the clip during demo playback, so what the
+recorded surfer is doing can be read off the screen.
+
 ## 9. Evidence
 
 | What | Where | Evidence ID |

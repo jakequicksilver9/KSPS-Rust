@@ -301,6 +301,33 @@ impl Replay {
         best
     }
 
+    /// The name of an animation clip, by its id.
+    ///
+    /// **The first manifest is the clip table, in clip-id order.** That was a
+    /// guess worth testing and it held: every clip id used by every shipped
+    /// demo is in range and resolves to a real surfing animation —
+    /// `ALL_BAS_CROUCH`, `ALL_TRK_TUBE_SPITOUT_1`, `ALL_AIR_ROASTBEEF`,
+    /// `ALL_AIR_RODEO_1` — 92, 75 and 92 distinct ids, none landing on a
+    /// placeholder or off the end.
+    ///
+    /// That is also an independent check on the field boundary: a wrong mask
+    /// for [`FrameRecord::clip_a`] would give ids that resolve to nonsense or
+    /// run past the table.
+    ///
+    /// The names follow a scheme — `ALL_BAS_*` basics, `ALL_TRK_FACE_*` face
+    /// tricks, `ALL_TRK_TUBE_*` tube tricks, `ALL_AIR_*` and
+    /// `ALL_TRK_AERIAL_*` airs, `ALL_TRN_*` turns, `ALL_TRK_FLOAT_*` floaters
+    /// — with `_L_n` and `_R_n` suffixes for left and right variants.
+    pub fn clip_name(&self, id: u16) -> Option<&str> {
+        let name = self.manifests[0].get(id as usize)?;
+        (!name.is_empty() && name != "PLACE HOLDER").then_some(name.as_str())
+    }
+
+    /// The clip playing on channel A at `frame`, by name.
+    pub fn clip_at(&self, frame: usize) -> Option<&str> {
+        self.clip_name(self.input.get(frame)?.clip_a())
+    }
+
     /// The sample covering `frame`, by the writer's four-frames-per-sample
     /// rule.
     pub fn sample_for_frame(&self, frame: usize) -> Option<&Sample> {
