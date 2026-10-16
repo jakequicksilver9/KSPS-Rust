@@ -20,6 +20,31 @@
 //! the rider is in or near a breaking section will therefore disagree, and the
 //! useful statistic is the bulk of the distribution rather than its tail.
 //!
+//! # Which way the wave breaks
+//!
+//! The probe runs twice, once with the crest mirrored, because
+//! `DAT_00952a20` — the flag for which way a wave breaks — has been
+//! unattributed since the `.WAVE` work, and a recording can discriminate it. A
+//! rider can be above the water but not under it, so **the share of samples
+//! buried more than 0.5 below the surface** is a one-sided test that does not
+//! care about airs or the missing warp.
+//!
+//! | demo | as recorded | mirrored | reading |
+//! | --- | --- | --- | --- |
+//! | Pipeline 2 | 4.5% buried | 22.3% | **not mirrored**, clearly |
+//! | Bells | 3.9% | 1.9% | **mirrored** — and 61% to 82% within 1.0 |
+//! | Mundaka Cloudy | 11.4% | 14.2% | ambiguous |
+//!
+//! Pipeline and Bells answering **opposite** is the point: a single
+//! coordinate-handedness convention would have moved them together, so this is
+//! a per-beach property, which is what `DAT_00952a20` is. What sets it is
+//! still unknown.
+//!
+//! Mundaka fits badly either way, three times worse than the other two, so
+//! something else about that beach is wrong here — most likely which of its
+//! three `.BEACH` rows the demo actually rode, since they differ in scale by
+//! ±5% and this takes the one nearest 1.0.
+//!
 //! # What it measured
 //!
 //! Against all three shipped demos, with the breaking warp absent:
@@ -100,6 +125,15 @@ fn main() {
             demo.samples.len()
         );
 
+        // Run the whole comparison twice, once with the crest mirrored. Which
+        // way a wave breaks is `DAT_00952a20`, set per beach by something not
+        // yet identified -- but a mirrored wave sampled unmirrored puts the
+        // rider under the water, so the recording can say which it was.
+        let extent = (
+            surface.index_to_x.eval(0.0),
+            surface.index_to_x.eval((surface.x_samples - 1) as f32),
+        );
+        for mirrored in [false, true] {
         let mut errors: Vec<f32> = Vec::new();
         let mut off_grid = 0usize;
         for (i, s) in demo.samples.iter().enumerate() {
@@ -113,7 +147,10 @@ fn main() {
             let (scale, offset) = osc.map_or((1.0, 0.0), |o| (o.scale(phase), o.offset(phase)));
 
             // The resting profile at the rider's crest position.
-            let [x, y, z] = s.position_b;
+            let [mut x, y, z] = s.position_b;
+            if mirrored {
+                x = (extent.0 + extent.1) - x;
+            }
             let profile = surface.profile(x, scale, offset);
             let (z0, z1) = (profile.at(0.0).1, profile.at(rows).1);
             let (lo, hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
@@ -144,6 +181,7 @@ fn main() {
         let n = abs.len();
         let mean = abs.iter().sum::<f32>() / n as f32;
         let bias = errors.iter().sum::<f32>() / n as f32;
+        println!("  -- {} --", if mirrored { "mirrored" } else { "as recorded" });
         println!(
             "  {n} on the grid, {off_grid} off it ({:.0}% usable)",
             100.0 * n as f32 / (n + off_grid) as f32
@@ -181,6 +219,16 @@ fn main() {
             "  within 1.0 of the surface: {close} of {n} ({:.0}%)",
             100.0 * close as f32 / n as f32
         );
+        // The decisive statistic. A rider can be above the water; a rider
+        // cannot be under it. So the share of samples buried in the surface is
+        // a one-sided test of whether the surface is in the right place, and
+        // it does not care about airs or the missing warp.
+        let buried = errors.iter().filter(|e| **e < -0.5).count();
+        println!(
+            "  buried more than 0.5 below it: {buried} ({:.1}%)  <- the one-sided test",
+            100.0 * buried as f32 / n as f32
+        );
+        }
     }
 }
 
