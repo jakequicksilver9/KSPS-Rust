@@ -2347,6 +2347,39 @@ clips must carry its own surfer's initials.
 The viewer's overlay now names the clip during demo playback, so what the
 recorded surfer is doing can be read off the screen.
 
+## 8c. Two methods, and one of them nearly went wrong
+
+### Most "who writes this field?" questions do not need a decompiler
+
+A global's address is four literal bytes in the instruction stream, and a
+field's offset is four more. So finding every reference to one is a search over
+`.text`, not a decompilation: `DAT_00952a20`'s single writer came back in about
+a second, against the two minutes a decompiler run costs on this binary. The
+same scan found `+0xa84`'s six writers and showed that `0x6e9768` has **thirty
+references and no writes at all**, which is itself the answer — it is BSS,
+filled by a block copy rather than by any instruction.
+
+### But the obvious way to do it is wrong
+
+The first version decoded *backwards* from the four matched bytes until it
+found an instruction containing them. That produces confident nonsense:
+`adc eax, 0x6e9768`, `or eax, 0x948cc0`, `sbb eax, 0x951bc0` — none of which
+exist. The same four bytes sit inside other instructions at other alignments,
+and a wrong alignment usually still decodes into something.
+
+The fix is to sweep forward from real function entries, which MSVC marks by
+padding runs of `0xCC`, so every instruction reported begins where an
+instruction actually begins. Under that sweep `0x6e9768`'s "writes" vanish and
+`DAT_00952a20`'s single writer survives unchanged — which is the check that
+matters, because the mirror-flag finding was made with the broken version.
+
+That is the third time in this effort that something decoded cleanly and was
+still wrong, after the jump table read at the wrong stride and the two
+readings taken from the shape of the data alone. **A decode that does not
+complain is not a decode that is correct**, and the way to tell the difference
+is always the same: start from a boundary you have independent reason to
+trust.
+
 ## 9. Evidence
 
 | What | Where | Evidence ID |
