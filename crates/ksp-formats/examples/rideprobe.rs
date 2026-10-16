@@ -40,10 +40,17 @@
 //! a per-beach property, which is what `DAT_00952a20` is. What sets it is
 //! still unknown.
 //!
-//! Mundaka fits badly either way, three times worse than the other two, so
-//! something else about that beach is wrong here — most likely which of its
-//! three `.BEACH` rows the demo actually rode, since they differ in scale by
-//! ±5% and this takes the one nearest 1.0.
+//! Mundaka fits badly either way, three times worse than the other two. It is
+//! **not** the `.BEACH` row: running all three of its waves changes the buried
+//! share by less than half a percent, because a ±5% scale moves the surface
+//! very little. The likely answer is the barrel. Mundaka Cloudy is a long
+//! hollow left, and a rider inside a barrel is *under* an overhanging lip —
+//! which is exactly the geometry the warp creates and this probe omits. So
+//! the unwarped surface sits above them and they read as buried.
+//!
+//! That reading makes the Mundaka number evidence for the model rather than
+//! against it, which is a conclusion worth distrusting; it is recorded as a
+//! reading, and the way to settle it is to reconstruct the warp.
 //!
 //! # What it measured
 //!
@@ -108,21 +115,24 @@ fn main() {
             println!("{name}: {:?} is not a career level", demo.level);
             continue;
         };
-        let Some((grid, row)) = find_wave(root, &id) else {
+        let Some(candidates) = find_wave(root, &id) else {
             println!("{name}: no .BEACH for {id}");
             continue;
         };
-        let surface = Surface::build(&grid, row.scale).expect("surface");
-        let osc = wavedata::find(&table, &row.wavedata).and_then(Oscillators::from_record);
-        let rows = (surface.z_samples - 1) as f32;
-
         println!("{}", "=".repeat(74));
         println!(
-            "{name}  {} -> {id}, wave {} ({}), {} samples",
+            "{name}  {} -> {id}, {} samples, {} candidate waves",
             demo.level,
-            row.wave,
-            row.wavedata,
-            demo.samples.len()
+            demo.samples.len(),
+            candidates.len()
+        );
+        for (grid, row) in &candidates {
+        let surface = Surface::build(grid, row.scale).expect("surface");
+        let osc = wavedata::find(&table, &row.wavedata).and_then(Oscillators::from_record);
+        let rows = (surface.z_samples - 1) as f32;
+        println!(
+            "  wave {} score {} scale {:.2} ({})",
+            row.wave, row.score, row.scale, row.wavedata
         );
 
         // Run the whole comparison twice, once with the crest mirrored. Which
@@ -135,7 +145,6 @@ fn main() {
         );
         for mirrored in [false, true] {
         let mut errors: Vec<f32> = Vec::new();
-        let mut off_grid = 0usize;
         for (i, s) in demo.samples.iter().enumerate() {
             // The wave's phase at the frame this sample covers, straight out
             // of the per-frame track.
@@ -155,7 +164,6 @@ fn main() {
             let (z0, z1) = (profile.at(0.0).1, profile.at(rows).1);
             let (lo, hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
             if z < lo || z > hi {
-                off_grid += 1;
                 continue;
             }
             // Invert z to a row, then read the height there.
@@ -179,28 +187,14 @@ fn main() {
         let mut abs: Vec<f32> = errors.iter().map(|e| e.abs()).collect();
         abs.sort_by(f32::total_cmp);
         let n = abs.len();
-        let mean = abs.iter().sum::<f32>() / n as f32;
-        let bias = errors.iter().sum::<f32>() / n as f32;
-        println!("  -- {} --", if mirrored { "mirrored" } else { "as recorded" });
-        println!(
-            "  {n} on the grid, {off_grid} off it ({:.0}% usable)",
-            100.0 * n as f32 / (n + off_grid) as f32
-        );
-        println!(
-            "  |height error|: p50 {:.3}  p90 {:.3}  p99 {:.3}  max {:.3}  mean {:.3}",
-            abs[n / 2],
-            abs[n * 9 / 10],
-            abs[n * 99 / 100],
-            abs[n - 1],
-            mean
-        );
-        println!("  signed mean (bias): {bias:+.3}");
+        println!("    -- {} --", if mirrored { "mirrored" } else { "as recorded" });
         // The mean is pulled about by airs and barrel samples, so the signed
         // median says more about whether there is a constant offset.
         let mut signed = errors.clone();
         signed.sort_by(f32::total_cmp);
+        let close = abs.iter().filter(|e| **e < 1.0).count();
         println!(
-            "  signed error: p10 {:+.3}  p50 {:+.3}  p90 {:+.3}",
+            "    signed error: p10 {:+.3}  p50 {:+.3}  p90 {:+.3}",
             signed[n / 10],
             signed[n / 2],
             signed[n * 9 / 10]
@@ -209,25 +203,17 @@ fn main() {
         let shift = signed[n / 2];
         let mut shifted: Vec<f32> = errors.iter().map(|e| (e - shift).abs()).collect();
         shifted.sort_by(f32::total_cmp);
-        println!(
-            "  after removing that offset: p50 {:.3}  p90 {:.3}",
-            shifted[n / 2],
-            shifted[n * 9 / 10]
-        );
-        let close = abs.iter().filter(|e| **e < 1.0).count();
-        println!(
-            "  within 1.0 of the surface: {close} of {n} ({:.0}%)",
-            100.0 * close as f32 / n as f32
-        );
         // The decisive statistic. A rider can be above the water; a rider
         // cannot be under it. So the share of samples buried in the surface is
         // a one-sided test of whether the surface is in the right place, and
         // it does not care about airs or the missing warp.
         let buried = errors.iter().filter(|e| **e < -0.5).count();
         println!(
-            "  buried more than 0.5 below it: {buried} ({:.1}%)  <- the one-sided test",
-            100.0 * buried as f32 / n as f32
+            "    buried {buried} ({:.1}%)   within 1.0: {:.0}%",
+            100.0 * buried as f32 / n as f32,
+            100.0 * close as f32 / n as f32
         );
+        }
         }
     }
 }
@@ -249,8 +235,11 @@ fn find_wavedata(root: &Path) -> Option<Vec<wavedata::Record>> {
     None
 }
 
-/// The beach's grid and its `.BEACH` row, for the wave closest to scale 1.
-fn find_wave(root: &Path, id: &str) -> Option<(wave::Wave, wave::BeachWave)> {
+/// Every one of the beach's waves with its `.BEACH` row.
+///
+/// All of them, because which one a demo rode is not recorded and the rows
+/// differ in scale, so the fit itself has to say.
+fn find_wave(root: &Path, id: &str) -> Option<Vec<(wave::Wave, wave::BeachWave)>> {
     for path in stashes(root) {
         let Ok(bytes) = fs::read(&path) else { continue };
         let Ok(stash) = st2::Stash::parse(&bytes) else {
@@ -272,14 +261,21 @@ fn find_wave(root: &Path, id: &str) -> Option<(wave::Wave, wave::BeachWave)> {
                 continue;
             }
             let rows = wave::parse_beach(stash.payload(e).ok()?).ok()?;
-            let row = rows
-                .iter()
-                .min_by(|a, b| (a.scale - 1.0).abs().total_cmp(&(b.scale - 1.0).abs()))?
-                .clone();
-            let wanted = format!("{}.WAVE", row.wave.to_ascii_uppercase());
-            let entry = stash.find(&wanted)?;
-            let grid = wave::Wave::parse(stash.payload(entry).ok()?).ok()?;
-            return Some((grid, row));
+            let mut out = Vec::new();
+            for row in rows {
+                let wanted = format!("{}.WAVE", row.wave.to_ascii_uppercase());
+                let Some(entry) = stash.find(&wanted) else {
+                    continue;
+                };
+                let Ok(payload) = stash.payload(entry) else {
+                    continue;
+                };
+                let Ok(grid) = wave::Wave::parse(payload) else {
+                    continue;
+                };
+                out.push((grid, row));
+            }
+            return Some(out);
         }
     }
     None
