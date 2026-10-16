@@ -18,6 +18,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use ksp_formats::breakfile::{BreakScript, Lcg, Mode};
 use ksp_formats::wave::Wave;
+use ksp_formats::spline::Spline;
 use ksp_formats::wavemode::{
     ModeCurve, Oscillators, Ripple, Stage, Surface, WavePhase, WaveVelocity,
 };
@@ -767,6 +768,42 @@ impl WaveSample<'_> {
     pub fn rows(&self) -> f32 {
         (self.surface.z_samples - 1) as f32
     }
+
+    /// The fractional row the **marker-1 path** passes through at a crest
+    /// position — the wave's authored ride line.
+    ///
+    /// `FUN_005c22b0`, which computes the rider's target point, binary-searches
+    /// the marker-1 knot table and Horners the marker-1 spline's coefficients.
+    /// So the line the authors drew through each `.WAVE` is the line the rider
+    /// is held to, which is what the marker planes were *for* — a question
+    /// this project left open from the `.WAVE` work until the physics hunt
+    /// answered it from the other end.
+    ///
+    /// The spline gives a **z**, and everything here works in rows, so this
+    /// inverts the profile: z is monotonic across the face, so a bisection
+    /// finds the row. `None` when the target z is off this profile's range,
+    /// which happens near the ends of a warped crest.
+    pub fn ride_row(&self, ride_line: &Spline, x: f32) -> Option<f32> {
+        let want = ride_line.eval(x);
+        let profile = self.surface.profile(self.line(x), self.osc.0, self.osc.1);
+        let (mut lo, mut hi) = (0.0f32, self.rows());
+        let (z_lo, z_hi) = (profile.at(lo).1, profile.at(hi).1);
+        // Bisection needs the target bracketed and the sense of the axis known.
+        let rising = z_hi > z_lo;
+        if (rising && (want < z_lo || want > z_hi)) || (!rising && (want > z_lo || want < z_hi)) {
+            return None;
+        }
+        for _ in 0..24 {
+            let mid = 0.5 * (lo + hi);
+            let z = profile.at(mid).1;
+            if (z < want) == rising {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(0.5 * (lo + hi))
+    }
 }
 
 pub fn rebuild_warped(
@@ -952,6 +989,11 @@ pub struct WarpState {
     pub ripple: Option<Ripple>,
     /// The wave's life in seconds, from the `.BEACH` row.
     pub life: f32,
+    /// The marker-1 spline: the wave's authored ride line.
+    ///
+    /// Fitted once at load, because `FUN_005c22b0` evaluates this very spline
+    /// to find the rider's target point. See [`WaveSample::ride_row`].
+    pub ride_line: Option<Spline>,
 }
 
 /// This beach's surface oscillators, looked up in `WAVEDATA.DAT`.

@@ -87,8 +87,15 @@ impl Default for Handling {
 pub struct Surfer {
     /// Position along the crest.
     pub x: f32,
-    /// Position across the face, as a fractional grid row.
+    /// Position across the face, as a fractional grid row. Derived each frame
+    /// from the ride line and [`Surfer::off_line`]; not set directly.
     pub row: f32,
+    /// How far off the wave's ride line the rider has steered, in rows.
+    ///
+    /// The engine holds the rider's target to the marker-1 path, so a rider is
+    /// always somewhere relative to that line rather than at an absolute place
+    /// on the face. Turning moves this; the line supplies the rest.
+    pub off_line: f32,
     /// Speed, from the thrust stage. No limit: the engine has none.
     pub speed: f32,
     /// Which way the board is pointing, in radians about the wave's up axis.
@@ -112,6 +119,7 @@ impl Surfer {
         Surfer {
             x,
             row: rows * 0.62,
+            off_line: 0.0,
             speed: 0.0,
             heading: std::f32::consts::PI,
             at: Vec3::ZERO,
@@ -179,10 +187,13 @@ pub fn board_mesh() -> Mesh {
 ///    `+-21 * g`, where `gain` is 1.5 once the speed passes 5 and 1.0 below.
 ///    This is the part that makes speed matter: you cannot turn hard until you
 ///    are moving.
-/// 3. **Query.** The heading walks a point across the wave, and the surface is
-///    sampled there. In the engine this is a 540-byte query record built from
-///    the body's orientation matrix; here it is the heading directly, which is
-///    the one arrow in the chain that has not been read.
+/// 3. **Query.** The heading walks a point along the crest, and where across
+///    the face it sits comes from the wave's **own ride line** — the marker-1
+///    path, which `FUN_005c22b0` evaluates to find the rider's target. So the
+///    authors' drawn line through each `.WAVE` is what holds the rider on the
+///    wave, and steering only moves them relative to it. (In the engine the
+///    query is a 540-byte record built from the body's orientation matrix;
+///    using the heading directly is the one arrow in the chain not yet read.)
 /// 4. **Constraint.** `pos += (target - pos) * 4.0 * dt`, on **x and z only**
 ///    — the engine's y line is a multiply by zero the compiler kept. About
 ///    6.7% of the gap per frame: a quarter-second time constant. That lag is
@@ -198,6 +209,7 @@ pub fn drive(
     surfer: &mut Surfer,
     handling: &Handling,
     sample: &WaveSample,
+    ride_line: Option<&ksp_formats::spline::Spline>,
     steer: f32,
     thrust: f32,
     dt: f32,
@@ -215,8 +227,9 @@ pub fn drive(
     // the face is the row axis, so the heading resolves into the two.
     let rows = sample.rows();
     surfer.x += surfer.speed * surfer.heading.cos() * dt;
-    surfer.row = (surfer.row + surfer.speed * surfer.heading.sin() * dt * handling.carve * 0.1)
-        .clamp(0.6, rows - 0.6);
+    surfer.off_line = (surfer.off_line
+        + surfer.speed * surfer.heading.sin() * dt * handling.carve * 0.1)
+        .clamp(-OFF_LINE_LIMIT, OFF_LINE_LIMIT);
     if surfer.speed.abs() > 1.0 {
         surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };
     }
@@ -231,6 +244,14 @@ pub fn drive(
     } else if surfer.x > b8 {
         surfer.x = b4;
     }
+
+    // The wave's own ride line supplies where across the face the query sits;
+    // steering only moves the rider relative to it. Off the ends of the crest
+    // the line has nothing to say, and the last row is held instead.
+    if let Some(row) = ride_line.and_then(|s| sample.ride_row(s, surfer.x)) {
+        surfer.row = row + surfer.off_line;
+    }
+    surfer.row = surfer.row.clamp(0.6, rows - 0.6);
 
     // 4. The constraint, toward the surface point under the query.
     let target = sample.at(surfer.x, surfer.row);
@@ -250,6 +271,10 @@ pub fn drive(
     let n = sample.normal(surfer.x, surfer.row);
     surfer.up = surfer.up.lerp(n, (dt * 8.0).min(1.0)).normalize_or(Vec3::Y);
 }
+
+/// How far off the ride line a rider may steer, in grid rows. **Invented** —
+/// the engine's own limit, if it has one, has not been found.
+const OFF_LINE_LIMIT: f32 = 3.0;
 
 /// Half the board's length, in the crest direction, for the contact points.
 const HALF_LEN: f32 = 1.05 * BOARD_SCALE;

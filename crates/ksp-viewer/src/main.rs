@@ -1640,7 +1640,15 @@ fn ride(
         - (keys.pressed(KeyCode::ArrowDown) as i32 as f32);
 
     let dt = time.delta_secs().min(0.05);
-    surf::drive(&mut surfer, &handling, &sample, steer, thrust, dt);
+    surf::drive(
+        &mut surfer,
+        &handling,
+        &sample,
+        warp.ride_line.as_ref(),
+        steer,
+        thrust,
+        dt,
+    );
     let placed = surf::transform(&surfer, &sample);
     for (mut transform, _) in &mut board {
         *transform = placed;

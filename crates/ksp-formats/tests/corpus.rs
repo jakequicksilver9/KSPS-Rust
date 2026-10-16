@@ -1652,3 +1652,62 @@ fn the_wave_velocity_formula_reproduces_the_demos() {
     }
     assert_eq!(tested, 3, "demos checked against the formula");
 }
+
+/// The marker-1 path lies on the wave, and a row can be found for it.
+///
+/// `FUN_005c22b0` — the function that computes the rider's target point —
+/// binary-searches the marker-1 knot table and Horners the marker-1 spline's
+/// coefficients. So the line the authors drew through each `.WAVE` is the line
+/// the rider is held to, which is what the marker planes are *for*.
+///
+/// That reading makes a prediction the data can refute: the spline's z at any
+/// crest position must land **inside** the face at that position, because a
+/// ride line off the wave would be meaningless. Checking it across every
+/// shipped wave is what turns the attribution into something tested.
+#[test]
+fn the_marker_path_is_a_line_on_the_wave() {
+    use ksp_formats::wave;
+    use ksp_formats::wavemode::Surface;
+
+    let Some(root) = data_root() else {
+        return skip("the_marker_path_is_a_line_on_the_wave");
+    };
+    let mut waves = 0usize;
+    let mut probes = 0usize;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if !e.name().is_ok_and(|n| n.to_ascii_uppercase().ends_with(".WAVE")) {
+                continue;
+            }
+            let name = e.name().expect("name").to_string();
+            let grid = wave::Wave::parse(stash.payload(e).expect("payload")).expect(&name);
+            let Some(line) = grid.marker_spline() else {
+                panic!("{name}: no marker-1 spline");
+            };
+            let surface = Surface::build(&grid, 1.0).expect("surface");
+            waves += 1;
+
+            // Probe between the first and last marker knot, where the fit is
+            // interpolating rather than extrapolating.
+            let path_pts = grid.marker_path();
+            let (x0, x1) = (path_pts[0][0], path_pts[path_pts.len() - 1][0]);
+            let rows = (surface.z_samples - 1) as f32;
+            for i in 0..=20 {
+                let x = x0 + (x1 - x0) * (i as f32 / 20.0);
+                let want = line.eval(x);
+                let profile = surface.profile(x, 1.0, 0.0);
+                let (lo, hi) = (profile.at(0.0).1, profile.at(rows).1);
+                let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+                assert!(
+                    want >= lo - 0.5 && want <= hi + 0.5,
+                    "{name}: the ride line at x={x} is z={want}, outside the face's {lo}..{hi}"
+                );
+                probes += 1;
+            }
+        }
+    }
+    assert_eq!(waves, 27, "shipped waves");
+    assert!(probes > 500, "{probes} probes");
+}

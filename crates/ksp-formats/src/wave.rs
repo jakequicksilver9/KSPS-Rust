@@ -107,7 +107,12 @@
 //!
 //! The marker-1 points are handed to `FUN_004f0b30` together with three
 //! output arrays, which is a curve fit through them: they define a **path
-//! along the wave**. Markers 2 and 3 each delimit a **span of x** by their
+//! along the wave** — and that path is now attributed. It is **the rider's
+//! line**. `FUN_005c22b0`, the function that computes where the surfer's body
+//! is pulled toward each frame, binary-searches this very knot table and
+//! Horners this very spline's coefficients, so the line the authors drew
+//! through each `.WAVE` is the line a rider is held to. See
+//! [`Wave::marker_spline`]. Markers 2 and 3 each delimit a **span of x** by their
 //! extreme indices and contribute one z position apiece, and the engine then
 //! binary-searches the z table for those positions to turn them back into
 //! grid indices. So the two are zone boundaries, distinguished from each
@@ -275,7 +280,21 @@ impl Wave {
             .collect()
     }
 
-    /// Fit the engine's spline through [`Wave::marker_path`].
+    /// Fit the engine's spline through [`Wave::marker_path`] — **the rider's
+    /// line**.
+    ///
+    /// `FUN_005c22b0` computes the point the rider's body is constrained
+    /// toward each frame, and it does so by binary-searching the marker-1 knot
+    /// table (`DAT_00949078`, count `DAT_0092c654`) and Horner-ing the
+    /// marker-1 spline's coefficients (`0x951178`, `0x9511b8`, `0x9511f8`,
+    /// `0x951238` — the same tables `0x5bc72b` fits). So this curve is what
+    /// holds a surfer on the wave.
+    ///
+    /// The corpus test `the_marker_path_is_a_line_on_the_wave` checks the
+    /// prediction that follows: across all 27 shipped waves, the fitted z at
+    /// any crest position lands inside the face at that position. A ride line
+    /// off the wave would be meaningless, so that is a reading this data could
+    /// have refuted.
     ///
     /// Returns `None` when a file has fewer than three marker-1 points, which
     /// no shipped file does. Knots are de-duplicated first, the way the

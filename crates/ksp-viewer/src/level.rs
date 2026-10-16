@@ -590,6 +590,7 @@ fn load_wave(
             mirrored: false,
             ripple,
             life: row.life,
+            ride_line: grid.marker_spline(),
         });
     }
     let (active_min, active_max) = grid.active_bounds(row.scale, 0.5);

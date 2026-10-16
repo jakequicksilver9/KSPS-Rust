@@ -2104,9 +2104,37 @@ however carefully the forces are chosen.
 
 ### What is still missing
 
-- **`FUN_005c22b0`'s query position** — its first two arguments, which the
-  three sites pass as `player + 0x36c + 0x338`, `+0x554` and a stack local.
-  Those decide where on the wave the rider sits, so they are the steering.
+### The marker-1 planes are the rider's line
+
+An item open since the `.WAVE` work, closed from the far end. `FUN_005c22b0`,
+which computes the point the rider is pulled toward, binary-searches
+`DAT_00949078` with count `DAT_0092c654` and Horners `0x951178`, `0x9511b8`,
+`0x9511f8` and `0x951238` — the **marker-1 spline**, the same tables `0x5bc72b`
+fits. So the curve the authors drew through each `.WAVE`'s marker plane is
+what holds a surfer on the wave.
+
+That reading makes a prediction, and the corpus test
+`the_marker_path_is_a_line_on_the_wave` checks it: across all 27 shipped
+waves, the fitted z at any crest position must land inside the face at that
+position, because a ride line off the wave would be meaningless. It does, at
+every one of 567 probes.
+
+### What is still missing
+
+- **Where the query position comes from.** `FUN_005c22b0`'s first two
+  arguments are not vectors but **540-byte query records** at
+  `player + 0x36c + 0x338` and `+0x554` — adjacent, since
+  `0x338 + 0x21c = 0x554` exactly — copied wholesale with `rep movsd`. What
+  builds one, and whether it reads the body's orientation matrix at `+0x2c`,
+  is the one arrow in the chain still unread.
+- **`FUN_005c25d0`**, the solver wrapper, is read: it bounds-tests the query
+  against the crest's `x[0]`/`x[last]` (`DAT_006840b4`/`b8`) and matching z
+  bounds (`DAT_006840bc`/`c0`), falls back to an open-water branch with region
+  id 4 when outside, and builds the solver's flag word from which output slots
+  the caller supplied — confirming this document's **slope** (`0x20`) and
+  **region id** (`0x40`) bits from the requester's side. The rider never asks
+  for `0x100`. What it projects is a stack local whose x and z are filled in
+  earlier, so that remains open.
 - **`FUN_004cf580`'s 56 arms** beyond the two read.
 - **The `+0xe0` turn gain**, and what puts the body in state 7, 4, 5 or `0x12`.
 - **`0x4a6a58` / `0x4a6c1b`**, the one cluster from the whole-image scan with
