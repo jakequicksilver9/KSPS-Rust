@@ -256,10 +256,15 @@ fn material_for(
 
 /// Load every placed entity of a scene into the world.
 #[allow(clippy::too_many_arguments)]
+/// Build a level's scenery and its wave.
+///
+/// `breaks_right` is `BEACHDATA.DAT` column 7, the engine's `DAT_00952a20`,
+/// which mirrors the breaking line.
 pub fn load(
     stash: &st2::Stash,
     scene: &scene::Scene,
     terrain: &scene::Terrain,
+    breaks_right: bool,
     index: &mut TextureIndex,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -413,7 +418,14 @@ pub fn load(
     //
     // Of those, draw the one nearest scale 1.0, so the shape on screen is as
     // close to as-authored as the beach offers.
-    if let Some(info) = load_wave(stash, &terrain_stem(scene), commands, meshes, materials) {
+    if let Some(info) = load_wave(
+        stash,
+        &terrain_stem(scene),
+        breaks_right,
+        commands,
+        meshes,
+        materials,
+    ) {
         pieces.push(Piece {
             centre: (info.min + info.max) * 0.5,
             radius: (info.max - info.min).length() * 0.5,
@@ -457,6 +469,7 @@ pub fn load(
 fn load_wave(
     stash: &st2::Stash,
     stem: &str,
+    breaks_right: bool,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -585,9 +598,9 @@ fn load_wave(
             surface,
             scale: row.scale,
             mesh,
-            // Which way the wave breaks is DAT_00952a20, set per beach by
-            // something not yet identified; left false until it is.
-            mirrored: false,
+            // Which way the wave breaks: `DAT_00952a20`, which the engine
+            // sets from column 7 of `BEACHDATA.DAT`.
+            mirrored: breaks_right,
             ripple,
             life: row.life,
             ride_line: grid.marker_spline(),

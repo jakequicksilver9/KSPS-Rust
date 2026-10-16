@@ -1861,3 +1861,78 @@ fn every_replay_clip_id_names_an_animation() {
         );
     }
 }
+
+/// Column 7 of `BEACHDATA.DAT` is which way the wave breaks.
+///
+/// The engine reads it through a runtime table, so the column was identified
+/// from two directions that had nothing to do with each other: the shipped
+/// demos, by reconstructing the wave under the recorded rider, and the real
+/// world, because nineteen of these beaches are real breaks whose handedness
+/// is a matter of record.
+#[test]
+fn the_break_direction_column_matches_the_real_world() {
+    use ksp_formats::beachdata::{self, BREAK_DIRECTION_COLUMN, Field};
+
+    let Some(root) = data_root() else {
+        return skip("the_break_direction_column_matches_the_real_world");
+    };
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("BEACHDATA.DAT")) {
+                table = Some(beachdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let Some(table) = table else {
+        return skip("the_break_direction_column_matches_the_real_world");
+    };
+
+    // A direction flag has to be a flag.
+    for b in &table {
+        assert!(
+            matches!(b.fields[BREAK_DIRECTION_COLUMN], Field::Int(0) | Field::Int(1)),
+            "{}: column {BREAK_DIRECTION_COLUMN} is {:?}",
+            b.id(),
+            b.fields[BREAK_DIRECTION_COLUMN]
+        );
+    }
+
+    // And it has to agree with where these waves break. `true` is a right.
+    const KNOWN: [(&str, bool); 19] = [
+        ("PIPELINE", false),
+        ("MUNDAKA", false),
+        ("MUNDAKA2", false),
+        ("GLAND", false),
+        ("GLAND2", false),
+        ("TEAHUPOO", false),
+        ("TEANIGHT", false),
+        ("TEAEVE", false),
+        ("BELLS", true),
+        ("BELLSNIGHT", true),
+        ("JAWS", true),
+        ("JAWSBIG", true),
+        ("KIRRA", true),
+        ("KIRRA2", true),
+        ("MAVERICKS", true),
+        ("MAVBIG", true),
+        ("TRESTLES", true),
+        ("CURRENSPOINT", true),
+        ("JEFFERSONBAY", true),
+    ];
+    for (id, right) in KNOWN {
+        let b = beachdata::find(&table, id).unwrap_or_else(|| panic!("no beach {id}"));
+        assert_eq!(
+            b.breaks_right(),
+            right,
+            "{id} breaks {} in the world but the table says otherwise",
+            if right { "right" } else { "left" }
+        );
+    }
+
+    // The demos agree too, on the two they can discriminate.
+    assert!(beachdata::find(&table, "BELLS").expect("Bells").breaks_right());
+    assert!(!beachdata::find(&table, "PIPELINE").expect("Pipeline").breaks_right());
+}

@@ -625,10 +625,13 @@ fn load_mesh(
                             .ok()
                     })
                     .unwrap_or_default();
+                let breaks_right =
+                    beach_breaks_right(&data_root(), &request.stash.to_string_lossy());
                 let mut loaded = level::load(
                     &stash,
                     &parsed,
                     &terrain,
+                    breaks_right,
                     &mut index,
                     &mut commands,
                     &mut meshes,
@@ -1420,6 +1423,81 @@ fn warp_surface(
     if let Some(mut slot) = meshes.get_mut(&warp.mesh) {
         *slot = mesh;
     }
+}
+
+/// Which way this beach's wave breaks, from `BEACHDATA.DAT` column 7.
+///
+/// That column is the engine's `DAT_00952a20`: `FUN_005bafcb` sets the flag
+/// from a per-beach record and `FUN_005be2b0` uses it to mirror the breaking
+/// line. See [`ksp_formats::beachdata::BREAK_DIRECTION_COLUMN`] for how the
+/// column was identified, since the engine reads it through a runtime table
+/// rather than from the file directly.
+///
+/// Defaults to a left when the beach is not in the table, which is what the
+/// viewer did for every beach before this was known.
+fn beach_breaks_right(root: &Path, stash_path: &str) -> bool {
+    let stem = stash_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(stash_path)
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let Some(table) = find_beachdata(root) else {
+        return false;
+    };
+    // A beach's stash stem is its `stash` column, not its id.
+    let row = table
+        .iter()
+        .find(|b| b.stash().eq_ignore_ascii_case(&stem))
+        .or_else(|| ksp_formats::beachdata::find(&table, &stem));
+    match row {
+        Some(b) => {
+            info!(
+                "{} breaks {}",
+                b.id(),
+                if b.breaks_right() { "right" } else { "left" }
+            );
+            b.breaks_right()
+        }
+        None => {
+            warn!("{stem} is not in BEACHDATA.DAT; assuming it breaks left");
+            false
+        }
+    }
+}
+
+fn find_beachdata(root: &Path) -> Option<Vec<ksp_formats::beachdata::Beach>> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&p) else { continue };
+            let Ok(stash) = st2::Stash::parse(&bytes) else {
+                continue;
+            };
+            for entry in &stash.entries {
+                if entry
+                    .name()
+                    .is_ok_and(|n| n.to_ascii_uppercase().ends_with("BEACHDATA.DAT"))
+                {
+                    return ksp_formats::beachdata::parse(stash.payload(entry).ok()?).ok();
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Find this beach's `WAVEDATA.DAT` record and read its two oscillators.

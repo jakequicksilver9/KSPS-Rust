@@ -37,6 +37,37 @@
 
 use crate::{Error, Result};
 
+/// Column 7: **which way the wave breaks**. 1 is a right, 0 a left.
+///
+/// `FUN_005bafcb` sets the engine's `DAT_00952a20` from the first dword of a
+/// 532-byte per-beach record at `0x6e9910`, indexed by the level:
+///
+/// ```text
+/// i   = *(DAT_0071bff4 + 0x268)              // the level
+/// DAT_00952a20 = *(u32 *)(0x6e9910 + i * 532) != 0
+/// ```
+///
+/// and `FUN_005be2b0` uses that flag to mirror the breaking line through
+/// `(b4 + b8) - x`. The table is filled at run time, so the column had to be
+/// found from the other end — and three independent things agree on this one:
+///
+/// - **The shipped demos.** Reconstructing the wave under each recorded rider
+///   and counting how often they end up buried in it says Bells is mirrored
+///   (3.9% buried against 1.9% when mirrored) and Pipeline is not (4.5%
+///   against 22.3%). Column 7 reads 1 for Bells and 0 for Pipeline.
+/// - **The real world.** Of the 25 beaches, 19 are real surf breaks whose
+///   handedness is a matter of record. Column 7 matches **all 19**: Pipeline,
+///   Mundaka, G-Land and Teahupoo are lefts and read 0; Bells, Jaws, Kirra,
+///   Mavericks, Trestles, Currens Point and Jefferson Bay are rights and read
+///   1, as do their night and big variants.
+/// - It is 0 or 1 on every row, which a direction flag must be.
+///
+/// Two other columns, 40 and 42, are also boolean and also fit the three
+/// demo-measured beaches. They match the real world on 11 of 19, which is
+/// chance. That is what makes column 7 the answer rather than merely a
+/// candidate.
+pub const BREAK_DIRECTION_COLUMN: usize = 7;
+
 /// Fields in a row, from the format string at `0x670798`.
 pub const FIELDS: usize = 88;
 
@@ -110,6 +141,16 @@ impl Beach {
 
     pub fn float(&self, column: usize) -> Option<f32> {
         self.fields.get(column).and_then(Field::as_float)
+    }
+
+    /// Whether this wave breaks right, from [`BREAK_DIRECTION_COLUMN`].
+    ///
+    /// This is the engine's `DAT_00952a20`, which mirrors the breaking line.
+    pub fn breaks_right(&self) -> bool {
+        matches!(
+            self.fields.get(BREAK_DIRECTION_COLUMN),
+            Some(Field::Int(1))
+        )
     }
 }
 
@@ -209,6 +250,8 @@ mod tests {
         assert_eq!(b.fields[5], Field::Name("BOTTOM".into()));
         assert_eq!(b.fields[6], Field::Name("BOTTOM_WALL".into()));
         assert_eq!(b.fields[7], Field::Int(1));
+        // Antarctica breaks right.
+        assert!(b.breaks_right());
         assert_eq!(b.fields[18], Field::Float(1.5));
         assert_eq!(b.fields[47], Field::Hex(0xFF0A_2B1E));
         assert_eq!(b.fields[61], Field::Hex(0xff80_8080));

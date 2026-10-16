@@ -2142,6 +2142,42 @@ however carefully the forces are chosen.
 
 ### What is still missing
 
+### Which way a wave breaks: `BEACHDATA.DAT` column 7
+
+Unattributed since the `.WAVE` work, and now closed by three things that had
+nothing to do with each other.
+
+**The code.** `DAT_00952a20` has exactly one writer in the whole image,
+`FUN_005bafcb`:
+
+```
+i = *(DAT_0071bff4 + 0x268)                       // the level
+DAT_00952a20 = *(u32 *)(0x6e9910 + i * 532) != 0
+```
+
+That table is filled at run time, so the column behind it had to be found from
+elsewhere.
+
+**The demos.** Reconstructing the wave under each recorded rider and counting
+how often they end up buried in it discriminates the two cases: Bells reads
+3.9% buried as recorded against 1.9% mirrored, Pipeline 4.5% against 22.3% —
+opposite answers, so it is per-beach. Column 7 reads 1 for Bells and 0 for
+Pipeline.
+
+**The real world.** Nineteen of the 25 beaches are real surf breaks whose
+handedness is a matter of record, and **column 7 matches all nineteen**:
+
+| left, column 7 = 0 | right, column 7 = 1 |
+| --- | --- |
+| Pipeline, Mundaka, Mundaka2, G-Land, G-Land2, Teahupoo, Tea Night, Tea Eve | Bells, Bells Night, Jaws, Jaws Big, Kirra, Kirra2, Mavericks, Mav Big, Trestles, Currens Point, Jefferson Bay |
+
+Two other columns, 40 and 42, are also boolean and also fit the three
+demo-measured beaches; both match the real world on 11 of 19, which is chance.
+That is what makes column 7 the answer rather than a candidate.
+
+The viewer now mirrors each beach accordingly. It had `mirrored: false`
+hardcoded, so until now every right-hander was drawn backwards.
+
 ### The marker-1 planes are the rider's line
 
 An item open since the `.WAVE` work, closed from the far end. `FUN_005c22b0`,
