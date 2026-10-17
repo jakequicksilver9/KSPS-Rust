@@ -489,6 +489,15 @@ fn engine_surface(grid: &Wave, scale: f32) -> Option<Mesh> {
         }
     }
 
+    // Texture coordinates in **world units over a tile**, not in grid
+    // indices: the grid is 15 by 15 over a wave tens of units across and the
+    // warp moves its columns about, so index-space coordinates would stretch
+    // the water wherever the wave is steepest.
+    let uvs: Vec<[f32; 2]> = positions
+        .iter()
+        .map(|p| [p[0] / WATER_TILE, p[2] / WATER_TILE])
+        .collect();
+
     Some(
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -496,10 +505,18 @@ fn engine_surface(grid: &Wave, scale: f32) -> Option<Mesh> {
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U32(indices)),
     )
 }
+
+/// How many world units one tile of the water texture covers.
+///
+/// The wave is about 100 units along the crest and 30 across the face, and the
+/// surfer is 2 units tall, so a tile of this size puts a few repeats across
+/// the face — which is the scale the game's own water reads at.
+pub const WATER_TILE: f32 = 8.0;
 
 /// Marks the smooth engine-surface view of the wave.
 #[derive(Component)]
@@ -691,6 +708,19 @@ pub fn spawn_break_band(
         BreakBand,
         crate::Piece("WAVE break band".to_string()),
     ));
+}
+
+/// The water's own textures, named by the engine at `0x684654`.
+///
+/// `wtc`, `CubeEnv`, `wtcnormal`, `wtcspecular` and `FomE`. The two with
+/// `.IFL` extensions are animated sequences — the foam runs to 51 frames —
+/// which is how the engine's water moves.
+#[derive(Default, Clone)]
+pub struct WaterTextures {
+    /// `wtcnormal`, the surface normal map.
+    pub normal: Option<Handle<Image>>,
+    /// `FomE`, the foam sequence's first frame.
+    pub foam: Option<Handle<Image>>,
 }
 
 /// Marks the warped surface: the wave as the engine actually builds it.
@@ -924,12 +954,20 @@ fn warped_mesh(
     }
 
     let normals = warp_normals(&positions, WARP_COLUMNS, nz);
+    // World-unit texture coordinates, as in `engine_surface`: the warp moves
+    // columns about, so index-space coordinates would stretch the water
+    // exactly where the wave is steepest and the stretch would show most.
+    let uvs: Vec<[f32; 2]> = positions
+        .iter()
+        .map(|p| [p[0] / WATER_TILE, p[2] / WATER_TILE])
+        .collect();
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_indices(Indices::U32(indices))
 }
@@ -948,10 +986,12 @@ fn warp_normals(positions: &[[f32; 3]], nx: usize, nz: usize) -> Vec<[f32; 3]> {
 }
 
 /// Spawn the warped view, hidden until asked for.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_warped(
     grid: &Wave,
     scale: f32,
     label: &str,
+    water: WaterTextures,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -966,8 +1006,15 @@ pub fn spawn_warped(
             // dark base multiplied by vertex colour swallowed the foam
             // entirely, which is why the water looked uniform.
             base_color: Color::WHITE,
+            // The game's own `wtcnormal`, which is what gives the water a
+            // surface rather than a shade. It is an .IFL, an animated
+            // sequence; this takes its first frame.
+            normal_map_texture: water.normal,
             unlit: false,
-            perceptual_roughness: 0.5,
+            // Water is smooth, and the roughness is what decides whether the
+            // normal map reads at all.
+            perceptual_roughness: 0.22,
+            reflectance: 0.35,
             double_sided: true,
             cull_mode: None,
             ..default()

@@ -422,9 +422,11 @@ pub fn load(
         stash,
         &terrain_stem(scene),
         breaks_right,
+        index,
         commands,
         meshes,
         materials,
+        images,
     ) {
         pieces.push(Piece {
             centre: (info.min + info.max) * 0.5,
@@ -466,13 +468,16 @@ pub fn load(
 /// do not), when its rows are unreadable, or when the grid it names is not in
 /// the stash -- which happens for exactly one shipped beach, `TEA EVE`, whose
 /// table spells the grid `teaeve` while the file is `TEA EVE.WAVE`.
+#[allow(clippy::too_many_arguments)]
 fn load_wave(
     stash: &st2::Stash,
     stem: &str,
     breaks_right: bool,
+    index: &mut TextureIndex,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
 ) -> Option<crate::wave::WaveInfo> {
     // Seven stashes ship both `NAME.BEACH` and `NAME2.BEACH`. For Jaws the two
     // tables name the same grid at the same three scales and differ only in
@@ -554,7 +559,26 @@ fn load_wave(
     crate::wave::spawn_break_band(commands, meshes, materials);
 
     // The wave as the engine actually builds it: warped by the breaking line.
-    if let Some(mesh) = crate::wave::spawn_warped(&grid, row.scale, &label, commands, meshes, materials)
+    // The game's own water textures, named by the engine at `0x684654`.
+    // `.IFL` sequences resolve to their first frame through the index, which
+    // is also how the viewer handles every other animated texture.
+    let water = crate::wave::WaterTextures {
+        normal: index
+            .resolve("wtcnormal")
+            .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+            .map(|image| images.add(image)),
+        foam: index
+            .resolve("FomE")
+            .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+            .map(|image| images.add(image)),
+    };
+    info!(
+        "water textures: wtcnormal {}, FomE {}",
+        if water.normal.is_some() { "yes" } else { "no" },
+        if water.foam.is_some() { "yes" } else { "no" }
+    );
+    if let Some(mesh) =
+        crate::wave::spawn_warped(&grid, row.scale, &label, water, commands, meshes, materials)
         && let Some(surface) = ksp_formats::wavemode::Surface::build(&grid, row.scale)
     {
         info!(
