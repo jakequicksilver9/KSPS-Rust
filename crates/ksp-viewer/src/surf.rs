@@ -184,8 +184,15 @@ impl Rider {
 
     /// Advance one frame, given what the rider is doing.
     ///
-    /// Returns true if the state changed.
-    pub fn step(&mut self, speed: f32, turn_rate: f32, dt: f32) -> bool {
+    /// `move_held` is the turn modifier down this frame, which picks a
+    /// tighter turn's state. Returns true if the state changed.
+    pub fn step(
+        &mut self,
+        speed: f32,
+        turn_rate: f32,
+        dt: f32,
+        move_held: Option<crate::pad::Move>,
+    ) -> bool {
         use ksp_formats::state::{Activity, Side};
         let was = self.state;
         self.frames += 1;
@@ -208,15 +215,24 @@ impl Rider {
                     self.state
                 }
             }
-            // Up and riding: the turn rate picks the state, which is what the
-            // recordings show those states holding.
+            // Up and riding: the turn rate picks the state, and a held
+            // modifier picks a tighter one. These are the ids the recordings
+            // hold while doing each of these things.
             Some(a) if a.is_surfing() => {
-                if turn_rate > TURN_STATE_RATE {
-                    0x1c
-                } else if turn_rate < -TURN_STATE_RATE {
-                    0x3d
-                } else {
-                    0x4a
+                let right = turn_rate > TURN_STATE_RATE;
+                let left = turn_rate < -TURN_STATE_RATE;
+                match (move_held, right, left) {
+                    (Some(crate::pad::Move::TailSlide), true, _) => 0x29,
+                    (Some(crate::pad::Move::TailSlide), _, true) => 0x2a,
+                    (Some(crate::pad::Move::GrabTurn), true, _) => 0x14,
+                    (Some(crate::pad::Move::GrabTurn), _, true) => 0x35,
+                    // A carve has only a right-handed id in the recordings;
+                    // left falls back to the plain turn rather than invent
+                    // one.
+                    (Some(crate::pad::Move::Carve), true, _) => 0x32,
+                    (_, true, _) => 0x1c,
+                    (_, _, true) => 0x3d,
+                    _ => 0x4a,
                 }
             }
             _ => self.state,
@@ -580,19 +596,19 @@ mod tests {
         let mut r = Rider::default();
         // Below the take-off speed he stays down however long he paddles.
         for _ in 0..600 {
-            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT);
+            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT, None);
         }
         assert_eq!(r.activity(), Some(Activity::Paddling));
 
         // At it, he takes off.
-        r.step(TAKE_OFF_SPEED, 0.0, DT);
+        r.step(TAKE_OFF_SPEED, 0.0, DT, None);
         assert_eq!(r.activity(), Some(Activity::TakeOff));
         assert!(!r.can_paddle() && !r.can_turn(), "take-off does neither");
 
         // Which lasts about a clip, and then he is up.
         let mut t = 0.0;
         while r.activity() == Some(Activity::TakeOff) && t < 5.0 {
-            r.step(10.0, 0.0, DT);
+            r.step(10.0, 0.0, DT, None);
             t += DT;
         }
         assert!(
@@ -612,16 +628,16 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(10.0, TURN_STATE_RATE + 1.0, DT);
+        r.step(10.0, TURN_STATE_RATE + 1.0, DT, None);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
         assert_eq!(r.state, 0x1c);
 
-        r.step(10.0, -TURN_STATE_RATE - 1.0, DT);
+        r.step(10.0, -TURN_STATE_RATE - 1.0, DT, None);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
         assert_eq!(r.state, 0x3d);
 
         // And letting go returns him to standing.
-        r.step(10.0, 0.0, DT);
+        r.step(10.0, 0.0, DT, None);
         assert_eq!(r.activity(), Some(Activity::Standing));
     }
 
@@ -632,7 +648,7 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(0.5, 0.0, DT);
+        r.step(0.5, 0.0, DT, None);
         assert_eq!(r.activity(), Some(Activity::Paddling));
     }
 
@@ -649,7 +665,7 @@ mod tests {
             (5.0, 0.0),
         ] {
             for _ in 0..120 {
-                r.step(speed, rate, DT);
+                r.step(speed, rate, DT, None);
                 seen.push(r.state);
             }
         }
@@ -661,5 +677,35 @@ mod tests {
                 "{state:#04x} is not a state any recording reaches"
             );
         }
+    }
+
+    /// A held modifier picks a tighter turn's state, in the game's own order.
+    #[test]
+    fn a_held_modifier_picks_a_tighter_turn() {
+        use crate::pad::Move;
+
+        let hard = TURN_STATE_RATE + 1.0;
+        let mut r = Rider { state: 0x4a, frames: 0 };
+        r.step(10.0, hard, DT, Some(Move::TailSlide));
+        assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Right)));
+        r.step(10.0, -hard, DT, Some(Move::TailSlide));
+        assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Left)));
+
+        r.step(10.0, hard, DT, Some(Move::GrabTurn));
+        assert_eq!(r.activity(), Some(Activity::Snap(Side::Right)));
+        r.step(10.0, -hard, DT, Some(Move::GrabTurn));
+        assert_eq!(r.activity(), Some(Activity::Snap(Side::Left)));
+
+        // A carve has a right-handed id in the recordings and no left-handed
+        // one, so turning left with it held stays the plain turn rather than
+        // inventing a state.
+        r.step(10.0, hard, DT, Some(Move::Carve));
+        assert_eq!(r.activity(), Some(Activity::Carving(Side::Right)));
+        r.step(10.0, -hard, DT, Some(Move::Carve));
+        assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
+
+        // And none of them does anything while the turn is gentle.
+        r.step(10.0, 0.0, DT, Some(Move::TailSlide));
+        assert_eq!(r.activity(), Some(Activity::Standing));
     }
 }

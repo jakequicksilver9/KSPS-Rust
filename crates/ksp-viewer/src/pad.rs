@@ -84,6 +84,8 @@ pub struct Controls {
     pub thrust: f32,
     /// How much the held modifier tightens the turn; 1.0 when none is held.
     pub tightness: f32,
+    /// Which hold-modifier is down, if any.
+    pub move_held: Option<Move>,
     /// Camera look, from the right stick.
     pub look: Vec2,
     /// Reset the view.
@@ -92,6 +94,22 @@ pub struct Controls {
     pub toggle_demo: bool,
     /// Whether any of this came from a pad rather than the keyboard.
     pub from_pad: bool,
+}
+
+/// A held turn modifier, in the game's own order of tightness.
+///
+/// From `GLOBALTEXT.DAT`: "TO CARVE HOLD DOWN @S", "TO MAKE AN AGGRESSIVE
+/// TIGHT TURN HOLD DOWN @C", "TO MAKE THE TIGHTEST TURN POSSIBLE, HOLD DOWN
+/// @T". The buttons are the recovered mapping; which rider state each one
+/// reaches is this viewer's, chosen from the states the recordings name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// Square / X: a carve.
+    Carve,
+    /// Circle / B: a grab turn, mapped to the snap states.
+    GrabTurn,
+    /// Triangle / Y: a tail slide.
+    TailSlide,
 }
 
 fn dead(v: f32) -> f32 {
@@ -119,8 +137,16 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
         - (keys.pressed(KeyCode::ArrowLeft) as i32 as f32);
     c.thrust = (keys.pressed(KeyCode::ArrowUp) as i32 as f32)
         - (keys.pressed(KeyCode::ArrowDown) as i32 as f32);
-    if keys.pressed(KeyCode::ShiftLeft) {
+    // The keyboard gets the same three, in the same order.
+    if keys.pressed(KeyCode::KeyZ) {
+        c.tightness = TAIL_SLIDE;
+        c.move_held = Some(Move::TailSlide);
+    } else if keys.pressed(KeyCode::KeyX) {
+        c.tightness = GRAB_TURN;
+        c.move_held = Some(Move::GrabTurn);
+    } else if keys.pressed(KeyCode::ShiftLeft) {
         c.tightness = CARVE;
+        c.move_held = Some(Move::Carve);
     }
 
     let Some(pad) = pads.iter().next() else {
@@ -152,15 +178,16 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
 
     // The three hold-modifiers, in the game's own order of tightness. The
     // tightest held wins rather than them multiplying together.
-    c.tightness = if pad.pressed(GamepadButton::North) {
-        TAIL_SLIDE
+    if pad.pressed(GamepadButton::North) {
+        c.tightness = TAIL_SLIDE;
+        c.move_held = Some(Move::TailSlide);
     } else if pad.pressed(GamepadButton::East) {
-        GRAB_TURN
+        c.tightness = GRAB_TURN;
+        c.move_held = Some(Move::GrabTurn);
     } else if pad.pressed(GamepadButton::West) {
-        CARVE
-    } else {
-        c.tightness
-    };
+        c.tightness = CARVE;
+        c.move_held = Some(Move::Carve);
+    }
 
     let look = pad.right_stick();
     c.look = Vec2::new(dead(look.x), dead(look.y));

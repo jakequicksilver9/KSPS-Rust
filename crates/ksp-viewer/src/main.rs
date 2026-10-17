@@ -65,6 +65,11 @@ struct RiderClips {
     carve_right: String,
     paddle: String,
     take_off: String,
+    snap_left: String,
+    snap_right: String,
+    slide_left: String,
+    slide_right: String,
+    falling: String,
 }
 
 
@@ -93,6 +98,11 @@ fn rider_pose(
     let want = match rider_state.activity() {
         Some(Activity::Paddling) | Some(Activity::Lying) => &clips.paddle,
         Some(Activity::TakeOff) => &clips.take_off,
+        Some(Activity::Falling) | Some(Activity::Air) => &clips.falling,
+        Some(Activity::Snap(Side::Right)) => &clips.snap_right,
+        Some(Activity::Snap(Side::Left)) => &clips.snap_left,
+        Some(Activity::TailSlide(Side::Right)) => &clips.slide_right,
+        Some(Activity::TailSlide(Side::Left)) => &clips.slide_left,
         Some(a) => match a.side() {
             Some(Side::Right) => &clips.carve_right,
             Some(Side::Left) => &clips.carve_left,
@@ -426,6 +436,12 @@ fn spawn_rider(
     let clips = RiderClips {
         paddle: "ALL_LIE_PADDEL.ANMX".to_string(),
         take_off: "ALL_TAKE_OFF_REG_1.ANMX".to_string(),
+        // The shared clips the recordings play in these states.
+        snap_left: "ALL_TRN_SNAP_L_1.ANMX".to_string(),
+        snap_right: "ALL_TRN_SNAP_R_1.ANMX".to_string(),
+        slide_left: "ALL_TRN_L_TAILSLIDE_1.ANMX".to_string(),
+        slide_right: "ALL_TRN_R_TAILSLIDE_1.ANMX".to_string(),
+        falling: "ALL_BAS_FREEFALL_1.ANMX".to_string(),
         stand: pick(
             format!("{initials}_BAS_STAND_1.ANMX"),
             "ALL_W_1_R_GOB.ANMX",
@@ -463,8 +479,15 @@ fn spawn_rider(
     }
 
     info!(
-        "rider poses: {} / {} / {} / {} / {}",
-        clips.paddle, clips.take_off, clips.stand, clips.carve_left, clips.carve_right
+        "rider poses: paddle {} / stand {} / carve {} {} / snap {} {} / slide {} {}",
+        clips.paddle,
+        clips.stand,
+        clips.carve_left,
+        clips.carve_right,
+        clips.snap_left,
+        clips.snap_right,
+        clips.slide_left,
+        clips.slide_right,
     );
     commands.insert_resource(clips);
 
@@ -632,7 +655,8 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [g] play the demo, [r] reset\n                        pad: left stick turns, up or [A] for speed, [X] carve, [B] grab turn, [Y] tail slide, right stick looks, [start] resets";
+                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [g] play the demo, [r] reset
+                        arrows ride: left/right turn, up/down paddle; [shift] carve, [x] grab turn, [z] tail slide\n                        pad: left stick turns, up or [A] for speed, [X] carve, [B] grab turn, [Y] tail slide, right stick looks, [start] resets";
 
 fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
@@ -2434,7 +2458,7 @@ fn ride(
         paddling,
         steering,
     );
-    rider_state.step(surfer.speed, surfer.turn.rate, dt);
+    rider_state.step(surfer.speed, surfer.turn.rate, dt, controls.move_held);
     let placed = surf::transform(&surfer, &sample);
     for (mut transform, _) in &mut board {
         *transform = placed;
