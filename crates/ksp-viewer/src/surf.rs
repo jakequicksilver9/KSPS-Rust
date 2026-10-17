@@ -565,6 +565,24 @@ fn row_at_distance(
 /// Half the board's width, for the contact points that give it its bank.
 const HALF_WIDTH: f32 = 0.35;
 
+/// How far the board leans into a turn, in radians.
+///
+/// Not invented and not tuned: a banked turn balances when
+/// `tan(lean) = v * omega / g`, and both of those are now numbers this
+/// project has. `omega` is the recovered turn rate and `g` is
+/// [`ksp_formats::rider::HEIGHT_FOR_SPEED`], measured from the recordings.
+///
+/// At a speed of 10 and the slow-gain clamp of 231 degrees a second that is
+/// about 59 degrees, which is what a hard carve looks like. The cap keeps a
+/// momentary spike from laying the board flat on the water.
+pub fn lean(speed: f32, turn_rate_degrees: f32) -> f32 {
+    const MOST: f32 = 1.15;
+    let omega = turn_rate_degrees.to_radians();
+    (speed.abs() * omega / ksp_formats::rider::HEIGHT_FOR_SPEED)
+        .atan()
+        .clamp(-MOST, MOST)
+}
+
 pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     // Three contact points -- nose, middle, tail -- each put on the water,
     // and the board laid through them. `FUN_005acd90` does exactly this with
@@ -606,6 +624,12 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     let right = up.cross(along).normalize_or(Vec3::Z);
     // Re-orthogonalise, so a steep face cannot shear the board.
     let along = right.cross(up).normalize_or(fallback);
+
+    // Lean into the turn. A surfer banks to carve, and the angle is not a
+    // choice: it is what balances the turn at this speed and rate.
+    let bank = Quat::from_axis_angle(along, lean(surfer.speed, surfer.turn.rate));
+    let up = bank * up;
+    let right = bank * right;
 
     // Sit the board on the mean of its contact points rather than on its
     // middle, so a board spanning a crest rides it instead of cutting in.
@@ -757,5 +781,31 @@ mod tests {
         // And none of them does anything while the turn is gentle.
         r.step(10.0, 0.0, DT, Some(Move::TailSlide));
         assert_eq!(r.activity(), Some(Activity::Standing));
+    }
+
+    /// The lean is the angle that balances the turn, not a chosen one.
+    #[test]
+    fn the_lean_balances_the_turn() {
+        use ksp_formats::rider::{HEIGHT_FOR_SPEED, TURN_GAIN_FIELD, TURN_LIMIT};
+
+        // Going straight, the board is flat.
+        assert_eq!(lean(10.0, 0.0), 0.0);
+
+        // A hard carve at a typical riding speed leans hard: tan(l) = v w / g.
+        let clamp = TURN_LIMIT * 1.0 * TURN_GAIN_FIELD;
+        let l = lean(10.0, clamp);
+        let want = (10.0 * clamp.to_radians() / HEIGHT_FOR_SPEED).atan();
+        assert!((l - want).abs() < 1e-5, "{l} vs {want}");
+        assert!(
+            l.to_degrees() > 50.0 && l.to_degrees() < 70.0,
+            "a hard carve leans {} degrees",
+            l.to_degrees()
+        );
+
+        // It leans the other way turning the other way.
+        assert!(lean(10.0, -clamp) < 0.0);
+
+        // And it is capped, so one odd frame cannot lay the board flat.
+        assert!(lean(100.0, 900.0).to_degrees() < 70.0);
     }
 }
