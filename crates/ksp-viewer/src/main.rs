@@ -219,6 +219,7 @@ fn main() -> AppExit {
                 ride,
                 play_demo,
                 pad::announce,
+                pad::trace,
             )
                 .chain(),
         )
@@ -1252,6 +1253,9 @@ fn run_timeline(
     warp: Option<Res<wave::WarpState>>,
     oscillators: Option<Res<wave::WaveOscillators>>,
     demo: Option<Res<demo::Demo>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&bevy::input::gamepad::Gamepad>,
+    surfer: Option<Res<surf::Surfer>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1277,8 +1281,42 @@ fn run_timeline(
             now.map_or("none", |m| m.name())
         );
     }
+    // What the player is asking for, what the board is doing about it, and
+    // what the pad is actually reporting. The last matters because a
+    // controller with no SDL mapping still connects and still reports axes --
+    // just not under the names `left_stick` looks up.
+    let controls = pad::read(&pads, &keys);
+    let ride = surfer.as_ref().map_or(String::new(), |s| {
+        format!(
+            "
+turn {:+.2}  thrust {:+.2}{}   speed {:.1}  heading {:.0}deg  rate {:+.0}deg/s",
+            controls.turn,
+            controls.thrust,
+            if controls.from_pad { " [pad]" } else { " [keys]" },
+            s.speed,
+            s.heading.to_degrees().rem_euclid(360.0),
+            s.turn.rate,
+        )
+    });
+    let raw = pads.iter().next().map_or(String::new(), |p| {
+        let mut live: Vec<String> = p
+            .analog()
+            .all_axes_and_values()
+            .filter(|(_, v)| v.abs() > 0.2)
+            .map(|(a, v)| format!("{a:?} {v:+.2}"))
+            .collect();
+        live.sort();
+        if live.is_empty() {
+            "
+pad: nothing over 0.2".to_string()
+        } else {
+            format!("
+pad: {}", live.join("  "))
+        }
+    });
+
     for mut t in &mut text {
-        t.0 = match &demo {
+        t.0 = ride.clone() + &raw + "\n" + &match &demo {
             // With a demo playing, the clock on screen is the recording's, and
             // the state is the rider's own state id out of the file -- so what
             // is shown is what the original game did, not what this viewer

@@ -166,8 +166,47 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
     c.look = Vec2::new(dead(look.x), dead(look.y));
     c.reset |= pad.just_pressed(GamepadButton::Start);
     c.toggle_demo |= pad.just_pressed(GamepadButton::Select);
-    c.from_pad = true;
     c
+}
+
+/// Log the controls whenever they change, so a dead-feeling board can be told
+/// apart from input that never arrived.
+///
+/// A controller with no SDL mapping still connects and still reports axes,
+/// just not under the names [`read`] looks up, so "a pad is connected" is not
+/// evidence that the pad can steer. This prints what actually got through, and
+/// every axis the device reports, the first time anything moves.
+pub fn trace(
+    pads: Query<&Gamepad>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut last: Local<Option<(i32, i32)>>,
+    mut shown_raw: Local<bool>,
+) {
+    let c = read(&pads, &keys);
+    let now = ((c.turn * 100.0) as i32, (c.thrust * 100.0) as i32);
+    if *last != Some(now) {
+        *last = Some(now);
+        if now != (0, 0) {
+            info!(
+                "input: turn {:+.2} thrust {:+.2} from {}",
+                c.turn,
+                c.thrust,
+                if c.from_pad { "pad" } else { "keyboard" }
+            );
+        }
+    }
+    if !*shown_raw && let Some(pad) = pads.iter().next() {
+        let live: Vec<String> = pad
+            .analog()
+            .all_axes_and_values()
+            .filter(|(_, v)| v.abs() > 0.2)
+            .map(|(a, v)| format!("{a:?}={v:+.2}"))
+            .collect();
+        if !live.is_empty() {
+            *shown_raw = true;
+            info!("pad reports: {}", live.join("  "));
+        }
+    }
 }
 
 /// Say so when a pad connects or drops.

@@ -50,8 +50,15 @@ pub struct Board;
 /// wherever that query lands. [`drive`] follows that, with the engine's own
 /// constants from [`ksp_formats::rider`].
 ///
-/// One quantity is still invented:
+/// Two quantities are still stand-ins:
 ///
+/// - **`top_speed`** bounds the thrust. The engine has no `|v|` clamp and no
+///   drag, and that is not an oversight in the reading — but it does gate the
+///   thrust on **state 7**, the paddling state, so a rider who is up and
+///   surfing is not accelerating at all. This viewer has no state machine, so
+///   its thrust never stops and the board accelerates without limit until it
+///   is unusable. The ceiling is sized from the recordings, not chosen: the
+///   three demos peak at 23.9, 27.6 and 30.0. See [`Handling::top_speed`].
 /// - **`carve`** stands in for whatever moves the query across the face. The
 ///   engine walks a scalar cached at the rider's `+0x998`, and what advances
 ///   it has not been read.
@@ -74,6 +81,21 @@ pub struct Board;
 /// speed rather than a momentum vector, so there is no along-axis to cap.
 #[derive(Resource, Clone, Copy)]
 pub struct Handling {
+    /// A ceiling on speed, standing in for the thrust's state gate.
+    ///
+    /// Not the engine's: it has no clamp on `|v|` and no term in `-v`, which
+    /// was checked four ways. What it has is a thrust that only runs while the
+    /// rider is paddling, in state 7. Without that gate the thrust integrates
+    /// forever at 40 a second squared.
+    ///
+    /// The engine does cap the momentum's component along `+0xf8` at 4.0, but
+    /// that is not this: `+0xf8` is the field whose meaning is unresolved —
+    /// body-local by one reading and world-space by another — so it cannot be
+    /// claimed as the board's forward axis.
+    ///
+    /// 30.0 is the fastest moment in any shipped demo, so the board can reach
+    /// anything a recorded ride reaches and no more.
+    pub top_speed: f32,
     /// The per-beach second factor in the turn rate, column 19.
     ///
     /// The engine takes this from `BEACHDATA.DAT` through the level's record;
@@ -95,6 +117,7 @@ impl Default for Handling {
     fn default() -> Self {
         Handling {
             turn_factor: 0.64,
+            top_speed: 30.0,
             carve: 2.2,
         }
     }
@@ -241,8 +264,10 @@ pub fn drive(
 ) {
     use ksp_formats::rider;
 
-    // 1. Thrust. Unlimited, as in the engine.
+    // 1. Thrust. The engine's acceleration, against a ceiling the engine does
+    // not have — see `Handling::top_speed` for what it stands in for.
     surfer.speed += rider::ACCEL_PER_UNIT * thrust * dt;
+    surfer.speed = surfer.speed.clamp(-handling.top_speed, handling.top_speed);
 
     // 2. Turn, gated on speed through the engine's own gain.
     //
