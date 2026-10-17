@@ -76,6 +76,11 @@ pub struct Demo {
     pub name: String,
     /// Seconds into the recording.
     pub clock: f32,
+    /// Whether the recording is driving the board.
+    ///
+    /// Off by default. While it is on the board's transform comes from the
+    /// recorded samples, so anything the player does is computed and then
+    /// overwritten — which reads as dead controls rather than as a demo.
     pub playing: bool,
 }
 
@@ -89,7 +94,7 @@ impl Demo {
             replay,
             name,
             clock: 0.0,
-            playing: true,
+            playing: false,
         }
     }
 
