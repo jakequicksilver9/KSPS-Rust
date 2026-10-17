@@ -2517,6 +2517,71 @@ clips must carry its own surfer's initials.
 The viewer's overlay now names the clip during demo playback, so what the
 recorded surfer is doing can be read off the screen.
 
+## 8g. Where a rider's speed comes from
+
+Everything recovered about the rider says he should not be able to surf. There
+is no gravity constant, no drag, no clamp on `|v|`, and the thrust runs in one
+state — so a rider who has stood up should hold whatever speed he stood up
+with, for ever. All of those are true and none of them is the whole story.
+
+The recordings supply what is missing. Over **2,634 steps** the change in
+specific kinetic energy correlates **−0.46** with the change in height:
+
+```
+d(v²/2) = -g dh,    g = 23.6 units per second squared
+```
+
+negative on each of the three demos separately (−0.42, −0.57, −0.34), with
+climbing costing speed on every one (−0.4 to −1.0 a step) and dropping gaining
+it (+0.3 to +0.8). The per-demo slopes are 18.1, 30.5 and 21.8.
+
+That is measured, not read. **What the engine does to produce it is open**: the
+rider's position is *assigned* to the solved wave point rather than integrated,
+so the exchange may fall out of being placed on a moving surface rather than
+being a term anyone wrote. `examples/energy` is the measurement.
+
+### The drop has to be the rider's own
+
+Measuring it as his absolute height change is wrong, and wrong in a way that
+looks right until you check: it charges him for the wave rising under him,
+which is work the wave does. Done that way he has no energy source at all and
+his median speed falls to 4 against the recordings' 8.7 to 10.4. The drop must
+be taken over the surface **as it is now**, between where he was and where he
+is — the height he climbed by his own doing.
+
+### Leaving the water needs no threshold
+
+A rider follows the surface only while the surface can hold him, and it stops
+being able to the moment staying on it would need a downward acceleration
+greater than `g`. Past the lip the water falls away faster than that and he is
+airborne by arithmetic. Landing is the same test from the other side.
+
+Two things have to be right for it to behave. The vertical is a *component of
+his velocity*, so it is clamped to his speed — without that the warped surface,
+rebuilt every frame from a travelling break, launches him off its own arrival
+and he reaches a height of 579. And in the air the height-for-speed trade does
+not apply, because the height he gains there was bought at launch.
+
+With those, a scripted ride is **airborne 33% of the time against the
+recordings' 32%**, with speed p50 9.1 against 8.7–10.4 and p10 3.7 against
+1.9–4.1.
+
+### Measuring the feel instead of arguing about it
+
+`KSP_RIDESTATS=<seconds>` flies a scripted ride and prints the same statistics
+`examples/ridestats` measures from the demos. Three bugs came out of it that
+no amount of looking would have found:
+
+- the crest **wrapped**, teleporting the board the length of the wave — a
+  696-units-a-second spike against a recorded maximum of 52;
+- crossing the face was **scaled** by the row spacing at the starting row and
+  applied to offsets of fourteen units, so the board crossed at sixty units a
+  second while travelling at fourteen. It walks the face a fraction of a row at
+  a time now, the way `ride_row` inverts the profile in x;
+- the pilot has to **track the breaking part of the wave**, because the wave is
+  flat everywhere else. That is a finding about what the game expects a player
+  to be doing, not just about the harness.
+
 ## 8f. The beach's lighting block: `BEACHDATA` columns 46–66
 
 `FUN_005c4b10` copies columns 46 to 66 out of the level's 532-byte record into
