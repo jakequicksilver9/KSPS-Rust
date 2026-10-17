@@ -377,6 +377,7 @@ pub fn board_mesh() -> Mesh {
 /// [`ksp_formats::rider`] but need a state machine this viewer does not have.
 /// Without them the board would never leave the water, which is a better
 /// failure than inventing a gravity the original lacks.
+#[allow(clippy::too_many_arguments)]
 pub fn drive(
     surfer: &mut Surfer,
     handling: &Handling,
