@@ -2100,3 +2100,81 @@ fn a_replay_s_surfer_id_indexes_the_roster() {
     }
     assert!(checked >= 3, "only {checked} demos checked");
 }
+
+/// The `%x` pairs at columns 47 and 68 darken at night.
+///
+/// `BEACHDATA.DAT` carries two ARGB pairs per beach, and six of the beaches
+/// are the same break at a different time of day. Whatever those colours are
+/// for, a night version of a break has to be darker than its daytime twin --
+/// and that is a property of the world rather than of the table, so it is
+/// worth asserting rather than assuming.
+#[test]
+fn the_beach_colours_darken_at_night() {
+    use ksp_formats::beachdata::{self, Field};
+
+    let Some(root) = data_root() else {
+        return skip("the_beach_colours_darken_at_night");
+    };
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("BEACHDATA.DAT")) {
+                table = Some(beachdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let Some(table) = table else {
+        return skip("the_beach_colours_darken_at_night");
+    };
+
+    // Rec. 601 luma of an ARGB word, alpha ignored.
+    fn luma(argb: u32) -> f32 {
+        let r = ((argb >> 16) & 0xff) as f32;
+        let g = ((argb >> 8) & 0xff) as f32;
+        let b = (argb & 0xff) as f32;
+        0.299 * r + 0.587 * g + 0.114 * b
+    }
+    let colour = |id: &str, column: usize| -> u32 {
+        let b = beachdata::find(&table, id).unwrap_or_else(|| panic!("no beach {id}"));
+        match b.fields[column] {
+            Field::Hex(v) => v,
+            ref other => panic!("{id} column {column} is {other:?}, not a colour"),
+        }
+    };
+
+    // Every colour is fully opaque, which these are if they are colours.
+    for b in &table {
+        for column in [47, 48, 68, 69] {
+            let Field::Hex(v) = b.fields[column] else {
+                panic!("{} column {column} is not a %x", b.id());
+            };
+            assert_eq!(v >> 24, 0xff, "{} column {column} alpha", b.id());
+        }
+    }
+
+    // Night is darker than day, on both pairs, for both breaks that have a
+    // night version.
+    for (day, night) in [("BELLS", "BELLSNIGHT"), ("TEAHUPOO", "TEANIGHT")] {
+        for column in [47, 68] {
+            let (d, n) = (luma(colour(day, column)), luma(colour(night, column)));
+            assert!(
+                n < d,
+                "{night} column {column} luma {n:.1} is not below {day}'s {d:.1}"
+            );
+        }
+    }
+
+    // And an evening is between the two, which is the stronger claim: Teahupoo
+    // ships day, evening and night versions of one break.
+    let (day, eve, night) = (
+        luma(colour("TEAHUPOO", 68)),
+        luma(colour("TEAEVE", 68)),
+        luma(colour("TEANIGHT", 68)),
+    );
+    assert!(
+        night < eve && eve < day,
+        "Teahupoo day {day:.1}, evening {eve:.1}, night {night:.1} are not ordered"
+    );
+}

@@ -2517,6 +2517,66 @@ clips must carry its own surfer's initials.
 The viewer's overlay now names the clip during demo playback, so what the
 recorded surfer is doing can be read off the screen.
 
+## 8e. `SURFERDATA.DAT` — the roster, and who a recording cast
+
+Fourteen lines in `SYSTEM.ST2`, read by one `sscanf` whose format string sits
+immediately before the `surferdata.dat` literal in `.rdata`:
+
+```
+%[^,] x7, %d x8, %[^,] x2, %d x3, %[^,], %d
+```
+
+22 conversions, and every shipped row has exactly 22 fields — the same test
+`BEACHDATA` and `WAVEDATA` are held to.
+
+### A surfer's id is their line number
+
+This is the part worth having, because it is what lets a recording be shown
+with the right model. Two facts in different parts of a `.RPL` agree on it:
+
+- the header records the surfer as a bare index;
+- the clips the rider plays are prefixed with that surfer's **initials**,
+  which is column 6.
+
+`REPLAY8.RPL` records surfer 5 and plays `NF_TRN_R_5`; line 5 is Nathan
+Fletcher, initials `NF`. Nothing inside the file ties those two together, so
+their agreeing fixes the indexing. The corpus test
+`a_replay_s_surfer_id_indexes_the_roster` asserts it across all three demos.
+
+It has to be tested against the clips the **frames actually select**, not the
+file's clip table: that table turned out to be a global manifest listing other
+surfers' clips too, which is what the first version of the test caught when
+REPLAY0 — Rob Machado — was found naming a `KS_` clip it never plays.
+
+### What the columns are
+
+| column | what |
+| --- | --- |
+| 0 | the id, and the stem the mesh and entity are named after |
+| 1 | the personality object |
+| 2 | the `.ST2` stem under `SURFERS` |
+| 3, 4 | given and family names |
+| 5 | the display name |
+| 6 | the initials, which prefix this surfer's clips |
+| 15, 16 | board names |
+| 20 | the possessive the front end uses |
+
+`KellySlater` gives `KELLYSLATER.XBMESH` and `KELLYSLATER.ENT` inside
+`KELLYSLA.ST2`, and his clips live in `SURFERS/AUXSTASH/KELLYSLA/KS_AUX.ST2`.
+The eight numbers at 7..15 are plainly ratings and flags — 9 looks like a
+height in centimetres — but nothing in the binary has been followed to confirm
+which is which, so they are left as read.
+
+### The board wears its rider's graphics
+
+`BOARD.XBMESH` in `SYSTEM.ST2` names its textures by bare stems — `brdtop`,
+`brdbot`, `fnbld`, `fnbl`, `fnwhd` — and **nothing in the data is called any of
+those**. Each surfer's stash holds them prefixed with his initials:
+`KS_BRDTOP`, `NF_BRDBOT`. That confirms the runtime prefixing this project had
+already guessed at from the other end, when a handful of board and fin textures
+would not resolve; the board asking for exactly the unprefixed stems is what
+settled it. All five resolve once the prefix is tried first.
+
 ## 8c. Two methods, and one of them nearly went wrong
 
 ### Most "who writes this field?" questions do not need a decompiler
