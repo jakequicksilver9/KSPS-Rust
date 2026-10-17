@@ -1792,9 +1792,16 @@ fn orbit(
         // Back and up, and swung a little off the line of travel so the
         // board is seen against the face rather than edge-on down the wave.
         let side = Vec3::Y.cross(along).normalize_or(Vec3::Z);
-        let eye = target.translation + yaw * (-along * 13.0 + side * 5.0)
-            + Vec3::Y * (6.0 + view.pitch.clamp(-0.4, 1.2) * 5.0);
-        let look = target.translation + along * 3.0 + Vec3::Y * 0.5;
+        // Close enough that the rider is the subject. These distances were
+        // set when the board was a stand-in drawn at three times scale; with
+        // the game's own board and a surfer two units tall, thirteen units
+        // back and six up put him in the middle distance and threw away the
+        // sense of speed, which is most of what a surf camera is for.
+        let eye = target.translation + yaw * (-along * 7.0 + side * 2.5)
+            + Vec3::Y * (2.6 + view.pitch.clamp(-0.4, 1.2) * 3.0);
+        // Look a little ahead of him rather than at him, so the wave he is
+        // riding into is on screen.
+        let look = target.translation + along * 4.0 + Vec3::Y * 1.0;
         for mut transform in &mut camera {
             // Ease toward the ideal spot so the wave's motion under the board
             // does not jolt the camera -- but snap if we are nowhere near it,
