@@ -2236,7 +2236,17 @@ fn warp_surface(
     let flow = oscillators
         .as_ref()
         .and_then(|o| o.1.as_ref())
-        .map_or(Vec2::ZERO, |v| Vec2::new(v.speed_x, v.speed_z) * accum);
+        .map_or(Vec2::ZERO, |v| {
+            // Wrapped to one tile. The accumulator runs for the whole ride,
+            // so an unwrapped offset reaches thousands of units and the
+            // texture coordinates lose the precision that keeps the water
+            // sharp -- it smears into streaks.
+            let f = Vec2::new(v.speed_x, v.speed_z) * accum;
+            Vec2::new(
+                f.x.rem_euclid(wave::WATER_TILE),
+                f.y.rem_euclid(wave::WATER_TILE),
+            )
+        });
     let mesh = wave::rebuild_warped(
         &warp.grid,
         &warp.surface,

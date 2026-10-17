@@ -937,7 +937,11 @@ fn warped_mesh(
                 water[0] + (1.0 - water[0]) * w,
                 water[1] + (1.0 - water[1]) * w,
                 water[2] + (1.0 - water[2]) * w,
-                1.0,
+                // The alpha carries the whiteness, which the opaque water
+                // ignores and the foam pass uses: the foam texture then shows
+                // exactly where the wave is breaking, with no second mesh and
+                // no second idea of where the whitewater is.
+                w,
             ]);
         }
     }
@@ -1046,6 +1050,28 @@ pub fn spawn_warped(
         WarpedSurface,
         crate::Piece(format!("WAVE {label} (warped by the break)")),
     ));
+
+    // The foam, over the same geometry. `FomE` is a 51-frame sequence in
+    // every beach that has one; the vertex alpha is the whiteness the water
+    // pass computes, so this shows up only where the wave is breaking.
+    if let Some(foam) = water.foam {
+        commands.spawn((
+            Mesh3d(handle.clone()),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(foam),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            })),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            WarpedSurface,
+            crate::Piece(format!("WAVE {label} (foam)")),
+        ));
+    }
     Some(handle)
 }
 
