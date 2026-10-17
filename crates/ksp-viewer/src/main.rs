@@ -302,6 +302,7 @@ fn spawn_board_mesh(
 fn spawn_rider(
     surfer_id: Option<usize>,
     board: Option<Entity>,
+    assets: &AssetServer,
     index: &mut textures::TextureIndex,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -498,6 +499,21 @@ fn spawn_rider(
             });
         }
         None => warn!("TRICKDATA.DAT not found; no scoring"),
+    }
+
+    // The ride's sound. The files sit loose under SOUNDS/english rather than
+    // in a stash, so they load through Bevy's asset server by path.
+    {
+        let wav = |name: &str| assets.load(format!("SOUNDS/english/{name}.wav"));
+        let sounds = Sounds {
+            face: wav("WAVE_face01"),
+            tube: wav("WAVE_tube01"),
+            splash: (1..=5)
+                .map(|i| wav(&format!("hitwater_splash0{i}")))
+                .collect(),
+        };
+        info!("sound: WAVE_face01 riding, WAVE_tube01 in the barrel, 5 splashes");
+        commands.insert_resource(sounds);
     }
 
     info!(
@@ -728,6 +744,65 @@ fn score_tricks(
     }
 }
 
+/// The ride's sounds, from `SOUNDS/english`.
+///
+/// The files are plain RIFF/WAVE, so they play as they are. **Which sound the
+/// engine plays when is not recovered**: `SOUNDDATA.DAT` is 105 groups played
+/// by index and nothing read calls an index, and the per-beach `.ENX` banks
+/// are not decoded. The mapping is from the names, which are plain, and is
+/// the viewer's own.
+#[derive(Resource)]
+struct Sounds {
+    face: Handle<AudioSource>,
+    tube: Handle<AudioSource>,
+    splash: Vec<Handle<AudioSource>>,
+}
+
+/// Marks the looping surf bed, so it can be swapped in the barrel.
+#[derive(Component)]
+struct SurfLoop;
+
+/// Start the surf, and swap it for the tube when the wave closes over.
+fn run_sound(
+    mut commands: Commands,
+    sounds: Option<Res<Sounds>>,
+    surfer: Option<Res<surf::Surfer>>,
+    rider_state: Res<surf::Rider>,
+    mut was_airborne: Local<bool>,
+    mut in_tube: Local<bool>,
+    mut started: Local<bool>,
+    loops: Query<Entity, With<SurfLoop>>,
+) {
+    let (Some(sounds), Some(surfer)) = (sounds, surfer) else {
+        return;
+    };
+    let tubed = surfer.tubed;
+    if !*started || tubed != *in_tube {
+        for e in &loops {
+            commands.entity(e).despawn();
+        }
+        let clip = if tubed { &sounds.tube } else { &sounds.face };
+        commands.spawn((
+            AudioPlayer(clip.clone()),
+            PlaybackSettings::LOOP,
+            SurfLoop,
+        ));
+        *in_tube = tubed;
+        *started = true;
+    }
+
+    // A splash on landing, which is the one event with an obvious sound.
+    let airborne = rider_state.activity().is_some_and(|a| a.is_airborne());
+    if *was_airborne && !airborne && !sounds.splash.is_empty() {
+        let i = (surfer.ridden * 7.0) as usize % sounds.splash.len();
+        commands.spawn((
+            AudioPlayer(sounds.splash[i].clone()),
+            PlaybackSettings::DESPAWN,
+        ));
+    }
+    *was_airborne = airborne;
+}
+
 /// How bright the ambient is, before the beach's own colour tints it.
 const AMBIENT_BRIGHTNESS: f32 = 220.0;
 
@@ -875,7 +950,15 @@ fn main() -> AppExit {
     }
 
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+    app.add_plugins(DefaultPlugins
+        .set(AssetPlugin {
+            // The game's own data directory, so the loose .wav files under
+            // SOUNDS can be loaded by path. Everything else comes out of the
+            // stashes through the texture index instead.
+            file_path: data_root().to_string_lossy().into_owned(),
+            ..default()
+        })
+        .set(WindowPlugin {
             primary_window: Some(Window {
                 title: format!(
                     "KSP viewer — {}",
@@ -914,6 +997,7 @@ fn main() -> AppExit {
                 pad::announce,
                 pad::trace,
                 wave::run_foam,
+                run_sound,
             )
                 .chain(),
         )
@@ -1272,6 +1356,7 @@ fn load_mesh(
     mut palette: ResMut<Palette>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut view: ResMut<View>,
+    assets: Res<AssetServer>,
     request: Res<Request>,
 ) {
     let bytes = match std::fs::read(&request.stash) {
@@ -1465,6 +1550,7 @@ fn load_mesh(
                 spawn_rider(
                     recorded_surfer,
                     loaded.wave.as_ref().and_then(|w| w.board),
+                    &assets,
                     &mut index,
                     &mut commands,
                     &mut meshes,
