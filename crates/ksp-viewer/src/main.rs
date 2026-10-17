@@ -2628,7 +2628,7 @@ fn ride(
         turn_factor: handling.turn_factor * controls.tightness,
         ..*handling
     };
-    surf::drive(
+    let ended = surf::drive(
         &mut surfer,
         &handling,
         &sample,
@@ -2639,6 +2639,21 @@ fn ride(
         paddling,
         steering,
     );
+    // A ride that ended puts him back where one starts: lying down, out the
+    // back, waiting for the next wave.
+    if let Some(why) = ended {
+        info!("wipeout: {why:?} after {:.0} s", surfer.ridden);
+        let rows = sample.rows();
+        *surfer = surf::Surfer::new(
+            sample.surface.index_to_x.eval(
+                (sample.surface.x_samples - 1) as f32 * 0.55,
+            ),
+            rows,
+        );
+        *rider_state = surf::Rider::default();
+    } else {
+        surfer.ridden += dt;
+    }
     rider_state.step(
         surfer.speed,
         surfer.turn.rate,

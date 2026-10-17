@@ -125,6 +125,15 @@ impl Default for Handling {
     }
 }
 
+/// How far under the water counts as a wipeout, in units.
+///
+/// The `warpprobe` example measures how often a *recorded* rider is under the
+/// reconstructed surface: 0.3% to 1.7% of samples across the three demos,
+/// with the median just above it and the deep tail absent. So a rider who is
+/// well under the water is not surfing, and half a surfer's height is well
+/// under.
+pub const BURIED: f32 = 1.0;
+
 /// How long taking off lasts, in seconds.
 ///
 /// The recordings spend 1.9% of their time in the take-off state against 1.1%
@@ -137,6 +146,15 @@ pub const TAKE_OFF_SECONDS: f32 = 1.0;
 /// The recordings' tenth percentile speed is 2 to 4, which is the slowest a
 /// recorded rider ever goes, so that is about where being on the wave starts.
 pub const TAKE_OFF_SPEED: f32 = 4.0;
+
+/// Why a ride ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wipeout {
+    /// Buried in the wave.
+    Buried,
+    /// Ran out of wave.
+    OffTheEnd,
+}
 
 /// What the rider is doing, as the engine's own state.
 ///
@@ -329,6 +347,8 @@ pub struct Surfer {
     pub airborne: bool,
     /// Where he was last frame, as `(x, row)`, for the height he climbed.
     pub was: Vec2,
+    /// How long this ride has lasted, in seconds.
+    pub ridden: f32,
     /// Which way the board points along the crest: +1 or -1.
     pub facing: f32,
     /// Smoothed world transform, so the board does not jitter on the mesh.
@@ -347,6 +367,7 @@ impl Surfer {
             vertical: 0.0,
             airborne: false,
             was: Vec2::new(x, rows * 0.62),
+            ridden: 0.0,
             turn: ksp_formats::rider::Turn::new(),
             at: Vec3::ZERO,
             placed: false,
@@ -442,7 +463,7 @@ pub fn drive(
     dt: f32,
     paddling: bool,
     steering: bool,
-) {
+) -> Option<Wipeout> {
     use ksp_formats::rider;
 
     // 1. Thrust, which the engine gates on the rider's state: a surfer who
@@ -534,6 +555,7 @@ pub fn drive(
             .min(handling.top_speed);
     }
     surfer.was = Vec2::new(surfer.x, surfer.row);
+
     if !surfer.placed {
         surfer.at = target;
         surfer.placed = true;
@@ -591,6 +613,18 @@ pub fn drive(
     // pitches with every contact point.
     let n = sample.normal(surfer.x, surfer.row);
     surfer.up = surfer.up.lerp(n, (dt * 8.0).min(1.0)).normalize_or(Vec3::Y);
+
+    // Did the ride end? Only once he is up — a paddler is meant to be lying
+    // in the water, and the ends of the crest are where he started from.
+    if !paddling && !surfer.airborne {
+        if target.y - surfer.at.y > BURIED {
+            return Some(Wipeout::Buried);
+        }
+        if surfer.x <= b4 + 0.5 || surfer.x >= b8 - 0.5 {
+            return Some(Wipeout::OffTheEnd);
+        }
+    }
+    None
 }
 
 /// How far off the ride line a rider may steer, in grid rows. **Invented** —
