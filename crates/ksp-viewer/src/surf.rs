@@ -154,6 +154,62 @@ pub enum Wipeout {
     Buried,
     /// Ran out of wave.
     OffTheEnd,
+    /// The wave went without him.
+    LostIt,
+}
+
+/// How tall the water has to be at him to count as still being on the wave.
+pub const ON_THE_WAVE: f32 = 0.6;
+
+/// How long he may be off it before the ride is over, in seconds.
+///
+/// Not instant: the wave passes through flat moments between breaks, and
+/// ending a ride on one of those would end every ride within seconds.
+pub const GRACE: f32 = 2.5;
+
+/// The crest position where the wave is standing up tallest right now.
+///
+/// This is where a ride has to start. The wave occupies only part of the
+/// crest at any moment -- at Bells, about 98 units of a 176-unit sheet -- so
+/// a rider dropped at a fixed fraction of it is as likely as not to be put on
+/// flat water, which is exactly what was happening.
+pub fn breaking_x(sample: &WaveSample) -> f32 {
+    let (b4, b8) = (
+        sample.surface.index_to_x.eval(0.0),
+        sample
+            .surface
+            .index_to_x
+            .eval((sample.surface.x_samples - 1) as f32),
+    );
+    let rows = sample.rows();
+    let (mut best_x, mut best_y) = ((b4 + b8) * 0.5, f32::MIN);
+    let mut x = b4;
+    while x <= b8 {
+        let mut top = f32::MIN;
+        let mut r = 0.0;
+        while r <= rows {
+            top = top.max(sample.at(x, r).y);
+            r += 1.0;
+        }
+        if top > best_y {
+            best_y = top;
+            best_x = x;
+        }
+        x += 2.0;
+    }
+    best_x
+}
+
+/// How tall the wave is at a crest position.
+pub fn wave_height_at(sample: &WaveSample, x: f32) -> f32 {
+    let rows = sample.rows();
+    let mut top = f32::MIN;
+    let mut r = 0.0;
+    while r <= rows {
+        top = top.max(sample.at(x, r).y);
+        r += 1.0;
+    }
+    top
 }
 
 /// What the rider is doing, as the engine's own state.
@@ -372,6 +428,8 @@ pub struct Surfer {
     pub tubed: bool,
     /// Whether he is up on the breaking lip, which is a floater.
     pub on_the_lip: bool,
+    /// How long he has been off the wave, in seconds.
+    pub off_wave: f32,
     /// Which way the board points along the crest: +1 or -1.
     pub facing: f32,
     /// Smoothed world transform, so the board does not jitter on the mesh.
@@ -393,6 +451,7 @@ impl Surfer {
             ridden: 0.0,
             tubed: false,
             on_the_lip: false,
+            off_wave: 0.0,
             turn: ksp_formats::rider::Turn::new(),
             at: Vec3::ZERO,
             placed: false,
@@ -647,12 +706,23 @@ pub fn drive(
 
     // Did the ride end? Only once he is up — a paddler is meant to be lying
     // in the water, and the ends of the crest are where he started from.
+    // Still on a wave? He was riding flat water a hundred units from the
+    // break, which is not a ride at all.
+    if wave_height_at(sample, surfer.x) < ON_THE_WAVE {
+        surfer.off_wave += dt;
+    } else {
+        surfer.off_wave = 0.0;
+    }
+
     if !paddling && !surfer.airborne {
         if target.y - surfer.at.y > BURIED {
             return Some(Wipeout::Buried);
         }
         if surfer.x <= b4 + 0.5 || surfer.x >= b8 - 0.5 {
             return Some(Wipeout::OffTheEnd);
+        }
+        if surfer.off_wave > GRACE {
+            return Some(Wipeout::LostIt);
         }
     }
     None

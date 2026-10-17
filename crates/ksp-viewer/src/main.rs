@@ -617,6 +617,15 @@ struct RideStats {
     tubed: usize,
     /// Frames spent in each state, against which the demos can be compared.
     states: std::collections::BTreeMap<u8, usize>,
+    /// The box the board actually covered, and how far it travelled in it.
+    box_lo: Vec3,
+    box_hi: Vec3,
+    path: f32,
+    /// Where the wave is standing up, and how fast that travels.
+    peak_x: Option<f32>,
+    peak_rate: Vec<f32>,
+    /// How far the rider is from it.
+    gap: Vec<f32>,
     /// Where the board was last frame, for the rates.
     last: Option<Vec3>,
 }
@@ -639,6 +648,12 @@ impl RideStats {
             breaking: 0,
             tubed: 0,
             states: std::collections::BTreeMap::new(),
+            box_lo: Vec3::splat(f32::MAX),
+            box_hi: Vec3::splat(f32::MIN),
+            path: 0.0,
+            peak_x: None,
+            peak_rate: Vec::new(),
+            gap: Vec::new(),
             last: None,
         })
     }
@@ -699,6 +714,16 @@ impl RideStats {
         // spend there. This is the directest measure of whether the ride
         // plays like the original: the recordings say what a real rider
         // spends his time doing.
+        // Where he actually went. The recordings cover a box about 78 by 29
+        // units at Bells and walk 669 units of path through it; a rider who
+        // turns on the spot covers no box at all.
+        let size = self.box_hi - self.box_lo;
+        info!(
+            "  covered {:.0} x {:.0} units, path {:.0}  (the demos: 78 x 29, path 669)",
+            size.x, size.z, self.path
+        );
+        line("break travels /s", &self.peak_rate);
+        line("distance from break", &self.gap);
         info!("  what he spent his time doing, against the recordings:");
         let frames = self.speed.len().max(1) as f32;
         let mut rows: Vec<(u8, usize)> =
@@ -831,6 +856,13 @@ fn run_sound(
     *was_airborne = airborne;
 }
 
+/// The camera's time constant for following a turn, in seconds.
+///
+/// Long enough that a hard carve happens in front of the camera rather than
+/// dragging it round, short enough that the camera is behind him again by the
+/// time he has finished.
+const CAMERA_TRAIL: f32 = 0.55;
+
 /// How bright the ambient is, before the beach's own colour tints it.
 const AMBIENT_BRIGHTNESS: f32 = 220.0;
 
@@ -896,6 +928,8 @@ struct View {
     /// on a wave 210 units wide, so from a camera framing the whole wave it is
     /// a few pixels, which is correct and unplayable.
     chase: bool,
+    /// The direction the chase camera is looking along, eased.
+    chase_dir: Vec3,
     /// How fast the wave clock runs against real time.
     ///
     /// Purely a viewing aid. `1.0` is the engine's own rate, which is real
@@ -929,6 +963,7 @@ impl Default for View {
             // does or not. KSP_ORBIT pins it so a capture measures the
             // surface and nothing else.
             chase: std::env::var_os("KSP_ORBIT").is_none(),
+            chase_dir: Vec3::ZERO,
             time_scale: 3.0,
             isolate: None,
         }
@@ -1985,12 +2020,27 @@ fn orbit(
         // velocity instead. The recorded quaternions' component order is not
         // settled, and a camera placed along an axis of an unverified rotation
         // ends up somewhere arbitrary; a velocity needs no convention.
-        let along = demo
+        let want = demo
             .as_ref()
             .and_then(|d| d.velocity())
             .filter(|v| v.length() > 1.0)
             .map(|v| v.normalize())
             .unwrap_or_else(|| (target.rotation * Vec3::Z).normalize_or(Vec3::X));
+        // **Trail the turn.** Taking the camera's direction from the board's
+        // instantaneous facing swings the whole world round every time he
+        // turns -- and he turns at up to 346 degrees a second -- so the rider
+        // appears to pivot on the spot while the wave spins about him. He is
+        // in fact covering 114 by 24 units of water; the camera was hiding
+        // it. Easing the direction lets the turn happen against a background
+        // that stays put, which is what makes it read as a turn.
+        view.chase_dir = if view.chase_dir.length_squared() < 0.1 {
+            want
+        } else {
+            view.chase_dir
+                .lerp(want, (time.delta_secs() / CAMERA_TRAIL).min(1.0))
+                .normalize_or(want)
+        };
+        let along = view.chase_dir;
         let yaw = Quat::from_rotation_y(view.yaw * 0.35);
         // Back and up, and swung a little off the line of travel so the
         // board is seen against the face rather than edge-on down the wave.
@@ -2841,6 +2891,11 @@ fn ride(
     let thrust = controls.thrust;
 
     let dt = time.delta_secs().min(0.05);
+    // The first ride starts on the wave as well, not wherever the level
+    // loader happened to put him before any wave existed.
+    if !surfer.placed {
+        surfer.x = surf::breaking_x(&sample);
+    }
     // The rider's state gates the thrust and the turn, as the engine's does.
     let paddling = rider_state.can_paddle();
     // Airborne counts as steering: the engine's spin path is what runs
@@ -2867,13 +2922,11 @@ fn ride(
     // back, waiting for the next wave.
     if let Some(why) = ended {
         info!("wipeout: {why:?} after {:.0} s", surfer.ridden);
+        // Start where the wave is standing, not at a fixed fraction of the
+        // crest: the wave occupies only part of it, so a fixed fraction drops
+        // him on flat water as often as not.
         let rows = sample.rows();
-        *surfer = surf::Surfer::new(
-            sample.surface.index_to_x.eval(
-                (sample.surface.x_samples - 1) as f32 * 0.55,
-            ),
-            rows,
-        );
+        *surfer = surf::Surfer::new(surf::breaking_x(&sample), rows);
         *rider_state = surf::Rider::default();
     } else {
         surfer.ridden += dt;
@@ -2903,6 +2956,42 @@ fn ride(
             stats.tubed += 1;
         }
         *stats.states.entry(rider_state.state).or_default() += 1;
+        // Where the wave is actually standing up, and how fast that moves.
+        {
+            let rows = sample.rows();
+            let (mut best_x, mut best_y) = (0.0f32, f32::MIN);
+            let (b4, b8) = (
+                sample.surface.index_to_x.eval(0.0),
+                sample
+                    .surface
+                    .index_to_x
+                    .eval((sample.surface.x_samples - 1) as f32),
+            );
+            let mut probe = b4;
+            while probe <= b8 {
+                let mut top = f32::MIN;
+                let mut r = 0.0;
+                while r <= rows {
+                    top = top.max(sample.at(probe, r).y);
+                    r += 2.0;
+                }
+                if top > best_y {
+                    best_y = top;
+                    best_x = probe;
+                }
+                probe += 4.0;
+            }
+            if let Some(prev) = stats.peak_x {
+                stats.peak_rate.push((best_x - prev).abs() / dt.max(1e-4));
+            }
+            stats.peak_x = Some(best_x);
+            stats.gap.push((best_x - surfer.x).abs());
+        }
+        stats.box_lo = stats.box_lo.min(surfer.at);
+        stats.box_hi = stats.box_hi.max(surfer.at);
+        if let Some(last) = stats.last {
+            stats.path += surfer.at.distance(last);
+        }
         stats.rows.push(surfer.row);
         stats.off.push(surfer.off_line);
         stats.heading.push(surfer.heading.sin().abs());
