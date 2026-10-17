@@ -352,6 +352,9 @@ const HALF_LEN: f32 = 1.05 * BOARD_SCALE;
 pub const CONTACT_HEIGHT: f32 = 0.2;
 
 /// The board's world transform, from its wave coordinates.
+/// Half the board's width, for the contact points that give it its bank.
+const HALF_WIDTH: f32 = 0.35;
+
 pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     // Three contact points -- nose, middle, tail -- each put on the water,
     // and the board laid through them. `FUN_005acd90` does exactly this with
@@ -359,19 +362,40 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     // board meets the wave: a single point and a surface normal cannot show
     // the nose lifting over a steepening face or the tail dropping into a
     // trough, and that difference is most of how a board reads.
-    let nose_x = surfer.x + surfer.facing * HALF_LEN;
-    let tail_x = surfer.x - surfer.facing * HALF_LEN;
-    let nose = sample.at(nose_x, surfer.row);
-    let tail = sample.at(tail_x, surfer.row);
-    let mid = sample.at(surfer.x, surfer.row);
+    //
+    // The contacts are taken along the **heading**, which is what makes the
+    // model turn. Laying them along the crest and flipping them with `facing`
+    // gave the board two possible yaws, so the recovered turn rate moved the
+    // rider without ever pointing them anywhere.
+    let (sin_h, cos_h) = surfer.heading.sin_cos();
+
+    // The wave grid is indexed by row across the face, so a length along the
+    // heading has to be converted into rows before it can be sampled. The
+    // conversion is local, because row spacing varies across the face.
+    let span = (sample.at(surfer.x, surfer.row + 0.5) - sample.at(surfer.x, surfer.row - 0.5))
+        .length();
+    let rows_per_unit = if span > 1e-4 { 1.0 / span } else { 0.0 };
+    let rows = sample.rows();
+    let at = |forward: f32, side: f32| {
+        let dx = cos_h * forward - sin_h * side;
+        let drow = (sin_h * forward + cos_h * side) * rows_per_unit;
+        sample.at(surfer.x + dx, (surfer.row + drow).clamp(0.0, rows))
+    };
+
+    let nose = at(HALF_LEN, 0.0);
+    let tail = at(-HALF_LEN, 0.0);
+    let mid = at(0.0, 0.0);
 
     // Along the board: nose minus tail, so it pitches with the water under it.
-    let along = (nose - tail).normalize_or(Vec3::new(surfer.facing, 0.0, 0.0));
+    let fallback = Vec3::new(cos_h, 0.0, sin_h);
+    let along = (nose - tail).normalize_or(fallback);
     // Across it: from the surface, so it banks with the face.
-    let across = sample.at(surfer.x, surfer.row + 0.4) - sample.at(surfer.x, surfer.row - 0.4);
+    let across = at(0.0, HALF_WIDTH) - at(0.0, -HALF_WIDTH);
     let up = along.cross(across).normalize_or(Vec3::Y);
     let up = if up.y < 0.0 { -up } else { up };
     let right = up.cross(along).normalize_or(Vec3::Z);
+    // Re-orthogonalise, so a steep face cannot shear the board.
+    let along = right.cross(up).normalize_or(fallback);
 
     // Sit the board on the mean of its contact points rather than on its
     // middle, so a board spanning a crest rides it instead of cutting in.
