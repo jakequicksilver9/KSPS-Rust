@@ -204,6 +204,7 @@ impl Rider {
     ///
     /// `move_held` is the turn modifier down this frame, which picks a
     /// tighter turn's state. Returns true if the state changed.
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
         speed: f32,
