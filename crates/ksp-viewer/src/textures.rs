@@ -168,11 +168,12 @@ fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
         let Some((stem, ext)) = name.rsplit_once('.') else {
             continue;
         };
-        // Animations, entities and meshes are indexed too: the viewer has to
-        // find a clip, an entity file and the surfer's own mesh, any of which
-        // may live in another stash entirely -- the rider is in SURFERS while
-        // the clip he holds is in SYSTEM.
-        if !matches!(ext, "DDS" | "TGA" | "IFL" | "ANMX" | "ENT" | "XBMESH") {
+        // Animations, entities, meshes and the data tables are indexed too:
+        // the viewer has to find a clip, an entity file, the surfer's own
+        // mesh and the roster that names it, any of which may live in another
+        // stash entirely -- the rider is in SURFERS while the clip he holds
+        // and the roster that chose him are both in SYSTEM.
+        if !matches!(ext, "DDS" | "TGA" | "IFL" | "ANMX" | "ENT" | "XBMESH" | "DAT") {
             continue;
         }
         let (offset, size) = entry.payload_range(&header);

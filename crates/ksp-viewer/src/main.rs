@@ -23,7 +23,7 @@ mod surf;
 mod textures;
 mod wave;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
 
@@ -33,7 +33,7 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::text::FontSize;
 use bevy::prelude::*;
 
-use ksp_formats::{anmx, chunk, scene, st2, xbmesh};
+use ksp_formats::{anmx, chunk, scene, st2, surferdata, xbmesh};
 
 /// What the viewer was asked to show, resolved before Bevy starts so a bad
 /// path fails immediately with a clear message rather than on a blank window.
@@ -42,6 +42,56 @@ struct Request {
     stash: PathBuf,
     mesh: Option<String>,
     clip: Option<String>,
+}
+
+/// The asset index, kept past startup so clips can be loaded on demand.
+///
+/// A demo names a different clip every few frames, and they are spread across
+/// stashes, so they cannot all be loaded up front.
+#[derive(Resource)]
+struct AssetIndex(textures::TextureIndex);
+
+/// Hold whatever clip the recording says the surfer is holding.
+///
+/// The replay's per-frame record carries the animation channel's clip id and
+/// the file's own table names it, so this is the original's own choice of
+/// animation rather than anything inferred. Only while a demo plays: with the
+/// player riding there is no state machine to pick from.
+fn rider_clip(
+    demo: Option<Res<demo::Demo>>,
+    mut index: Option<ResMut<AssetIndex>>,
+    rig: Option<ResMut<anim::Rig>>,
+    mut missing: Local<HashSet<String>>,
+) {
+    let (Some(demo), Some(index), Some(mut rig)) = (demo, index.as_mut(), rig) else {
+        return;
+    };
+    if !demo.playing {
+        return;
+    }
+    let Some(name) = demo.clip() else { return };
+    let name = if name.to_ascii_uppercase().ends_with(".ANMX") {
+        name.to_ascii_uppercase()
+    } else {
+        format!("{}.ANMX", name.to_ascii_uppercase())
+    };
+    if rig.clip_name == name || missing.contains(&name) {
+        return;
+    }
+    match index.0.exact(&name) {
+        Some(bytes) => match anmx::Animation::parse(&bytes) {
+            Ok(clip) => rig.set_clip(clip, name),
+            Err(err) => {
+                warn!("{name}: {err}");
+                missing.insert(name);
+            }
+        },
+        None => {
+            // Expected for a few: the recordings name clips this build does
+            // not ship. Remember them so the index is not asked every frame.
+            missing.insert(name);
+        }
+    }
 }
 
 /// What the rider's bones hang from, so the whole rig follows the board.
@@ -68,6 +118,7 @@ const RIDING_CLIP: &str = "ALL_W_1_R_GOB.ANMX";
 /// step warns and gives up rather than taking the viewer down with it.
 #[allow(clippy::too_many_arguments)]
 fn spawn_rider(
+    surfer_id: Option<usize>,
     index: &mut textures::TextureIndex,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -75,21 +126,38 @@ fn spawn_rider(
     images: &mut Assets<Image>,
     bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
 ) {
-    const MESH: &str = "KELLYSLATER.XBMESH";
-    let Some(bytes) = index.exact(MESH) else {
-        return warn!("{MESH} not found; riding with no surfer");
+    // The roster says which files a surfer is drawn from. Without it, or
+    // without an id, the title character rides.
+    let roster = index
+        .exact("SURFERDATA.DAT")
+        .and_then(|b| surferdata::parse(&b).inspect_err(|err| warn!("{err}")).ok())
+        .unwrap_or_default();
+    let who = surfer_id
+        .and_then(|id| surferdata::by_id(&roster, id).cloned())
+        .or_else(|| surferdata::find(&roster, "KellySlater").cloned());
+    let (mesh_name, entity_name, who_name) = match &who {
+        Some(s) => (s.mesh_file(), s.entity_file(), s.display_name().to_string()),
+        None => (
+            "KELLYSLATER.XBMESH".to_string(),
+            "KELLYSLATER.ENT".to_string(),
+            "Kelly Slater".to_string(),
+        ),
+    };
+
+    let Some(bytes) = index.exact(&mesh_name) else {
+        return warn!("{mesh_name} not found; riding with no surfer");
     };
     let file = match xbmesh::MeshFile::parse(&bytes) {
         Ok(f) => f,
-        Err(err) => return warn!("{MESH}: {err}"),
+        Err(err) => return warn!("{mesh_name}: {err}"),
     };
     let Some(mesh) = file.meshes.first() else {
-        return warn!("{MESH} has no meshes");
+        return warn!("{mesh_name} has no meshes");
     };
 
-    let entity = index.exact("KELLYSLATER.ENT").and_then(|b| {
+    let entity = index.exact(&entity_name).and_then(|b| {
         chunk::parse_entity(&String::from_utf8_lossy(&b))
-            .inspect_err(|err| warn!("KELLYSLATER.ENT: {err}"))
+            .inspect_err(|err| warn!("{entity_name}: {err}"))
             .ok()
     });
     let clip = index.exact(RIDING_CLIP).and_then(|b| {
@@ -105,7 +173,7 @@ fn spawn_rider(
         RIDING_CLIP.to_string(),
         commands,
     ) else {
-        return warn!("{MESH} is not skinned; riding with no surfer");
+        return warn!("{mesh_name} is not skinned; riding with no surfer");
     };
 
     // The anchor, and the rig's roots hung from it.
@@ -172,7 +240,7 @@ fn spawn_rider(
     }
 
     info!(
-        "rider: {} bones over {sections} section(s), holding {};          bounds r={:.2} about ({:.2} {:.2} {:.2})",
+        "rider: {who_name} from {mesh_name}, {} bones over {sections} section(s), holding {}; bounds r={:.2} about ({:.2} {:.2} {:.2})",
         rig.bones.len(),
         rig.clip_name,
         mesh.bounds.radius,
@@ -188,9 +256,15 @@ fn spawn_rider(
 /// The anchor takes the board's place and heading but not its scale, and the
 /// clip poses the bones under it.
 fn carry_rider(
+    demo: Option<Res<demo::Demo>>,
     board: Query<&Transform, (With<surf::Board>, Without<RiderAnchor>)>,
     mut anchor: Query<(&mut Transform, &RiderAnchor)>,
 ) {
+    // While a demo plays the surfer has his own recorded node, which is a
+    // better answer than anything derived from the board.
+    if demo.is_some_and(|d| d.playing) {
+        return;
+    }
     let Some(board) = board.iter().next() else {
         return;
     };
@@ -375,6 +449,7 @@ fn main() -> AppExit {
                 ride,
                 play_demo,
                 carry_rider,
+                rider_clip,
                 pad::announce,
                 pad::trace,
             )
@@ -796,14 +871,6 @@ fn load_mesh(
                     &mut materials,
                     &mut images,
                 );
-                spawn_rider(
-                    &mut index,
-                    &mut commands,
-                    &mut meshes,
-                    &mut materials,
-                    &mut images,
-                    &mut bindposes,
-                );
                 let size = loaded.max - loaded.min;
                 let centre = (loaded.min + loaded.max) * 0.5;
                 info!(
@@ -886,6 +953,9 @@ fn load_mesh(
                         w.height / 1.59 * 5.8
                     );
                 }
+                // Who to draw. A shipped demo names its own surfer; without
+                // one the title character rides.
+                let mut recorded_surfer: Option<usize> = None;
                 if let Some(region) = &loaded.skipped_region {
                     info!(
                         "not drawing the region mesh {region}: horizon backdrop with engine-generated texture coordinates"
@@ -911,9 +981,19 @@ fn load_mesh(
                     // the only ride in the project that is not invented.
                     let beach = loaded.wave.as_ref().map_or("", |w| w.beach.as_str());
                     if let Some(d) = demo::load_for(&data_root(), beach) {
+                        recorded_surfer = Some(d.replay.surfer as usize);
                         commands.insert_resource(d);
                     }
                 }
+                spawn_rider(
+                    recorded_surfer,
+                    &mut index,
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                    &mut bindposes,
+                );
                 if let Some(w) = &loaded.wave {
                     // Frame the part of the grid the wave occupies, not the
                     // whole sheet: most of a .WAVE is flat water, and over
@@ -1162,6 +1242,7 @@ fn load_mesh(
     }
 
     commands.insert_resource(Framing { center, radius });
+    commands.insert_resource(AssetIndex(index));
     view.distance = radius * 3.0;
     info!("{CONTROLS}");
 
@@ -1861,7 +1942,8 @@ fn play_demo(
     view: Res<View>,
     demo: Option<ResMut<demo::Demo>>,
     timeline: Option<ResMut<wave::Timeline>>,
-    mut board: Query<&mut Transform, With<surf::Board>>,
+    mut board: Query<&mut Transform, (With<surf::Board>, Without<RiderAnchor>)>,
+    mut anchor: Query<&mut Transform, With<RiderAnchor>>,
 ) {
     let Some(mut demo) = demo else {
         return;
@@ -1876,13 +1958,18 @@ fn play_demo(
     if let Some(mut timeline) = timeline {
         timeline.phase = demo.phase();
     }
-    // The board is the second rigged node; the first is the surfer, who has no
-    // mesh in this viewer yet.
-    if let Some((_surfer, board_node)) = demo.nodes() {
+    // Node B is the board and node A is the surfer. The two are recorded
+    // separately and are not rigidly related, so both are placed from the
+    // recording rather than one being hung off the other.
+    if let Some((surfer_node, board_node)) = demo.nodes() {
         for mut transform in &mut board {
             transform.translation = board_node.translation;
             transform.rotation = board_node.rotation;
             transform.scale = Vec3::splat(surf::BOARD_SCALE);
+        }
+        for mut transform in &mut anchor {
+            transform.translation = surfer_node.translation;
+            transform.rotation = surfer_node.rotation;
         }
     }
 }

@@ -77,6 +77,12 @@ pub struct Rig {
     pub bones: Vec<Bone>,
     /// The joint entities, parallel to `bones`.
     pub joints: Vec<Entity>,
+    /// The animid the entity file gives each bone, parallel to `bones`.
+    ///
+    /// Kept so the clip can be changed: a bone's `node` is an index into one
+    /// clip's node list and means nothing in another, so a swap has to look
+    /// each bone up again by name.
+    pub anim_ids: Vec<Option<String>>,
     pub duration: f32,
     pub clip: Option<anmx::Animation>,
     pub clip_name: String,
@@ -168,6 +174,7 @@ pub fn build(
     let inverse: Vec<Mat4> = bind_world.iter().map(|m| m.inverse()).collect();
 
     let bound = entity.map(bindings).unwrap_or_default();
+    let mut anim_ids = Vec::with_capacity(count);
     let mut bones = Vec::with_capacity(count);
     for index in 0..count {
         let entry = bound.iter().find(|(b, ..)| *b == index);
@@ -177,10 +184,12 @@ pub fn build(
             Some(p) => bind_world[p].inverse() * bind_world[index],
             None => bind_world[index],
         };
-        let node = entry
-            .and_then(|(_, animid, _, _)| animid.as_deref())
+        let anim_id = entry.and_then(|(_, animid, _, _)| animid.clone());
+        let node = anim_id
+            .as_deref()
             .and_then(|name| clip.as_ref().and_then(|c| c.find(name)))
             .map(|n| n.index);
+        anim_ids.push(anim_id);
         bones.push(Bone {
             index,
             parent,
@@ -209,6 +218,7 @@ pub fn build(
         Rig {
             bones,
             joints,
+            anim_ids,
             duration,
             clip,
             clip_name,
@@ -236,6 +246,28 @@ fn quat(q: [f32; 4]) -> Quat {
 /// A channel the clip does not animate keeps its rest value, which is why the
 /// bind pose has to be right: rotation is animated on every node, but position
 /// on only about 5% of them and scale on fewer still.
+impl Rig {
+    /// Hold a different clip, re-resolving every bone against it.
+    ///
+    /// A no-op when the named clip is already the one held, so a caller can
+    /// call this every frame with whatever the recording says.
+    pub fn set_clip(&mut self, clip: anmx::Animation, name: String) {
+        if self.clip_name == name {
+            return;
+        }
+        for (bone, anim_id) in self.bones.iter_mut().zip(&self.anim_ids) {
+            bone.node = anim_id
+                .as_deref()
+                .and_then(|id| clip.find(id))
+                .map(|n| n.index);
+        }
+        self.duration = clip.duration.max(0.001);
+        self.clip = Some(clip);
+        self.clip_name = name;
+        self.time = 0.0;
+    }
+}
+
 pub fn pose(mut rig: ResMut<Rig>, time: Res<Time>, mut joints: Query<&mut Transform>) {
     if rig.clip.is_none() || !rig.animate {
         // Hold the bind pose: every skinning matrix is then the identity and

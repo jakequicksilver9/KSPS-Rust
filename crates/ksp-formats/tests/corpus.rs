@@ -2020,3 +2020,83 @@ fn the_handling_columns_travel_with_the_break() {
         assert!(differing > 20, "{a} and {b} differ in only {differing} columns");
     }
 }
+
+/// A surfer's id is their line in `SURFERDATA.DAT`, and the demos prove it.
+///
+/// Each `.RPL` records the surfer it was ridden by as an index, and names the
+/// animation clips the rider played. Those clip names are prefixed with the
+/// surfer's initials, which is column 6. The two have nothing to do with each
+/// other inside the file, so their agreeing fixes the indexing.
+#[test]
+fn a_replay_s_surfer_id_indexes_the_roster() {
+    use ksp_formats::{replay, surferdata};
+
+    let Some(root) = data_root() else {
+        return skip("a_replay_s_surfer_id_indexes_the_roster");
+    };
+    let mut roster = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("SURFERDATA.DAT")) {
+                roster =
+                    Some(surferdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let Some(roster) = roster else {
+        return skip("a_replay_s_surfer_id_indexes_the_roster");
+    };
+
+    // The roster the shipped file actually holds.
+    assert_eq!(roster.len(), 14, "roster is {} rows", roster.len());
+    assert_eq!(roster[3].name(), "KellySlater");
+    assert_eq!(roster[3].initials(), "KS");
+    assert_eq!(roster[5].name(), "NathanFletcher");
+    assert_eq!(roster[5].initials(), "NF");
+
+    let demos = root.join("DEMOS");
+    let Ok(entries) = fs::read_dir(&demos) else {
+        return skip("a_replay_s_surfer_id_indexes_the_roster");
+    };
+    let mut checked = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("rpl"))
+        {
+            continue;
+        }
+        let bytes = fs::read(&path).expect("read replay");
+        let demo = replay::parse(&bytes).expect("parse replay");
+        let surfer = surferdata::by_id(&roster, demo.surfer as usize)
+            .unwrap_or_else(|| panic!("no surfer {} for {:?}", demo.surfer, path));
+        let prefix = format!("{}_", surfer.initials().to_ascii_uppercase());
+
+        // Every clip the rider actually *plays* belongs to that surfer. The
+        // manifest is not the test: it is a global table listing clips the
+        // recording could reference, other surfers' among them. What the
+        // frames select is the rider's own.
+        let mut played = 0;
+        for frame in 0..demo.input.len() {
+            let Some(name) = demo.clip_at(frame) else {
+                continue;
+            };
+            let upper = name.to_ascii_uppercase();
+            played += 1;
+            assert!(
+                upper.starts_with(&prefix) || upper.starts_with("ALL_"),
+                "{:?}: surfer {} is {} ({}) but frame {frame} plays {upper}",
+                path.file_name().unwrap_or_default(),
+                demo.surfer,
+                surfer.display_name(),
+                surfer.initials(),
+            );
+        }
+        assert!(played > 0, "{path:?} plays no clips");
+        checked += 1;
+    }
+    assert!(checked >= 3, "only {checked} demos checked");
+}

@@ -94,7 +94,10 @@ impl Demo {
             replay,
             name,
             clock: 0.0,
-            playing: false,
+            // Paused by default so the board is the player's on launch.
+            // `KSP_DEMO=1` starts it playing, which is how a capture gets to
+            // see the recording without a keypress.
+            playing: std::env::var_os("KSP_DEMO").is_some(),
         }
     }
 
