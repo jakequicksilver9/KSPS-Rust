@@ -44,6 +44,162 @@ struct Request {
     clip: Option<String>,
 }
 
+/// What the rider's bones hang from, so the whole rig follows the board.
+///
+/// Translation and rotation only. The board is a generated stand-in drawn at
+/// `surf::BOARD_SCALE`, and inheriting that would scale the surfer with it.
+///
+/// The value is how far to lift him along the board's up axis so that he
+/// stands on it. The mesh's origin is at his pelvis, so without this he is
+/// planted knee-deep in the water and invisible against it.
+#[derive(Component)]
+struct RiderAnchor(f32);
+
+/// The clip the rider holds while surfing.
+///
+/// `ALL_W_1_R_GOB` is what the Bells recording plays at rest -- W for wave, R
+/// for right, GOB for goofy-on-backside -- so it is the game's own choice of
+/// pose for this situation rather than one picked by eye.
+const RIDING_CLIP: &str = "ALL_W_1_R_GOB.ANMX";
+
+/// Load the surfer and hang him off an anchor that follows the board.
+///
+/// Returns nothing: failure here leaves the level perfectly usable, so every
+/// step warns and gives up rather than taking the viewer down with it.
+#[allow(clippy::too_many_arguments)]
+fn spawn_rider(
+    index: &mut textures::TextureIndex,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+) {
+    const MESH: &str = "KELLYSLATER.XBMESH";
+    let Some(bytes) = index.exact(MESH) else {
+        return warn!("{MESH} not found; riding with no surfer");
+    };
+    let file = match xbmesh::MeshFile::parse(&bytes) {
+        Ok(f) => f,
+        Err(err) => return warn!("{MESH}: {err}"),
+    };
+    let Some(mesh) = file.meshes.first() else {
+        return warn!("{MESH} has no meshes");
+    };
+
+    let entity = index.exact("KELLYSLATER.ENT").and_then(|b| {
+        chunk::parse_entity(&String::from_utf8_lossy(&b))
+            .inspect_err(|err| warn!("KELLYSLATER.ENT: {err}"))
+            .ok()
+    });
+    let clip = index.exact(RIDING_CLIP).and_then(|b| {
+        anmx::Animation::parse(&b)
+            .inspect_err(|err| warn!("{RIDING_CLIP}: {err}"))
+            .ok()
+    });
+    let Some((rig, inverse)) = anim::build(
+        &file,
+        mesh,
+        entity.as_ref(),
+        clip,
+        RIDING_CLIP.to_string(),
+        commands,
+    ) else {
+        return warn!("{MESH} is not skinned; riding with no surfer");
+    };
+
+    // The anchor, and the rig's roots hung from it.
+    // Where his feet are, by the mesh's own bounds.
+    let lift = mesh.bounds.radius - mesh.bounds.center[1];
+    let anchor = commands
+        .spawn((
+            RiderAnchor(lift),
+            Transform::IDENTITY,
+            Visibility::default(),
+        ))
+        .id();
+    let mut roots = 0usize;
+    for (bone, &joint) in rig.bones.iter().zip(&rig.joints) {
+        if bone.parent.is_none() {
+            commands.entity(joint).insert(ChildOf(anchor));
+            roots += 1;
+        }
+    }
+    info!("rider: {roots} root bone(s) hung from the anchor, lifted {lift:.2}");
+
+    let skin = SkinnedMesh {
+        inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(inverse)),
+        joints: rig.joints.clone(),
+    };
+    let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
+    let mut sections = 0usize;
+    for section in &mesh.sections {
+        let Some(converted) = section_mesh(&file, mesh, section) else {
+            continue;
+        };
+        sections += 1;
+        let texture = file
+            .material(section)
+            .ok()
+            .and_then(|m| m.used().next().map(|t| t.name.clone()))
+            .unwrap_or_default();
+        let material = cache
+            .entry(texture.clone())
+            .or_insert_with(|| {
+                let image = index
+                    .resolve(&texture)
+                    .and_then(|(bytes, label)| textures::decode(&bytes, &label))
+                    .map(|image| images.add(image));
+                materials.add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    base_color_texture: image,
+                    perceptual_roughness: 0.8,
+                    reflectance: 0.05,
+                    ..default()
+                })
+            })
+            .clone();
+        commands.spawn((
+            Mesh3d(meshes.add(converted)),
+            MeshMaterial3d(material),
+            Transform::IDENTITY,
+            skin.clone(),
+            // A skinned mesh keeps the bounding box of its bind pose, so once
+            // the joints are carried out to the board the renderer culls it
+            // against a box that is no longer where the vertices are.
+            bevy::camera::visibility::NoFrustumCulling,
+        ));
+    }
+
+    info!(
+        "rider: {} bones over {sections} section(s), holding {};          bounds r={:.2} about ({:.2} {:.2} {:.2})",
+        rig.bones.len(),
+        rig.clip_name,
+        mesh.bounds.radius,
+        mesh.bounds.center[0],
+        mesh.bounds.center[1],
+        mesh.bounds.center[2],
+    );
+    commands.insert_resource(rig);
+}
+
+/// Carry the rider with the board.
+///
+/// The anchor takes the board's place and heading but not its scale, and the
+/// clip poses the bones under it.
+fn carry_rider(
+    board: Query<&Transform, (With<surf::Board>, Without<RiderAnchor>)>,
+    mut anchor: Query<(&mut Transform, &RiderAnchor)>,
+) {
+    let Some(board) = board.iter().next() else {
+        return;
+    };
+    for (mut t, lift) in &mut anchor {
+        t.rotation = board.rotation;
+        t.translation = board.translation + board.rotation * Vec3::Y * lift.0;
+    }
+}
+
 /// The model's bounding sphere, used to frame the camera and set orbit scale.
 #[derive(Resource)]
 struct Framing {
@@ -218,6 +374,7 @@ fn main() -> AppExit {
                 warp_surface,
                 ride,
                 play_demo,
+                carry_rider,
                 pad::announce,
                 pad::trace,
             )
@@ -638,6 +795,14 @@ fn load_mesh(
                     &mut meshes,
                     &mut materials,
                     &mut images,
+                );
+                spawn_rider(
+                    &mut index,
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                    &mut bindposes,
                 );
                 let size = loaded.max - loaded.min;
                 let centre = (loaded.min + loaded.max) * 0.5;

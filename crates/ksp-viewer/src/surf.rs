@@ -23,7 +23,14 @@ use crate::wave::WaveSample;
 /// A board is about 2 units long against a wave 210 units wide, which is the
 /// true ratio and nearly invisible. Drawn oversized until the camera work
 /// makes true scale readable.
-pub const BOARD_SCALE: f32 = 3.0;
+/// The scale the board is drawn at.
+///
+/// 1.0, because the board is now the game's own `BOARD.XBMESH` and the rider
+/// is the game's own mesh, so both are already in the game's units. It was 3.0
+/// while the board was a generated stand-in that had to read against the
+/// water, and with a surfer standing on it that scale was visibly three times
+/// his height.
+pub const BOARD_SCALE: f32 = 1.0;
 
 /// Marks the board.
 #[derive(Component)]
@@ -59,9 +66,13 @@ pub struct Board;
 ///   its thrust never stops and the board accelerates without limit until it
 ///   is unusable. The ceiling is sized from the recordings, not chosen: the
 ///   three demos peak at 23.9, 27.6 and 30.0. See [`Handling::top_speed`].
-/// - **`carve`** stands in for whatever moves the query across the face. The
-///   engine walks a scalar cached at the rider's `+0x998`, and what advances
-///   it has not been read.
+///
+/// `carve` used to be the second. It stood in for "whatever moves the query
+/// across the face", which turned out to be nothing missing at all: the
+/// across-face term was being computed in grid rows while the along-crest term
+/// was in world units, and `carve` was the fudge between the two scales. With
+/// both components of the velocity in world units it has nothing left to do,
+/// so it is deleted rather than retuned.
 ///
 /// `turn_gain` used to be the second. It is the engine's `+0xe0`, and it turns
 /// out to be stored in the image as an immediate — `11.0` at `0x4adcfe` — so
@@ -103,14 +114,6 @@ pub struct Handling {
     /// is what matters here, because the viewer's heading sign convention is
     /// its own and the engine's sign comes from handedness.
     pub turn_factor: f32,
-    /// How fast steering moves the query across the face, rows/s.
-    ///
-    /// Still invented — nothing in the engine has been traced to it — but
-    /// sized against the demos rather than chosen freely: the recorded riders
-    /// cross the face at a median of 2 to 4 units a second over a face 23 to
-    /// 30 units wide, which at this grid's spacing is a couple of rows a
-    /// second.
-    pub carve: f32,
 }
 
 impl Default for Handling {
@@ -118,7 +121,6 @@ impl Default for Handling {
         Handling {
             turn_factor: 0.64,
             top_speed: 30.0,
-            carve: 2.2,
         }
     }
 }
@@ -131,11 +133,16 @@ pub struct Surfer {
     /// Position across the face, as a fractional grid row. Derived each frame
     /// from the ride line and [`Surfer::off_line`]; not set directly.
     pub row: f32,
-    /// How far off the wave's ride line the rider has steered, in rows.
+    /// How far off the wave's ride line the rider has steered, in **world
+    /// units** across the face.
     ///
     /// The engine holds the rider's target to the marker-1 path, so a rider is
     /// always somewhere relative to that line rather than at an absolute place
     /// on the face. Turning moves this; the line supplies the rest.
+    ///
+    /// World units, not rows, so that this and [`Surfer::x`] are the two
+    /// components of one velocity at one scale. Row spacing varies across the
+    /// face, so the conversion is done where it is used.
     pub off_line: f32,
     /// Speed, from the thrust stage. No limit: the engine has none.
     pub speed: f32,
@@ -289,11 +296,11 @@ pub fn drive(
     );
 
     // 3. The query walks across the wave along the heading. The crest is x and
-    // the face is the row axis, so the heading resolves into the two.
+    // the face is the row axis, so the heading resolves into the two -- both
+    // in world units, so the velocity has one scale rather than two.
     let rows = sample.rows();
     surfer.x += surfer.speed * surfer.heading.cos() * dt;
-    surfer.off_line = (surfer.off_line
-        + surfer.speed * surfer.heading.sin() * dt * handling.carve * 0.1)
+    surfer.off_line = (surfer.off_line + surfer.speed * surfer.heading.sin() * dt)
         .clamp(-OFF_LINE_LIMIT, OFF_LINE_LIMIT);
     if surfer.speed.abs() > 1.0 {
         surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };
@@ -314,7 +321,13 @@ pub fn drive(
     // steering only moves the rider relative to it. Off the ends of the crest
     // the line has nothing to say, and the last row is held instead.
     if let Some(row) = ride_line.and_then(|s| sample.ride_row(s, surfer.x)) {
-        surfer.row = row + surfer.off_line;
+        // The offset is in world units; rows are a grid index whose spacing
+        // varies across the face, so convert where it is applied.
+        let span = (sample.at(surfer.x, (row + 0.5).min(rows))
+            - sample.at(surfer.x, (row - 0.5).max(0.0)))
+        .length();
+        let rows_per_unit = if span > 1e-4 { 1.0 / span } else { 0.0 };
+        surfer.row = row + surfer.off_line * rows_per_unit;
     }
     surfer.row = surfer.row.clamp(0.6, rows - 0.6);
 
@@ -339,7 +352,15 @@ pub fn drive(
 
 /// How far off the ride line a rider may steer, in grid rows. **Invented** —
 /// the engine's own limit, if it has one, has not been found.
-const OFF_LINE_LIMIT: f32 = 3.0;
+/// How far either side of the marker line the rider may get, in **world
+/// units** across the face.
+///
+/// Sized from the recordings rather than chosen: the three demos range 23.0,
+/// 30.3 and 28.8 units across the face, so half of that either side of the
+/// line is about where a real ride reaches. The old value was 3.0 *rows*,
+/// which held the rider so close to the line that the ride could not work up
+/// and down the face at all.
+const OFF_LINE_LIMIT: f32 = 14.0;
 
 /// Half the board's length, in the crest direction, for the contact points.
 const HALF_LEN: f32 = 1.05 * BOARD_SCALE;
