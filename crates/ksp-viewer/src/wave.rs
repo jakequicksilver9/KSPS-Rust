@@ -749,10 +749,10 @@ pub fn run_foam(
         return;
     }
     let i = (time.elapsed_secs() * foam.rate) as usize % foam.frames.len();
-    if let Some(mut m) = materials.get_mut(&foam.material) {
-        if m.base_color_texture.as_ref() != Some(&foam.frames[i]) {
-            m.base_color_texture = Some(foam.frames[i].clone());
-        }
+    if let Some(mut m) = materials.get_mut(&foam.material)
+        && m.base_color_texture.as_ref() != Some(&foam.frames[i])
+    {
+        m.base_color_texture = Some(foam.frames[i].clone());
     }
 }
 
