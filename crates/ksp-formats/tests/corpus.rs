@@ -2234,3 +2234,50 @@ fn the_light_direction_is_not_normalised_in_the_table() {
         "Bells at night should light from lower than Bells by day"
     );
 }
+
+/// The three lighting groups all have the shape `(a, b, 0, c)`.
+///
+/// `FUN_005c5050` hands columns 49..52, 53..56 and 57..60 to three separate
+/// setters. If they are three of the same kind of thing, they should look
+/// alike in the data -- and they do, with a zero in the third slot of every
+/// group on every beach. That is an invariant worth holding, because a
+/// mis-numbered column would break it immediately.
+#[test]
+fn the_lighting_groups_share_one_shape() {
+    use ksp_formats::beachdata::{self, LAYER_GROUPS};
+
+    let Some(root) = data_root() else {
+        return skip("the_lighting_groups_share_one_shape");
+    };
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("BEACHDATA.DAT")) {
+                table = Some(beachdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let Some(table) = table else {
+        return skip("the_lighting_groups_share_one_shape");
+    };
+
+    for b in &table {
+        for group in LAYER_GROUPS {
+            let v: Vec<f32> = group
+                .iter()
+                .map(|&c| b.float(c).unwrap_or_else(|| panic!("{} column {c}", b.id())))
+                .collect();
+            assert_eq!(v[2], 0.0, "{} column {} is {}", b.id(), group[2], v[2]);
+            // The second of each pair is small and often negative.
+            assert!(
+                (-1.0..=0.2).contains(&v[1]),
+                "{} column {} is {}",
+                b.id(),
+                group[1],
+                v[1]
+            );
+        }
+    }
+}

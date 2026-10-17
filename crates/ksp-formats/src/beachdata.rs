@@ -106,6 +106,25 @@ pub const LIGHT_COLOUR_COLUMNS: [usize; 2] = [47, 48];
 /// How the engine scales a stored light component, from `FUN_005c5050`.
 pub const LIGHT_SCALE: f32 = 2.0;
 
+/// Columns 49 to 60: three four-value groups, each with its own setter.
+///
+/// `FUN_005c5050` passes columns 49..52, 53..56 and 57..60 to three different
+/// setters, and the **last component of the third group is scaled by a
+/// distance fade** computed as `(far - current) / (far - near)` and clamped to
+/// `[0, 1]`.
+///
+/// Every one of the three has the shape `(a, b, 0, c)`: columns 51, 55 and 59
+/// are zero on all 25 beaches, and 52 and 56 are constant at 1.0 and 0.8. The
+/// first two of each vary and the second is small and often negative, between
+/// `-1.0` and `0.2`.
+///
+/// A pair of small signed numbers, a zero, and a per-group strength, installed
+/// three times over, reads as **three layers with scroll rates** — which is
+/// what the earlier survey of this table guessed from the shape alone. It is
+/// not confirmed: the setters write BSS that nothing reads by absolute
+/// address. The shape is recorded; the meaning is not claimed.
+pub const LAYER_GROUPS: [[usize; 4]; 3] = [[49, 50, 51, 52], [53, 54, 55, 56], [57, 58, 59, 60]];
+
 /// Columns 64, 65 and 66: the beach's **light direction**, unnormalised.
 ///
 /// `FUN_005c5050` reads these three, normalises them, and passes the result to

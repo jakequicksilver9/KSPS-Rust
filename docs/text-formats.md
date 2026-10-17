@@ -2517,6 +2517,68 @@ clips must carry its own surfer's initials.
 The viewer's overlay now names the clip during demo playback, so what the
 recorded surfer is doing can be read off the screen.
 
+## 8f. The beach's lighting block: `BEACHDATA` columns 46–66
+
+`FUN_005c4b10` copies columns 46 to 66 out of the level's 532-byte record into
+a block of globals at `0x684564`, and `FUN_005c5050` installs them. Reading the
+consumer is what names them, and it names two outright.
+
+### Columns 47 and 48 are light colours
+
+Both are passed on with every RGB component **doubled** and the alpha passed
+through untouched:
+
+```
+FUN_004a82b0(col48.r*2, col48.g*2, col48.b*2, col48.a,
+             col47.r*2, col47.g*2, col47.b*2, col47.a)
+```
+
+The stored default in `.data` is `0.5`, which doubles to exactly `1.0` — a
+neutral light. **A surface colour would be stored at the value it is drawn
+with**; the doubling is what says these are lights. Reading the values back
+agrees: Bells gives a dim olive `(0.30, 0.40, 0.22)` and a brighter blue
+`(0.52, 0.80, 1.06)`, which is a ground colour and a sky colour.
+
+### Columns 64 to 66 are the light direction
+
+The engine normalises them and hands the result to a direction setter — and the
+shipped values are **not** unit length, 1.044 on most beaches and 1.459 at
+Pipeline, which is precisely why it has to. A table of directions the code must
+normalise is a table of directions; one already normalised would prove nothing.
+
+### Three checks the table had no hand in
+
+- **Night is darker.** Both colour pairs drop sharply on the night versions of
+  a break, and Teahupoo — which ships day, evening and night — comes out
+  ordered.
+- **Night is also lower.** Bells at night drops the direction's middle term
+  from `0.3` to `0.1`, putting the sun nearer the horizon, while 23 of the 25
+  beaches share one default direction.
+- **Currens Point, a sunset level, carries an orange** in the second pair.
+
+### What is recorded but not claimed
+
+Columns 49..52, 53..56 and 57..60 go to three further setters, and the last
+component of the third group is scaled by a distance fade,
+`(far - current) / (far - near)` clamped to `[0, 1]`. All three have the shape
+`(a, b, 0, c)`: columns 51, 55 and 59 are zero on every beach and 52 and 56 are
+constant. A pair of small signed numbers, a zero and a per-group strength,
+three times over, reads as **three layers with scroll rates** — the same guess
+the earlier survey made from the shape alone. It stays a guess: the setters
+write BSS that nothing reads by absolute address, so they are reached through a
+pointer not yet followed. The shape is asserted by
+`the_lighting_groups_share_one_shape`; the meaning is not.
+
+### A correction
+
+The first pass at this read `FUN_005c5050` as the **water** colour and nearly
+wired columns 47/48 straight onto the wave's material. The consumer turned out
+to be lighting and fog — the distance fade and the normalised direction at the
+end are what gave it away — and the doubling says light rather than surface.
+Had the viewer used them as water, the night beaches would still have looked
+plausibly darker, which is exactly the kind of agreement that makes a wrong
+reading stick.
+
 ## 8e. `SURFERDATA.DAT` — the roster, and who a recording cast
 
 Fourteen lines in `SYSTEM.ST2`, read by one `sscanf` whose format string sits
