@@ -1637,10 +1637,17 @@ fn capture_frames(
 /// Runs after `warp_surface` so the board is sampled from the same breaking
 /// Put the board where a shipped demo recorded it.
 ///
-/// This runs after [`ride`] and overrides it, so with a demo loaded the arrow
-/// keys do nothing and the board follows the recording instead. That is the
-/// point: the arrow-key ride uses handling constants this project invented,
-/// and this one uses none at all.
+/// This runs after [`ride`] and overrides it, so **while the demo is playing**
+/// the player's input does nothing and the board follows the recording
+/// instead. That is the point: the ride applies the recovered handling, and
+/// this applies none at all.
+///
+/// It has to stop overriding when the demo is paused rather than merely stop
+/// advancing. `advance` already no-ops while paused, but writing the frozen
+/// node transforms every frame still pins the board to the recording's first
+/// pose — which reads as a board that will not move and controls that do
+/// nothing, since `ride` runs first and is overwritten regardless. Pinning the
+/// wave's phase the same way freezes the water with it.
 ///
 /// The wave is driven from the recording too — the demo's per-frame track is
 /// the engine's own phase accumulator, so the water is in exactly the state it
@@ -1656,6 +1663,9 @@ fn play_demo(
     let Some(mut demo) = demo else {
         return;
     };
+    if !demo.playing {
+        return;
+    }
     if view.wave_surface != 3 || view.isolate.is_some() {
         return;
     }

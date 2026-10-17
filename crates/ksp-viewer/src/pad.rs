@@ -49,7 +49,8 @@
 //! The three hold-modifiers do map onto something real, though. The tutorial
 //! ranks them by how tight the turn is — carve, then grab turn, then tail
 //! slide, "the tightest turn possible" — and the engine's turn rate is a
-//! formula with a gain in it ([`ksp_formats::rider::turn_rate`]). So they
+//! formula with a per-beach factor in it ([`ksp_formats::rider::Turn`]).
+//! So they
 //! scale that gain, in the order the game gives. **The order is the game's;
 //! the three magnitudes are invented.**
 
