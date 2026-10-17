@@ -422,6 +422,24 @@ pub const TURN_OVERSPIN_RATE: f32 = 100.0;
 /// The bonus applied in states 5, 11 and 12 below [`TURN_OVERSPIN`].
 pub const TURN_BONUS: f32 = 1.3;
 
+/// The spin path's ramp, in degrees a second per second.
+///
+/// State `0x12` in `FUN_004aefb0` does not use the ordinary turn at all. It
+/// integrates at this instead, against its own clamp:
+///
+/// ```text
+/// limit = FUN_004c8d20(2) * e0 * 30
+/// rate += FUN_004c8d20(2) * amount * dt * 875
+/// ```
+///
+/// This is what the recordings' fastest turns are: 829 to 968 degrees a
+/// second, far past the ordinary clamp of 231 to 450, and reached while
+/// airborne. `FUN_004c8d20(2)` is not recovered and is taken as 1.
+pub const SPIN_RAMP: f32 = 875.0;
+
+/// The spin path's clamp, per unit of [`TURN_GAIN_FIELD`].
+pub const SPIN_LIMIT: f32 = 30.0;
+
 /// The states [`TURN_BONUS`] applies in, read from `+0xa48`.
 pub const TURN_BONUS_STATES: [i32; 3] = [5, 11, 12];
 
@@ -626,6 +644,22 @@ impl Turn {
             turned: 0.0,
             turned_abs: 0.0,
         }
+    }
+
+    /// Advance one call of the **spin** path, `FUN_004aefb0`'s state `0x12`.
+    ///
+    /// A different formula from [`Turn::step`], not a variation of it: it
+    /// ramps at [`SPIN_RAMP`] against a clamp of [`SPIN_LIMIT`] times the
+    /// gain, with no snap branch and no speed gain. This is what a rider does
+    /// in the air, and it is where the recordings' 829-to-968-degree turns
+    /// come from.
+    pub fn spin(&mut self, e0: f32, amount: f32, dt: f32) -> f32 {
+        let limit = SPIN_LIMIT * e0;
+        self.rate = (self.rate + SPIN_RAMP * amount * dt).clamp(-limit, limit);
+        let angle = (dt * self.rate).to_radians();
+        self.turned += angle;
+        self.turned_abs += angle.abs();
+        angle
     }
 
     /// Advance one call, returning the angle applied in radians.

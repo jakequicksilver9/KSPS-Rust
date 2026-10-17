@@ -460,7 +460,14 @@ pub fn drive(
     // angle in radians, already scaled by `dt`. The rate ramps from rest and
     // snaps to the proportional expression once it is turning hard, so the
     // state has to persist between frames rather than be recomputed.
-    surfer.heading += surfer.turn.step(
+    surfer.heading += if surfer.airborne {
+        // In the air the engine uses a different formula entirely -- state
+        // 0x12's spin, which ramps far harder and clamps far higher. Being
+        // unable to steer at all in the air is not what the recordings do:
+        // their fastest turns happen there.
+        surfer.turn.spin(rider::TURN_GAIN_FIELD, steer, dt)
+    } else {
+        surfer.turn.step(
         rider::TURN_GAIN_FIELD,
         handling.turn_factor,
         surfer.speed,
@@ -468,9 +475,10 @@ pub fn drive(
         dt,
         false,
         false,
-        0,
-        0,
-    );
+            0,
+            0,
+        )
+    };
 
     // 3. The query walks across the wave along the heading. The crest is x and
     // the face is the row axis, so the heading resolves into the two -- both

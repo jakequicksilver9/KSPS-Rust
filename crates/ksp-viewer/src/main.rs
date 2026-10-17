@@ -2596,7 +2596,9 @@ fn ride(
     let dt = time.delta_secs().min(0.05);
     // The rider's state gates the thrust and the turn, as the engine's does.
     let paddling = rider_state.can_paddle();
-    let steering = rider_state.can_turn();
+    // Airborne counts as steering: the engine's spin path is what runs
+    // there, and it is a different formula rather than no control.
+    let steering = rider_state.can_turn() || surfer.airborne;
     // The hold-modifiers tighten the turn, in the order the game's own
     // tutorial text ranks them.
     let handling = surf::Handling {
