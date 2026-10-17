@@ -544,6 +544,96 @@ fn carry_rider(
     }
 }
 
+/// A scripted ride, for measuring this viewer's own numbers.
+///
+/// Set by `KSP_RIDESTATS=<seconds>`. It drives the board rather than the
+/// player so the result can be put beside the `ridestats` example's
+/// measurements of the shipped demos, which are what "feels like the
+/// original" has to mean in numbers.
+#[derive(Resource)]
+struct RideStats {
+    /// How long to ride before reporting.
+    seconds: f32,
+    elapsed: f32,
+    /// Samples, one a frame.
+    speed: Vec<f32>,
+    turn: Vec<f32>,
+    row: Vec<f32>,
+    along: Vec<f32>,
+    height: Vec<f32>,
+    rows: Vec<f32>,
+    off: Vec<f32>,
+    heading: Vec<f32>,
+    /// Where the board was last frame, for the rates.
+    last: Option<Vec3>,
+}
+
+impl RideStats {
+    fn from_env() -> Option<RideStats> {
+        let seconds: f32 = std::env::var("KSP_RIDESTATS").ok()?.parse().ok()?;
+        Some(RideStats {
+            seconds,
+            elapsed: 0.0,
+            speed: Vec::new(),
+            turn: Vec::new(),
+            row: Vec::new(),
+            along: Vec::new(),
+            height: Vec::new(),
+            rows: Vec::new(),
+            off: Vec::new(),
+            heading: Vec::new(),
+            last: None,
+        })
+    }
+
+    fn report(&self) {
+        fn pct(v: &mut [f32], p: f32) -> f32 {
+            if v.is_empty() {
+                return 0.0;
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v[(((v.len() - 1) as f32) * p).round() as usize]
+        }
+        let line = |name: &str, v: &[f32]| {
+            let mut v = v.to_vec();
+            info!(
+                "  {name:<22} p10 {:7.2}  p50 {:7.2}  p90 {:7.2}  max {:7.2}",
+                pct(&mut v, 0.10),
+                pct(&mut v, 0.50),
+                pct(&mut v, 0.90),
+                pct(&mut v, 1.0),
+            );
+        };
+        info!(
+            "scripted ride over {:.0} s, {} frames",
+            self.elapsed,
+            self.speed.len()
+        );
+        line("speed", &self.speed);
+        line("turn rate, deg/s", &self.turn);
+        line("crossing rate /s", &self.row);
+        line("along-crest rate /s", &self.along);
+        let span = |v: &[f32]| {
+            (
+                v.iter().cloned().fold(f32::MAX, f32::min),
+                v.iter().cloned().fold(f32::MIN, f32::max),
+            )
+        };
+        let (lo, hi) = span(&self.height);
+        info!("  height {lo:.2} to {hi:.2}");
+        let (lo, hi) = span(&self.rows);
+        info!("  row {lo:.2} to {hi:.2}");
+        let (lo, hi) = span(&self.off);
+        info!("  off_line {lo:.2} to {hi:.2}");
+        line("|sin heading|", &self.heading);
+        info!("the demos, for comparison (ridestats):");
+        info!("  speed                  p10    1.9-4.1  p50   8.7-10.4  p90  16.8-19.3  max  23.9-30.0");
+        info!("  turn rate, deg/s       p10    4.9-18.5  p50  172-293   p90  298-489    max  829-968");
+        info!("  crossing rate /s       p10    0.2-0.4  p50    2.1-3.9  p90  11.6-21.8  max  21.4-45.3");
+        info!("  along-crest rate /s    p10    0.7-1.5  p50    4.9-6.1  p90  15.4-23.3  max  31.7-52.5");
+    }
+}
+
 /// How bright the ambient is, before the beach's own colour tints it.
 const AMBIENT_BRIGHTNESS: f32 = 220.0;
 
@@ -737,6 +827,9 @@ fn main() -> AppExit {
                 .chain()
                 .run_if(resource_exists::<anim::Rig>),
         );
+    if let Some(stats) = RideStats::from_env() {
+        app.insert_resource(stats);
+    }
     if let Some(dir) = std::env::var_os("KSP_CAPTURE") {
         let every = std::env::var("KSP_CAPTURE_EVERY")
             .ok()
@@ -2384,6 +2477,8 @@ fn ride(
     handling: Option<Res<surf::Handling>>,
     surfer: Option<ResMut<surf::Surfer>>,
     mut rider_state: ResMut<surf::Rider>,
+    mut stats: Option<ResMut<RideStats>>,
+    mut exit: MessageWriter<AppExit>,
     mut board: Query<(&mut Transform, &mut Visibility), With<surf::Board>>,
 ) {
     let (Some(warp), Some(handling), Some(mut surfer)) = (warp, handling, surfer) else {
@@ -2433,7 +2528,61 @@ fn ride(
     // In the engine one analog input feeds either the thrust or the turn
     // depending on the rider state; this viewer has no state machine, so it
     // splits them across two axes. See `pad` for where the mapping comes from.
-    let controls = pad::read(&pads, &keys);
+    let mut controls = pad::read(&pads, &keys);
+    // A scripted ride, when one is asked for: paddle until the wave has him,
+    // then pump the face the way a surfer does. The period is about what the
+    // recordings show -- they reverse often enough to cover sixteen to
+    // twenty-two times more path than progress.
+    if let Some(stats) = stats.as_mut() {
+        stats.elapsed += time.delta_secs().min(0.05);
+        controls.thrust = 1.0;
+        // A closed loop, because open-loop input does not ride a wave: a sine
+        // sits near centre and measures the ramp, a square wave pins the turn
+        // at its clamp and spins the board in circles. A player steers
+        // *towards* something. This aims the board alternately up and down
+        // the face and lets the recovered turn do the work, which is what
+        // produces an oscillation rather than a spin.
+        // Stay with the breaking part of the wave. A surfer does not sweep
+        // blindly: the wave is flat except where it is breaking, and riding
+        // the flat is not riding. So look along the crest for the tallest
+        // water and aim at it, weaving up and down the face on the way --
+        // which is what the recordings do, covering far more path than
+        // progress while staying in one stretch of wave.
+        let mut best_x = surfer.x;
+        let mut best_y = f32::MIN;
+        let mut probe = surfer.x - 60.0;
+        while probe <= surfer.x + 60.0 {
+            let y = sample.at(probe, surfer.row).y;
+            if y > best_y {
+                best_y = y;
+                best_x = probe;
+            }
+            probe += 4.0;
+        }
+        // Along-crest component towards the break, plus a weave across the
+        // face so the ride works the wave instead of sitting on one line.
+        let toward = if (best_x - surfer.x).abs() < 2.0 {
+            // Already there: hold station and just weave.
+            0.0
+        } else if best_x > surfer.x {
+            0.0
+        } else {
+            std::f32::consts::PI
+        };
+        let weave = 1.0 * (stats.elapsed * std::f32::consts::TAU / 3.0).sin();
+        let want = toward + weave;
+        let error = {
+            let mut e = want - surfer.heading;
+            while e > std::f32::consts::PI {
+                e -= std::f32::consts::TAU;
+            }
+            while e < -std::f32::consts::PI {
+                e += std::f32::consts::TAU;
+            }
+            e
+        };
+        controls.turn = (error * 2.0).clamp(-1.0, 1.0);
+    }
     let steer = controls.turn;
     let thrust = controls.thrust;
 
@@ -2459,6 +2608,29 @@ fn ride(
         steering,
     );
     rider_state.step(surfer.speed, surfer.turn.rate, dt, controls.move_held);
+
+    if let Some(stats) = stats.as_mut() {
+        stats.speed.push(surfer.speed.abs());
+        stats.turn.push(surfer.turn.rate.abs());
+        stats.height.push(surfer.at.y);
+        stats.rows.push(surfer.row);
+        stats.off.push(surfer.off_line);
+        stats.heading.push(surfer.heading.sin().abs());
+        // Rates, as `ridestats` measures them: world units a second across
+        // the face and along the crest, from where the board actually is
+        // rather than from the query.
+        if let Some(last) = stats.last {
+            stats.row
+                .push((surfer.at.z - last.z).abs() / dt.max(1e-4));
+            stats.along
+                .push((surfer.at.x - last.x).abs() / dt.max(1e-4));
+        }
+        stats.last = Some(surfer.at);
+        if stats.elapsed >= stats.seconds {
+            stats.report();
+            exit.write(AppExit::Success);
+        }
+    }
     let placed = surf::transform(&surfer, &sample);
     for (mut transform, _) in &mut board {
         *transform = placed;

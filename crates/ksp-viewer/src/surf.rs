@@ -445,33 +445,37 @@ pub fn drive(
         surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };
     }
 
-    // Wrap at the ends of the crest rather than sliding off it.
+    // Stop at the ends of the crest. This used to wrap, which teleported the
+    // board the whole length of the wave -- a jump of about a hundred units,
+    // which the scripted ride caught as a 696-units-a-second spike against a
+    // recorded maximum of 52. A wave has two ends and running off one is the
+    // end of the ride, not the start of another.
     let (b4, b8) = (
         sample.surface.index_to_x.eval(0.0),
         sample.surface.index_to_x.eval((sample.surface.x_samples - 1) as f32),
     );
-    if surfer.x < b4 {
-        surfer.x = b8;
-    } else if surfer.x > b8 {
-        surfer.x = b4;
-    }
+    surfer.x = surfer.x.clamp(b4, b8);
 
     // The wave's own ride line supplies where across the face the query sits;
     // steering only moves the rider relative to it. Off the ends of the crest
     // the line has nothing to say, and the last row is held instead.
     if let Some(row) = ride_line.and_then(|s| sample.ride_row(s, surfer.x)) {
-        // The offset is in world units; rows are a grid index whose spacing
-        // varies across the face, so convert where it is applied.
-        let span = (sample.at(surfer.x, (row + 0.5).min(rows))
-            - sample.at(surfer.x, (row - 0.5).max(0.0)))
-        .length();
-        let rows_per_unit = if span > 1e-4 { 1.0 / span } else { 0.0 };
-        surfer.row = row + surfer.off_line * rows_per_unit;
+        surfer.row = row_at_distance(sample, surfer.x, row, surfer.off_line, rows);
     }
     surfer.row = surfer.row.clamp(0.6, rows - 0.6);
 
     // 4. The constraint, toward the surface point under the query.
     let target = sample.at(surfer.x, surfer.row);
+
+    // Height for speed. The engine has no gravity term, but its recordings
+    // trade one for the other at a rate the demos measure, and without it a
+    // rider who has stood up holds one speed for ever — nothing else in the
+    // recovered model touches it once the thrust is gated off.
+    if surfer.placed && !paddling {
+        let drop = surfer.at.y - target.y;
+        surfer.speed = rider::trade_height(surfer.speed, drop)
+            .min(handling.top_speed);
+    }
     if !surfer.placed {
         surfer.at = target;
         surfer.placed = true;
@@ -512,6 +516,52 @@ const HALF_LEN: f32 = 1.05 * BOARD_SCALE;
 pub const CONTACT_HEIGHT: f32 = 0.2;
 
 /// The board's world transform, from its wave coordinates.
+/// The row that is `distance` world units across the face from `from`.
+///
+/// Row spacing is not uniform — the face is steep near the lip and flat in
+/// the trough, so one row is worth very different distances in different
+/// places. Scaling an offset by the spacing *at the starting row* is only
+/// right for small offsets, and this one runs to fourteen units: the error
+/// showed up as the board crossing the face at sixty units a second while
+/// travelling at fourteen, which is not possible.
+///
+/// So the distance is walked rather than scaled, a fraction of a row at a
+/// time, which is the same thing `ride_row` does to invert the profile in x.
+fn row_at_distance(
+    sample: &WaveSample,
+    x: f32,
+    from: f32,
+    distance: f32,
+    rows: f32,
+) -> f32 {
+    /// How finely the march steps, in rows.
+    const STEP: f32 = 0.125;
+
+    if distance.abs() < 1e-4 {
+        return from;
+    }
+    let direction = distance.signum();
+    let mut row = from;
+    let mut walked = 0.0;
+    let mut here = sample.at(x, row);
+    // A bounded march: the face is only so many rows wide, and stopping at
+    // its edge is what a rider running out of wave should do anyway.
+    for _ in 0..(rows / STEP) as usize {
+        let next_row = (row + direction * STEP).clamp(0.0, rows);
+        if (next_row - row).abs() < 1e-6 {
+            break;
+        }
+        let next = sample.at(x, next_row);
+        walked += (next - here).length();
+        row = next_row;
+        here = next;
+        if walked >= distance.abs() {
+            break;
+        }
+    }
+    row
+}
+
 /// Half the board's width, for the contact points that give it its bank.
 const HALF_WIDTH: f32 = 0.35;
 

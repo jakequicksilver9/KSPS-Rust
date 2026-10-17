@@ -355,6 +355,35 @@ pub const TURN_SNAP_THRESHOLD: f32 = 50.0;
 /// the clamp bites around the p90 — which is where a handling clamp belongs.
 pub const TURN_LIMIT: f32 = 21.0;
 
+/// How fast height trades for speed, in units per second squared.
+///
+/// **Measured from the recordings, not read out of the image.** No gravity
+/// constant exists — the one global triple that looked like one turned out to
+/// be scratch with over a hundred writers — but the demos show the exchange
+/// happening anyway: across 2,634 steps the change in `v²/2` correlates
+/// **-0.46** with the change in height, and the least-squares slope is this.
+///
+/// The sign is what matters and it is unambiguous. Climbing the face costs
+/// speed on all three demos (-0.4 to -1.0 units a step) and dropping it gains
+/// (+0.3 to +0.8), with the per-demo slopes at 18.1, 30.5 and 21.8 bracketing
+/// the pooled figure.
+///
+/// What the engine *does* to produce this is open. The rider's position is
+/// assigned to the solved wave point rather than integrated, so the exchange
+/// may fall out of being placed on a moving surface rather than being a term
+/// anyone wrote. Use it as the measured behaviour it is.
+pub const HEIGHT_FOR_SPEED: f32 = 23.6;
+
+/// Apply the height-for-speed exchange over one step.
+///
+/// `drop` is how far the rider fell, so a climb is negative. Returns the new
+/// speed, which never goes below zero: a rider who runs out of energy
+/// climbing stops rather than reversing.
+pub fn trade_height(speed: f32, drop: f32) -> f32 {
+    let squared = speed * speed + 2.0 * HEIGHT_FOR_SPEED * drop;
+    if squared <= 0.0 { 0.0 } else { squared.sqrt() }
+}
+
 /// The cap on momentum along the steering direction, `DAT_006682b8`.
 ///
 /// The integrator at `0x4b2250` removes the along-direction component and puts
