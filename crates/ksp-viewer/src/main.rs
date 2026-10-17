@@ -763,6 +763,7 @@ struct Sounds {
 struct SurfLoop;
 
 /// Start the surf, and swap it for the tube when the wave closes over.
+#[allow(clippy::too_many_arguments)]
 fn run_sound(
     mut commands: Commands,
     sounds: Option<Res<Sounds>>,
