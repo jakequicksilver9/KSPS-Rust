@@ -76,7 +76,7 @@ pub const GRAB_TURN: f32 = 1.8;
 pub const TAIL_SLIDE: f32 = 2.4;
 
 /// What the player is asking for this frame, from pad or keyboard.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Controls {
     /// Turn, -1 to 1.
     pub turn: f32,
@@ -86,6 +86,10 @@ pub struct Controls {
     pub tightness: f32,
     /// Which hold-modifier is down, if any.
     pub move_held: Option<Move>,
+    /// Face buttons pressed this frame, as the trick table spells them.
+    pub pressed: Vec<ksp_formats::trickdata::Button>,
+    /// Which way the stick is pushed, as a trick-table direction token.
+    pub direction: Option<ksp_formats::trickdata::Button>,
     /// Camera look, from the right stick.
     pub look: Vec2,
     /// Reset the view.
@@ -110,6 +114,27 @@ pub enum Move {
     GrabTurn,
     /// Triangle / Y: a tail slide.
     TailSlide,
+}
+
+/// The trick table's direction token for a stick position.
+///
+/// The table spells eight ways -- `PAD_U`, `PAD_UR`, `PAD_R` and so on -- so
+/// the stick is quantised to those rather than to four.
+fn direction_token(x: f32, y: f32) -> Option<ksp_formats::trickdata::Button> {
+    use ksp_formats::trickdata::Button;
+    let (l, r) = (x < -0.5, x > 0.5);
+    let (d, u) = (y < -0.5, y > 0.5);
+    Some(match (u, d, l, r) {
+        (true, _, true, _) => Button::UpLeft,
+        (true, _, _, true) => Button::UpRight,
+        (_, true, true, _) => Button::DownLeft,
+        (_, true, _, true) => Button::DownRight,
+        (true, ..) => Button::Up,
+        (_, true, ..) => Button::Down,
+        (_, _, true, _) => Button::Left,
+        (_, _, _, true) => Button::Right,
+        _ => return None,
+    })
 }
 
 fn dead(v: f32) -> f32 {
@@ -137,7 +162,24 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
         - (keys.pressed(KeyCode::ArrowLeft) as i32 as f32);
     c.thrust = (keys.pressed(KeyCode::ArrowUp) as i32 as f32)
         - (keys.pressed(KeyCode::ArrowDown) as i32 as f32);
+    // Which way the stick or the arrow keys are pushed, as the trick table
+    // names directions: eight ways plus centre.
+    c.direction = direction_token(c.turn, c.thrust);
+
     // The keyboard gets the same three, in the same order.
+    {
+        use ksp_formats::trickdata::Button;
+        for (key, token) in [
+            (KeyCode::ShiftLeft, Button::Square),
+            (KeyCode::KeyX, Button::Circle),
+            (KeyCode::KeyZ, Button::Triangle),
+            (KeyCode::Space, Button::Cross),
+        ] {
+            if keys.just_pressed(key) {
+                c.pressed.push(token);
+            }
+        }
+    }
     if keys.pressed(KeyCode::KeyZ) {
         c.tightness = TAIL_SLIDE;
         c.move_held = Some(Move::TailSlide);
@@ -191,6 +233,21 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
 
     let look = pad.right_stick();
     c.look = Vec2::new(dead(look.x), dead(look.y));
+    {
+        use ksp_formats::trickdata::Button;
+        for (button, token) in [
+            (GamepadButton::West, Button::Square),
+            (GamepadButton::East, Button::Circle),
+            (GamepadButton::North, Button::Triangle),
+            (GamepadButton::South, Button::Cross),
+            (GamepadButton::LeftTrigger, Button::L1),
+            (GamepadButton::RightTrigger, Button::R1),
+        ] {
+            if pad.just_pressed(button) {
+                c.pressed.push(token);
+            }
+        }
+    }
     c.reset |= pad.just_pressed(GamepadButton::Start);
     c.toggle_demo |= pad.just_pressed(GamepadButton::Select);
     c

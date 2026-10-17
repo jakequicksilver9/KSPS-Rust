@@ -478,6 +478,24 @@ fn spawn_rider(
         commands.entity(stand_in).insert(ChildOf(board));
     }
 
+    // The trick table, which lives in SYSTEM with the rest of the data
+    // tables and is reachable now that .DAT files are indexed.
+    match index
+        .exact("TRICKDATA.DAT")
+        .and_then(|b| ksp_formats::trickdata::parse(&b).ok())
+    {
+        Some(table) => {
+            info!("tricks: {} rows", table.len());
+            commands.insert_resource(Tricks {
+                table,
+                combo: ksp_formats::scoring::Combo::new(),
+                score: 0,
+                last: None,
+            });
+        }
+        None => warn!("TRICKDATA.DAT not found; no scoring"),
+    }
+
     info!(
         "rider poses: paddle {} / stand {} / carve {} {} / snap {} {} / slide {} {}",
         clips.paddle,
@@ -638,6 +656,57 @@ impl RideStats {
         info!("  turn rate, deg/s       p10    4.9-18.5  p50  172-293   p90  298-489    max  829-968");
         info!("  crossing rate /s       p10    0.2-0.4  p50    2.1-3.9  p90  11.6-21.8  max  21.4-45.3");
         info!("  along-crest rate /s    p10    0.7-1.5  p50    4.9-6.1  p90  15.4-23.3  max  31.7-52.5");
+    }
+}
+
+/// The trick table, and what the player has pending and scored.
+///
+/// The combos and scores are the game's, from `TRICKDATA.DAT`. The policy for
+/// when a combo is evaluated is `ksp_formats::scoring`'s, and is the viewer's
+/// own: nothing recovered says how the engine opens or closes one.
+#[derive(Resource)]
+struct Tricks {
+    table: Vec<ksp_formats::trickdata::Trick>,
+    combo: ksp_formats::scoring::Combo,
+    score: i64,
+    /// The last trick landed, and how long ago, for the readout.
+    last: Option<(usize, i32, f32)>,
+}
+
+/// Score the player's buttons against the trick table.
+fn score_tricks(
+    time: Res<Time>,
+    demo: Option<Res<demo::Demo>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&bevy::input::gamepad::Gamepad>,
+    tricks: Option<ResMut<Tricks>>,
+) {
+    let Some(mut tricks) = tricks else { return };
+    if demo.is_some_and(|d| d.playing) {
+        return;
+    }
+    if let Some((_, _, age)) = tricks.last.as_mut() {
+        *age += time.delta_secs();
+    }
+    let controls = pad::read(&pads, &keys);
+    if controls.pressed.is_empty() {
+        return;
+    }
+    // A direction held while the button goes down is part of the combo, which
+    // is how the table spells its two- and three-token rows.
+    let mut tokens = controls.pressed.clone();
+    if let Some(d) = controls.direction {
+        tokens.insert(0, d);
+    }
+    for token in tokens {
+        let table = std::mem::take(&mut tricks.table);
+        let outcome = tricks.combo.press(token, &table);
+        tricks.table = table;
+        if let ksp_formats::scoring::Scored::Trick { index, score } = outcome {
+            tricks.score += i64::from(score);
+            tricks.last = Some((index, score, 0.0));
+            info!("trick {index} for {score}; total {}", tricks.score);
+        }
     }
 }
 
@@ -819,6 +888,7 @@ fn main() -> AppExit {
                 break_band,
                 warp_surface,
                 ride,
+                score_tricks,
                 play_demo,
                 carry_rider,
                 rider_clip,
@@ -1942,6 +2012,7 @@ fn run_timeline(
     surfer: Option<Res<surf::Surfer>>,
     rider_state: Res<surf::Rider>,
     rig: Option<Res<anim::Rig>>,
+    tricks: Option<Res<Tricks>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1990,6 +2061,16 @@ state {:#04x} {:?}",
             rider_state.activity(),
         )
     });
+    let score = tricks.as_ref().map_or(String::new(), |t| {
+        let recent = match t.last {
+            Some((index, score, age)) if age < 3.0 => {
+                format!("   trick {index} +{score}")
+            }
+            _ => String::new(),
+        };
+        format!("
+score {}{}", t.score, recent)
+    });
     let raw = pads.iter().next().map_or(String::new(), |p| {
         let mut live: Vec<String> = p
             .analog()
@@ -2008,7 +2089,7 @@ pad: {}", live.join("  "))
     });
 
     for mut t in &mut text {
-        t.0 = ride.clone() + &raw + "\n" + &match &demo {
+        t.0 = ride.clone() + &score + &raw + "\n" + &match &demo {
             // With a demo playing, the clock on screen is the recording's, and
             // the state is the rider's own state id out of the file -- so what
             // is shown is what the original game did, not what this viewer
