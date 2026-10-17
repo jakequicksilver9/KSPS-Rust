@@ -51,6 +51,77 @@ struct Request {
 #[derive(Resource)]
 struct AssetIndex(textures::TextureIndex);
 
+/// The clips the free ride picks between, named for whoever is riding.
+///
+/// The names come from the game's own scheme — `{II}_BAS_STAND_n` and
+/// `{II}_TRN_CARVE_{L,R}_n`, with the shared `ALL_W_1_{L,R}_GOB` stance as a
+/// fallback for surfers who ship no aux stash. **Which clip the engine plays
+/// in which state is not recovered**; this reads the naming, not the state
+/// machine, and a recording is always preferred to it.
+#[derive(Resource)]
+struct RiderClips {
+    stand: String,
+    carve_left: String,
+    carve_right: String,
+}
+
+/// Above this turn rate the rider carves, in degrees a second.
+///
+/// Sized against the recovered clamp rather than picked: the slow-gain clamp
+/// is 231 a second, so a third of it is a turn worth leaning into. The lower
+/// threshold is half the upper one, so the pose does not flicker at the edge.
+const CARVE_ABOVE: f32 = 80.0;
+
+/// Pose the player's own ride from the turn rate.
+///
+/// Only when no recording is playing: a demo says exactly which clip the
+/// original held, and that is always better than inferring one.
+fn rider_pose(
+    demo: Option<Res<demo::Demo>>,
+    clips: Option<Res<RiderClips>>,
+    surfer: Option<Res<surf::Surfer>>,
+    mut index: Option<ResMut<AssetIndex>>,
+    rig: Option<ResMut<anim::Rig>>,
+    mut missing: Local<HashSet<String>>,
+) {
+    if demo.is_some_and(|d| d.playing) {
+        return;
+    }
+    let (Some(clips), Some(surfer), Some(index), Some(mut rig)) =
+        (clips, surfer, index.as_mut(), rig)
+    else {
+        return;
+    };
+
+    let rate = surfer.turn.rate;
+    // Hysteresis, so a rider holding the edge of the threshold does not
+    // flicker between two poses.
+    let carving = rig.clip_name == clips.carve_left || rig.clip_name == clips.carve_right;
+    let threshold = if carving { CARVE_ABOVE * 0.5 } else { CARVE_ABOVE };
+    let want = if rate > threshold {
+        &clips.carve_right
+    } else if rate < -threshold {
+        &clips.carve_left
+    } else {
+        &clips.stand
+    };
+    if rig.clip_name == *want || missing.contains(want) {
+        return;
+    }
+    match index.0.exact(want) {
+        Some(bytes) => match anmx::Animation::parse(&bytes) {
+            Ok(clip) => rig.set_clip(clip, want.clone()),
+            Err(err) => {
+                warn!("{want}: {err}");
+                missing.insert(want.clone());
+            }
+        },
+        None => {
+            missing.insert(want.clone());
+        }
+    }
+}
+
 /// Hold whatever clip the recording says the surfer is holding.
 ///
 /// The replay's per-frame record carries the animation channel's clip id and
@@ -238,6 +309,39 @@ fn spawn_rider(
             bevy::camera::visibility::NoFrustumCulling,
         ));
     }
+
+    // What this surfer's own clips are called, falling back to the shared
+    // ones where an aux stash is missing.
+    let initials = who
+        .as_ref()
+        .map(|s| s.initials().to_ascii_uppercase())
+        .unwrap_or_default();
+    let mut pick = |named: String, shared: &str| -> String {
+        if !initials.is_empty() && index.exact(&named).is_some() {
+            named
+        } else {
+            shared.to_string()
+        }
+    };
+    let clips = RiderClips {
+        stand: pick(
+            format!("{initials}_BAS_STAND_1.ANMX"),
+            "ALL_W_1_R_GOB.ANMX",
+        ),
+        carve_left: pick(
+            format!("{initials}_TRN_CARVE_L_1.ANMX"),
+            "ALL_W_1_L_GOB.ANMX",
+        ),
+        carve_right: pick(
+            format!("{initials}_TRN_CARVE_R_1.ANMX"),
+            "ALL_W_1_R_GOB.ANMX",
+        ),
+    };
+    info!(
+        "rider poses: {} / {} / {}",
+        clips.stand, clips.carve_left, clips.carve_right
+    );
+    commands.insert_resource(clips);
 
     info!(
         "rider: {who_name} from {mesh_name}, {} bones over {sections} section(s), holding {}; bounds r={:.2} about ({:.2} {:.2} {:.2})",
@@ -450,6 +554,7 @@ fn main() -> AppExit {
                 play_demo,
                 carry_rider,
                 rider_clip,
+                rider_pose,
                 pad::announce,
                 pad::trace,
             )
@@ -1058,6 +1163,10 @@ fn load_mesh(
                 );
                 info!("{CONTROLS}");
                 spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
+                // Kept past startup so clips can be loaded on demand: a demo
+                // names a different one every few frames, and the free ride
+                // picks one from the turn rate.
+                commands.insert_resource(AssetIndex(index));
                 return;
             }
             Err(err) => warn!("scene: {err}"),
@@ -1502,6 +1611,7 @@ fn run_timeline(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&bevy::input::gamepad::Gamepad>,
     surfer: Option<Res<surf::Surfer>>,
+    rig: Option<Res<anim::Rig>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1535,13 +1645,16 @@ fn run_timeline(
     let ride = surfer.as_ref().map_or(String::new(), |s| {
         format!(
             "
-turn {:+.2}  thrust {:+.2}{}   speed {:.1}  heading {:.0}deg  rate {:+.0}deg/s",
+turn {:+.2}  thrust {:+.2}{}   speed {:.1}  heading {:.0}deg  rate {:+.0}deg/s  {}",
             controls.turn,
             controls.thrust,
             if controls.from_pad { " [pad]" } else { " [keys]" },
             s.speed,
             s.heading.to_degrees().rem_euclid(360.0),
             s.turn.rate,
+            // What the rider is actually holding, which is not the same as
+            // what a paused recording last named.
+            rig.as_ref().map_or("", |r| r.clip_name.as_str()),
         )
     });
     let raw = pads.iter().next().map_or(String::new(), |p| {
