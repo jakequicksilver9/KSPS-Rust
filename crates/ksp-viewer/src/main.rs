@@ -2139,10 +2139,26 @@ fn warp_surface(
     let accum = timeline.as_ref().map_or(0.0, |t| t.phase);
     let ripple = warp.ripple.as_ref().map(|r| (r, accum));
     let osc = oscillators
+        .as_ref()
         .and_then(|o| o.0)
         .map_or((1.0, 0.0), |o| (o.scale(accum), o.offset(accum)));
-    let mesh =
-        wave::rebuild_warped(&warp.grid, &warp.surface, curve, phase, ripple, osc, warp.scale);
+    // How far the water has flowed. The accumulator advances at the wave's
+    // own velocity, so scrolling the surface by it moves the water at the
+    // speed the wave is going rather than at a rate picked by eye.
+    let flow = oscillators
+        .as_ref()
+        .and_then(|o| o.1.as_ref())
+        .map_or(Vec2::ZERO, |v| Vec2::new(v.speed_x, v.speed_z) * accum);
+    let mesh = wave::rebuild_warped(
+        &warp.grid,
+        &warp.surface,
+        curve,
+        phase,
+        ripple,
+        osc,
+        warp.scale,
+        flow,
+    );
     if let Some(mut slot) = meshes.get_mut(&warp.mesh) {
         *slot = mesh;
     }

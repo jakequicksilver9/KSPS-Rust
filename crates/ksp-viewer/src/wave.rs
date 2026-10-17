@@ -840,6 +840,7 @@ impl WaveSample<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn rebuild_warped(
     grid: &Wave,
     surface: &Surface,
@@ -848,10 +849,12 @@ pub fn rebuild_warped(
     ripple: Option<(&Ripple, f32)>,
     osc: (f32, f32),
     scale: f32,
+    flow: Vec2,
 ) -> Mesh {
-    warped_mesh(grid, surface, curve, phase, ripple, osc, scale)
+    warped_mesh(grid, surface, curve, phase, ripple, osc, scale, flow)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn warped_mesh(
     grid: &Wave,
     surface: &Surface,
@@ -860,6 +863,7 @@ fn warped_mesh(
     ripple: Option<(&Ripple, f32)>,
     osc: (f32, f32),
     scale: f32,
+    flow: Vec2,
 ) -> Mesh {
     let nz = grid.z_samples;
     let (b4, b8) = (
@@ -957,9 +961,18 @@ fn warped_mesh(
     // World-unit texture coordinates, as in `engine_surface`: the warp moves
     // columns about, so index-space coordinates would stretch the water
     // exactly where the wave is steepest and the stretch would show most.
+    // Scrolled by `flow`, so the water moves with the wave rather than
+    // sitting still under it. The rate is the beach's own SpeedX and SpeedZ
+    // -- the speeds the wave itself travels at, already recovered -- so the
+    // surface flows at the speed the water is going.
     let uvs: Vec<[f32; 2]> = positions
         .iter()
-        .map(|p| [p[0] / WATER_TILE, p[2] / WATER_TILE])
+        .map(|p| {
+            [
+                (p[0] + flow.x) / WATER_TILE,
+                (p[2] + flow.y) / WATER_TILE,
+            ]
+        })
         .collect();
     Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -997,7 +1010,16 @@ pub fn spawn_warped(
     materials: &mut Assets<StandardMaterial>,
 ) -> Option<Handle<Mesh>> {
     let surface = Surface::build(grid, scale)?;
-    let mesh = warped_mesh(grid, &surface, None, WavePhase::STANDING, None, (1.0, 0.0), scale);
+    let mesh = warped_mesh(
+        grid,
+        &surface,
+        None,
+        WavePhase::STANDING,
+        None,
+        (1.0, 0.0),
+        scale,
+        Vec2::ZERO,
+    );
     let handle = meshes.add(mesh);
     commands.spawn((
         Mesh3d(handle.clone()),
