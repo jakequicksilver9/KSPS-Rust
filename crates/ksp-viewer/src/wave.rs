@@ -61,6 +61,10 @@ pub struct WaveInfo {
     /// The `.BREAK` this wave uses, if the stash has it.
     pub script: Option<BreakScript>,
     pub script_name: String,
+    /// The board, which is spawned with the wave but given its mesh later:
+    /// the board's textures are named per rider, and the rider is not known
+    /// until the beach's demo has been read.
+    pub board: Option<Entity>,
 }
 
 /// The break timeline, rolled and running.

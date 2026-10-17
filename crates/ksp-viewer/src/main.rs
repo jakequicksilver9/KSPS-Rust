@@ -171,10 +171,19 @@ fn rider_clip(
 /// `surf::BOARD_SCALE`, and inheriting that would scale the surfer with it.
 ///
 /// The value is how far to lift him along the board's up axis so that he
-/// stands on it. The mesh's origin is at his pelvis, so without this he is
-/// planted knee-deep in the water and invisible against it.
+/// stands on it, and it corrects itself: the mesh's origin is at his pelvis
+/// rather than his feet, and how far below it they are depends entirely on
+/// what he is doing. Standing, lying down paddling and carving each put his
+/// lowest point somewhere different, so the lift follows the lowest bone
+/// instead of assuming a pose.
 #[derive(Component)]
 struct RiderAnchor(f32);
+
+/// How fast the lift chases the lowest bone, per second.
+///
+/// Fast enough to follow a clip change within a few frames, slow enough that
+/// a single odd frame of animation does not jolt him.
+const PLANT_RATE: f32 = 12.0;
 
 /// The clip the rider holds while surfing.
 ///
@@ -183,6 +192,101 @@ struct RiderAnchor(f32);
 /// pose for this situation rather than one picked by eye.
 const RIDING_CLIP: &str = "ALL_W_1_R_GOB.ANMX";
 
+/// Hang the board's mesh off the board entity, with its rider's graphics.
+///
+/// `BOARD.XBMESH` names its textures by bare stems -- `brdtop`, `brdbot`,
+/// `fnbld`, `fnbl`, `fnwhd` -- and nothing in the data is called that. Each
+/// surfer's own stash holds them prefixed with his initials, which is the
+/// runtime prefixing this viewer already suspected for board and fin names.
+/// So the prefix is tried first and the bare stem second.
+///
+/// Returns false when the mesh cannot be reached, so the caller can fall back
+/// to the generated outline.
+fn spawn_board_mesh(
+    board: Entity,
+    initials: &str,
+    index: &mut textures::TextureIndex,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> bool {
+    const MESH: &str = "BOARD.XBMESH";
+    let Some(bytes) = index.exact(MESH) else {
+        return false;
+    };
+    let Ok(file) = xbmesh::MeshFile::parse(&bytes) else {
+        return false;
+    };
+    let Some(mesh) = file.meshes.first() else {
+        return false;
+    };
+
+    let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
+    let mut spawned = 0usize;
+    let mut unresolved: BTreeSet<String> = BTreeSet::new();
+    for section in &mesh.sections {
+        let Some(converted) = section_mesh(&file, mesh, section) else {
+            continue;
+        };
+        let texture = file
+            .material(section)
+            .ok()
+            .and_then(|m| m.used().next().map(|t| t.name.clone()))
+            .unwrap_or_default();
+        let material = cache
+            .entry(texture.clone())
+            .or_insert_with(|| {
+                let prefixed = format!("{initials}_{texture}");
+                let image = index
+                    .resolve(&prefixed)
+                    .or_else(|| index.resolve(&texture))
+                    .and_then(|(bytes, label)| textures::decode(&bytes, &label))
+                    .map(|image| images.add(image));
+                if image.is_none() && !texture.is_empty() {
+                    unresolved.insert(texture.clone());
+                }
+                materials.add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    base_color_texture: image,
+                    perceptual_roughness: 0.6,
+                    reflectance: 0.05,
+                    // The board is a thin shell, so it is drawn from both
+                    // sides rather than vanishing when seen from underneath.
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                })
+            })
+            .clone();
+        let piece = commands
+            .spawn((
+                Mesh3d(meshes.add(converted)),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+            ))
+            .id();
+        commands.entity(piece).insert(ChildOf(board));
+        spawned += 1;
+    }
+    if spawned == 0 {
+        return false;
+    }
+    info!(
+        "board: {MESH}, {spawned} section(s), textures prefixed {initials}_{}",
+        if unresolved.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} unresolved: {})", unresolved.len(), unresolved
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "))
+        }
+    );
+    true
+}
+
 /// Load the surfer and hang him off an anchor that follows the board.
 ///
 /// Returns nothing: failure here leaves the level perfectly usable, so every
@@ -190,6 +294,7 @@ const RIDING_CLIP: &str = "ALL_W_1_R_GOB.ANMX";
 #[allow(clippy::too_many_arguments)]
 fn spawn_rider(
     surfer_id: Option<usize>,
+    board: Option<Entity>,
     index: &mut textures::TextureIndex,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -264,7 +369,7 @@ fn spawn_rider(
             roots += 1;
         }
     }
-    info!("rider: {roots} root bone(s) hung from the anchor, lifted {lift:.2}");
+    info!("rider: {roots} root bone(s) hung from the anchor, lifted {lift:.2} to start");
 
     let skin = SkinnedMesh {
         inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(inverse)),
@@ -337,6 +442,29 @@ fn spawn_rider(
             "ALL_W_1_R_GOB.ANMX",
         ),
     };
+    // The board wears this rider's graphics, so it is built here rather than
+    // with the wave, which happens before anyone is cast.
+    if let Some(board) = board
+        && !spawn_board_mesh(board, &initials, index, commands, meshes, materials, images)
+    {
+        // No BOARD.XBMESH: the generated outline, which is what the viewer
+        // rode on before the real one could be reached.
+        let stand_in = commands
+            .spawn((
+                Mesh3d(meshes.add(surf::board_mesh())),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.98, 0.78, 0.16),
+                    unlit: true,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                })),
+                Transform::IDENTITY,
+            ))
+            .id();
+        commands.entity(stand_in).insert(ChildOf(board));
+    }
+
     info!(
         "rider poses: {} / {} / {}",
         clips.stand, clips.carve_left, clips.carve_right
@@ -360,9 +488,12 @@ fn spawn_rider(
 /// The anchor takes the board's place and heading but not its scale, and the
 /// clip poses the bones under it.
 fn carry_rider(
+    time: Res<Time>,
     demo: Option<Res<demo::Demo>>,
+    rig: Option<Res<anim::Rig>>,
+    globals: Query<&GlobalTransform>,
     board: Query<&Transform, (With<surf::Board>, Without<RiderAnchor>)>,
-    mut anchor: Query<(&mut Transform, &RiderAnchor)>,
+    mut anchor: Query<(&mut Transform, &mut RiderAnchor)>,
 ) {
     // While a demo plays the surfer has his own recorded node, which is a
     // better answer than anything derived from the board.
@@ -372,7 +503,22 @@ fn carry_rider(
     let Some(board) = board.iter().next() else {
         return;
     };
-    for (mut t, lift) in &mut anchor {
+
+    // Where his lowest bone ended up last frame. Reading it back rather than
+    // predicting it is what makes this work for any clip.
+    let lowest = rig.as_ref().and_then(|rig| {
+        rig.joints
+            .iter()
+            .filter_map(|&j| globals.get(j).ok().map(|g| g.translation().y))
+            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    for (mut t, mut lift) in &mut anchor {
+        if let Some(lowest) = lowest {
+            let error = board.translation.y - lowest;
+            let k = (time.delta_secs() * PLANT_RATE).min(1.0);
+            lift.0 += error * k;
+        }
         t.rotation = board.rotation;
         t.translation = board.translation + board.rotation * Vec3::Y * lift.0;
     }
@@ -1092,6 +1238,7 @@ fn load_mesh(
                 }
                 spawn_rider(
                     recorded_surfer,
+                    loaded.wave.as_ref().and_then(|w| w.board),
                     &mut index,
                     &mut commands,
                     &mut meshes,

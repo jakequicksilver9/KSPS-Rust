@@ -422,11 +422,9 @@ pub fn load(
         stash,
         &terrain_stem(scene),
         breaks_right,
-        index,
         commands,
         meshes,
         materials,
-        images,
     ) {
         pieces.push(Piece {
             centre: (info.min + info.max) * 0.5,
@@ -468,96 +466,22 @@ pub fn load(
 /// do not), when its rows are unreadable, or when the grid it names is not in
 /// the stash -- which happens for exactly one shipped beach, `TEA EVE`, whose
 /// table spells the grid `teaeve` while the file is `TEA EVE.WAVE`.
-/// Hang the game's own board mesh off the board entity.
-///
-/// Returns false if `BOARD.XBMESH` cannot be reached or parsed, so the caller
-/// can fall back to the generated outline.
-fn spawn_board_mesh(
-    board: Entity,
-    index: &mut TextureIndex,
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
-) -> bool {
-    const MESH: &str = "BOARD.XBMESH";
-    let Some(bytes) = index.exact(MESH) else {
-        return false;
-    };
-    let Ok(file) = ksp_formats::xbmesh::MeshFile::parse(&bytes) else {
-        return false;
-    };
-    let Some(mesh) = file.meshes.first() else {
-        return false;
-    };
-
-    let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
-    let mut spawned = 0usize;
-    for section in &mesh.sections {
-        let Some(converted) = crate::section_mesh(&file, mesh, section) else {
-            continue;
-        };
-        let texture = file
-            .material(section)
-            .ok()
-            .and_then(|m| m.used().next().map(|t| t.name.clone()))
-            .unwrap_or_default();
-        let material = cache
-            .entry(texture.clone())
-            .or_insert_with(|| {
-                let image = index
-                    .resolve(&texture)
-                    .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
-                    .map(|image| images.add(image));
-                materials.add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    base_color_texture: image,
-                    perceptual_roughness: 0.6,
-                    reflectance: 0.05,
-                    // The board is a thin shell, so it is drawn from both
-                    // sides rather than vanishing when seen from underneath.
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                })
-            })
-            .clone();
-        let piece = commands
-            .spawn((
-                Mesh3d(meshes.add(converted)),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-            ))
-            .id();
-        commands.entity(piece).insert(ChildOf(board));
-        spawned += 1;
-    }
-    if spawned == 0 {
-        return false;
-    }
-    info!(
-        "board: {MESH}, {spawned} section(s), r={:.2}",
-        mesh.bounds.radius
-    );
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
 fn load_wave(
     stash: &st2::Stash,
     stem: &str,
     breaks_right: bool,
-    index: &mut TextureIndex,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
 ) -> Option<crate::wave::WaveInfo> {
     // Seven stashes ship both `NAME.BEACH` and `NAME2.BEACH`. For Jaws the two
     // tables name the same grid at the same three scales and differ only in
     // their `.BREAK` scripts and durations, so the `2` is a second wave
     // personality for one spot rather than a different beach. Prefer the one
     // named after the scene; the `2` is reachable by its own scene.
+    // The board is spawned here but has no mesh yet: its textures are named
+    // per rider, and who rides is not known until the beach's demo is read.
+    let mut spawned_board: Option<Entity> = None;
     let wanted_beach = format!("{stem}.BEACH");
     let beach_entry = stash
         .entries
@@ -651,7 +575,7 @@ fn load_wave(
         let start_x = surface.index_to_x.eval((grid.x_samples - 1) as f32 * 0.55);
         commands.insert_resource(crate::surf::Surfer::new(start_x, rows));
         commands.insert_resource(crate::surf::Handling::default());
-        let board = commands
+        let board_entity = commands
             .spawn((
                 Transform::IDENTITY,
                 Visibility::default(),
@@ -659,27 +583,7 @@ fn load_wave(
                 crate::Piece("SURFBOARD".to_string()),
             ))
             .id();
-        if !spawn_board_mesh(board, index, commands, meshes, materials, images) {
-            // No BOARD.XBMESH: fall back to the generated outline, which is
-            // what the viewer rode on before the real one could be reached.
-            let stand_in = commands
-                .spawn((
-                    Mesh3d(meshes.add(crate::surf::board_mesh())),
-                    MeshMaterial3d(materials.add(StandardMaterial {
-                        // Unlit, so it reads against the water from any angle.
-                        // Every normal points up, so lit it goes black as soon
-                        // as the camera is behind it.
-                        base_color: Color::srgb(0.98, 0.78, 0.16),
-                        unlit: true,
-                        double_sided: true,
-                        cull_mode: None,
-                        ..default()
-                    })),
-                    Transform::IDENTITY,
-                ))
-                .id();
-            commands.entity(stand_in).insert(ChildOf(board));
-        }
+        spawned_board = Some(board_entity);
         info!(
             "board: arrow keys to ride -- left/right drive along the crest, \
              up/down climb and drop the face"
@@ -700,6 +604,7 @@ fn load_wave(
     }
     let (active_min, active_max) = grid.active_bounds(row.scale, 0.5);
     Some(crate::wave::WaveInfo {
+        board: spawned_board,
         beach: beach_name,
         active_min: Vec3::from(active_min),
         active_max: Vec3::from(active_max),
