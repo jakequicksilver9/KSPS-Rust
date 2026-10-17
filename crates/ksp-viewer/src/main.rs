@@ -564,6 +564,8 @@ struct RideStats {
     rows: Vec<f32>,
     off: Vec<f32>,
     heading: Vec<f32>,
+    /// Frames spent off the water.
+    air: usize,
     /// Where the board was last frame, for the rates.
     last: Option<Vec3>,
 }
@@ -582,6 +584,7 @@ impl RideStats {
             rows: Vec::new(),
             off: Vec::new(),
             heading: Vec::new(),
+            air: 0,
             last: None,
         })
     }
@@ -626,6 +629,10 @@ impl RideStats {
         let (lo, hi) = span(&self.off);
         info!("  off_line {lo:.2} to {hi:.2}");
         line("|sin heading|", &self.heading);
+        info!(
+            "  airborne {:.1}% of frames (the demos: 32%)",
+            100.0 * self.air as f32 / self.speed.len().max(1) as f32
+        );
         info!("the demos, for comparison (ridestats):");
         info!("  speed                  p10    1.9-4.1  p50   8.7-10.4  p90  16.8-19.3  max  23.9-30.0");
         info!("  turn rate, deg/s       p10    4.9-18.5  p50  172-293   p90  298-489    max  829-968");
@@ -2607,12 +2614,21 @@ fn ride(
         paddling,
         steering,
     );
-    rider_state.step(surfer.speed, surfer.turn.rate, dt, controls.move_held);
+    rider_state.step(
+        surfer.speed,
+        surfer.turn.rate,
+        dt,
+        controls.move_held,
+        surfer.airborne,
+    );
 
     if let Some(stats) = stats.as_mut() {
         stats.speed.push(surfer.speed.abs());
         stats.turn.push(surfer.turn.rate.abs());
         stats.height.push(surfer.at.y);
+        if surfer.airborne {
+            stats.air += 1;
+        }
         stats.rows.push(surfer.row);
         stats.off.push(surfer.off_line);
         stats.heading.push(surfer.heading.sin().abs());

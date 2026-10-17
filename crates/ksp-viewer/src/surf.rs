@@ -192,11 +192,36 @@ impl Rider {
         turn_rate: f32,
         dt: f32,
         move_held: Option<crate::pad::Move>,
+        airborne: bool,
     ) -> bool {
         use ksp_formats::state::{Activity, Side};
         let was = self.state;
         self.frames += 1;
         let held = self.frames as f32 * dt;
+
+        // Off the water, everything else waits. 0x01 is the air and 0x0b is
+        // falling, and the recordings move between them that way round: 0x01
+        // gives way to 0x0b twenty-nine times.
+        if airborne {
+            if !self.activity().is_some_and(|a| a.is_airborne()) {
+                self.state = 0x01;
+                self.frames = 0;
+                return true;
+            }
+            // Long enough in the air and he is falling rather than flying.
+            if self.state == 0x01 && self.frames as f32 * dt > 0.4 {
+                self.state = 0x0b;
+                self.frames = 0;
+                return true;
+            }
+            return false;
+        }
+        if self.activity().is_some_and(|a| a.is_airborne()) {
+            // Landed.
+            self.state = 0x4a;
+            self.frames = 0;
+            return true;
+        }
 
         self.state = match self.activity() {
             // Paddling until the wave has him, then up.
@@ -294,6 +319,16 @@ pub struct Surfer {
     pub at: Vec3,
     /// Whether [`Surfer::at`] has been placed yet.
     pub placed: bool,
+    /// How fast the board is rising, in units a second.
+    ///
+    /// While on the water this is the rate the surface is carrying him at;
+    /// in the air it is his own, falling at
+    /// [`ksp_formats::rider::HEIGHT_FOR_SPEED`].
+    pub vertical: f32,
+    /// Whether the board has left the water.
+    pub airborne: bool,
+    /// Where he was last frame, as `(x, row)`, for the height he climbed.
+    pub was: Vec2,
     /// Which way the board points along the crest: +1 or -1.
     pub facing: f32,
     /// Smoothed world transform, so the board does not jitter on the mesh.
@@ -309,6 +344,9 @@ impl Surfer {
             off_line: 0.0,
             speed: 0.0,
             heading: std::f32::consts::PI,
+            vertical: 0.0,
+            airborne: false,
+            was: Vec2::new(x, rows * 0.62),
             turn: ksp_formats::rider::Turn::new(),
             at: Vec3::ZERO,
             placed: false,
@@ -471,11 +509,23 @@ pub fn drive(
     // trade one for the other at a rate the demos measure, and without it a
     // rider who has stood up holds one speed for ever — nothing else in the
     // recovered model touches it once the thrust is gated off.
-    if surfer.placed && !paddling {
-        let drop = surfer.at.y - target.y;
+    //
+    // In the air his speed is his own and the trade does not apply: the
+    // height he gains there is bought with the vertical he launched at.
+    //
+    // The drop is measured over the surface **as it is now**, between where
+    // he was and where he is: that is the height he climbed or dropped by his
+    // own doing. Using his absolute height change instead charges him for the
+    // wave rising under him, which is work the wave does and not work he
+    // does, and it leaves a rider with no energy source at all -- speed fell
+    // to a median of 4 against the recordings' 8.7 to 10.4.
+    if surfer.placed && !paddling && !surfer.airborne {
+        let was = sample.at(surfer.was.x, surfer.was.y).y;
+        let drop = was - target.y;
         surfer.speed = rider::trade_height(surfer.speed, drop)
             .min(handling.top_speed);
     }
+    surfer.was = Vec2::new(surfer.x, surfer.row);
     if !surfer.placed {
         surfer.at = target;
         surfer.placed = true;
@@ -485,7 +535,49 @@ pub fn drive(
     let k = (dt * rider::CONSTRAINT_RATE).min(1.0);
     surfer.at.x -= (surfer.at.x - target.x) * k;
     surfer.at.z -= (surfer.at.z - target.z) * k;
-    surfer.at.y = target.y;
+
+    // 5. On the water, or off it.
+    //
+    // A rider follows the surface only while the surface can hold him, and it
+    // stops being able to the moment staying on it would need a downward
+    // acceleration greater than gravity. That is the whole test, and it needs
+    // no threshold: past the lip the water falls away faster than `g` and he
+    // is in the air by arithmetic rather than by a rule.
+    let g = rider::HEIGHT_FOR_SPEED;
+    if surfer.airborne {
+        surfer.vertical -= g * dt;
+        surfer.at.y += surfer.vertical * dt;
+        if surfer.at.y <= target.y {
+            // Back on the water. The landing keeps his speed: the engine has
+            // no landing penalty that has been found, and the height he has
+            // given back is already paid for by the exchange above.
+            surfer.at.y = target.y;
+            surfer.vertical = 0.0;
+            surfer.airborne = false;
+        }
+    } else {
+        // How fast the surface is carrying him up, but never faster than he
+        // is going: the vertical is a component of his velocity, not a thing
+        // of its own, and the warped surface can move under him by a lot in
+        // one frame when the break arrives. Without this he launches off a
+        // surface jump rather than off the lip, and reaches 579 units.
+        let follow = ((target.y - surfer.at.y) / dt.max(1e-4))
+            .clamp(-surfer.speed.abs(), surfer.speed.abs());
+        // Smoothed, because the warped surface is rebuilt every frame from a
+        // travelling break: one frame's jump is the wave arriving, not the
+        // rider launching, and testing the raw rate puts him in the air 46%
+        // of the time against the recordings' 32%.
+        let smoothed = surfer.vertical + (follow - surfer.vertical) * (dt * 20.0).min(1.0);
+        let needed = (smoothed - surfer.vertical) / dt.max(1e-4);
+        if needed < -g && surfer.vertical > 0.0 {
+            // The water dropped out from under him while he was going up.
+            surfer.airborne = true;
+            surfer.at.y += surfer.vertical * dt;
+        } else {
+            surfer.vertical = smoothed;
+            surfer.at.y = target.y;
+        }
+    }
 
     // Kept for the camera, which wants a steady up rather than one that
     // pitches with every contact point.
@@ -670,19 +762,19 @@ mod tests {
         let mut r = Rider::default();
         // Below the take-off speed he stays down however long he paddles.
         for _ in 0..600 {
-            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT, None);
+            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT, None, false);
         }
         assert_eq!(r.activity(), Some(Activity::Paddling));
 
         // At it, he takes off.
-        r.step(TAKE_OFF_SPEED, 0.0, DT, None);
+        r.step(TAKE_OFF_SPEED, 0.0, DT, None, false);
         assert_eq!(r.activity(), Some(Activity::TakeOff));
         assert!(!r.can_paddle() && !r.can_turn(), "take-off does neither");
 
         // Which lasts about a clip, and then he is up.
         let mut t = 0.0;
         while r.activity() == Some(Activity::TakeOff) && t < 5.0 {
-            r.step(10.0, 0.0, DT, None);
+            r.step(10.0, 0.0, DT, None, false);
             t += DT;
         }
         assert!(
@@ -702,16 +794,16 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(10.0, TURN_STATE_RATE + 1.0, DT, None);
+        r.step(10.0, TURN_STATE_RATE + 1.0, DT, None, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
         assert_eq!(r.state, 0x1c);
 
-        r.step(10.0, -TURN_STATE_RATE - 1.0, DT, None);
+        r.step(10.0, -TURN_STATE_RATE - 1.0, DT, None, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
         assert_eq!(r.state, 0x3d);
 
         // And letting go returns him to standing.
-        r.step(10.0, 0.0, DT, None);
+        r.step(10.0, 0.0, DT, None, false);
         assert_eq!(r.activity(), Some(Activity::Standing));
     }
 
@@ -722,7 +814,7 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(0.5, 0.0, DT, None);
+        r.step(0.5, 0.0, DT, None, false);
         assert_eq!(r.activity(), Some(Activity::Paddling));
     }
 
@@ -739,7 +831,7 @@ mod tests {
             (5.0, 0.0),
         ] {
             for _ in 0..120 {
-                r.step(speed, rate, DT, None);
+                r.step(speed, rate, DT, None, false);
                 seen.push(r.state);
             }
         }
@@ -760,26 +852,26 @@ mod tests {
 
         let hard = TURN_STATE_RATE + 1.0;
         let mut r = Rider { state: 0x4a, frames: 0 };
-        r.step(10.0, hard, DT, Some(Move::TailSlide));
+        r.step(10.0, hard, DT, Some(Move::TailSlide), false);
         assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::TailSlide));
+        r.step(10.0, -hard, DT, Some(Move::TailSlide), false);
         assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Left)));
 
-        r.step(10.0, hard, DT, Some(Move::GrabTurn));
+        r.step(10.0, hard, DT, Some(Move::GrabTurn), false);
         assert_eq!(r.activity(), Some(Activity::Snap(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::GrabTurn));
+        r.step(10.0, -hard, DT, Some(Move::GrabTurn), false);
         assert_eq!(r.activity(), Some(Activity::Snap(Side::Left)));
 
         // A carve has a right-handed id in the recordings and no left-handed
         // one, so turning left with it held stays the plain turn rather than
         // inventing a state.
-        r.step(10.0, hard, DT, Some(Move::Carve));
+        r.step(10.0, hard, DT, Some(Move::Carve), false);
         assert_eq!(r.activity(), Some(Activity::Carving(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::Carve));
+        r.step(10.0, -hard, DT, Some(Move::Carve), false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
 
         // And none of them does anything while the turn is gentle.
-        r.step(10.0, 0.0, DT, Some(Move::TailSlide));
+        r.step(10.0, 0.0, DT, Some(Move::TailSlide), false);
         assert_eq!(r.activity(), Some(Activity::Standing));
     }
 
