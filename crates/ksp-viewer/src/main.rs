@@ -584,6 +584,8 @@ struct RideStats {
     heading: Vec<f32>,
     /// Frames spent off the water.
     air: usize,
+    /// Frames with a break in effect, rather than flat water.
+    breaking: usize,
     /// Where the board was last frame, for the rates.
     last: Option<Vec3>,
 }
@@ -603,6 +605,7 @@ impl RideStats {
             off: Vec::new(),
             heading: Vec::new(),
             air: 0,
+            breaking: 0,
             last: None,
         })
     }
@@ -650,6 +653,10 @@ impl RideStats {
         info!(
             "  airborne {:.1}% of frames (the demos: 32%)",
             100.0 * self.air as f32 / self.speed.len().max(1) as f32
+        );
+        info!(
+            "  a break was in effect {:.1}% of the time",
+            100.0 * self.breaking as f32 / self.speed.len().max(1) as f32
         );
         info!("the demos, for comparison (ridestats):");
         info!("  speed                  p10    1.9-4.1  p50   8.7-10.4  p90  16.8-19.3  max  23.9-30.0");
@@ -895,6 +902,7 @@ fn main() -> AppExit {
                 rider_pose,
                 pad::announce,
                 pad::trace,
+                wave::run_foam,
             )
                 .chain(),
         )
@@ -2759,6 +2767,9 @@ fn ride(
         stats.height.push(surfer.at.y);
         if surfer.airborne {
             stats.air += 1;
+        }
+        if sample.curve.is_some() {
+            stats.breaking += 1;
         }
         stats.rows.push(surfer.row);
         stats.off.push(surfer.off_line);

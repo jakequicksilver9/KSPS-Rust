@@ -567,15 +567,25 @@ fn load_wave(
             .resolve("wtcnormal")
             .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
             .map(|image| images.add(image)),
-        foam: index
-            .resolve("FomE")
-            .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
-            .map(|image| images.add(image)),
+        // Every frame of the sequence, not just the first: FomE is an .IFL
+        // and the beaches that have it ship FOME0000 to FOME0050.
+        foam: {
+            let mut frames = Vec::new();
+            for variant in index.variants("FomE") {
+                if let Some(image) = index
+                    .resolve(&variant)
+                    .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+                {
+                    frames.push(images.add(image));
+                }
+            }
+            frames
+        },
     };
     info!(
-        "water textures: wtcnormal {}, FomE {}",
+        "water textures: wtcnormal {}, FomE {} frame(s)",
         if water.normal.is_some() { "yes" } else { "no" },
-        if water.foam.is_some() { "yes" } else { "no" }
+water.foam.len()
     );
     if let Some(mesh) =
         crate::wave::spawn_warped(&grid, row.scale, &label, water, commands, meshes, materials)

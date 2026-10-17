@@ -719,8 +719,41 @@ pub fn spawn_break_band(
 pub struct WaterTextures {
     /// `wtcnormal`, the surface normal map.
     pub normal: Option<Handle<Image>>,
-    /// `FomE`, the foam sequence's first frame.
-    pub foam: Option<Handle<Image>>,
+    /// `FomE`, every frame of it. Fifty-one on the beaches that have it.
+    pub foam: Vec<Handle<Image>>,
+}
+
+/// The foam's material and its frames, so it can be animated.
+#[derive(Resource)]
+pub struct Foam {
+    pub material: Handle<StandardMaterial>,
+    pub frames: Vec<Handle<Image>>,
+    /// Frames a second.
+    ///
+    /// **Not recovered.** Nothing read says how fast the engine runs an
+    /// `.IFL`; this is the rate at which the sequence reads as moving water.
+    pub rate: f32,
+}
+
+/// The foam's frame rate. See [`Foam::rate`].
+pub const FOAM_FPS: f32 = 20.0;
+
+/// Step the foam sequence.
+pub fn run_foam(
+    time: Res<Time>,
+    foam: Option<Res<Foam>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(foam) = foam else { return };
+    if foam.frames.len() < 2 {
+        return;
+    }
+    let i = (time.elapsed_secs() * foam.rate) as usize % foam.frames.len();
+    if let Some(mut m) = materials.get_mut(&foam.material) {
+        if m.base_color_texture.as_ref() != Some(&foam.frames[i]) {
+            m.base_color_texture = Some(foam.frames[i].clone());
+        }
+    }
 }
 
 /// Marks the warped surface: the wave as the engine actually builds it.
@@ -1054,18 +1087,24 @@ pub fn spawn_warped(
     // The foam, over the same geometry. `FomE` is a 51-frame sequence in
     // every beach that has one; the vertex alpha is the whiteness the water
     // pass computes, so this shows up only where the wave is breaking.
-    if let Some(foam) = water.foam {
+    if let Some(first) = water.foam.first().cloned() {
+        let material = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(first),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        commands.insert_resource(Foam {
+            material: material.clone(),
+            frames: water.foam.clone(),
+            rate: FOAM_FPS,
+        });
         commands.spawn((
             Mesh3d(handle.clone()),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::WHITE,
-                base_color_texture: Some(foam),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                double_sided: true,
-                cull_mode: None,
-                ..default()
-            })),
+            MeshMaterial3d(material),
             Transform::IDENTITY,
             Visibility::Hidden,
             WarpedSurface,
