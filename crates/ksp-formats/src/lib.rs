@@ -33,6 +33,7 @@ pub mod replay;
 pub mod rider;
 pub mod scene;
 pub mod spline;
+pub mod state;
 pub mod st2;
 pub mod surferdata;
 pub mod trickdata;

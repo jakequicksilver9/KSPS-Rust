@@ -63,14 +63,10 @@ struct RiderClips {
     stand: String,
     carve_left: String,
     carve_right: String,
+    paddle: String,
+    take_off: String,
 }
 
-/// Above this turn rate the rider carves, in degrees a second.
-///
-/// Sized against the recovered clamp rather than picked: the slow-gain clamp
-/// is 231 a second, so a third of it is a turn worth leaning into. The lower
-/// threshold is half the upper one, so the pose does not flicker at the edge.
-const CARVE_ABOVE: f32 = 80.0;
 
 /// Pose the player's own ride from the turn rate.
 ///
@@ -79,7 +75,7 @@ const CARVE_ABOVE: f32 = 80.0;
 fn rider_pose(
     demo: Option<Res<demo::Demo>>,
     clips: Option<Res<RiderClips>>,
-    surfer: Option<Res<surf::Surfer>>,
+    rider_state: Res<surf::Rider>,
     mut index: Option<ResMut<AssetIndex>>,
     rig: Option<ResMut<anim::Rig>>,
     mut missing: Local<HashSet<String>>,
@@ -87,23 +83,22 @@ fn rider_pose(
     if demo.is_some_and(|d| d.playing) {
         return;
     }
-    let (Some(clips), Some(surfer), Some(index), Some(mut rig)) =
-        (clips, surfer, index.as_mut(), rig)
-    else {
+    let (Some(clips), Some(index), Some(mut rig)) = (clips, index.as_mut(), rig) else {
         return;
     };
 
-    let rate = surfer.turn.rate;
-    // Hysteresis, so a rider holding the edge of the threshold does not
-    // flicker between two poses.
-    let carving = rig.clip_name == clips.carve_left || rig.clip_name == clips.carve_right;
-    let threshold = if carving { CARVE_ABOVE * 0.5 } else { CARVE_ABOVE };
-    let want = if rate > threshold {
-        &clips.carve_right
-    } else if rate < -threshold {
-        &clips.carve_left
-    } else {
-        &clips.stand
+    // The pose follows the rider's state, which is the engine's own idea of
+    // what he is doing. Within a turning state the rate still picks the side.
+    use ksp_formats::state::{Activity, Side};
+    let want = match rider_state.activity() {
+        Some(Activity::Paddling) | Some(Activity::Lying) => &clips.paddle,
+        Some(Activity::TakeOff) => &clips.take_off,
+        Some(a) => match a.side() {
+            Some(Side::Right) => &clips.carve_right,
+            Some(Side::Left) => &clips.carve_left,
+            None => &clips.stand,
+        },
+        None => &clips.stand,
     };
     if rig.clip_name == *want || missing.contains(want) {
         return;
@@ -429,6 +424,8 @@ fn spawn_rider(
         }
     };
     let clips = RiderClips {
+        paddle: "ALL_LIE_PADDEL.ANMX".to_string(),
+        take_off: "ALL_TAKE_OFF_REG_1.ANMX".to_string(),
         stand: pick(
             format!("{initials}_BAS_STAND_1.ANMX"),
             "ALL_W_1_R_GOB.ANMX",
@@ -466,8 +463,8 @@ fn spawn_rider(
     }
 
     info!(
-        "rider poses: {} / {} / {}",
-        clips.stand, clips.carve_left, clips.carve_right
+        "rider poses: {} / {} / {} / {} / {}",
+        clips.paddle, clips.take_off, clips.stand, clips.carve_left, clips.carve_right
     );
     commands.insert_resource(clips);
 
@@ -686,6 +683,7 @@ fn main() -> AppExit {
             ..default()
         })
         .init_resource::<View>()
+        .init_resource::<surf::Rider>()
         .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
         .add_systems(Update, capture_frames)
@@ -1811,6 +1809,7 @@ fn run_timeline(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&bevy::input::gamepad::Gamepad>,
     surfer: Option<Res<surf::Surfer>>,
+    rider_state: Res<surf::Rider>,
     rig: Option<Res<anim::Rig>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
@@ -1845,7 +1844,8 @@ fn run_timeline(
     let ride = surfer.as_ref().map_or(String::new(), |s| {
         format!(
             "
-turn {:+.2}  thrust {:+.2}{}   speed {:.1}  heading {:.0}deg  rate {:+.0}deg/s  {}",
+turn {:+.2}  thrust {:+.2}{}   speed {:.1}  heading {:.0}deg  rate {:+.0}deg/s  {}
+state {:#04x} {:?}",
             controls.turn,
             controls.thrust,
             if controls.from_pad { " [pad]" } else { " [keys]" },
@@ -1855,6 +1855,8 @@ turn {:+.2}  thrust {:+.2}{}   speed {:.1}  heading {:.0}deg  rate {:+.0}deg/s  
             // What the rider is actually holding, which is not the same as
             // what a paused recording last named.
             rig.as_ref().map_or("", |r| r.clip_name.as_str()),
+            rider_state.state,
+            rider_state.activity(),
         )
     });
     let raw = pads.iter().next().map_or(String::new(), |p| {
@@ -2357,6 +2359,7 @@ fn ride(
     oscillators: Option<Res<wave::WaveOscillators>>,
     handling: Option<Res<surf::Handling>>,
     surfer: Option<ResMut<surf::Surfer>>,
+    mut rider_state: ResMut<surf::Rider>,
     mut board: Query<(&mut Transform, &mut Visibility), With<surf::Board>>,
 ) {
     let (Some(warp), Some(handling), Some(mut surfer)) = (warp, handling, surfer) else {
@@ -2411,6 +2414,9 @@ fn ride(
     let thrust = controls.thrust;
 
     let dt = time.delta_secs().min(0.05);
+    // The rider's state gates the thrust and the turn, as the engine's does.
+    let paddling = rider_state.can_paddle();
+    let steering = rider_state.can_turn();
     // The hold-modifiers tighten the turn, in the order the game's own
     // tutorial text ranks them.
     let handling = surf::Handling {
@@ -2425,7 +2431,10 @@ fn ride(
         steer,
         thrust,
         dt,
+        paddling,
+        steering,
     );
+    rider_state.step(surfer.speed, surfer.turn.rate, dt);
     let placed = surf::transform(&surfer, &sample);
     for (mut transform, _) in &mut board {
         *transform = placed;

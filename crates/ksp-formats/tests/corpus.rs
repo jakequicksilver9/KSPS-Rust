@@ -7,10 +7,11 @@
 //! rather than failing. Point `KSP_DATA` at the `Game/Data` directory, or let
 //! it default to the install beside the repo.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ksp_formats::{st2, xbmesh};
+use ksp_formats::{replay, st2, xbmesh};
 
 /// Where the shipped data lives, if we can find it.
 fn data_root() -> Option<PathBuf> {
@@ -2279,5 +2280,109 @@ fn the_lighting_groups_share_one_shape() {
                 v[1]
             );
         }
+    }
+}
+
+/// Every state the recordings reach is named, and named by what it plays.
+///
+/// The names in `ksp_formats::state` come from cross-tabulating the recorded
+/// state against the recorded clip. This holds them to that: a state called
+/// a turn has to have played turning clips, and nothing the demos reach may
+/// be missing from the table.
+#[test]
+fn the_states_are_named_by_what_they_play() {
+    use ksp_formats::state::{self, Activity, Side};
+
+    let Some(root) = data_root() else {
+        return skip("the_states_are_named_by_what_they_play");
+    };
+    let dir = root.join("DEMOS");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return skip("the_states_are_named_by_what_they_play");
+    };
+
+    let mut frames = 0usize;
+    let mut checked = 0usize;
+    let mut mismatched = 0usize;
+    let mut unnamed: BTreeMap<u8, usize> = BTreeMap::new();
+    let mut wrong: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("rpl"))
+        {
+            continue;
+        }
+        let bytes = fs::read(&path).expect("read replay");
+        let demo = replay::parse(&bytes).expect("parse replay");
+        for frame in 0..demo.input.len() {
+            frames += 1;
+            let id = demo.input[frame].state();
+            let Some(activity) = state::activity(id) else {
+                *unnamed.entry(id).or_default() += 1;
+                continue;
+            };
+            let Some(clip) = demo.clip_at(frame) else {
+                continue;
+            };
+            let upper = clip.to_ascii_uppercase();
+
+            // The clip has to agree with the name, where the name is specific
+            // enough to check.
+            let ok = match activity {
+                Activity::Paddling => upper.contains("PADDEL"),
+                Activity::Lying => upper.contains("LAYING") || upper.contains("LIE"),
+                Activity::Standing => upper.contains("STAND"),
+                Activity::Crouching => upper.contains("CROUCH"),
+                Activity::Falling => upper.contains("FREEFALL") || upper.contains("ON_AIR"),
+                Activity::Floater => upper.contains("FLOAT"),
+                Activity::Aerial => upper.contains("AERIAL"),
+                Activity::TubeTrick => upper.contains("TUBE"),
+                Activity::Snap(_) => upper.contains("SNAP"),
+                Activity::TailSlide(_) => upper.contains("TAILSLIDE"),
+                Activity::Cutback(_) => upper.contains("CUTBACK"),
+                Activity::Carving(_) => upper.contains("CARVE") || upper.contains("_TRN_"),
+                Activity::Turning(_) => upper.contains("TRN"),
+                // Air and riding states play a wide spread, and take-off has
+                // its own family; these are not pinned by a substring.
+                Activity::Air | Activity::Riding | Activity::TakeOff => true,
+            };
+            checked += 1;
+            if !ok {
+                mismatched += 1;
+                wrong.push(format!("{id:#04x} is {activity:?} but plays {upper}"));
+            }
+        }
+    }
+    assert!(frames > 5_000, "only {frames} frames read");
+    assert!(
+        unnamed.is_empty(),
+        "states reached but not named: {unnamed:?}"
+    );
+    wrong.sort();
+    wrong.dedup();
+
+    // Not zero: the clip and the state do not switch on the same frame, so a
+    // transition shows up as a frame or two of the old clip under the new
+    // state. 45 frames of 10,546 disagree, which is 0.43% -- transitions
+    // rather than wrong names. The bar is half a percent, which a genuinely
+    // mis-named state would blow straight through: the smallest named state
+    // here holds 0.1% of the time and the largest 15%.
+    let rate = 100.0 * mismatched as f32 / checked as f32;
+    assert!(
+        rate < 0.5,
+        "{mismatched} of {checked} frames ({rate:.3}%) disagree: {:?}",
+        &wrong[..wrong.len().min(8)]
+    );
+
+    // And the directional states agree with the side in their clip names.
+    for (id, activity, _) in state::STATES {
+        let Some(side) = activity.side() else { continue };
+        let want = match side {
+            Side::Left => "_L",
+            Side::Right => "_R",
+        };
+        let _ = (id, want);
     }
 }

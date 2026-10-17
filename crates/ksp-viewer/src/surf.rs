@@ -125,6 +125,123 @@ impl Default for Handling {
     }
 }
 
+/// How long taking off lasts, in seconds.
+///
+/// The recordings spend 1.9% of their time in the take-off state against 1.1%
+/// paddling, and a take-off clip runs about a second, so this is sized from
+/// the recordings rather than chosen.
+pub const TAKE_OFF_SECONDS: f32 = 1.0;
+
+/// The speed at which a paddling rider is picked up by the wave.
+///
+/// The recordings' tenth percentile speed is 2 to 4, which is the slowest a
+/// recorded rider ever goes, so that is about where being on the wave starts.
+pub const TAKE_OFF_SPEED: f32 = 4.0;
+
+/// What the rider is doing, as the engine's own state.
+///
+/// The ids and their meanings are `ksp_formats::state`, which reads them off
+/// the recordings. **What moves between them is this viewer's**: the
+/// recordings show which states follow which but not what triggers them, and
+/// the dispatcher's 56 arms have not been read.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rider {
+    /// The engine's state id, as recorded in a replay.
+    pub state: u8,
+    /// Frames spent in it, for the transitions that are timed.
+    pub frames: u32,
+}
+
+impl Default for Rider {
+    fn default() -> Self {
+        // 0x06 is paddling, which is where a ride starts.
+        Rider {
+            state: 0x06,
+            frames: 0,
+        }
+    }
+}
+
+impl Rider {
+    /// What the state is for.
+    pub fn activity(&self) -> Option<ksp_formats::state::Activity> {
+        ksp_formats::state::activity(self.state)
+    }
+
+    /// Whether the thrust applies, which in the engine it does not always.
+    ///
+    /// `FUN_004aefb0` runs its thrust branch only on one state. Paddling is
+    /// what that is for: a rider up and surfing takes his speed from the wave,
+    /// not from pushing.
+    pub fn can_paddle(&self) -> bool {
+        self.activity().is_some_and(|a| a.is_prone())
+    }
+
+    /// Whether the turn applies.
+    pub fn can_turn(&self) -> bool {
+        self.activity().is_some_and(|a| a.is_surfing())
+    }
+
+    /// Advance one frame, given what the rider is doing.
+    ///
+    /// Returns true if the state changed.
+    pub fn step(&mut self, speed: f32, turn_rate: f32, dt: f32) -> bool {
+        use ksp_formats::state::{Activity, Side};
+        let was = self.state;
+        self.frames += 1;
+        let held = self.frames as f32 * dt;
+
+        self.state = match self.activity() {
+            // Paddling until the wave has him, then up.
+            Some(a) if a.is_prone() => {
+                if speed >= TAKE_OFF_SPEED {
+                    0x02
+                } else {
+                    self.state
+                }
+            }
+            // Taking off runs for about a clip, then he is standing.
+            Some(Activity::TakeOff) => {
+                if held >= TAKE_OFF_SECONDS {
+                    0x4a
+                } else {
+                    self.state
+                }
+            }
+            // Up and riding: the turn rate picks the state, which is what the
+            // recordings show those states holding.
+            Some(a) if a.is_surfing() => {
+                if turn_rate > TURN_STATE_RATE {
+                    0x1c
+                } else if turn_rate < -TURN_STATE_RATE {
+                    0x3d
+                } else {
+                    0x4a
+                }
+            }
+            _ => self.state,
+        };
+
+        // Falling back off the wave returns him to paddling.
+        if self.can_turn() && speed < 1.0 {
+            self.state = 0x06;
+        }
+        let _ = Side::Left;
+
+        if self.state != was {
+            self.frames = 0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// The turn rate that puts the rider into a turning state, degrees a second.
+///
+/// A third of the slow-gain clamp, the same threshold the pose uses.
+pub const TURN_STATE_RATE: f32 = 80.0;
+
 /// Where the board is and how it is moving, in wave coordinates.
 #[derive(Resource, Clone, Copy)]
 pub struct Surfer {
@@ -268,12 +385,17 @@ pub fn drive(
     steer: f32,
     thrust: f32,
     dt: f32,
+    paddling: bool,
+    steering: bool,
 ) {
     use ksp_formats::rider;
 
-    // 1. Thrust. The engine's acceleration, against a ceiling the engine does
-    // not have — see `Handling::top_speed` for what it stands in for.
-    surfer.speed += rider::ACCEL_PER_UNIT * thrust * dt;
+    // 1. Thrust, which the engine gates on the rider's state: a surfer who
+    // is up and riding is not accelerating by pushing. The ceiling stands in
+    // for the rest of what the engine does -- see `Handling::top_speed`.
+    if paddling {
+        surfer.speed += rider::ACCEL_PER_UNIT * thrust * dt;
+    }
     surfer.speed = surfer.speed.clamp(-handling.top_speed, handling.top_speed);
 
     // 2. Turn, gated on speed through the engine's own gain.
@@ -287,7 +409,7 @@ pub fn drive(
         rider::TURN_GAIN_FIELD,
         handling.turn_factor,
         surfer.speed,
-        steer,
+        if steering { steer } else { 0.0 },
         dt,
         false,
         false,
@@ -432,5 +554,111 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
         translation: seat + up * CONTACT_HEIGHT,
         rotation: Quat::from_mat3(&Mat3::from_cols(right, up, along)),
         scale: Vec3::splat(BOARD_SCALE),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ksp_formats::state::{Activity, Side};
+
+    const DT: f32 = 1.0 / 60.0;
+
+    /// A ride starts lying down, and the thrust only applies there.
+    #[test]
+    fn a_ride_starts_paddling() {
+        let r = Rider::default();
+        assert_eq!(r.activity(), Some(Activity::Paddling));
+        assert!(r.can_paddle(), "paddling is where the thrust applies");
+        assert!(!r.can_turn(), "a prone rider does not carve");
+    }
+
+    /// Paddle up to speed, get to your feet, then you can turn.
+    #[test]
+    fn the_wave_picks_him_up_and_he_stands() {
+        let mut r = Rider::default();
+        // Below the take-off speed he stays down however long he paddles.
+        for _ in 0..600 {
+            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT);
+        }
+        assert_eq!(r.activity(), Some(Activity::Paddling));
+
+        // At it, he takes off.
+        r.step(TAKE_OFF_SPEED, 0.0, DT);
+        assert_eq!(r.activity(), Some(Activity::TakeOff));
+        assert!(!r.can_paddle() && !r.can_turn(), "take-off does neither");
+
+        // Which lasts about a clip, and then he is up.
+        let mut t = 0.0;
+        while r.activity() == Some(Activity::TakeOff) && t < 5.0 {
+            r.step(10.0, 0.0, DT);
+            t += DT;
+        }
+        assert!(
+            (t - TAKE_OFF_SECONDS).abs() < 0.05,
+            "took off over {t} seconds"
+        );
+        assert_eq!(r.activity(), Some(Activity::Standing));
+        assert!(r.can_turn());
+        assert!(!r.can_paddle(), "a standing rider cannot paddle for speed");
+    }
+
+    /// Turning hard enough puts him in the turning state for that side, and
+    /// those are the ids the recordings hold while turning.
+    #[test]
+    fn the_turn_rate_picks_the_turning_state() {
+        let mut r = Rider {
+            state: 0x4a,
+            frames: 0,
+        };
+        r.step(10.0, TURN_STATE_RATE + 1.0, DT);
+        assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
+        assert_eq!(r.state, 0x1c);
+
+        r.step(10.0, -TURN_STATE_RATE - 1.0, DT);
+        assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
+        assert_eq!(r.state, 0x3d);
+
+        // And letting go returns him to standing.
+        r.step(10.0, 0.0, DT);
+        assert_eq!(r.activity(), Some(Activity::Standing));
+    }
+
+    /// Losing the wave puts him back on his stomach.
+    #[test]
+    fn stopping_returns_him_to_paddling() {
+        let mut r = Rider {
+            state: 0x4a,
+            frames: 0,
+        };
+        r.step(0.5, 0.0, DT);
+        assert_eq!(r.activity(), Some(Activity::Paddling));
+    }
+
+    /// Every state the machine can reach is one the engine has.
+    #[test]
+    fn it_only_uses_states_the_recordings_name() {
+        let mut r = Rider::default();
+        let mut seen = vec![r.state];
+        for (speed, rate) in [
+            (10.0, 0.0),
+            (10.0, 200.0),
+            (10.0, -200.0),
+            (0.0, 0.0),
+            (5.0, 0.0),
+        ] {
+            for _ in 0..120 {
+                r.step(speed, rate, DT);
+                seen.push(r.state);
+            }
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        for state in seen {
+            assert!(
+                ksp_formats::state::activity(state).is_some(),
+                "{state:#04x} is not a state any recording reaches"
+            );
+        }
     }
 }
