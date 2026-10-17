@@ -524,6 +524,9 @@ fn carry_rider(
     }
 }
 
+/// How bright the ambient is, before the beach's own colour tints it.
+const AMBIENT_BRIGHTNESS: f32 = 220.0;
+
 /// The model's bounding sphere, used to frame the camera and set orbit scale.
 #[derive(Resource)]
 struct Framing {
@@ -679,7 +682,7 @@ fn main() -> AppExit {
         }))
         .insert_resource(Request { stash, mesh, clip })
         .insert_resource(GlobalAmbientLight {
-            brightness: 220.0,
+            brightness: AMBIENT_BRIGHTNESS,
             ..default()
         })
         .init_resource::<View>()
@@ -1111,6 +1114,18 @@ fn load_mesh(
                     .unwrap_or_default();
                 let breaks_right =
                     beach_breaks_right(&data_root(), &request.stash.to_string_lossy());
+                let lights = beach_lights(&data_root(), &request.stash.to_string_lossy());
+                if let Some(BeachLighting { sky, .. }) = lights {
+                    // The sky colour lights everything that is not facing the
+                    // sun; the ground colour is the bounce. Bevy has no
+                    // hemisphere light, so the ambient takes the sky and the
+                    // directional takes the ground-lit warmth of the two.
+                    commands.insert_resource(GlobalAmbientLight {
+                        color: Color::linear_rgb(sky[0], sky[1], sky[2]),
+                        brightness: AMBIENT_BRIGHTNESS,
+                        ..default()
+                    });
+                }
                 let mut loaded = level::load(
                     &stash,
                     &parsed,
@@ -1309,7 +1324,28 @@ fn load_mesh(
                     view.time_scale
                 );
                 info!("{CONTROLS}");
-                spawn_viewpoint(&mut commands, centre, radius, loaded.full_radius);
+                // The beach's own ground colour warms the sun; white where
+                // the beach is not in the table.
+                let sun = lights.map_or(Color::WHITE, |l| {
+                    Color::linear_rgb(
+                        l.ground[0].max(l.sky[0] * 0.5),
+                        l.ground[1].max(l.sky[1] * 0.5),
+                        l.ground[2].max(l.sky[2] * 0.5),
+                    )
+                });
+                // Columns 64 to 66, which the engine normalises and hands to
+                // a direction setter. Taken as the direction *to* the light.
+                let toward = lights.map_or(Vec3::new(0.0, 0.3, 1.0).normalize(), |l| {
+                    Vec3::from(l.direction)
+                });
+                spawn_viewpoint(
+                    &mut commands,
+                    centre,
+                    radius,
+                    loaded.full_radius,
+                    sun,
+                    toward,
+                );
                 // Kept past startup so clips can be loaded on demand: a demo
                 // names a different one every few frames, and the free ride
                 // picks one from the turn rate.
@@ -1503,7 +1539,14 @@ fn load_mesh(
     info!("{CONTROLS}");
 
     // A single mesh has no backdrop, so its own radius is the whole reach.
-    spawn_viewpoint(&mut commands, center, radius, radius * 3.0);
+    spawn_viewpoint(
+        &mut commands,
+        center,
+        radius,
+        radius * 3.0,
+        Color::WHITE,
+        Vec3::new(1.0, 2.0, 1.0),
+    );
 }
 
 /// The sun and the camera.
@@ -1511,7 +1554,14 @@ fn load_mesh(
 /// The scene's own lights are read but not used: in `JAWS.SCN` every one has a
 /// colour of (0, 0, 0, 1), so honouring them would render a black beach. The
 /// game evidently lights levels some other way, which is its own question.
-fn spawn_viewpoint(commands: &mut Commands, center: Vec3, radius: f32, reach_to: f32) {
+fn spawn_viewpoint(
+    commands: &mut Commands,
+    center: Vec3,
+    radius: f32,
+    reach_to: f32,
+    sun: Color,
+    toward_light: Vec3,
+) {
     let reach = radius.max(1.0);
     // Bevy's default far plane is 1000, which is useless here: a beach spans
     // about 2,800 units and its sky domes reach past 12,000, so most of the
@@ -1528,9 +1578,12 @@ fn spawn_viewpoint(commands: &mut Commands, center: Vec3, radius: f32, reach_to:
         DirectionalLight {
             illuminance: 9_000.0,
             shadow_maps_enabled: false,
+            color: sun,
             ..default()
         },
-        Transform::from_translation(center + Vec3::new(reach, reach * 2.0, reach))
+        // The beach's own light direction, placed far enough out that the
+        // whole level is lit from it.
+        Transform::from_translation(center + toward_light.normalize_or(Vec3::Y) * reach * 2.0)
             .looking_at(center, Vec3::Y),
     ));
     commands.spawn((
@@ -1979,15 +2032,68 @@ fn warp_surface(
 ///
 /// Defaults to a left when the beach is not in the table, which is what the
 /// viewer did for every beach before this was known.
-fn beach_breaks_right(root: &Path, stash_path: &str) -> bool {
-    let stem = stash_path
+/// The beach's own lighting, from `BEACHDATA` columns 47 and 48.
+///
+/// Ground colour then sky colour, already scaled the way the engine scales
+/// them. `None` when the beach is not in the table.
+fn beach_lights(root: &Path, stash_path: &str) -> Option<BeachLighting> {
+    let stem = beach_stem(stash_path);
+    let table = find_beachdata(root)?;
+    let row = table
+        .iter()
+        .find(|b| b.stash().eq_ignore_ascii_case(&stem))
+        .or_else(|| ksp_formats::beachdata::find(&table, &stem))?;
+    let ground = row.light_colour(0)?;
+    let sky = row.light_colour(1)?;
+    let direction = row.light_direction().unwrap_or([0.0, 0.3, 1.0]);
+    info!(
+        "{} lights: ground ({:.2} {:.2} {:.2}) sky ({:.2} {:.2} {:.2})",
+        row.id(),
+        ground[0],
+        ground[1],
+        ground[2],
+        sky[0],
+        sky[1],
+        sky[2],
+    );
+    info!(
+        "{} light direction ({:+.2} {:+.2} {:+.2})",
+        row.id(),
+        direction[0],
+        direction[1],
+        direction[2],
+    );
+    Some(BeachLighting {
+        ground,
+        sky,
+        direction,
+    })
+}
+
+/// A beach's own lighting, from `BEACHDATA` columns 47, 48 and 64 to 66.
+#[derive(Clone, Copy)]
+struct BeachLighting {
+    /// Columns 47 and 48, already scaled the way the engine scales them.
+    ground: [f32; 4],
+    sky: [f32; 4],
+    /// Columns 64 to 66, normalised as the engine normalises them.
+    direction: [f32; 3],
+}
+
+/// A stash path's beach stem, uppercased.
+fn beach_stem(stash_path: &str) -> String {
+    stash_path
         .rsplit(['\\', '/'])
         .next()
         .unwrap_or(stash_path)
         .split('.')
         .next()
         .unwrap_or("")
-        .to_ascii_uppercase();
+        .to_ascii_uppercase()
+}
+
+fn beach_breaks_right(root: &Path, stash_path: &str) -> bool {
+    let stem = beach_stem(stash_path);
     let Some(table) = find_beachdata(root) else {
         return false;
     };

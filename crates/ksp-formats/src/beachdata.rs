@@ -85,6 +85,42 @@ pub const HANDLING_COLUMNS: [(usize, u32); 5] = [
     (19, 0x66a274),
 ];
 
+/// Columns 47 and 48: the beach's **light** colours, ground then sky.
+///
+/// `FUN_005c4b10` splits each into RGBA scaled by `1/255`, and `FUN_005c5050`
+/// hands both on with every RGB component **doubled** and the alpha passed
+/// through. The stored default is `0.5`, which doubles to exactly 1.0 — a
+/// neutral light. A surface colour would be stored at the value it is drawn
+/// with, so the doubling is what says these are lights.
+///
+/// Reading the values back agrees: Bells gives a dim olive and a brighter
+/// blue, which is a ground colour and a sky colour. So does the world —
+/// `the_beach_colours_darken_at_night` holds them to being darker at night,
+/// and Currens Point, a sunset level, carries an orange.
+///
+/// Where the engine finally puts them is **not** traced. The setter writes
+/// BSS globals that nothing reads by absolute address, so they are reached
+/// through a pointer this has not followed.
+pub const LIGHT_COLOUR_COLUMNS: [usize; 2] = [47, 48];
+
+/// How the engine scales a stored light component, from `FUN_005c5050`.
+pub const LIGHT_SCALE: f32 = 2.0;
+
+/// Columns 64, 65 and 66: the beach's **light direction**, unnormalised.
+///
+/// `FUN_005c5050` reads these three, normalises them, and passes the result to
+/// a direction setter. Three things say that is what they are:
+///
+/// - the engine normalises them, and the shipped values are **not** unit
+///   length — 1.044 on most beaches and 1.459 at Pipeline — which is why it
+///   has to;
+/// - 23 of the 25 carry the same default `(0, 0.3, 1)`, and the two that do
+///   not are the ones you would expect: **Bells at night** drops the middle
+///   term to `0.1`, putting the light lower, and **Pipeline** turns it to
+///   `(-0.8, -0.7, 1)`;
+/// - they are `%f` where the colours either side of them are `%x`.
+pub const LIGHT_DIRECTION_COLUMNS: [usize; 3] = [64, 65, 66];
+
 /// Column 7: **which way the wave breaks**. 1 is a right, 0 a left.
 ///
 /// `FUN_005bafcb` sets the engine's `DAT_00952a20` from the first dword of a
@@ -195,6 +231,43 @@ impl Beach {
 
     pub fn float(&self, column: usize) -> Option<f32> {
         self.fields.get(column).and_then(Field::as_float)
+    }
+
+    /// The beach's light direction, normalised as the engine normalises it.
+    ///
+    /// `None` if any of [`LIGHT_DIRECTION_COLUMNS`] is missing or not a
+    /// float, or if the three are all zero.
+    pub fn light_direction(&self) -> Option<[f32; 3]> {
+        let mut v = [0.0f32; 3];
+        for (i, column) in LIGHT_DIRECTION_COLUMNS.iter().enumerate() {
+            v[i] = self.float(*column)?;
+        }
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        // The engine's own guard, `1e-10` against the squared length.
+        if len * len <= 1e-10 {
+            return None;
+        }
+        Some([v[0] / len, v[1] / len, v[2] / len])
+    }
+
+    /// A light colour as linear RGBA, already scaled the way the engine
+    /// scales it: RGB doubled, alpha left alone.
+    ///
+    /// `which` indexes [`LIGHT_COLOUR_COLUMNS`] — 0 is the ground colour and
+    /// 1 the sky colour. `None` if that column is not a `%x`, which no
+    /// shipped row is.
+    pub fn light_colour(&self, which: usize) -> Option<[f32; 4]> {
+        let column = *LIGHT_COLOUR_COLUMNS.get(which)?;
+        let Field::Hex(argb) = self.fields.get(column)? else {
+            return None;
+        };
+        let byte = |shift: u32| ((argb >> shift) & 0xff) as f32 / 255.0;
+        Some([
+            byte(16) * LIGHT_SCALE,
+            byte(8) * LIGHT_SCALE,
+            byte(0) * LIGHT_SCALE,
+            byte(24),
+        ])
     }
 
     /// The five per-beach handling constants, in [`HANDLING_COLUMNS`] order.

@@ -2178,3 +2178,59 @@ fn the_beach_colours_darken_at_night() {
         "Teahupoo day {day:.1}, evening {eve:.1}, night {night:.1} are not ordered"
     );
 }
+
+/// Columns 64 to 66 are the beach's light direction.
+///
+/// The engine normalises them before use, and the shipped values are not unit
+/// length -- which is the point: a table of directions that the code has to
+/// normalise is a table of directions, and one that was already normalised
+/// would prove nothing.
+#[test]
+fn the_light_direction_is_not_normalised_in_the_table() {
+    use ksp_formats::beachdata;
+
+    let Some(root) = data_root() else {
+        return skip("the_light_direction_is_not_normalised_in_the_table");
+    };
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("BEACHDATA.DAT")) {
+                table = Some(beachdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let Some(table) = table else {
+        return skip("the_light_direction_is_not_normalised_in_the_table");
+    };
+
+    for b in &table {
+        let raw: Vec<f32> = beachdata::LIGHT_DIRECTION_COLUMNS
+            .iter()
+            .map(|&c| b.float(c).unwrap_or_else(|| panic!("{} column {c}", b.id())))
+            .collect();
+        let len = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
+        assert!(
+            len > 1.0,
+            "{} light direction is already unit length",
+            b.id()
+        );
+        let unit = b.light_direction().expect("direction");
+        let got = (unit[0] * unit[0] + unit[1] * unit[1] + unit[2] * unit[2]).sqrt();
+        assert!((got - 1.0).abs() < 1e-5, "{} normalises to {got}", b.id());
+    }
+
+    // The sun is lower at night than by day on the same break.
+    let elevation = |id: &str| {
+        beachdata::find(&table, id)
+            .unwrap_or_else(|| panic!("no beach {id}"))
+            .light_direction()
+            .expect("direction")[1]
+    };
+    assert!(
+        elevation("BELLSNIGHT") < elevation("BELLS"),
+        "Bells at night should light from lower than Bells by day"
+    );
+}
