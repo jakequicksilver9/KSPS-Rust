@@ -65,6 +65,7 @@ struct RiderClips {
     carve_right: String,
     paddle: String,
     take_off: String,
+    tube: String,
     snap_left: String,
     snap_right: String,
     slide_left: String,
@@ -99,6 +100,7 @@ fn rider_pose(
         Some(Activity::Paddling) | Some(Activity::Lying) => &clips.paddle,
         Some(Activity::TakeOff) => &clips.take_off,
         Some(Activity::Falling) | Some(Activity::Air) => &clips.falling,
+        Some(Activity::TubeTrick) => &clips.tube,
         Some(Activity::Snap(Side::Right)) => &clips.snap_right,
         Some(Activity::Snap(Side::Left)) => &clips.snap_left,
         Some(Activity::TailSlide(Side::Right)) => &clips.slide_right,
@@ -437,6 +439,8 @@ fn spawn_rider(
         paddle: "ALL_LIE_PADDEL.ANMX".to_string(),
         take_off: "ALL_TAKE_OFF_REG_1.ANMX".to_string(),
         // The shared clips the recordings play in these states.
+        // What the recordings hold most of their tube time in.
+        tube: "ALL_TRK_TUBE_FS_1.ANMX".to_string(),
         snap_left: "ALL_TRN_SNAP_L_1.ANMX".to_string(),
         snap_right: "ALL_TRN_SNAP_R_1.ANMX".to_string(),
         slide_left: "ALL_TRN_L_TAILSLIDE_1.ANMX".to_string(),
@@ -586,6 +590,8 @@ struct RideStats {
     air: usize,
     /// Frames with a break in effect, rather than flat water.
     breaking: usize,
+    /// Frames with the wave over his head.
+    tubed: usize,
     /// Where the board was last frame, for the rates.
     last: Option<Vec3>,
 }
@@ -606,6 +612,7 @@ impl RideStats {
             heading: Vec::new(),
             air: 0,
             breaking: 0,
+            tubed: 0,
             last: None,
         })
     }
@@ -653,6 +660,10 @@ impl RideStats {
         info!(
             "  airborne {:.1}% of frames (the demos: 32%)",
             100.0 * self.air as f32 / self.speed.len().max(1) as f32
+        );
+        info!(
+            "  in the barrel {:.1}% of frames (the demos: 4.6%)",
+            100.0 * self.tubed as f32 / self.speed.len().max(1) as f32
         );
         info!(
             "  a break was in effect {:.1}% of the time",
@@ -2759,6 +2770,7 @@ fn ride(
         dt,
         controls.move_held,
         surfer.airborne,
+        surfer.tubed,
     );
 
     if let Some(stats) = stats.as_mut() {
@@ -2770,6 +2782,9 @@ fn ride(
         }
         if sample.curve.is_some() {
             stats.breaking += 1;
+        }
+        if surfer.tubed {
+            stats.tubed += 1;
         }
         stats.rows.push(surfer.row);
         stats.off.push(surfer.off_line);
