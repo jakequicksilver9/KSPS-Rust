@@ -212,6 +212,8 @@ impl Rider {
         move_held: Option<crate::pad::Move>,
         airborne: bool,
         tubed: bool,
+        rising: bool,
+        on_the_lip: bool,
     ) -> bool {
         use ksp_formats::state::{Activity, Side};
         let was = self.state;
@@ -222,14 +224,21 @@ impl Rider {
         // falling, and the recordings move between them that way round: 0x01
         // gives way to 0x0b twenty-nine times.
         if airborne {
-            if !self.activity().is_some_and(|a| a.is_airborne()) {
-                self.state = 0x01;
-                self.frames = 0;
-                return true;
-            }
-            // Long enough in the air and he is falling rather than flying.
-            if self.state == 0x01 && self.frames as f32 * dt > 0.4 {
-                self.state = 0x0b;
+            // 0x01 going up, 0x0b coming down. Falling means descending,
+            // which needs no timer -- and a timer got the split badly wrong:
+            // the recordings divide their air time 15.3% to 9.9% between the
+            // two, and a fixed 0.4 seconds gave 24.9% to 1.5%.
+            // A held modifier in the air is an aerial: 0x25 going up and
+            // 0x11 coming down, which is the pair the recordings use and
+            // which they spend 6% of their time in between them.
+            let want = match (move_held.is_some(), rising) {
+                (true, true) => 0x25,
+                (true, false) => 0x11,
+                (false, true) => 0x01,
+                (false, false) => 0x0b,
+            };
+            if self.state != want {
+                self.state = want;
                 self.frames = 0;
                 return true;
             }
@@ -266,6 +275,9 @@ impl Rider {
             // their tube time in, and it outranks a turn: being in there is
             // what the rider is doing.
             Some(a) if a.is_surfing() && tubed => 0x4c,
+            // Riding along the breaking lip is a floater, 0x0e.
+            Some(a) if a.is_surfing() && on_the_lip => 0x0e,
+            Some(Activity::Floater) if !on_the_lip => 0x4a,
             Some(Activity::TubeTrick) if !tubed => 0x4a,
             Some(a) if a.is_surfing() => {
                 let right = turn_rate > TURN_STATE_RATE;
@@ -357,6 +369,8 @@ pub struct Surfer {
     pub ridden: f32,
     /// Whether the wave is over his head.
     pub tubed: bool,
+    /// Whether he is up on the breaking lip, which is a floater.
+    pub on_the_lip: bool,
     /// Which way the board points along the crest: +1 or -1.
     pub facing: f32,
     /// Smoothed world transform, so the board does not jitter on the mesh.
@@ -377,6 +391,7 @@ impl Surfer {
             was: Vec2::new(x, rows * 0.62),
             ridden: 0.0,
             tubed: false,
+            on_the_lip: false,
             turn: ksp_formats::rider::Turn::new(),
             at: Vec3::ZERO,
             placed: false,
@@ -619,6 +634,10 @@ pub fn drive(
     }
 
     surfer.tubed = in_tube(sample, surfer.x, surfer.row, surfer.at);
+    // On the lip: up where the wave is breaking, which the surface's own
+    // whiteness marks -- the same value that draws the foam.
+    surfer.on_the_lip =
+        !surfer.airborne && !surfer.tubed && on_the_lip(sample, surfer.x, surfer.row, surfer.at);
 
     // Kept for the camera, which wants a steady up rather than one that
     // pitches with every contact point.
@@ -661,6 +680,29 @@ const HALF_LEN: f32 = 1.05 * BOARD_SCALE;
 pub const CONTACT_HEIGHT: f32 = 0.2;
 
 /// The board's world transform, from its wave coordinates.
+/// How close to the top of the face counts as riding the lip, in units.
+///
+/// A floater is a rider running along the very top of a breaking wave, so it
+/// is being within about a board's length of the highest water at his own
+/// position -- on a wave that is actually standing up.
+pub const LIP_REACH: f32 = 1.2;
+
+/// How tall the wave has to be at him for the top of it to be a lip at all.
+pub const LIP_HEIGHT: f32 = 2.0;
+
+/// Whether he is running along the top of the breaking wave.
+pub fn on_the_lip(sample: &WaveSample, x: f32, row: f32, at: Vec3) -> bool {
+    let rows = sample.rows();
+    let mut top = f32::MIN;
+    let mut r = 0.0;
+    while r <= rows {
+        top = top.max(sample.at(x, r).y);
+        r += 0.5;
+    }
+    let _ = row;
+    top > LIP_HEIGHT && at.y > top - LIP_REACH
+}
+
 /// How far above the rider the lip has to be to count as over him.
 ///
 /// A surfer is about two units tall, so water a head's height above him and
@@ -848,19 +890,19 @@ mod tests {
         let mut r = Rider::default();
         // Below the take-off speed he stays down however long he paddles.
         for _ in 0..600 {
-            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT, None, false, false);
+            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT, None, false, false, false, false);
         }
         assert_eq!(r.activity(), Some(Activity::Paddling));
 
         // At it, he takes off.
-        r.step(TAKE_OFF_SPEED, 0.0, DT, None, false, false);
+        r.step(TAKE_OFF_SPEED, 0.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::TakeOff));
         assert!(!r.can_paddle() && !r.can_turn(), "take-off does neither");
 
         // Which lasts about a clip, and then he is up.
         let mut t = 0.0;
         while r.activity() == Some(Activity::TakeOff) && t < 5.0 {
-            r.step(10.0, 0.0, DT, None, false, false);
+            r.step(10.0, 0.0, DT, None, false, false, false, false);
             t += DT;
         }
         assert!(
@@ -880,16 +922,16 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(10.0, TURN_STATE_RATE + 1.0, DT, None, false, false);
+        r.step(10.0, TURN_STATE_RATE + 1.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
         assert_eq!(r.state, 0x1c);
 
-        r.step(10.0, -TURN_STATE_RATE - 1.0, DT, None, false, false);
+        r.step(10.0, -TURN_STATE_RATE - 1.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
         assert_eq!(r.state, 0x3d);
 
         // And letting go returns him to standing.
-        r.step(10.0, 0.0, DT, None, false, false);
+        r.step(10.0, 0.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Standing));
     }
 
@@ -900,7 +942,7 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(0.5, 0.0, DT, None, false, false);
+        r.step(0.5, 0.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Paddling));
     }
 
@@ -917,7 +959,7 @@ mod tests {
             (5.0, 0.0),
         ] {
             for _ in 0..120 {
-                r.step(speed, rate, DT, None, false, false);
+                r.step(speed, rate, DT, None, false, false, false, false);
                 seen.push(r.state);
             }
         }
@@ -938,26 +980,26 @@ mod tests {
 
         let hard = TURN_STATE_RATE + 1.0;
         let mut r = Rider { state: 0x4a, frames: 0 };
-        r.step(10.0, hard, DT, Some(Move::TailSlide), false, false);
+        r.step(10.0, hard, DT, Some(Move::TailSlide), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::TailSlide), false, false);
+        r.step(10.0, -hard, DT, Some(Move::TailSlide), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Left)));
 
-        r.step(10.0, hard, DT, Some(Move::GrabTurn), false, false);
+        r.step(10.0, hard, DT, Some(Move::GrabTurn), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Snap(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::GrabTurn), false, false);
+        r.step(10.0, -hard, DT, Some(Move::GrabTurn), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Snap(Side::Left)));
 
         // A carve has a right-handed id in the recordings and no left-handed
         // one, so turning left with it held stays the plain turn rather than
         // inventing a state.
-        r.step(10.0, hard, DT, Some(Move::Carve), false, false);
+        r.step(10.0, hard, DT, Some(Move::Carve), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Carving(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::Carve), false, false);
+        r.step(10.0, -hard, DT, Some(Move::Carve), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
 
         // And none of them does anything while the turn is gentle.
-        r.step(10.0, 0.0, DT, Some(Move::TailSlide), false, false);
+        r.step(10.0, 0.0, DT, Some(Move::TailSlide), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Standing));
     }
 

@@ -563,10 +563,27 @@ fn load_wave(
     // `.IFL` sequences resolve to their first frame through the index, which
     // is also how the viewer handles every other animated texture.
     let water = crate::wave::WaterTextures {
-        normal: index
-            .resolve("wtcnormal")
-            .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
-            .map(|image| images.add(image)),
+        // Every frame: wtcnormal is a 110-frame sequence on every beach, and
+        // one frame of it is a still photograph of moving water.
+        normal: {
+            let mut frames = Vec::new();
+            for variant in index.variants("wtcnormal") {
+                if let Some(image) = index
+                    .resolve(&variant)
+                    .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+                {
+                    frames.push(images.add(image));
+                }
+            }
+            if frames.is_empty()
+                && let Some(image) = index
+                    .resolve("wtcnormal")
+                    .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+            {
+                frames.push(images.add(image));
+            }
+            frames
+        },
         // Every frame of the sequence, not just the first: FomE is an .IFL
         // and the beaches that have it ship FOME0000 to FOME0050.
         foam: {
@@ -583,8 +600,8 @@ fn load_wave(
         },
     };
     info!(
-        "water textures: wtcnormal {}, FomE {} frame(s)",
-        if water.normal.is_some() { "yes" } else { "no" },
+        "water textures: wtcnormal {} frame(s), FomE {} frame(s)",
+        water.normal.len(),
 water.foam.len()
     );
     if let Some(mesh) =

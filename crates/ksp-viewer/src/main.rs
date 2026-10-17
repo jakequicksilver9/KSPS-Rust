@@ -66,6 +66,8 @@ struct RiderClips {
     paddle: String,
     take_off: String,
     tube: String,
+    floater: String,
+    aerial: String,
     snap_left: String,
     snap_right: String,
     slide_left: String,
@@ -101,6 +103,8 @@ fn rider_pose(
         Some(Activity::TakeOff) => &clips.take_off,
         Some(Activity::Falling) | Some(Activity::Air) => &clips.falling,
         Some(Activity::TubeTrick) => &clips.tube,
+        Some(Activity::Floater) => &clips.floater,
+        Some(Activity::Aerial) => &clips.aerial,
         Some(Activity::Snap(Side::Right)) => &clips.snap_right,
         Some(Activity::Snap(Side::Left)) => &clips.snap_left,
         Some(Activity::TailSlide(Side::Right)) => &clips.slide_right,
@@ -442,6 +446,9 @@ fn spawn_rider(
         // The shared clips the recordings play in these states.
         // What the recordings hold most of their tube time in.
         tube: "ALL_TRK_TUBE_FS_1.ANMX".to_string(),
+        // The clips the recordings hold these states in.
+        floater: "ALL_TRK_FLOAT_L_C_1.ANMX".to_string(),
+        aerial: "ALL_TRK_AERIAL_HOP_DOWN.ANMX".to_string(),
         snap_left: "ALL_TRN_SNAP_L_1.ANMX".to_string(),
         snap_right: "ALL_TRN_SNAP_R_1.ANMX".to_string(),
         slide_left: "ALL_TRN_L_TAILSLIDE_1.ANMX".to_string(),
@@ -608,6 +615,8 @@ struct RideStats {
     breaking: usize,
     /// Frames with the wave over his head.
     tubed: usize,
+    /// Frames spent in each state, against which the demos can be compared.
+    states: std::collections::BTreeMap<u8, usize>,
     /// Where the board was last frame, for the rates.
     last: Option<Vec3>,
 }
@@ -629,6 +638,7 @@ impl RideStats {
             air: 0,
             breaking: 0,
             tubed: 0,
+            states: std::collections::BTreeMap::new(),
             last: None,
         })
     }
@@ -685,6 +695,23 @@ impl RideStats {
             "  a break was in effect {:.1}% of the time",
             100.0 * self.breaking as f32 / self.speed.len().max(1) as f32
         );
+        // The share of time in each state, beside the share the recordings
+        // spend there. This is the directest measure of whether the ride
+        // plays like the original: the recordings say what a real rider
+        // spends his time doing.
+        info!("  what he spent his time doing, against the recordings:");
+        let frames = self.speed.len().max(1) as f32;
+        let mut rows: Vec<(u8, usize)> =
+            self.states.iter().map(|(s, n)| (*s, *n)).collect();
+        rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for (state, n) in rows.iter().take(8) {
+            let mine = 100.0 * *n as f32 / frames;
+            let theirs = ksp_formats::state::share(*state);
+            info!(
+                "    {state:#04x} {:<22} {mine:5.1}%   demos {theirs:5.1}%",
+                format!("{:?}", ksp_formats::state::activity(*state)),
+                );
+        }
         info!("the demos, for comparison (ridestats):");
         info!("  speed                  p10    1.9-4.1  p50   8.7-10.4  p90  16.8-19.3  max  23.9-30.0");
         info!("  turn rate, deg/s       p10    4.9-18.5  p50  172-293   p90  298-489    max  829-968");
@@ -2858,6 +2885,8 @@ fn ride(
         controls.move_held,
         surfer.airborne,
         surfer.tubed,
+        surfer.vertical > 0.0,
+        surfer.on_the_lip,
     );
 
     if let Some(stats) = stats.as_mut() {
@@ -2873,6 +2902,7 @@ fn ride(
         if surfer.tubed {
             stats.tubed += 1;
         }
+        *stats.states.entry(rider_state.state).or_default() += 1;
         stats.rows.push(surfer.row);
         stats.off.push(surfer.off_line);
         stats.heading.push(surfer.heading.sin().abs());

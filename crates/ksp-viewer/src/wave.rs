@@ -717,17 +717,19 @@ pub fn spawn_break_band(
 /// which is how the engine's water moves.
 #[derive(Default, Clone)]
 pub struct WaterTextures {
-    /// `wtcnormal`, the surface normal map.
-    pub normal: Option<Handle<Image>>,
+    /// `wtcnormal`, every frame of it. A hundred and ten on every beach.
+    pub normal: Vec<Handle<Image>>,
     /// `FomE`, every frame of it. Fifty-one on the beaches that have it.
     pub foam: Vec<Handle<Image>>,
 }
 
-/// The foam's material and its frames, so it can be animated.
+/// A material whose texture is a sequence, and the sequence.
 #[derive(Resource)]
 pub struct Foam {
     pub material: Handle<StandardMaterial>,
     pub frames: Vec<Handle<Image>>,
+    /// The water's own normal map sequence and the material wearing it.
+    pub water: Option<(Handle<StandardMaterial>, Vec<Handle<Image>>)>,
     /// Frames a second.
     ///
     /// **Not recovered.** Nothing read says how fast the engine runs an
@@ -753,6 +755,18 @@ pub fn run_foam(
         && m.base_color_texture.as_ref() != Some(&foam.frames[i])
     {
         m.base_color_texture = Some(foam.frames[i].clone());
+    }
+    // The water's surface moves too: wtcnormal is a 110-frame sequence, and
+    // using one frame of it is a still photograph of moving water.
+    if let Some((material, frames)) = &foam.water
+        && frames.len() > 1
+    {
+        let j = (time.elapsed_secs() * foam.rate) as usize % frames.len();
+        if let Some(mut m) = materials.get_mut(material)
+            && m.normal_map_texture.as_ref() != Some(&frames[j])
+        {
+            m.normal_map_texture = Some(frames[j].clone());
+        }
     }
 }
 
@@ -1058,26 +1072,26 @@ pub fn spawn_warped(
         Vec2::ZERO,
     );
     let handle = meshes.add(mesh);
+
+    // The water. White, so the per-vertex colour carries the whole thing: a
+    // dark base multiplied by vertex colour swallowed the foam entirely,
+    // which is why the water once looked uniform. `wtcnormal` is what gives
+    // it a surface rather than a shade.
+    let water_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        normal_map_texture: water.normal.first().cloned(),
+        unlit: false,
+        // Water is smooth, and the roughness is what decides whether the
+        // normal map reads at all.
+        perceptual_roughness: 0.22,
+        reflectance: 0.35,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
     commands.spawn((
         Mesh3d(handle.clone()),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            // White, so the per-vertex colour carries the whole thing: a
-            // dark base multiplied by vertex colour swallowed the foam
-            // entirely, which is why the water looked uniform.
-            base_color: Color::WHITE,
-            // The game's own `wtcnormal`, which is what gives the water a
-            // surface rather than a shade. It is an .IFL, an animated
-            // sequence; this takes its first frame.
-            normal_map_texture: water.normal,
-            unlit: false,
-            // Water is smooth, and the roughness is what decides whether the
-            // normal map reads at all.
-            perceptual_roughness: 0.22,
-            reflectance: 0.35,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        })),
+        MeshMaterial3d(water_material.clone()),
         Transform::IDENTITY,
         Visibility::Hidden,
         WarpedSurface,
@@ -1097,19 +1111,20 @@ pub fn spawn_warped(
             cull_mode: None,
             ..default()
         });
-        commands.insert_resource(Foam {
-            material: material.clone(),
-            frames: water.foam.clone(),
-            rate: FOAM_FPS,
-        });
         commands.spawn((
             Mesh3d(handle.clone()),
-            MeshMaterial3d(material),
+            MeshMaterial3d(material.clone()),
             Transform::IDENTITY,
             Visibility::Hidden,
             WarpedSurface,
             crate::Piece(format!("WAVE {label} (foam)")),
         ));
+        commands.insert_resource(Foam {
+            material,
+            frames: water.foam.clone(),
+            water: Some((water_material, water.normal.clone())),
+            rate: FOAM_FPS,
+        });
     }
     Some(handle)
 }
