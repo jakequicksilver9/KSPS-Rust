@@ -1975,45 +1975,215 @@ it is not at any other); the ordering is explicit rather than semi-implicit;
 and it touches **one axis** and does not touch position, so it is a force
 stage and not a full step.
 
-The **turn rate** is more completely recovered:
+### What steers, and in what units
+
+`FUN_004aefb0`, read end to end, **rotates the body matrix directly**. The rate
+lives at `+0xa6c` in degrees a second, and the two terms this document
+previously summed are alternative branches:
 
 ```
-turn  = 2000 * gain * 0.6 * k * amount * (1/60)
-turn += 300 * amount * dt
-turn  = clamp(turn, ±21.0 * (1/mass) * gain)
+if |rate| >= 50:  rate  = 2000 * e0 * factor * k * amount / 60     // snap
+else:             rate += 300 * amount * dt                       // ramp
+
+rate = clamp(rate, ±21 * k * e0)
+if |turned| < 8.2 and *(this+0xa48) in {5, 11, 12}:  rate *= 1.3
+
+angle = dt * rate * π/180
+rotate(axis at 0x6e7030, angle); compose with body+0x2c; write all four rows
+turned += angle            // +0xa58; +0xa54 takes |angle|
 ```
 
-with `k` a speed-dependent gain — 1.5 once `|v| * 0.3 > 1.5`, i.e. above a
-speed of 5, and 1.0 below, except in states 4 and 5 where it is 1.35. State
-`0x12` has its own limit of `±30 * gain` and integrates at `875 * amount * dt`.
-An `amount` of exactly zero zeroes the turn rate outright rather than letting
-it decay. `gain` is the object field `+0xe0`, whose source is not found.
+`k` is the speed gain — 1.5 once `|v| * 0.3 > 1.5`, i.e. above a speed of 5,
+and 1.0 below, except in states 4 and 5 where it is 1.35. State `0x12` is a
+separate spin path with its own limit, `FUN_004c8d20(2) * e0 * 30`, ramping at
+`875 * amount * dt`; that is where the demos' 830–970 °/s extremes come from.
+
+Three corrections to what this document said before:
+
+- **The rate is per second, not per frame.** `+0xa58` accumulates the applied
+  angles and is compared against `0x6682dc = 8.2`; 8.2 radians is 470° of
+  accumulated spin, which is a sensible thing to notice, where 8.2 of anything
+  per frame is not.
+- **`+0xe0` is 11.0**, stored as an immediate at `0x4adcfe` by the same
+  initialiser as the rest of the motion block. It was carried as unrecovered.
+  With it the clamp is 231 °/s at unity gain, 346 at 1.5 and 450 with the
+  bonus — above every recorded median (173–293) and below every recorded
+  maximum. Under the per-frame reading the clamp was 1260 °/s, above even the
+  fastest turn in any demo, so it never bit at all.
+- **The 300 ramp and the 2000 expression do not combine.** The ramp runs only
+  to the 50 threshold — a sixth of a second — and then the snap branch jumps
+  the rate from 50 to 220 °/s in a single frame. That is the steering's feel.
+
+Full lock saturates the clamp, but only just: the rate at full input is
+`2000 * factor / 60` against a clamp of `21`, so the two cross at a `factor` of
+0.63. The image's default is 0.6, which reaches 95% and never clamps; every
+shipped beach carries 0.64 or more, which does.
+
+### Which way the rider turns
+
+The break-direction flag negates the control input. The thrust branch opens
+with
+
+```
+if (*(int *)(0x6e9910 + level * 532) == 0)  amount = -amount;
+```
+
+on the same dword `DAT_00952a20` is set from — column 7 of `BEACHDATA.DAT`,
+which is which way the wave breaks. The same flag picks `±1` for a lateral
+offset added to the body's position at `0x4b0163`. So the handedness finding
+and the steering finding are the same flag, and the sign of the control is
+which way the wave breaks.
+
+### The momentum integrator — found at last
+
+Four earlier searches for a `position += velocity * dt` came up empty, and
+rightly: the engine does not integrate position. But it does integrate
+**momentum**, and that is in the function at `0x4b2250`, which the state arms
+call with a direction code — from `0x4afa71` inside `FUN_004aefb0`, from
+`0x4cf737` in the 56-arm dispatcher and from `0x4d5608` in the secondary one.
+
+One arm of its direction-code switch reads, at `0x4b332e`–`0x4b3474`:
+
+```
+m = body + 0x6c                                  // the momentum triple
+m += dir * DAT_006682bc * amount                 // 0x6682bc = 4.0
+
+if (m · dir) > DAT_006682b8:                     // 0x6682b8 = 4.0
+    m -= dir * (m · dir)                         // remove the component
+    m += dir * DAT_006682b8                      // and put back exactly 4.0
+```
+
+So there **is** an explicit speed limit, which this document previously said
+there was not — but it is a cap on the component **along the steering
+direction**, not on `|v|`, which is why no clamp on `|v|` and no term in `-v`
+ever turned up. Motion across that direction is unlimited, and the emergent
+limit the demos measure is the sum of the two.
+
+### What the rider moves along — and one unresolved tension
+
+`FUN_004b50e0` sets its direction `+0xc` from `+0xf8` through `FUN_0059a1c0`,
+which is a row-vector-times-matrix multiply against the body matrix —
+`out[j] = Σᵢ v[i] · M[i][j]` at a stride of 0x10. That is the same row-vector
+convention the quaternion work arrived at independently.
+
+What `+0xf8` *is* remains open, and the two readings conflict:
+
+- In `FUN_004b50e0` it is transformed by the body matrix, which makes it a
+  **body-local** axis and `+0xc` the world direction momentum is assigned
+  along.
+- In the integrator above it is added **straight to world momentum** with no
+  matrix anywhere, which makes it already world-space.
+
+Both are on the same object — `[esi+8]` and `[ebp+8]` are the same rigid body
+in both — so one of the two readings is wrong, or the field is reinterpreted
+between them. It is recorded here unresolved rather than guessed at; this is
+the fourth time in this effort that something decoded cleanly and still did not
+mean what it looked like.
+
+`+0xf8` has no writer anywhere in `0x4a0000`–`0x4e0000`: every candidate found
+by sweeping for stores to that displacement is either `esp`-relative stack or
+belongs to an unrelated class in `0x5xxxxx`. Like `0x6e9768` it arrives by
+block copy, so neither reading can be settled by finding its producer.
+
+That also closes a data question negatively. If the momentum were
+`+0xf8 · M · speed` with `+0xf8` constant, the demos could solve for it:
+invert each recorded orientation against each recorded momentum and the answer
+would be the same vector every time. It is not — the mean cosine is 0.06,
+which is no better than random. The demos' quaternions are animation node
+transforms, not the rigid body's matrix, which is consistent with the two
+recorded nodes not being rigidly related to each other either.
+
+That also closes a data question negatively. If the momentum were
+`+0xf8 · M · speed` with `+0xf8` constant, the demos could solve for it:
+invert each recorded orientation against each recorded momentum and the answer
+would be the same vector every time. It is not — the mean cosine is 0.06,
+which is no better than random. The demos' quaternions are animation node
+transforms, not the rigid body's matrix, which is consistent with the two
+recorded nodes not being rigidly related to each other either.
 
 ### The handling constants
 
-A contiguous block at `0x6682a4`, of which `FUN_004add10` overwrites five per
-index from the 532-byte-stride table at `0x6e991c` — which answers what that
-table is for:
+A contiguous block, now swept slot by slot for references, so a blank reader
+below means **nothing in `.text` reads it**:
 
-| address | value | | address | value |
-| --- | --- | --- | --- | --- |
-| `0x6682a4` | 0.1 ◂ | | `0x6682c8` | 2000 |
-| `0x6682a8` | 4.0 ◂ | | `0x6682cc` | 2.0 |
-| `0x6682ac` | 2.5 ◂ | | `0x6682d4` | 100 |
-| `0x6682b0` | 300 | | `0x6682d8` | 50 |
-| `0x6682c0` | 0.6 | | `0x6682dc` | 8.2 |
-| `0x66a270` | 1.0 ◂ | | `0x66a274` | 0.6 ◂ |
+| address | value | reader | | address | value | reader |
+| --- | --- | --- | --- | --- | --- | --- |
+| `0x668298` | 1.0 | `0x4b2819` | | `0x6682c4` | 0.5 | `0x4b5355` |
+| `0x66829c` | 20 | `0x4b2834` | | `0x6682c8` | 2000 | `0x4af5a9` |
+| `0x6682a0` | 0.4 | — | | `0x6682cc` | 2.0 | `0x4af03a` |
+| `0x6682a4` | 0.1 ◂ | `0x4b3a08` | | `0x6682d0` | 0.35 | `0x4aef34` |
+| `0x6682a8` | 4.0 ◂ | `0x4b32f2` | | `0x6682d4` | 100 | `0x4af465` |
+| `0x6682ac` | 2.5 ◂ | `0x4b3b04` | | `0x6682d8` | 50 | `0x4af3d8` |
+| `0x6682b0` | 300 | `0x4af46d` | | `0x6682dc` | 8.2 | `0x4af435` |
+| `0x6682b4` | 15 | `0x4b35f0` | | `0x6682e0` | 4.0 | `0x4afc92` |
+| `0x6682b8` | 4.0 | `0x4b33c3` | | `0x6682e4` | 1.0 | `0x4af9f3` |
+| `0x6682bc` | 4.0 | `0x4b332e` | | `0x66a270` | 1.0 ◂ | `0x4b3c8c` |
+| `0x6682c0` | 0.6 | `0x4b534f` | | `0x66a274` | 0.6 ◂ | `0x4af5b5` |
 
-◂ marks the five overwritten per index. Only two are attributed: `0x6682c8`
-and `0x6682cc` appear in the expressions above, and `0x66a274`'s 0.6 is the
-turn rate's second factor. `ksp_formats::rider` holds all of this, with the
-unattributed ones recorded as values and nothing claimed about them.
+Most of it is now attributed. `0x6682c8`, `0x6682b0`, `0x6682d4`, `0x6682d8`,
+`0x6682dc` and `0x66a274` are the turn; `0x6682cc` is the thrust; `0x6682bc`
+and `0x6682b8` are the integrator, above. `0x6682a0` is dead.
+
+Note that the earlier version of this table was misaligned by a slot in my
+working notes — `0x6682b4` is 15 and 2000 is at `0x6682c8`. The table above and
+`ksp_formats::rider::HANDLING_DEFAULTS` were already right; the error was only
+in prose elsewhere.
+
+### The five per-beach constants are BEACHDATA columns 14–19
+
+◂ marks the five `FUN_004add10` overwrites per level, and that function settles
+where they come from:
+
+```
+i = *(DAT_0071bff4 + 0x268)                           // the level
+0x6682a4 = *(float *)(0x6e9910 + i * 532 + 0x1c)
+0x6682a8 = *(float *)(0x6e9910 + i * 532 + 0x20)
+0x6682ac = *(float *)(0x6e9910 + i * 532 + 0x24)
+0x66a270 = *(float *)(0x6e9910 + i * 532 + 0x2c)
+0x66a274 = *(float *)(0x6e9910 + i * 532 + 0x30)
+```
+
+`0x6e9910 + 532 * level` is the same table whose first dword `FUN_005bafcb`
+turns into the break-direction flag, so the record is a parsed `BEACHDATA.DAT`
+row — and the record's layout can be pinned, which gives the columns.
+
+**The layout is `record dword k = column 7 + k`.** The seven leading `%[^,]`
+strings are parsed and not kept, and every stored field is four bytes whether
+the format calls it `%d`, `%f` or `%x`. That is measured rather than assumed:
+an x87 instruction reading a field proves the field is a float and a `cmp`
+proves it is an int, while the format string declares its own type for all 88
+columns. Sweeping `.text` for references into the first record's address range
+yields 16 offsets whose type the instruction fixes, and at this alignment **all
+16 agree**; every other alignment from 0 to 15 mismatches at least four. (41
+further offsets are reached only by `mov`, which carries no type — a block copy
+moves floats with integer instructions — so they are not evidence either way.)
+
+So the five are columns **14, 15, 16, 18 and 19**, all `%f` as they must be.
+Three checks against the shipped table, which had no part in that argument:
+
+- Column 19 is the turn factor, and it is **negative on all 25 beaches**
+  (−0.64, or −0.93 at Sebastian Inlet). Negative is right rather than odd: the
+  input is already negated by handedness before it reaches the turn.
+- `2000 * |column 19| / 60 ≥ 21` on every beach, so **full lock saturates the
+  clamp everywhere** — and only just, the minimum being 1.016 of it.
+- Each break's variants — Bells and Bells at night, Mundaka and Mundaka
+  Cloudy, Teahupoo and its night and evening versions, G-Land and Kirra — carry
+  **identical** values in all five columns while 31 to 39 other numeric columns
+  differ. The rider's feel travels with the break, not the conditions.
+
+The corpus test `the_handling_columns_travel_with_the_break` asserts all three.
 
 ### What is still missing
 
-### There is no gravity term, and no speed limit
+### There is no gravity term; the speed limit is on one axis
 
-Both are negatives, and both are findings rather than gaps.
+The first is a negative and a finding. The second **was** recorded here as a
+negative and has since been corrected: see the integrator above, which pins
+the momentum's component along the steering direction to 4.0. What was true
+and remains true is the narrower claim — there is no clamp on `|v|`, no term
+in `-v`, and no top speed in any shipped `.DAT` keyed by surfer or board. The
+mistake was reading that as "no speed limit" rather than "not that kind of
+speed limit".
 
 **Gravity.** The global triple at `0x6e91e0` that `0x4d5785` scales by `-4.5`
 is not a gravity vector: it has 113, 59 and 61 writers across

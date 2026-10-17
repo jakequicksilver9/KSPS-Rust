@@ -37,6 +37,54 @@
 
 use crate::{Error, Result};
 
+/// The first column stored in the engine's parsed record.
+///
+/// Each row becomes a 532-byte record at `0x6e9910 + 532 * level`, and the
+/// record begins at **column 7** — the seven leading `%[^,]` strings are
+/// parsed but not kept. So `record dword k` is `column 7 + k`, every stored
+/// field being four bytes wide whether the format calls it `%d`, `%f` or
+/// `%x`.
+///
+/// That alignment is not assumed, it is measured. An x87 instruction reading a
+/// field proves the field is a float; a `cmp` proves it is an int; and the
+/// format string declares its own type for all 88 columns. Sweeping `.text`
+/// for references into the first record's address range yields 16 offsets
+/// whose type is known from the instruction, and at this alignment **all 16
+/// agree**. Every other alignment from 0 to 15 mismatches at least four. A
+/// plain `mov` carries no type information — a block copy moves floats with
+/// integer instructions — so those 41 offsets are not evidence either way.
+pub const RECORD_FIRST_COLUMN: usize = 7;
+
+/// The rider's five per-beach handling constants: `(column, global)`.
+///
+/// `FUN_004add10` copies these out of the level's record into the globals the
+/// handling code reads, so they are per-beach rather than fixed:
+///
+/// ```text
+/// i = *(DAT_0071bff4 + 0x268)                 // the level
+/// 0x6682a4 = *(float *)(0x6e9910 + i * 532 + 0x1c)
+/// 0x6682a8 = *(float *)(0x6e9910 + i * 532 + 0x20)
+/// 0x6682ac = *(float *)(0x6e9910 + i * 532 + 0x24)
+/// 0x66a270 = *(float *)(0x6e9910 + i * 532 + 0x2c)
+/// 0x66a274 = *(float *)(0x6e9910 + i * 532 + 0x30)
+/// ```
+///
+/// which through [`RECORD_FIRST_COLUMN`] are columns 14, 15, 16, 18 and 19.
+/// The format string declares all five `%f`, as it must.
+///
+/// Only the last is attributed to an expression: column 19 is the second
+/// factor in the turn rate, `rider::TURN_FACTOR`. It is **negative** in the
+/// shipped table — `-0.64` everywhere but Sebastian Inlet's `-0.93` — which
+/// is consistent rather than odd, because the control input is negated by
+/// handedness before it reaches the turn.
+pub const HANDLING_COLUMNS: [(usize, u32); 5] = [
+    (14, 0x6682a4),
+    (15, 0x6682a8),
+    (16, 0x6682ac),
+    (18, 0x66a270),
+    (19, 0x66a274),
+];
+
 /// Column 7: **which way the wave breaks**. 1 is a right, 0 a left.
 ///
 /// `FUN_005bafcb` sets the engine's `DAT_00952a20` from the first dword of a
@@ -60,6 +108,12 @@ use crate::{Error, Result};
 ///   Mundaka, G-Land and Teahupoo are lefts and read 0; Bells, Jaws, Kirra,
 ///   Mavericks, Trestles, Currens Point and Jefferson Bay are rights and read
 ///   1, as do their night and big variants.
+/// - **The record layout.** [`RECORD_FIRST_COLUMN`] puts column 7 at the
+///   record's first dword, which is the dword `FUN_005bafcb` tests — so the
+///   identification no longer rests on the two measurements above alone.
+/// - **How the flag is used.** `0x4b0163` picks `+1` or `-1` from it and adds
+///   the result to the body's position x, and `0x4aeff6` negates the steering
+///   input on it. Both are what a handedness flag is for.
 /// - It is 0 or 1 on every row, which a direction flag must be.
 ///
 /// Two other columns, 40 and 42, are also boolean and also fit the three
@@ -143,9 +197,30 @@ impl Beach {
         self.fields.get(column).and_then(Field::as_float)
     }
 
+    /// The five per-beach handling constants, in [`HANDLING_COLUMNS`] order.
+    ///
+    /// `None` if any of them is missing or not a float, which no shipped row
+    /// is.
+    pub fn handling(&self) -> Option<[f32; 5]> {
+        let mut out = [0.0; 5];
+        for (i, (column, _)) in HANDLING_COLUMNS.iter().enumerate() {
+            out[i] = self.float(*column)?;
+        }
+        Some(out)
+    }
+
+    /// The second factor in the rider's turn rate, column 19.
+    ///
+    /// The engine's `DAT_0066a274`, which `rider::TURN_FACTOR` records the
+    /// image's default for.
+    pub fn turn_factor(&self) -> Option<f32> {
+        self.float(HANDLING_COLUMNS[4].0)
+    }
+
     /// Whether this wave breaks right, from [`BREAK_DIRECTION_COLUMN`].
     ///
-    /// This is the engine's `DAT_00952a20`, which mirrors the breaking line.
+    /// This is the engine's `DAT_00952a20`, which mirrors the breaking line
+    /// and negates the steering input.
     pub fn breaks_right(&self) -> bool {
         matches!(
             self.fields.get(BREAK_DIRECTION_COLUMN),

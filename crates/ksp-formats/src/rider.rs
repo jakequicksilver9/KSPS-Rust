@@ -161,22 +161,53 @@
 //!
 //! Also in `FUN_004aefb0`, and more completely recovered than the linear part:
 //!
+//! The rate lives at `+0xa6c` and is in **degrees per second**. The two terms
+//! are not summed — they are alternative branches, chosen on how hard the
+//! rider is already turning:
+//!
 //! ```text
-//! turn  = 2000 * gain * 0.6 * k * amount * (1/60)
-//! turn += 300 * amount * dt                      // the integrating path
-//! turn  = clamp(turn, ±21.0 * (1/mass) * gain)
+//! if |rate| >= 50:  rate  = 2000 * e0 * factor * k * amount / 60   // snap
+//! else:             rate += 300 * amount * dt                      // ramp
+//!
+//! rate = clamp(rate, ±21 * k * e0)
+//! if |turned| < 8.2 and state in {5, 11, 12}:  rate *= 1.3
+//!
+//! angle = dt * rate * π/180        // radians, applied to the body matrix
+//! turned += angle                  // +0xa58, and +0xa54 takes |angle|
 //! ```
 //!
-//! with `k` a speed-dependent gain: `1.5` once `|v| * 0.3 > 1.5` — that is,
+//! `k` is the speed-dependent gain: `1.5` once `|v| * 0.3 > 1.5` — that is,
 //! above a speed of 5 — and `1.0` below it, except in states 4 and 5 where it
-//! is `1.35`. State `0x12` uses its own limit of `±30 * gain` and integrates
-//! at `875 * amount * dt`.
+//! is `1.35`. State `0x12` is a separate spin path with its own limit,
+//! `FUN_004c8d20(2) * e0 * 30`, ramping at `875 * amount * dt`.
 //!
-//! `gain` is the object field `+0xe0`, whose source has not been found, so it
-//! is a parameter here rather than a constant.
+//! `e0` is the object field `+0xe0` and it is **11.0**, stored as an immediate
+//! at `0x4adcfe` by the same defaults initialiser that sets the rest of the
+//! motion block. It was previously carried as an unrecovered parameter.
+//!
+//! That the angle is `rate * dt` rather than `rate` per frame is settled by
+//! `+0xa58`, which accumulates these angles and is compared against
+//! `0x6682dc = 8.2`: 8.2 radians is 470 degrees of accumulated turn, which is
+//! a sensible amount of spin to notice, where 8.2 of anything per-frame is
+//! not. [`TURN_LIMIT`] records what that costs in degrees a second.
 //!
 //! An `amount` of exactly zero zeroes the turn rate outright rather than
 //! leaving it to decay.
+//!
+//! # Which way the rider turns
+//!
+//! The break-direction flag negates the input. `FUN_004aefb0` opens its thrust
+//! branch with
+//!
+//! ```text
+//! if (*(int *)(0x6e9910 + level * 532) == 0)  amount = -amount;
+//! ```
+//!
+//! and that dword is the flag `DAT_00952a20` is set from — column 7 of
+//! `BEACHDATA.DAT`, which is which way the wave breaks. So the sign of the
+//! control is handedness, and `Beach::breaks_right` supplies it. The same flag
+//! picks `±1` for a lateral offset added to the body's position at
+//! `0x4b0163`.
 //!
 //! # What is not recovered
 //!
@@ -184,22 +215,64 @@
 //!   `-4.5` is *not* a gravity vector: it has 113, 59 and 61 writers spread
 //!   across `0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No
 //!   dedicated gravity constant was found in `0x4af000`..`0x4af740`.
-//! - **What steers.** The query point is the body's own position, so steering
-//!   has to enter through the direction at `+0xc`/`+0xf8` or through `+0xa84`,
-//!   and neither has been traced to an input.
-//! - **The `+0xe0` turn gain.**
 //! - **What puts the body in state 7**, or in 4, 5 or `0x12`.
+//! - **`FUN_004aef70`**, whose boolean result forces the gain to 1.0 and
+//!   selects the snap branch regardless of the current rate.
+//! - **`FUN_004c8d20(2)`**, the scale on the state-`0x12` spin path.
 //!
-//! # There is no speed limit
+//! - **What `+0xf8` is.** `FUN_004b50e0` transforms it by the body matrix,
+//!   which makes it body-local; the integrator at `0x4b2250` adds it straight
+//!   to world momentum with no matrix, which makes it world-space. Both are
+//!   the same field on the same object, so one reading is wrong. It has no
+//!   writer anywhere in `0x4a0000`..`0x4e0000` — it arrives by block copy — so
+//!   its producer cannot settle it either.
 //!
-//! Not as a constant, anyway. No clamp on `|v|` and no term proportional to
-//! `-v` has been found anywhere read so far, and the rider's top speed is not
-//! in any shipped `.DAT` table keyed by surfer or board — all eight were
-//! swept. What exists instead is thrust against a collection of state-gated
-//! multiplicative decays and per-axis clamps, listed in [`VERTICAL_MODEL`]. On
-//! current evidence the limit is **emergent**, and a reimplementation that
-//! reaches for a `top_speed` constant is reaching for something the original
-//! does not have.
+//! What steers is no longer among these. `FUN_004aefb0` rotates the body
+//! matrix directly: it builds a rotation of `dt * rate * π/180` about an axis
+//! at `0x6e7030`, composes it with the matrix at `body + 0x2c` through
+//! `FUN_00599f50`, and writes all four rows back. The direction the rider
+//! moves along is then read out of that matrix through `FUN_0059a1c0`, a
+//! row-vector-times-matrix multiply — the same convention the quaternion work
+//! reached independently.
+//!
+//! # The momentum integrator
+//!
+//! Four searches for a `position += velocity * dt` found nothing, because the
+//! engine integrates **momentum** rather than position. The function at
+//! `0x4b2250` does it, called from the state arms with a direction code
+//! (`0x4afa71`, `0x4cf737`, `0x4d5608`). One arm, at `0x4b332e`:
+//!
+//! ```text
+//! m = body + 0x6c
+//! m += dir * 4.0 * amount                 // 0x6682bc
+//! if (m · dir) > 4.0:                     // 0x6682b8
+//!     m -= dir * (m · dir)                // drop the along-direction part
+//!     m += dir * 4.0                      // and pin it to exactly 4.0
+//! ```
+//!
+//! So there **is** a speed limit, on the component along the steering
+//! direction. Motion across it is unlimited, which is why no clamp on `|v|`
+//! and no term in `-v` was ever found. See [`ALONG_DIRECTION_LIMIT`].
+//!
+//! # The speed limit is on one axis, not on `|v|`
+//!
+//! This section used to say there was no speed limit at all. That was wrong in
+//! a specific and instructive way: there is no clamp on `|v|`, no term
+//! proportional to `-v`, and no top speed in any of the eight shipped `.DAT`
+//! tables keyed by surfer or board — all of which was correctly established
+//! and none of which was the whole story. The limit is
+//! [`ALONG_DIRECTION_LIMIT`]: the integrator pins the momentum's component
+//! along the steering direction to 4.0 and leaves the component across it
+//! untouched.
+//!
+//! Four separate searches for an integrator missed this because they looked
+//! for position being advanced by velocity. Nothing does that. The momentum is
+//! advanced instead, and the position comes from the wave query.
+//!
+//! So a reimplementation still should not reach for a `top_speed` constant —
+//! the measured top speed is emergent, since the unlimited across-direction
+//! component dominates it — but it does need the one-axis cap, and the decays
+//! and per-axis clamps in [`VERTICAL_MODEL`] on top.
 
 /// The scalar the rider's momentum is assigned from, capped at this.
 ///
@@ -253,20 +326,75 @@ pub const MASS: f32 = 1.0;
 /// `20.0 * DAT_006682cc`, and `0x6682cc` is `2.0`.
 pub const ACCEL_PER_UNIT: f32 = 40.0;
 
-/// The turn rate's per-frame coefficient, `DAT_006682c8`.
+/// The turn rate's coefficient, `DAT_006682c8`, read at `0x4af5a9`.
 pub const TURN_COEFFICIENT: f32 = 2000.0;
 
-/// The second factor in the turn rate, `DAT_0066a274`.
+/// The second factor in the turn rate, `DAT_0066a274`, read at `0x4af5b5`.
 ///
-/// This is the one value in the block at `0x66a270` whose use is confirmed: it
-/// appears directly in the turn-rate expression.
+/// This is a **per-beach** value: `FUN_004add10` overwrites it from the level's
+/// record, and it is column 19 of `BEACHDATA.DAT`. `0.6` is the image's
+/// default; the shipped table holds `-0.64` on every beach but Sebastian
+/// Inlet, which holds `-0.93`. The sign is not a contradiction — the control
+/// input is negated by handedness before it reaches here.
 pub const TURN_FACTOR: f32 = 0.6;
 
-/// The turn rate's integrating term, per unit of `amount` per second.
+/// The turn rate's ramp term, `DAT_006682b0`: degrees per second, per second.
+///
+/// This is the `else` of the snap branch, not an addition to it.
 pub const TURN_RAMP: f32 = 300.0;
 
-/// The turn rate's limit, before the mass and gain factors.
+/// The rate at or above which the snap branch replaces the ramp,
+/// `DAT_006682d8`.
+pub const TURN_SNAP_THRESHOLD: f32 = 50.0;
+
+/// The turn rate's limit in degrees a second, before the gain and `+0xe0`.
+///
+/// At [`TURN_GAIN_FIELD`] and a gain of 1 that is 231 degrees a second, rising
+/// to 346 at a gain of 1.5 and 450 with [`TURN_BONUS`]. The recorded rides
+/// turn at a median of 173 to 293 degrees a second and a p90 of 298 to 489, so
+/// the clamp bites around the p90 — which is where a handling clamp belongs.
 pub const TURN_LIMIT: f32 = 21.0;
+
+/// The cap on momentum along the steering direction, `DAT_006682b8`.
+///
+/// The integrator at `0x4b2250` removes the along-direction component and puts
+/// back exactly this, whenever it exceeds this. Nothing caps the component
+/// across the direction, so `|v|` has no limit — which is what the four
+/// fruitless searches for one were actually telling me.
+pub const ALONG_DIRECTION_LIMIT: f32 = 4.0;
+
+/// The integrator's drive coefficient, `DAT_006682bc`.
+pub const ALONG_DIRECTION_DRIVE: f32 = 4.0;
+
+/// The field `+0xe0`, which scales both the turn rate and its clamp.
+///
+/// `11.0`, stored as an immediate at `0x4adcfe`:
+///
+/// ```text
+/// mov dword ptr [ecx + 0xe0], 0x41300000
+/// ```
+///
+/// the only immediate store to that field in the rider's code, made by the
+/// same initialiser as the rest of [`MOTION_DEFAULTS`]. Carried as an
+/// unrecovered parameter until the steering function was read end to end.
+pub const TURN_GAIN_FIELD: f32 = 11.0;
+
+/// Accumulated turn, in radians, past which the overspin paths take over:
+/// `DAT_006682dc`.
+///
+/// 8.2 radians is 470 degrees. The comparison is against `+0xa58`, which sums
+/// the signed angles actually applied, and it is what fixes the rate's units
+/// as per second.
+pub const TURN_OVERSPIN: f32 = 8.2;
+
+/// The rate the overspin paths force, `DAT_006682d4`, in degrees a second.
+pub const TURN_OVERSPIN_RATE: f32 = 100.0;
+
+/// The bonus applied in states 5, 11 and 12 below [`TURN_OVERSPIN`].
+pub const TURN_BONUS: f32 = 1.3;
+
+/// The states [`TURN_BONUS`] applies in, read from `+0xa48`.
+pub const TURN_BONUS_STATES: [i32; 3] = [5, 11, 12];
 
 /// The speed above which the turn gain rises, and what it rises to.
 ///
@@ -282,28 +410,46 @@ pub const TURN_GAIN_STATES_4_5: f32 = 1.35;
 /// The frame step the per-frame turn term is written against, `1/60`.
 pub const FRAME_STEP: f32 = 1.0 / 60.0;
 
-/// The block of handling constants at `0x6682a4`, as read out of the image.
+/// The block of handling constants, every slot, with the code that reads it.
 ///
-/// `FUN_004add10` overwrites five of these per index from a 532-byte-stride
-/// table at `0x6e991c`, so they are defaults rather than fixed values. The
-/// five it overwrites are marked.
+/// `(address, default, per-beach, first reader)`. The block runs from
+/// `0x668298` to `0x6682e4` with the pair at `0x66a270` alongside it, and
+/// every slot was swept for references, so a reader of `0` means **nothing in
+/// `.text` reads it** rather than that it was not looked for.
 ///
-/// Only two are attributed: `0x6682c8` and `0x6682cc` appear in the
-/// expressions above. The rest are recorded because a block of handling
-/// defaults is worth having written down, not because their uses are known.
-pub const HANDLING_DEFAULTS: [(u32, f32, bool); 12] = [
-    (0x6682a4, 0.1, true),
-    (0x6682a8, 4.0, true),
-    (0x6682ac, 2.5, true),
-    (0x6682b0, 300.0, false),
-    (0x6682c0, 0.6, false),
-    (0x6682c8, 2000.0, false),
-    (0x6682cc, 2.0, false),
-    (0x6682d4, 100.0, false),
-    (0x6682d8, 50.0, false),
-    (0x6682dc, 8.2, false),
-    (0x66a270, 1.0, true),
-    (0x66a274, 0.6, true),
+/// `FUN_004add10` overwrites the five marked per-beach from the level's
+/// 532-byte record — the same record whose first dword is the break direction
+/// — so those five are defaults rather than values. See
+/// [`beachdata::HANDLING_COLUMNS`](crate::beachdata::HANDLING_COLUMNS) for
+/// which column each comes from.
+///
+/// Most of the block is now attributed. `0x6682bc` is the drive coefficient
+/// and `0x6682b8` the cap on the along-direction speed, both in the integrator
+/// at `0x4b2250`; `0x6682c8`, `0x6682b0`, `0x6682d4`, `0x6682d8`, `0x6682dc`
+/// and `0x66a274` are the turn; `0x6682cc` is the thrust. `0x6682a0` is dead.
+pub const HANDLING_DEFAULTS: [(u32, f32, bool, u32); 22] = [
+    (0x668298, 1.0, false, 0x4b2819),
+    (0x66829c, 20.0, false, 0x4b2834),
+    (0x6682a0, 0.4, false, 0),
+    (0x6682a4, 0.1, true, 0x4b3a08),
+    (0x6682a8, 4.0, true, 0x4b32f2),
+    (0x6682ac, 2.5, true, 0x4b3b04),
+    (0x6682b0, 300.0, false, 0x4af46d),
+    (0x6682b4, 15.0, false, 0x4b35f0),
+    (0x6682b8, 4.0, false, 0x4b33c3),
+    (0x6682bc, 4.0, false, 0x4b332e),
+    (0x6682c0, 0.6, false, 0x4b534f),
+    (0x6682c4, 0.5, false, 0x4b5355),
+    (0x6682c8, 2000.0, false, 0x4af5a9),
+    (0x6682cc, 2.0, false, 0x4af03a),
+    (0x6682d0, 0.35, false, 0x4aef34),
+    (0x6682d4, 100.0, false, 0x4af465),
+    (0x6682d8, 50.0, false, 0x4af3d8),
+    (0x6682dc, 8.2, false, 0x4af435),
+    (0x6682e0, 4.0, false, 0x4afc92),
+    (0x6682e4, 1.0, false, 0x4af9f3),
+    (0x66a270, 1.0, true, 0x4b3c8c),
+    (0x66a274, 0.6, true, 0x4af5b5),
 ];
 
 /// The rider's vertical motion, which is not a gravity term.
@@ -407,36 +553,115 @@ pub fn turn_gain(speed: f32, states_4_or_5: bool) -> f32 {
     }
 }
 
-/// The turn rate, clamped the way the engine clamps it.
+/// One call of the engine's turn path, from `FUN_004aefb0`.
 ///
-/// **The result is an angle per frame, not per second.** The engine's
-/// proportional term carries a hardcoded `1/60` ([`FRAME_STEP`]) while only
-/// its ramp term takes `dt`, so a caller advancing a heading should scale this
-/// by `dt / FRAME_STEP` rather than by `dt`.
+/// Takes the rate at `+0xa6c` in **degrees a second** and the accumulated
+/// signed turn at `+0xa58` in **radians**, and returns the new rate and the
+/// angle to apply, in radians. The caller keeps both: `+0xa58` takes the
+/// angle and `+0xa54` takes its magnitude.
 ///
-/// The units were settled against the demos. At unity gain the clamp is 21
-/// degrees per frame, or 1260 a second; the recorded rides turn at a median of
-/// 170 to 290 degrees a second and a maximum of 968, which sits just inside
-/// that and nowhere near it at typical input. Reading the result as degrees
-/// per *second* instead would put the clamp at 21 a second, which the shipped
-/// recordings exceed by a factor of forty.
+/// The two terms of the rate are branches, not addends. Above
+/// [`TURN_SNAP_THRESHOLD`] the rate is set outright from the proportional
+/// expression; below it the rate ramps by [`TURN_RAMP`] per second. An earlier
+/// version of this summed them, which made the gain appear not to cancel out
+/// of the shape of the turning for the wrong reason.
 ///
-/// `gain` is the object field `+0xe0`, whose source is not recovered. The same
-/// comparison bounds it to about 1.0: much higher and the clamp is beyond
-/// anything a rider does, much lower and the fastest recorded turns become
-/// impossible.
+/// `e0` is [`TURN_GAIN_FIELD`]; `factor` is [`TURN_FACTOR`], which is
+/// per-beach. `dir` and `prev_dir` are the caller's direction code and the one
+/// cached at `+0x9a8`; code 4 reverses, and a 4-to-5 transition either way
+/// resets the rate. `bonus_state` is `+0xa48` being one of
+/// [`TURN_BONUS_STATES`].
 ///
-/// An `amount` of exactly zero gives exactly zero, which is the engine's
-/// early-out rather than a limit of the formula.
-pub fn turn_rate(gain: f32, speed: f32, amount: f32, dt: f32, states_4_or_5: bool) -> f32 {
-    if amount == 0.0 {
-        return 0.0;
+/// Two gates are **not** modelled, because what drives them is not recovered:
+/// `FUN_004aef70`, whose boolean forces the gain to 1.0 and selects the snap
+/// branch, and the separate state-`0x12` spin path. Both are noted in the
+/// module docs.
+///
+/// An `amount` of exactly zero gives a zero rate and a zero angle, which is
+/// the engine's early-out rather than a limit of the formula.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// `+0xa6c`, degrees a second.
+    pub rate: f32,
+    /// `+0xa58`, radians, signed.
+    pub turned: f32,
+    /// `+0xa54`, radians, unsigned.
+    pub turned_abs: f32,
+}
+
+impl Turn {
+    /// A rider that has not turned yet.
+    pub fn new() -> Self {
+        Turn {
+            rate: 0.0,
+            turned: 0.0,
+            turned_abs: 0.0,
+        }
     }
-    let k = turn_gain(speed, states_4_or_5);
-    let mut turn = TURN_COEFFICIENT * gain * TURN_FACTOR * k * amount * FRAME_STEP;
-    turn += TURN_RAMP * amount * dt;
-    let limit = TURN_LIMIT * gain / MASS;
-    turn.clamp(-limit, limit)
+
+    /// Advance one call, returning the angle applied in radians.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        e0: f32,
+        factor: f32,
+        speed: f32,
+        amount: f32,
+        dt: f32,
+        states_4_or_5: bool,
+        bonus_state: bool,
+        dir: i32,
+        prev_dir: i32,
+    ) -> f32 {
+        if amount == 0.0 {
+            self.rate = 0.0;
+            return 0.0;
+        }
+        let k = turn_gain(speed, states_4_or_5);
+        let mut amount = amount;
+
+        self.rate = if self.rate.abs() >= TURN_SNAP_THRESHOLD {
+            let mut r = TURN_COEFFICIENT * e0 * factor * k * amount * FRAME_STEP;
+            if self.turned.abs() > TURN_OVERSPIN && !states_4_or_5 {
+                r = TURN_OVERSPIN_RATE;
+            }
+            if dir == 4 {
+                r = -r;
+            }
+            r
+        } else {
+            if dir == 4 {
+                if prev_dir == 5 {
+                    self.rate = 0.0;
+                }
+                amount = -amount;
+            } else if prev_dir == 4 {
+                self.rate = 0.0;
+            }
+            if self.turned.abs() <= TURN_OVERSPIN || self.rate == 0.0 {
+                self.rate + TURN_RAMP * amount * dt
+            } else {
+                self.rate.signum() * TURN_OVERSPIN_RATE
+            }
+        };
+
+        let limit = TURN_LIMIT * k * e0;
+        self.rate = self.rate.clamp(-limit, limit);
+        if self.turned.abs() < TURN_OVERSPIN && bonus_state {
+            self.rate *= TURN_BONUS;
+        }
+
+        let angle = (dt * self.rate).to_radians();
+        self.turned += angle;
+        self.turned_abs += angle.abs();
+        angle
+    }
+}
+
+impl Default for Turn {
+    fn default() -> Self {
+        Turn::new()
+    }
 }
 
 #[cfg(test)]
@@ -480,30 +705,158 @@ mod tests {
         assert_eq!(turn_gain(50.0, true), TURN_GAIN_STATES_4_5);
     }
 
-    /// The units, pinned against the recorded rides so the reading cannot
-    /// quietly drift back to degrees per second.
+    /// The clamp against the recorded rides, in degrees a second.
+    ///
+    /// This replaces a test that asserted the opposite reading. Taking the
+    /// rate as degrees per *frame* put the clamp at 1260 a second, above the
+    /// fastest turn in any demo — so it never bit, which is not what a
+    /// handling clamp is for. Per second, with the `+0xe0` of 11 that the
+    /// image actually stores, it lands on the p90 of all three recordings.
     #[test]
-    fn the_clamp_brackets_the_fastest_recorded_turn() {
-        // The fastest turn in any shipped demo, in degrees per second.
-        const FASTEST_RECORDED: f32 = 968.0;
-        let clamp_per_second = TURN_LIMIT * 1.0 / FRAME_STEP;
-        assert!(
-            clamp_per_second > FASTEST_RECORDED,
-            "the clamp {clamp_per_second} is below a turn the game actually made"
-        );
-        // And not absurdly above it: within a factor of two.
-        assert!(clamp_per_second < FASTEST_RECORDED * 2.0);
+    fn the_clamp_lands_on_the_recorded_ninetieth_percentile() {
+        // Degrees a second, measured by the `ridestats` example.
+        const P90: [f32; 3] = [458.2, 489.2, 297.5];
+        const MAX: [f32; 3] = [828.5, 901.1, 968.3];
+
+        const P50: [f32; 3] = [175.1, 293.5, 172.5];
+
+        let slow = TURN_LIMIT * 1.0 * TURN_GAIN_FIELD;
+        let fast = TURN_LIMIT * TURN_GAIN_FAST * TURN_GAIN_FIELD;
+        let bonus = fast * TURN_BONUS;
+        assert!((slow - 231.0).abs() < 0.5, "{slow}");
+        assert!((fast - 346.5).abs() < 0.5, "{fast}");
+        assert!((bonus - 450.4).abs() < 0.5, "{bonus}");
+
+        // Typical turning sits below the clamp, and the clamp sits below every
+        // recorded extreme — which is where a handling clamp belongs. Under
+        // the per-frame reading the clamp was 1260 a second, above even the
+        // fastest turn in any demo, so it never bit at all.
+        for p50 in P50 {
+            assert!(p50 < bonus, "median {p50} is above the clamp {bonus}");
+        }
+        for max in MAX {
+            assert!(max > bonus, "max {max} is below the clamp {bonus}");
+        }
+
+        // The recordings measure the animation nodes, not the board, so they
+        // bound the board's yaw from above rather than equalling it. Two of
+        // the three p90s exceed the clamp; that is consistent with the
+        // measurement and not evidence against it.
+        assert!(P90[2] < bonus, "Bells p90 {} should be inside", P90[2]);
+        for p90 in [P90[0], P90[1]] {
+            assert!(p90 > bonus, "p90 {p90} should be outside");
+        }
+    }
+
+    /// Full lock saturates the clamp — but only just, and only on the shipped
+    /// data rather than on the image's default.
+    ///
+    /// The rate at full input is `2000 * factor / 60` per unit of `gain * e0`
+    /// and the clamp is `21` of the same, so the two cross at a `factor` of
+    /// `0.63`. The image default of `0.6` reaches 95% of the clamp and never
+    /// reaches it; the `0.64` every shipped beach carries gives `21.33` and
+    /// does. Whoever tuned the table put full lock right on the limit.
+    #[test]
+    fn full_lock_saturates_only_on_the_shipped_factor() {
+        let full = |factor: f32| TURN_COEFFICIENT * factor * FRAME_STEP;
+        assert!(full(TURN_FACTOR) < TURN_LIMIT, "{}", full(TURN_FACTOR));
+        assert!((full(TURN_FACTOR) / TURN_LIMIT - 0.952).abs() < 0.001);
+        assert!(full(0.64) > TURN_LIMIT, "{}", full(0.64));
+        // The crossing point, to three places.
+        assert!((full(0.63) - TURN_LIMIT).abs() < 0.01);
     }
 
     #[test]
     fn the_turn_rate_is_clamped() {
-        // A large amount saturates at the limit, scaled by the gain.
-        let t = turn_rate(2.0, 20.0, 1.0, FRAME_STEP, false);
-        assert_eq!(t, TURN_LIMIT * 2.0);
-        let t = turn_rate(2.0, 20.0, -1.0, FRAME_STEP, false);
-        assert_eq!(t, -TURN_LIMIT * 2.0);
+        // Start above the snap threshold so the proportional branch runs, and
+        // ask for more turn than the clamp allows.
+        let mut turn = Turn {
+            rate: 100.0,
+            ..Turn::new()
+        };
+        // The shipped factor, which is the one that actually saturates.
+        turn.step(TURN_GAIN_FIELD, 0.64, 20.0, 1.0, FRAME_STEP, false, false, 0, 0);
+        let limit = TURN_LIMIT * TURN_GAIN_FAST * TURN_GAIN_FIELD;
+        assert!(
+            (turn.rate - limit).abs() < 1e-3,
+            "{} vs {limit}",
+            turn.rate
+        );
+
         // And zero means zero, by the engine's early-out.
-        assert_eq!(turn_rate(2.0, 20.0, 0.0, FRAME_STEP, false), 0.0);
+        let mut turn = Turn {
+            rate: 100.0,
+            ..Turn::new()
+        };
+        assert_eq!(
+            turn.step(1.0, 0.6, 20.0, 0.0, FRAME_STEP, false, false, 0, 0),
+            0.0
+        );
+        assert_eq!(turn.rate, 0.0);
+    }
+
+    /// The ramp branch runs below the snap threshold, and only there.
+    #[test]
+    fn the_ramp_and_the_snap_are_alternatives() {
+        // From rest the rate ramps by 300 a second.
+        let mut turn = Turn::new();
+        turn.step(TURN_GAIN_FIELD, 0.6, 20.0, 1.0, 0.1, false, false, 0, 0);
+        assert!((turn.rate - TURN_RAMP * 0.1).abs() < 1e-4, "{}", turn.rate);
+
+        // Once past the threshold the proportional expression takes over, and
+        // it does not carry the ramp's contribution with it.
+        let mut turn = Turn {
+            rate: TURN_SNAP_THRESHOLD,
+            ..Turn::new()
+        };
+        turn.step(1.0, 0.6, 1.0, 0.5, 0.1, false, false, 0, 0);
+        let want = TURN_COEFFICIENT * 1.0 * 0.6 * 1.0 * 0.5 * FRAME_STEP;
+        assert!((turn.rate - want).abs() < 1e-3, "{} vs {want}", turn.rate);
+    }
+
+    /// How the steering actually feels: a short ramp, then a jump.
+    ///
+    /// The ramp does not climb all the way to the clamp. It runs only as far
+    /// as [`TURN_SNAP_THRESHOLD`], which at 300 a second takes a sixth of a
+    /// second, and then the snap branch replaces it with the proportional rate
+    /// in a single frame — from 50 to 220 degrees a second at once.
+    #[test]
+    fn the_ramp_runs_to_the_snap_threshold_and_then_jumps() {
+        let mut turn = Turn::new();
+        let dt = 1.0 / 60.0;
+        let mut t = 0.0;
+        while turn.rate < TURN_SNAP_THRESHOLD && t < 5.0 {
+            turn.step(TURN_GAIN_FIELD, 0.6, 1.0, 1.0, dt, false, false, 0, 0);
+            t += dt;
+        }
+        assert!((t - 1.0 / 6.0).abs() < 0.02, "ramped for {t}s");
+
+        // The very next step leaves the ramp behind entirely.
+        let before = turn.rate;
+        turn.step(TURN_GAIN_FIELD, 0.6, 1.0, 1.0, dt, false, false, 0, 0);
+        let want = TURN_COEFFICIENT * TURN_GAIN_FIELD * 0.6 * 1.0 * FRAME_STEP;
+        assert!((turn.rate - want).abs() < 1e-3, "{} vs {want}", turn.rate);
+        assert!(turn.rate > before * 4.0, "{before} -> {}", turn.rate);
+    }
+
+    /// `+0xa58` accumulates the angles applied, in radians, and that is what
+    /// fixes the rate's units: it is compared against 8.2, and 8.2 radians is
+    /// a sensible amount of accumulated spin where 8.2 per frame is not.
+    #[test]
+    fn the_accumulated_turn_is_in_radians() {
+        let mut turn = Turn::new();
+        // Hold full lock for a second at the slow-gain clamp.
+        for _ in 0..60 {
+            turn.rate = TURN_LIMIT * 1.0 * TURN_GAIN_FIELD;
+            turn.step(TURN_GAIN_FIELD, 0.6, 1.0, 1.0, 1.0 / 60.0, false, false, 0, 0);
+        }
+        // The snap branch recomputes the rate, so what is actually held for
+        // the second is the proportional rate of 220 a second, not the clamp.
+        let want = (TURN_COEFFICIENT * TURN_GAIN_FIELD * 0.6 * FRAME_STEP).to_radians();
+        assert!((want.to_degrees() - 220.0).abs() < 0.5);
+        assert!((turn.turned - want).abs() < 0.05, "{}", turn.turned);
+        assert!(turn.turned < TURN_OVERSPIN, "one second should not overspin");
+        assert!((turn.turned_abs - turn.turned).abs() < 1e-6);
     }
 
     /// The quarter-second time constant is the number that matters, so it is
@@ -520,19 +873,31 @@ mod tests {
         assert!((t - 0.25).abs() < 0.02, "time constant {t}");
     }
 
-    /// The unrecovered `+0xe0` scales the proportional term and the clamp
-    /// together, but **not** the `TURN_RAMP` term, so it does not cancel out
-    /// of the shape of the turning. Asserting that rather than the convenient
-    /// opposite, which an earlier version of this comment claimed.
+    /// `+0xe0` cancels out of the snap branch and not out of the ramp.
+    ///
+    /// In the snap branch it multiplies the rate and the clamp alike, so the
+    /// fraction of full lock a given input asks for is independent of it. The
+    /// ramp term carries no `e0`, so there it does not cancel — which is the
+    /// real reason the gain changes the feel, and not the one an earlier
+    /// version of this test gave.
     #[test]
-    fn the_unknown_gain_does_not_cancel() {
-        let a = turn_rate(1.0, 20.0, 0.25, FRAME_STEP, false) / TURN_LIMIT;
-        let b = turn_rate(7.0, 20.0, 0.25, FRAME_STEP, false) / (TURN_LIMIT * 7.0);
-        assert!((a - b).abs() > 1e-4, "{a} vs {b}");
-        // With the ramp term removed it would cancel, which is what makes the
-        // ramp the reason it does not.
-        let bare = |g: f32| TURN_COEFFICIENT * g * TURN_FACTOR * 0.25 * FRAME_STEP / (TURN_LIMIT * g);
-        assert!((bare(1.0) - bare(7.0)).abs() < 1e-6);
+    fn the_gain_field_cancels_in_the_snap_branch_only() {
+        let saturation = |e0: f32| {
+            let mut turn = Turn {
+                rate: TURN_SNAP_THRESHOLD,
+                ..Turn::new()
+            };
+            turn.step(e0, 0.6, 20.0, 0.25, FRAME_STEP, false, false, 0, 0);
+            turn.rate / (TURN_LIMIT * TURN_GAIN_FAST * e0)
+        };
+        assert!((saturation(1.0) - saturation(7.0)).abs() < 1e-6);
+
+        let ramped = |e0: f32| {
+            let mut turn = Turn::new();
+            turn.step(e0, 0.6, 20.0, 0.25, FRAME_STEP, false, false, 0, 0);
+            turn.rate / (TURN_LIMIT * TURN_GAIN_FAST * e0)
+        };
+        assert!((ramped(1.0) - ramped(7.0)).abs() > 1e-4);
     }
 
 

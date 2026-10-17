@@ -1936,3 +1936,87 @@ fn the_break_direction_column_matches_the_real_world() {
     assert!(beachdata::find(&table, "BELLS").expect("Bells").breaks_right());
     assert!(!beachdata::find(&table, "PIPELINE").expect("Pipeline").breaks_right());
 }
+
+/// The rider's five handling constants are per-beach, and columns 14-19.
+///
+/// `FUN_004add10` copies them out of the level's 532-byte record, and the
+/// record's layout — `dword k` is `column 7 + k` — was fixed by matching the
+/// types the code uses against the types the format string declares. This
+/// checks the consequences against the shipped table, which had no hand in
+/// that argument.
+#[test]
+fn the_handling_columns_travel_with_the_break() {
+    use ksp_formats::beachdata::{self, Field, HANDLING_COLUMNS};
+    use ksp_formats::rider;
+
+    let Some(root) = data_root() else {
+        return skip("the_handling_columns_travel_with_the_break");
+    };
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("BEACHDATA.DAT")) {
+                table = Some(beachdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let Some(table) = table else {
+        return skip("the_handling_columns_travel_with_the_break");
+    };
+
+    // The format string declares all five `%f`, and so must the data.
+    for b in &table {
+        for (column, _) in HANDLING_COLUMNS {
+            assert!(
+                matches!(b.fields[column], Field::Float(_)),
+                "{}: column {column} is {:?}",
+                b.id(),
+                b.fields[column]
+            );
+        }
+        assert!(b.handling().is_some(), "{}", b.id());
+    }
+
+    // Column 19 is the turn factor, and it is negative on every beach. The
+    // engine's sign comes from handedness instead, through the flag that
+    // negates the input in `FUN_004aefb0`.
+    for b in &table {
+        let f = b.turn_factor().expect("turn factor");
+        assert!(f < 0.0, "{}: turn factor {f} is not negative", b.id());
+        // And full lock saturates the clamp: the rate at full input is
+        // `2000 * factor / 60` where the clamp is `21`, per unit of gain.
+        let saturation = rider::TURN_COEFFICIENT * f.abs() * rider::FRAME_STEP;
+        assert!(
+            saturation >= rider::TURN_LIMIT,
+            "{}: full lock reaches only {saturation} of {}",
+            b.id(),
+            rider::TURN_LIMIT
+        );
+    }
+
+    // The same break at a different time of day, or at a different size,
+    // handles identically while much else changes. Thirty-odd numeric columns
+    // differ across each of these pairs; none of the five handling ones do.
+    const VARIANTS: [(&str, &str); 6] = [
+        ("BELLS", "BELLSNIGHT"),
+        ("GLAND", "GLAND2"),
+        ("KIRRA", "KIRRA2"),
+        ("MUNDAKA", "MUNDAKA2"),
+        ("TEAHUPOO", "TEANIGHT"),
+        ("TEAHUPOO", "TEAEVE"),
+    ];
+    for (a, b) in VARIANTS {
+        let ra = beachdata::find(&table, a).unwrap_or_else(|| panic!("no beach {a}"));
+        let rb = beachdata::find(&table, b).unwrap_or_else(|| panic!("no beach {b}"));
+        assert_eq!(ra.handling(), rb.handling(), "{a} and {b} handle differently");
+        assert_eq!(ra.breaks_right(), rb.breaks_right(), "{a} and {b} break differently");
+        // The pair is not simply the same row twice, which is what makes the
+        // agreement above worth asserting.
+        let differing = (7..ra.fields.len())
+            .filter(|&i| ra.fields.get(i) != rb.fields.get(i))
+            .count();
+        assert!(differing > 20, "{a} and {b} differ in only {differing} columns");
+    }
+}

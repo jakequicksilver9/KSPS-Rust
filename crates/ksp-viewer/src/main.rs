@@ -1748,7 +1748,7 @@ fn ride(
     // The hold-modifiers tighten the turn, in the order the game's own
     // tutorial text ranks them.
     let handling = surf::Handling {
-        turn_gain: handling.turn_gain * controls.tightness,
+        turn_factor: handling.turn_factor * controls.tightness,
         ..*handling
     };
     surf::drive(

@@ -37,9 +37,12 @@ pub struct Board;
 /// ```text
 /// input -> thrust      v += 40 * amount * dt
 ///       -> |v|         -> turn gain, 1.5 above a speed of 5, else 1.0
-///       -> turn rate   2000 * g * 0.6 * gain * amount / 60, clamped to +-21 * g
-///       -> orientation -> wave query -> surface target
-///       -> position    pos += (target - pos) * 4.0 * dt, x and z only
+///       -> turn rate   snap: 2000 * 11 * 0.64 * gain * amount / 60  deg/s
+///                      ramp: rate += 300 * amount * dt
+///                      clamped to +-21 * gain * 11, i.e. 231 to 346 deg/s
+///       -> orientation rotate the body matrix by rate * dt
+///       -> wave query  direction = local axis * matrix
+///       -> position    the solved surface point
 /// ```
 ///
 /// So **going faster lets you turn harder, and turning is the only thing that
@@ -47,36 +50,37 @@ pub struct Board;
 /// wherever that query lands. [`drive`] follows that, with the engine's own
 /// constants from [`ksp_formats::rider`].
 ///
-/// Two quantities are still unrecovered, and they are the only invented
-/// numbers left in the board:
+/// One quantity is still invented:
 ///
-/// - **`turn_gain`** is the engine's `+0xe0`, which scales the turn rate and
-///   its clamp together. It is not read out of the binary — but the demos
-///   bound it, which is better than a guess. See [`Handling::turn_gain`].
 /// - **`carve`** stands in for whatever moves the query across the face. The
 ///   engine walks a scalar cached at the rider's `+0x998`, and what advances
 ///   it has not been read.
 ///
-/// Three things that used to be here are gone, deleted rather than retuned,
+/// `turn_gain` used to be the second. It is the engine's `+0xe0`, and it turns
+/// out to be stored in the image as an immediate — `11.0` at `0x4adcfe` — so
+/// it is now [`ksp_formats::rider::TURN_GAIN_FIELD`] and not a tuning knob at
+/// all. The 1.0 that stood here came from reading the turn rate as degrees
+/// per frame; it is per second, and the factor that was missing was this.
+///
+/// Two things that used to be here are gone, deleted rather than retuned,
 /// because the original turns out not to have them: a gravity constant (there
-/// is no gravity term), a drag coefficient, and a top speed (no `|v|` clamp
-/// and no `-v` term exists anywhere, so the limit is emergent).
+/// is no gravity term) and a drag coefficient.
+///
+/// `top_speed` went the same way, on the grounds that no `|v|` clamp and no
+/// `-v` term exists. That is still true, but the engine does cap the
+/// momentum's component **along** the steering direction at
+/// [`ksp_formats::rider::ALONG_DIRECTION_LIMIT`], leaving the across-direction
+/// component unlimited. The board does not model that yet — it tracks a scalar
+/// speed rather than a momentum vector, so there is no along-axis to cap.
 #[derive(Resource, Clone, Copy)]
 pub struct Handling {
-    /// The engine's `+0xe0`, which scales the turn rate and its clamp.
+    /// The per-beach second factor in the turn rate, column 19.
     ///
-    /// Not read out of the binary, but **measured against the demos**, which
-    /// is what makes 1.0 a reading rather than a guess. `turn_rate` returns an
-    /// angle per frame, so the clamp is `21 * gain` degrees per frame — at
-    /// unity gain, 1260 degrees a second. The recorded rides turn at a median
-    /// of 170 to 290 degrees a second, a p90 of 300 to 490, and a maximum of
-    /// **968**, which sits just inside that clamp and nowhere near it at
-    /// typical input.
-    ///
-    /// A gain much above 1 would put the clamp far beyond anything a rider
-    /// ever does, and a gain much below it would make the fastest recorded
-    /// turns impossible. So 1.0 it is, pending the field's actual source.
-    pub turn_gain: f32,
+    /// The engine takes this from `BEACHDATA.DAT` through the level's record;
+    /// the shipped table holds `-0.64` on every beach but one. The magnitude
+    /// is what matters here, because the viewer's heading sign convention is
+    /// its own and the engine's sign comes from handedness.
+    pub turn_factor: f32,
     /// How fast steering moves the query across the face, rows/s.
     ///
     /// Still invented — nothing in the engine has been traced to it — but
@@ -90,7 +94,7 @@ pub struct Handling {
 impl Default for Handling {
     fn default() -> Self {
         Handling {
-            turn_gain: 1.0,
+            turn_factor: 0.64,
             carve: 2.2,
         }
     }
@@ -114,6 +118,12 @@ pub struct Surfer {
     pub speed: f32,
     /// Which way the board is pointing, in radians about the wave's up axis.
     pub heading: f32,
+    /// The engine's turn state: the rate at `+0xa6c` and the accumulated
+    /// angle at `+0xa58`.
+    ///
+    /// Persistent because the engine's rate ramps and snaps rather than being
+    /// a pure function of the input.
+    pub turn: ksp_formats::rider::Turn,
     /// Where the board actually is, in world space.
     ///
     /// Not the same as the query point: the engine springs this toward the
@@ -136,6 +146,7 @@ impl Surfer {
             off_line: 0.0,
             speed: 0.0,
             heading: std::f32::consts::PI,
+            turn: ksp_formats::rider::Turn::new(),
             at: Vec3::ZERO,
             placed: false,
             facing: -1.0,
@@ -235,12 +246,22 @@ pub fn drive(
 
     // 2. Turn, gated on speed through the engine's own gain.
     //
-    // What `turn_rate` returns is an angle **per frame**, not per second: the
-    // engine's proportional term carries a hardcoded 1/60 while only its ramp
-    // term takes `dt`. So it is rescaled by the frame ratio here rather than
-    // multiplied by `dt` again, which would count the tick twice.
-    let per_frame = rider::turn_rate(handling.turn_gain, surfer.speed, steer, dt, false);
-    surfer.heading += per_frame.to_radians() * (dt / rider::FRAME_STEP);
+    // `Turn::step` keeps the engine's own state — the rate at `+0xa6c` in
+    // degrees a second and the accumulated angle at `+0xa58` — and returns the
+    // angle in radians, already scaled by `dt`. The rate ramps from rest and
+    // snaps to the proportional expression once it is turning hard, so the
+    // state has to persist between frames rather than be recomputed.
+    surfer.heading += surfer.turn.step(
+        rider::TURN_GAIN_FIELD,
+        handling.turn_factor,
+        surfer.speed,
+        steer,
+        dt,
+        false,
+        false,
+        0,
+        0,
+    );
 
     // 3. The query walks across the wave along the heading. The crest is x and
     // the face is the row axis, so the heading resolves into the two.
