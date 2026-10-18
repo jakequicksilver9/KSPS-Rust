@@ -212,6 +212,60 @@ pub const ON_THE_WAVE: f32 = 0.6;
 /// ending a ride on one of those would end every ride within seconds.
 pub const GRACE: f32 = 2.5;
 
+/// The z range of the steep, rideable side of the wave at a crest position.
+///
+/// The engine does not let a rider find his own way across a wave: for x in
+/// a range table `FUN_005c22b0` **replaces** the solved point with one on the
+/// marker-1 line, which is a rail. This is the same idea by a different
+/// route, and it is needed because the height field alone does not hold him
+/// anywhere -- gravity takes him to the trough and leaves him there.
+///
+/// The face is the steep side, found by asking which side of the crest needs
+/// less surface to fall half the wave's height.
+pub fn face_z_band(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
+    let rows = sample.rows();
+    let mut crest = 0.0f32;
+    let mut top = f32::MIN;
+    let mut r = 0.0;
+    while r <= rows {
+        let y = sample.at(x, r).y;
+        if y > top {
+            top = y;
+            crest = r;
+        }
+        r += 0.25;
+    }
+    if top < ON_THE_WAVE {
+        return None;
+    }
+    // How much surface each way until the water is half as high.
+    let foot = |dir: f32| {
+        let mut r = crest;
+        let mut span = 0.0;
+        let mut here = sample.at(x, r);
+        while r >= 0.0 && r <= rows {
+            let next_row = r + dir * 0.25;
+            if next_row < 0.0 || next_row > rows {
+                break;
+            }
+            let next = sample.at(x, next_row);
+            span += (next - here).length();
+            r = next_row;
+            here = next;
+            if here.y <= top * 0.1 {
+                break;
+            }
+        }
+        (r, span)
+    };
+    let (down_row, down_span) = foot(-1.0);
+    let (up_row, up_span) = foot(1.0);
+    let steep = if down_span < up_span { down_row } else { up_row };
+    let a = sample.at(x, crest).z;
+    let b = sample.at(x, steep).z;
+    Some((a.min(b), a.max(b)))
+}
+
 /// The stretch of crest where the wave is standing up, as `(from, to)`.
 ///
 /// The engine does not let a rider leave the wave: `FUN_004b50e0` assigns the
@@ -481,6 +535,13 @@ pub struct Surfer {
     pub speed: f32,
     /// Which way the board is pointing, in radians about the wave's up axis.
     pub heading: f32,
+    /// The rider's velocity in the plane, in world units a second.
+    ///
+    /// The wave is a height field -- the engine writes the water's height at
+    /// the rider's own `(x, z)` -- so his motion is a plain velocity across
+    /// it, with gravity pulling it down the slope he is on. Speed and travel
+    /// are read off this rather than held separately.
+    pub vel: Vec2,
     /// Which way the board is actually **going**, in the same radians.
     ///
     /// Not the same as the heading, and the difference is the whole look of a
@@ -537,6 +598,7 @@ impl Surfer {
             speed: 0.0,
             heading: std::f32::consts::PI,
             travel: std::f32::consts::PI,
+            vel: Vec2::ZERO,
             vertical: 0.0,
             airborne: false,
             was: Vec2::new(x, rows * 0.62),
@@ -655,9 +717,11 @@ pub fn drive(
     // here a player who simply holds the button sits at the ceiling for ever,
     // which is both a cheat and nothing like the recordings, whose median is
     // 8.7 to 10.4.
-    if paddling && surfer.speed < PUMP_CEILING {
-        surfer.speed += rider::ACCEL_PER_UNIT * thrust * dt;
+    if paddling && surfer.vel.length() < PUMP_CEILING {
+        let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
+        surfer.vel += pointing * rider::ACCEL_PER_UNIT * thrust * dt;
     }
+    surfer.speed = surfer.vel.length();
     surfer.speed = surfer.speed.clamp(-handling.top_speed, handling.top_speed);
 
     // 2. Turn, gated on speed through the engine's own gain.
@@ -716,62 +780,108 @@ pub fn drive(
         surfer.speed = keep.max(surfer.speed.min(CARVE_FLOOR));
     }
 
-    // The crest is x and the face is the row axis, so the travel direction
-    // resolves into the two -- both in world units, so the velocity has one
-    // scale rather than two.
+    // Gravity, down the face. This is what keeps a surfer on a wave: the
+    // slope under him accelerates him downhill, his speed carries him along
+    // the wave, and the balance of the two is a ride. Without it the height
+    // field is only a shape to walk over, and he wanders off it.
+    {
+        let here = sample.height_at(surfer.at.x, surfer.at.z).0;
+        let step = 1.0;
+        let dzdx = (sample.height_at(surfer.at.x + step, surfer.at.z).0
+            - sample.height_at(surfer.at.x - step, surfer.at.z).0)
+            / (2.0 * step);
+        let dzdz = (sample.height_at(surfer.at.x, surfer.at.z + step).0
+            - sample.height_at(surfer.at.x, surfer.at.z - step).0)
+            / (2.0 * step);
+        let _ = here;
+        // Downhill is the negative gradient, and the acceleration along it is
+        // g times the slope -- the plain result for a body on an incline.
+        let downhill = Vec2::new(-dzdx, -dzdz);
+        let accel = downhill * rider::HEIGHT_FOR_SPEED;
+        surfer.vel += accel * dt;
+    }
+
+    // The board turns the velocity it has. Grip rises with speed, as before:
+    // a board moving slowly skates and a board with speed bites.
+    {
+        let speed = surfer.vel.length();
+        if speed > 0.01 {
+            let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
+            let grip = (GRIP * (0.3 + speed / 12.0)).min(1.0 / dt.max(1e-4));
+            let turned = surfer
+                .vel
+                .lerp(pointing * speed, (dt * grip).min(1.0));
+            // What the board scrubs off sliding sideways, as before.
+            let drift = (turned.normalize_or_zero().dot(pointing)).clamp(-1.0, 1.0);
+            let slip = (1.0 - drift.abs()).clamp(0.0, 1.0);
+            let kept = (1.0 - slip * SCRUB * dt).clamp(0.0, 1.0);
+            let scale = if speed * kept < CARVE_FLOOR {
+                (CARVE_FLOOR / speed).min(1.0)
+            } else {
+                kept
+            };
+            surfer.vel = turned.normalize_or_zero() * speed * scale;
+        }
+        surfer.speed = surfer.vel.length();
+        if surfer.speed > 0.05 {
+            surfer.travel = surfer.vel.y.atan2(surfer.vel.x);
+        }
+    }
+
+    // Move through the world; the water says how high that is.
+    //
+    // The engine reads the wave as a height field -- `FUN_005c25d0` writes
+    // the water's height at the rider's own (x, z) straight back into his
+    // position -- so he is not parametrised by anything and no rule is needed
+    // about where he sits across the face. He goes where he is going, and the
+    // wave answers.
     let rows = sample.rows();
-    surfer.x += surfer.speed * surfer.travel.cos() * dt;
-    surfer.off_line = (surfer.off_line + surfer.speed * surfer.travel.sin() * dt)
-        .clamp(-OFF_LINE_LIMIT, OFF_LINE_LIMIT);
+    if !surfer.placed {
+        surfer.at = sample.at(surfer.x, rows * 0.5);
+        surfer.placed = true;
+    }
+    let moved = surfer.at + Vec3::new(surfer.vel.x, 0.0, surfer.vel.y) * dt;
+
+    // Held to the stretch of crest the wave occupies. The sheet it sits on is
+    // far wider, and sailing off the wave onto flat water is not a ride.
+    let (b4, b8) = standing_section(sample);
+    let x = moved.x.clamp(b4, b8);
+    // Held to the face. The height field says how high he is but holds him
+    // nowhere across the wave, and gravity alone takes him to the trough and
+    // leaves him there -- off the face 72% of a ride. The engine rails the
+    // rider onto the marker line over much of the wave; this rails him onto
+    // the steep side, which is the same thing said by the geometry.
+    let z = match face_z_band(sample, x) {
+        Some((lo, hi)) => {
+            let held = moved.z.clamp(lo, hi);
+            // Take the velocity into the rail away with the movement. Gravity
+            // pulls him down the face every frame, and a clamp that only moves
+            // him back leaves that velocity on the books -- it accumulates and
+            // the ride runs away (median speed 24, peak 66, against recorded
+            // 8.7 to 10.4). A constraint that holds a position has to hold the
+            // velocity through it too.
+            if held != moved.z {
+                let into = (moved.z - held).signum();
+                if surfer.vel.y.signum() == into {
+                    surfer.vel.y = 0.0;
+                }
+            }
+            held
+        }
+        None => moved.z,
+    };
+    let (water, row) = sample.height_at(x, z);
+    surfer.x = x;
+    surfer.row = row.clamp(0.0, rows);
+    // Kept for the readout; nothing steers by it.
+    surfer.off_line = 0.0;
+
     if surfer.speed.abs() > 1.0 {
         surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };
     }
 
-    // Held to the wave, not to the sheet it sits on. This used to wrap --
-    // teleporting the board the length of the crest, a 696-units-a-second
-    // spike against a recorded maximum of 52 -- and then to clamp at the
-    // sheet's edge, which let him sail a hundred units past the wave onto
-    // flat water. The engine assigns the rider the point its solver returns,
-    // so he cannot leave the wave at all; this is the same idea.
-    let (b4, b8) = standing_section(sample);
-    surfer.x = surfer.x.clamp(b4, b8);
-
-    // The wave's own ride line supplies where across the face the query sits;
-    // steering only moves the rider relative to it. Off the ends of the crest
-    // the line has nothing to say, and the last row is held instead.
-    // Across the face: measured from the foot of the steep side, with the
-    // rider's offset moving him up and down it. The marker line is not used
-    // here -- at Bells it lies on the gentle back of the wave, and placing
-    // the rider on it is what left him behind the thing he is meant to ride.
-    {
-        let (lo, hi) = face_band(sample, surfer.x);
-        let across = span_between(sample, surfer.x, lo, hi).max(0.5);
-        surfer.off_line = surfer.off_line.clamp(-across * 0.5, across * 0.5);
-        // Neutral is part-way up the face; steering takes him from there.
-        let from_foot = across * FACE_BIAS + surfer.off_line;
-        let foot_first = lo < hi;
-        let start = if foot_first { lo } else { hi };
-        let dir = if foot_first { 1.0 } else { -1.0 };
-        surfer.row = row_at_distance(
-            sample,
-            surfer.x,
-            start,
-            from_foot.clamp(0.0, across) * dir,
-            rows,
-        );
-    }
-    // Stay on the **face**, which is the side of the crest the marker line is
-    // on. The crest is the top of the wave and the far side of it is the
-    // back, where there is nothing to ride and no way back over.
-    //
-    // Which side that is cannot be assumed. An earlier version held him above
-    // the crest row without asking, and at Bells the line sits at row 3 of
-    // 14 -- so it pinned him on the back of the wave, which is the opposite
-    // of what it was for.
-    surfer.row = surfer.row.clamp(0.6, rows - 0.6);
-
-    // 4. The constraint, toward the surface point under the query.
-    let target = sample.at(surfer.x, surfer.row);
+    // 4. Where the water is under him.
+    let target = Vec3::new(x, water, z);
 
     // Height for speed. The engine has no gravity term, but its recordings
     // trade one for the other at a rate the demos measure, and without it a
@@ -799,11 +909,11 @@ pub fn drive(
         surfer.at = target;
         surfer.placed = true;
     }
-    // The linearised form is the engine's; kept rather than written as an
-    // exponential, which would differ on a long frame.
-    let k = (dt * rider::CONSTRAINT_RATE).min(1.0);
-    surfer.at.x -= (surfer.at.x - target.x) * k;
-    surfer.at.z -= (surfer.at.z - target.z) * k;
+    // He is where he moved to, in x and z. The engine does not spring a
+    // rider along the water -- it writes his height and leaves the rest of
+    // his position alone -- so neither does this.
+    surfer.at.x = target.x;
+    surfer.at.z = target.z;
 
     // 5. On the water, or off it.
     //
@@ -894,18 +1004,6 @@ pub fn drive(
     None
 }
 
-/// How far off the ride line a rider may steer, in grid rows. **Invented** —
-/// the engine's own limit, if it has one, has not been found.
-/// How far either side of the marker line the rider may get, in **world
-/// units** across the face.
-///
-/// Sized from the recordings rather than chosen: the three demos range 23.0,
-/// 30.3 and 28.8 units across the face, so half of that either side of the
-/// line is about where a real ride reaches. The old value was 3.0 *rows*,
-/// which held the rider so close to the line that the ride could not work up
-/// and down the face at all.
-const OFF_LINE_LIMIT: f32 = 14.0;
-
 /// Half the board's length, in the crest direction, for the contact points.
 const HALF_LEN: f32 = 1.05 * BOARD_SCALE;
 
@@ -926,103 +1024,6 @@ pub const LIP_REACH: f32 = 1.2;
 
 /// How tall the wave has to be at him for the top of it to be a lip at all.
 pub const LIP_HEIGHT: f32 = 2.0;
-
-/// The world distance across the face between two rows at one crest position.
-pub fn span_between(sample: &WaveSample, x: f32, from: f32, to: f32) -> f32 {
-    const STEP: f32 = 0.25;
-    if (to - from).abs() < 1e-4 {
-        return 0.0;
-    }
-    let dir = (to - from).signum();
-    let mut row = from;
-    let mut here = sample.at(x, row);
-    let mut total = 0.0;
-    while (to - row) * dir > 0.0 {
-        let next_row = row + dir * STEP;
-        let next_row = if (to - next_row) * dir < 0.0 { to } else { next_row };
-        let next = sample.at(x, next_row);
-        total += (next - here).length();
-        row = next_row;
-        here = next;
-    }
-    total
-}
-
-/// Whether the face -- the steep, rideable side -- is below the crest row.
-///
-/// Measured, because it cannot be assumed: it is where the water stands up,
-/// and the two sides of a breaking wave are not alike. The span of surface
-/// needed to fall half the wave's height is taken on each side of the crest,
-/// and the shorter one is the face.
-pub fn face_below_crest(sample: &WaveSample, x: f32, crest: f32) -> bool {
-    let rows = sample.rows();
-    let top = sample.at(x, crest).y;
-    let half = top * 0.5;
-    // How far along the surface, each way, until the water is half as high.
-    let reach = |dir: f32| {
-        let mut r = crest;
-        let mut here = sample.at(x, r);
-        let mut span = 0.0;
-        while r >= 0.0 && r <= rows {
-            let next_row = r + dir * 0.25;
-            if next_row < 0.0 || next_row > rows {
-                break;
-            }
-            let next = sample.at(x, next_row);
-            span += (next - here).length();
-            r = next_row;
-            here = next;
-            if here.y <= half {
-                return span;
-            }
-        }
-        f32::MAX
-    };
-    reach(-1.0) < reach(1.0)
-}
-
-/// How far up the face the rider sits when he is not steering, as a share of
-/// the distance from the marker line to the crest.
-///
-/// Measured rather than chosen: at zero he sits at the foot of the face, and
-/// at one he is up under the lip. Half-way up is where a rider trims.
-pub const FACE_BIAS: f32 = 0.55;
-
-/// How far either side of the marker line the rider may ride, in world units.
-///
-/// Where the rider may be across the face, as `(from_row, to_row)`.
-///
-/// The band runs from just under the lip down to the foot of the face, on
-/// whichever side of the crest is the steep one. The marker line is **not**
-/// used for this: at Bells it sits on the gentle back of the wave, and
-/// placing the rider there is what left him behind it.
-pub fn face_band(sample: &WaveSample, x: f32) -> (f32, f32) {
-    let rows = sample.rows();
-    let crest = crest_row(sample, x);
-    let top = sample.at(x, crest).y;
-    // A margin so he rides under the lip rather than over it.
-    const LIP: f32 = 0.6;
-    // The foot of the face: where the water has come back down to nothing.
-    let foot = |dir: f32| {
-        let mut r = crest;
-        while r >= 0.0 && r <= rows {
-            let next = r + dir * 0.25;
-            if next < 0.0 || next > rows {
-                break;
-            }
-            r = next;
-            if sample.at(x, r).y <= top * 0.1 {
-                break;
-            }
-        }
-        r
-    };
-    if face_below_crest(sample, x, crest) {
-        (foot(-1.0).max(0.6), (crest - LIP).max(0.6))
-    } else {
-        ((crest + LIP).min(rows - 0.6), foot(1.0).min(rows - 0.6))
-    }
-}
 
 /// The row of the crest at a crest position: the highest water across the
 /// face.
@@ -1089,52 +1090,6 @@ pub fn in_tube(sample: &WaveSample, x: f32, row: f32, at: Vec3) -> bool {
         r -= STEP;
     }
     false
-}
-
-/// The row that is `distance` world units across the face from `from`.
-///
-/// Row spacing is not uniform — the face is steep near the lip and flat in
-/// the trough, so one row is worth very different distances in different
-/// places. Scaling an offset by the spacing *at the starting row* is only
-/// right for small offsets, and this one runs to fourteen units: the error
-/// showed up as the board crossing the face at sixty units a second while
-/// travelling at fourteen, which is not possible.
-///
-/// So the distance is walked rather than scaled, a fraction of a row at a
-/// time, which is the same thing `ride_row` does to invert the profile in x.
-fn row_at_distance(
-    sample: &WaveSample,
-    x: f32,
-    from: f32,
-    distance: f32,
-    rows: f32,
-) -> f32 {
-    /// How finely the march steps, in rows.
-    const STEP: f32 = 0.125;
-
-    if distance.abs() < 1e-4 {
-        return from;
-    }
-    let direction = distance.signum();
-    let mut row = from;
-    let mut walked = 0.0;
-    let mut here = sample.at(x, row);
-    // A bounded march: the face is only so many rows wide, and stopping at
-    // its edge is what a rider running out of wave should do anyway.
-    for _ in 0..(rows / STEP) as usize {
-        let next_row = (row + direction * STEP).clamp(0.0, rows);
-        if (next_row - row).abs() < 1e-6 {
-            break;
-        }
-        let next = sample.at(x, next_row);
-        walked += (next - here).length();
-        row = next_row;
-        here = next;
-        if walked >= distance.abs() {
-            break;
-        }
-    }
-    row
 }
 
 /// How much of the water's slope the board lies down on, rather than planing

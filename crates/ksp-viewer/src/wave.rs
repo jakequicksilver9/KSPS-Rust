@@ -836,6 +836,59 @@ impl WaveSample<'_> {
         Vec3::new(x, p.0, p.1)
     }
 
+    /// The water's height at a world `(x, z)`, and the row it came from.
+    ///
+    /// **This is what the engine does.** `FUN_005c25d0` is handed a block
+    /// whose first and third floats are x and z, and its plain path is
+    ///
+    /// ```text
+    /// param_1[1] = FUN_005b71b0(param_1[0], param_1[2]);   // y = f(x, z)
+    /// ```
+    ///
+    /// — it writes the water's height at that position back into the block.
+    /// So the wave is read as a **height field**: a rider moves where he
+    /// likes in x and z and the water decides how high he is. He is not
+    /// parametrised by anything, which is why no rule about rows, marker
+    /// lines or sides of the crest ever placed him correctly.
+    ///
+    /// The warped surface can overhang, so one `(x, z)` may have more than
+    /// one row above it. A height field has a single answer, and the engine's
+    /// is a single float: this takes the **highest**, which is the lip rather
+    /// than the water under it.
+    pub fn height_at(&self, x: f32, z: f32) -> (f32, f32) {
+        let rows = self.rows();
+        let mut best = (0.0f32, 0.0f32);
+        let mut best_gap = f32::MAX;
+        let mut top: Option<(f32, f32)> = None;
+
+        let mut r = 0.0;
+        let mut previous: Option<(f32, f32, f32)> = None;
+        while r <= rows {
+            let p = self.at(x, r);
+            let gap = (p.z - z).abs();
+            if gap < best_gap {
+                best_gap = gap;
+                best = (p.y, r);
+            }
+            // A crossing of the asked-for z: interpolate it, and keep the
+            // highest one found.
+            if let Some((pz, py, pr)) = previous
+                && (pz - z) * (p.z - z) <= 0.0
+                && (p.z - pz).abs() > 1e-6
+            {
+                let k = ((z - pz) / (p.z - pz)).clamp(0.0, 1.0);
+                let y = py + (p.y - py) * k;
+                let row = pr + (r - pr) * k;
+                if top.is_none_or(|(ty, _)| y > ty) {
+                    top = Some((y, row));
+                }
+            }
+            previous = Some((p.z, p.y, r));
+            r += 0.25;
+        }
+        top.unwrap_or(best)
+    }
+
     /// Surface normal there, by central differences along both axes.
     pub fn normal(&self, x: f32, row: f32) -> Vec3 {
         let dx = 1.0;
