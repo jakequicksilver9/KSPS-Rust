@@ -636,6 +636,7 @@ struct RideStats {
     path_radius: Vec<f32>,
     prev_xz: Option<Vec2>,
     prev_ang: Option<f32>,
+    wipeouts: Vec<(surf::Wipeout, f32)>,
     /// How far the rider is from it.
     gap: Vec<f32>,
     /// Where the board was last frame, for the rates.
@@ -669,6 +670,7 @@ impl RideStats {
             path_radius: Vec::new(),
             prev_xz: None,
             prev_ang: None,
+            wipeouts: Vec::new(),
             gap: Vec::new(),
             last: None,
         })
@@ -743,6 +745,26 @@ impl RideStats {
         info!("    the demos: path turn p50 26-72, p90 251-435; radius p50 4-7");
         line("break travels /s", &self.peak_rate);
         line("distance from break", &self.gap);
+        // How often the ride ended. A ride that keeps ending is unplayable
+        // however good its numbers look.
+        let mut why: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for (w, _) in &self.wipeouts {
+            *why.entry(format!("{w:?}")).or_default() += 1;
+        }
+        let mean = if self.wipeouts.is_empty() {
+            self.elapsed
+        } else {
+            self.wipeouts.iter().map(|(_, t)| t).sum::<f32>()
+                / self.wipeouts.len() as f32
+        };
+        info!(
+            "  {} ride(s) ended in {:.0} s, mean length {:.1} s  {:?}",
+            self.wipeouts.len(),
+            self.elapsed,
+            mean,
+            why
+        );
         info!("  what he spent his time doing, against the recordings:");
         let frames = self.speed.len().max(1) as f32;
         let mut rows: Vec<(u8, usize)> =
@@ -2925,7 +2947,7 @@ fn ride(
         surfer.x = surf::breaking_x(&sample);
     }
     // The rider's state gates the thrust and the turn, as the engine's does.
-    let paddling = rider_state.can_paddle();
+    let paddling = rider_state.can_thrust();
     // Airborne counts as steering: the engine's spin path is what runs
     // there, and it is a different formula rather than no control.
     let steering = rider_state.can_turn() || surfer.airborne;
@@ -2949,7 +2971,10 @@ fn ride(
     // A ride that ended puts him back where one starts: lying down, out the
     // back, waiting for the next wave.
     if let Some(why) = ended {
-        info!("wipeout: {why:?} after {:.0} s", surfer.ridden);
+        info!("wipeout: {why:?} after {:.1} s", surfer.ridden);
+        if let Some(stats) = stats.as_mut() {
+            stats.wipeouts.push((why, surfer.ridden));
+        }
         // Start where the wave is standing, not at a fixed fraction of the
         // crest: the wave occupies only part of it, so a fixed fraction drops
         // him on flat water as often as not.

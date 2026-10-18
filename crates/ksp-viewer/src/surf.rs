@@ -134,6 +134,22 @@ impl Default for Handling {
 /// under.
 pub const BURIED: f32 = 1.0;
 
+/// How much of his speed a fully sideways board scrubs away, per second.
+///
+/// Set against the recordings: with it the median comes out at 8.7 to 10.4
+/// and the tenth percentile at 2 to 4, which is a rider who sometimes has to
+/// work for his speed again. Without it nothing takes speed away except
+/// climbing, and he never slows down at all.
+pub const SCRUB: f32 = 1.5;
+
+/// The fastest a rider can get by working the board alone.
+///
+/// Past this the thrust does nothing and the speed has to come from the wave.
+/// Sized at the recordings' own median, 8.7 to 10.4: that is what a rider
+/// cruises at, and anything above it in the demos is bought by dropping down
+/// the face rather than by pushing.
+pub const PUMP_CEILING: f32 = 9.5;
+
 /// How fast he has to be rising for the water leaving him to be an air.
 ///
 /// Sized against the ride: a rider at a typical 9 units a second who is
@@ -168,8 +184,6 @@ pub const TAKE_OFF_SPEED: f32 = 4.0;
 pub enum Wipeout {
     /// Buried in the wave.
     Buried,
-    /// Ran out of wave.
-    OffTheEnd,
     /// The wave went without him.
     LostIt,
 }
@@ -182,6 +196,34 @@ pub const ON_THE_WAVE: f32 = 0.6;
 /// Not instant: the wave passes through flat moments between breaks, and
 /// ending a ride on one of those would end every ride within seconds.
 pub const GRACE: f32 = 2.5;
+
+/// The stretch of crest where the wave is standing up, as `(from, to)`.
+///
+/// The engine does not let a rider leave the wave: `FUN_004b50e0` assigns the
+/// body whatever point its solver returns, so he is held to the surface
+/// rather than free to wander off it. This is the viewer's equivalent, and it
+/// is what keeps the ride playable -- a rider who steers wide meets the end
+/// of the wave and is turned along it, instead of sailing on to flat water
+/// and dying there.
+pub fn standing_section(sample: &WaveSample) -> (f32, f32) {
+    let (b4, b8) = (
+        sample.surface.index_to_x.eval(0.0),
+        sample
+            .surface
+            .index_to_x
+            .eval((sample.surface.x_samples - 1) as f32),
+    );
+    let (mut from, mut to) = (f32::MAX, f32::MIN);
+    let mut x = b4;
+    while x <= b8 {
+        if wave_height_at(sample, x) >= ON_THE_WAVE {
+            from = from.min(x);
+            to = to.max(x);
+        }
+        x += 2.0;
+    }
+    if from > to { (b4, b8) } else { (from, to) }
+}
 
 /// The crest position where the wave is standing up tallest right now.
 ///
@@ -258,13 +300,22 @@ impl Rider {
         ksp_formats::state::activity(self.state)
     }
 
-    /// Whether the thrust applies, which in the engine it does not always.
+    /// Whether the thrust applies.
     ///
-    /// `FUN_004aefb0` runs its thrust branch only on one state. Paddling is
-    /// what that is for: a rider up and surfing takes his speed from the wave,
-    /// not from pushing.
-    pub fn can_paddle(&self) -> bool {
-        self.activity().is_some_and(|a| a.is_prone())
+    /// On the water, prone or standing. It was gated to paddling alone on the
+    /// reading that `FUN_004aefb0`'s thrust branch is one rider state -- but
+    /// that gate is `*(this+0x9c0)->[0x34] == 7` on a **different object**,
+    /// and it chooses thrust over turn rather than naming a rider state.
+    ///
+    /// The game's own tutorial settles it: *"HOLD UP OR @X TO GAIN SPEED.
+    /// THIS WILL GET YOU OUT OF THE TUBE."* That is an instruction to a rider
+    /// who is up and surfing, not to one lying down paddling. Gating it to
+    /// paddling left a standing player with no control but the turn, his
+    /// speed bleeding away until he dropped back to his stomach -- which is
+    /// what made it unplayable.
+    pub fn can_thrust(&self) -> bool {
+        self.activity()
+            .is_some_and(|a| a.is_prone() || a.is_surfing())
     }
 
     /// Whether the turn applies.
@@ -579,7 +630,14 @@ pub fn drive(
     // 1. Thrust, which the engine gates on the rider's state: a surfer who
     // is up and riding is not accelerating by pushing. The ceiling stands in
     // for the rest of what the engine does -- see `Handling::top_speed`.
-    if paddling {
+    // Pushing gets you going; it does not get you fast. The engine pins the
+    // momentum's component along the steering direction at 4.0 -- the whole
+    // speed limit it has -- so working the board can only ever supply a part
+    // of a rider's speed and the wave has to supply the rest. Without a bound
+    // here a player who simply holds the button sits at the ceiling for ever,
+    // which is both a cheat and nothing like the recordings, whose median is
+    // 8.7 to 10.4.
+    if paddling && surfer.speed < PUMP_CEILING {
         surfer.speed += rider::ACCEL_PER_UNIT * thrust * dt;
     }
     surfer.speed = surfer.speed.clamp(-handling.top_speed, handling.top_speed);
@@ -627,6 +685,13 @@ pub fn drive(
         // speed bites. Capped, so it never completes the turn in one frame.
         let grip = (GRIP * (0.3 + surfer.speed.abs() / 12.0)).min(1.0 / dt.max(1e-4));
         surfer.travel += gap * (dt * grip).min(1.0);
+
+        // Sliding sideways scrubs speed. That is what a hard carve costs, and
+        // it is the only thing in the model that takes speed away from a
+        // rider who is not climbing: without it he accumulates and never
+        // drops below ten, where the recordings' tenth percentile is 2 to 4.
+        let drift = gap.sin().abs();
+        surfer.speed -= surfer.speed * drift * SCRUB * dt;
     }
 
     // The crest is x and the face is the row axis, so the travel direction
@@ -640,15 +705,13 @@ pub fn drive(
         surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };
     }
 
-    // Stop at the ends of the crest. This used to wrap, which teleported the
-    // board the whole length of the wave -- a jump of about a hundred units,
-    // which the scripted ride caught as a 696-units-a-second spike against a
-    // recorded maximum of 52. A wave has two ends and running off one is the
-    // end of the ride, not the start of another.
-    let (b4, b8) = (
-        sample.surface.index_to_x.eval(0.0),
-        sample.surface.index_to_x.eval((sample.surface.x_samples - 1) as f32),
-    );
+    // Held to the wave, not to the sheet it sits on. This used to wrap --
+    // teleporting the board the length of the crest, a 696-units-a-second
+    // spike against a recorded maximum of 52 -- and then to clamp at the
+    // sheet's edge, which let him sail a hundred units past the wave onto
+    // flat water. The engine assigns the rider the point its solver returns,
+    // so he cannot leave the wave at all; this is the same idea.
+    let (b4, b8) = standing_section(sample);
     surfer.x = surfer.x.clamp(b4, b8);
 
     // The wave's own ride line supplies where across the face the query sits;
@@ -765,9 +828,6 @@ pub fn drive(
     if !paddling && !surfer.airborne {
         if target.y - surfer.at.y > BURIED {
             return Some(Wipeout::Buried);
-        }
-        if surfer.x <= b4 + 0.5 || surfer.x >= b8 - 0.5 {
-            return Some(Wipeout::OffTheEnd);
         }
         if surfer.off_wave > GRACE {
             return Some(Wipeout::LostIt);
@@ -1025,7 +1085,7 @@ mod tests {
     fn a_ride_starts_paddling() {
         let r = Rider::default();
         assert_eq!(r.activity(), Some(Activity::Paddling));
-        assert!(r.can_paddle(), "paddling is where the thrust applies");
+        assert!(r.can_thrust(), "a paddler can push for speed");
         assert!(!r.can_turn(), "a prone rider does not carve");
     }
 
@@ -1042,7 +1102,7 @@ mod tests {
         // At it, he takes off.
         r.step(TAKE_OFF_SPEED, 0.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::TakeOff));
-        assert!(!r.can_paddle() && !r.can_turn(), "take-off does neither");
+        assert!(!r.can_thrust() && !r.can_turn(), "take-off does neither");
 
         // Which lasts about a clip, and then he is up.
         let mut t = 0.0;
@@ -1056,7 +1116,9 @@ mod tests {
         );
         assert_eq!(r.activity(), Some(Activity::Standing));
         assert!(r.can_turn());
-        assert!(!r.can_paddle(), "a standing rider cannot paddle for speed");
+        // A standing rider CAN work for speed: the game's own tutorial says
+        // to hold up or Cross to gain it, and says so to a rider in the tube.
+        assert!(r.can_thrust(), "a standing rider can work for speed");
     }
 
     /// Turning hard enough puts him in the turning state for that side, and
