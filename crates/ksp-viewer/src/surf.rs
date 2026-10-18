@@ -134,6 +134,13 @@ impl Default for Handling {
 /// under.
 pub const BURIED: f32 = 1.0;
 
+/// How fast he has to be rising for the water leaving him to be an air.
+///
+/// Sized against the ride: a rider at a typical 9 units a second who is
+/// climbing the face at a fifth of that is going somewhere, and anything
+/// slower is the surface moving rather than him.
+pub const LAUNCH_RISE: f32 = 1.8;
+
 /// How fast the travel direction catches up with the heading, per second.
 ///
 /// This is what decides the shape of a turn. It is **not** recovered -- the
@@ -720,7 +727,11 @@ pub fn drive(
         // of the time against the recordings' 32%.
         let smoothed = surfer.vertical + (follow - surfer.vertical) * (dt * 20.0).min(1.0);
         let needed = (smoothed - surfer.vertical) / dt.max(1e-4);
-        if needed < -g && surfer.vertical > 0.0 {
+        // Going up with something behind it, not merely not going down. The
+        // warped surface is rebuilt every frame from a travelling break, so
+        // it wobbles under him constantly, and without a floor here every
+        // wobble becomes a hop and the rider never settles on the water.
+        if needed < -g && surfer.vertical > LAUNCH_RISE {
             // The water dropped out from under him while he was going up.
             surfer.airborne = true;
             surfer.at.y += surfer.vertical * dt;
