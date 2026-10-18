@@ -1293,21 +1293,32 @@ mod tests {
         // Going straight, the board is flat.
         assert_eq!(lean(10.0, 0.0), 0.0);
 
-        // A hard carve at a typical riding speed leans hard: tan(l) = v w / g.
-        let clamp = TURN_LIMIT * 1.0 * TURN_GAIN_FIELD;
-        let l = lean(10.0, clamp);
-        let want = (10.0 * clamp.to_radians() / HEIGHT_FOR_SPEED).atan();
+        // Below the cap it is exactly the angle that balances the turn:
+        // tan(lean) = v w / g.
+        let gentle = 40.0;
+        let l = lean(6.0, gentle);
+        let want = (6.0 * gentle.to_radians() / HEIGHT_FOR_SPEED).atan();
         assert!((l - want).abs() < 1e-5, "{l} vs {want}");
+
+        // A hard carve asks for more than the board can give it. The
+        // balancing angle at the clamp is about sixty degrees, which puts
+        // half the board under the water it is riding on, so the lean is held
+        // short of it and the board stays on the surface.
+        let clamp = TURN_LIMIT * 1.0 * TURN_GAIN_FIELD;
+        let balancing = (10.0 * clamp.to_radians() / HEIGHT_FOR_SPEED).atan();
+        assert!(balancing.to_degrees() > 50.0, "{}", balancing.to_degrees());
+        let hard = lean(10.0, clamp);
+        assert!(hard < balancing, "the cap should bite on a hard carve");
         assert!(
-            l.to_degrees() > 50.0 && l.to_degrees() < 70.0,
+            hard.to_degrees() > 25.0 && hard.to_degrees() < 35.0,
             "a hard carve leans {} degrees",
-            l.to_degrees()
+            hard.to_degrees()
         );
 
         // It leans the other way turning the other way.
         assert!(lean(10.0, -clamp) < 0.0);
 
         // And it is capped, so one odd frame cannot lay the board flat.
-        assert!(lean(100.0, 900.0).to_degrees() < 70.0);
+        assert!(lean(100.0, 900.0).to_degrees() < 35.0);
     }
 }
