@@ -134,6 +134,15 @@ impl Default for Handling {
 /// under.
 pub const BURIED: f32 = 1.0;
 
+/// How fast the travel direction catches up with the heading, per second.
+///
+/// This is what decides the shape of a turn. It is **not** recovered -- the
+/// engine's momentum is a vector and its direction comes from a field whose
+/// meaning is still open -- so it is set from the recordings' own paths,
+/// which turn at a median of 26 to 72 degrees a second with a radius of 4 to
+/// 7 units.
+pub const GRIP: f32 = 0.85;
+
 /// How long taking off lasts, in seconds.
 ///
 /// The recordings spend 1.9% of their time in the take-off state against 1.1%
@@ -399,6 +408,15 @@ pub struct Surfer {
     pub speed: f32,
     /// Which way the board is pointing, in radians about the wave's up axis.
     pub heading: f32,
+    /// Which way the board is actually **going**, in the same radians.
+    ///
+    /// Not the same as the heading, and the difference is the whole look of a
+    /// carve: a board slides, and its velocity eases towards where it points
+    /// rather than snapping to it. Measured from the recordings' paths, a
+    /// real rider turns at a median of 26 to 72 degrees a second with a
+    /// radius of 4 to 7 units; a board whose travel follows its heading
+    /// exactly turns at the heading's own 100 to 346 and pivots on the spot.
+    pub travel: f32,
     /// The engine's turn state: the rate at `+0xa6c` and the accumulated
     /// angle at `+0xa58`.
     ///
@@ -445,6 +463,7 @@ impl Surfer {
             off_line: 0.0,
             speed: 0.0,
             heading: std::f32::consts::PI,
+            travel: std::f32::consts::PI,
             vertical: 0.0,
             airborne: false,
             was: Vec2::new(x, rows * 0.62),
@@ -585,12 +604,30 @@ pub fn drive(
         )
     };
 
-    // 3. The query walks across the wave along the heading. The crest is x and
-    // the face is the row axis, so the heading resolves into the two -- both
-    // in world units, so the velocity has one scale rather than two.
+    // 3. The board slides. The travel direction eases towards the heading
+    // rather than matching it, and the gap between them is the drift angle a
+    // carve is made of. Without this every degree of yaw is a degree of path
+    // and the board turns on the spot.
+    {
+        let mut gap = surfer.heading - surfer.travel;
+        while gap > std::f32::consts::PI {
+            gap -= std::f32::consts::TAU;
+        }
+        while gap < -std::f32::consts::PI {
+            gap += std::f32::consts::TAU;
+        }
+        // Grip rises with speed: a board moving slowly skates, a board with
+        // speed bites. Capped, so it never completes the turn in one frame.
+        let grip = (GRIP * (0.3 + surfer.speed.abs() / 12.0)).min(1.0 / dt.max(1e-4));
+        surfer.travel += gap * (dt * grip).min(1.0);
+    }
+
+    // The crest is x and the face is the row axis, so the travel direction
+    // resolves into the two -- both in world units, so the velocity has one
+    // scale rather than two.
     let rows = sample.rows();
-    surfer.x += surfer.speed * surfer.heading.cos() * dt;
-    surfer.off_line = (surfer.off_line + surfer.speed * surfer.heading.sin() * dt)
+    surfer.x += surfer.speed * surfer.travel.cos() * dt;
+    surfer.off_line = (surfer.off_line + surfer.speed * surfer.travel.sin() * dt)
         .clamp(-OFF_LINE_LIMIT, OFF_LINE_LIMIT);
     if surfer.speed.abs() > 1.0 {
         surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };

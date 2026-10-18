@@ -632,6 +632,10 @@ struct RideStats {
     /// Where the wave is standing up, and how fast that travels.
     peak_x: Option<f32>,
     peak_rate: Vec<f32>,
+    path_turn: Vec<f32>,
+    path_radius: Vec<f32>,
+    prev_xz: Option<Vec2>,
+    prev_ang: Option<f32>,
     /// How far the rider is from it.
     gap: Vec<f32>,
     /// Where the board was last frame, for the rates.
@@ -661,6 +665,10 @@ impl RideStats {
             path: 0.0,
             peak_x: None,
             peak_rate: Vec::new(),
+            path_turn: Vec::new(),
+            path_radius: Vec::new(),
+            prev_xz: None,
+            prev_ang: None,
             gap: Vec::new(),
             last: None,
         })
@@ -730,6 +738,9 @@ impl RideStats {
             "  covered {:.0} x {:.0} units, path {:.0}  (the demos: 78 x 29, path 669)",
             size.x, size.z, self.path
         );
+        line("path turn, deg/s", &self.path_turn);
+        line("path radius", &self.path_radius);
+        info!("    the demos: path turn p50 26-72, p90 251-435; radius p50 4-7");
         line("break travels /s", &self.peak_rate);
         line("distance from break", &self.gap);
         info!("  what he spent his time doing, against the recordings:");
@@ -2994,6 +3005,38 @@ fn ride(
             }
             stats.peak_x = Some(best_x);
             stats.gap.push((best_x - surfer.x).abs());
+        }
+        {
+            // The path's own turning, measured the way the demos were: the
+            // rate the direction of travel changes, and the radius that
+            // implies. The demos give p50 26-72 deg/s and a radius of 4-7.
+            let here = Vec2::new(surfer.at.x, surfer.at.z);
+            if let Some(prev) = stats.prev_xz {
+                let step = here - prev;
+                if step.length() > 1e-3 {
+                    let ang = step.y.atan2(step.x);
+                    if let Some(was) = stats.prev_ang {
+                        let mut d = ang - was;
+                        while d > std::f32::consts::PI {
+                            d -= std::f32::consts::TAU;
+                        }
+                        while d < -std::f32::consts::PI {
+                            d += std::f32::consts::TAU;
+                        }
+                        let rate = d.abs().to_degrees() / dt.max(1e-4);
+                        if rate < 2000.0 {
+                            stats.path_turn.push(rate);
+                            if d.abs() > 1e-4 {
+                                stats
+                                    .path_radius
+                                    .push(step.length() / dt.max(1e-4) / (d.abs() / dt.max(1e-4)));
+                            }
+                        }
+                    }
+                    stats.prev_ang = Some(ang);
+                }
+            }
+            stats.prev_xz = Some(here);
         }
         stats.box_lo = stats.box_lo.min(surfer.at);
         stats.box_hi = stats.box_hi.max(surfer.at);
