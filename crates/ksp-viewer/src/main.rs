@@ -637,6 +637,9 @@ struct RideStats {
     prev_xz: Option<Vec2>,
     prev_ang: Option<f32>,
     wipeouts: Vec<(surf::Wipeout, f32)>,
+    looked: bool,
+    on_rows: Vec<f32>,
+    on_crest: Vec<f32>,
     /// How far the rider is from it.
     gap: Vec<f32>,
     /// Where the board was last frame, for the rates.
@@ -671,6 +674,9 @@ impl RideStats {
             prev_xz: None,
             prev_ang: None,
             wipeouts: Vec::new(),
+            looked: false,
+            on_rows: Vec::new(),
+            on_crest: Vec::new(),
             gap: Vec::new(),
             last: None,
         })
@@ -713,6 +719,20 @@ impl RideStats {
         info!("  height {lo:.2} to {hi:.2}");
         let (lo, hi) = span(&self.rows);
         info!("  row {lo:.2} to {hi:.2}");
+        if !self.on_rows.is_empty() {
+            let (lo, hi) = span(&self.on_rows);
+            let (clo, chi) = span(&self.on_crest);
+            let behind = self
+                .on_rows
+                .iter()
+                .zip(&self.on_crest)
+                .filter(|(r, c)| *r < *c)
+                .count();
+            info!(
+                "  on a standing wave: row {lo:.2}..{hi:.2}, crest {clo:.1}..{chi:.1},                  behind it {:.1}% of the time",
+                100.0 * behind as f32 / self.on_rows.len() as f32
+            );
+        }
         let (lo, hi) = span(&self.off);
         info!("  off_line {lo:.2} to {hi:.2}");
         line("|sin heading|", &self.heading);
@@ -3026,6 +3046,24 @@ fn ride(
             stats.tubed += 1;
         }
         *stats.states.entry(rider_state.state).or_default() += 1;
+        // One look at the face, where the wave is actually standing.
+        if !stats.looked && surf::wave_height_at(&sample, surfer.x) > 2.0 {
+            stats.looked = true;
+            let rows = sample.rows();
+            let crest = surf::crest_row(&sample, surfer.x);
+            let line = warp
+                .ride_line
+                .as_ref()
+                .and_then(|s| sample.ride_row(s, surfer.x));
+            let mut profile = String::new();
+            let mut r = 0.0;
+            while r <= rows {
+                profile.push_str(&format!(" {r:.0}:{:.1}", sample.at(surfer.x, r).y));
+                r += 1.0;
+            }
+            info!("face at x {:.0}: crest row {crest:.1}, line {line:?}, rider {:.1}", surfer.x, surfer.row);
+            info!("  heights:{profile}");
+        }
         // Where the wave is actually standing up, and how fast that moves.
         {
             let rows = sample.rows();
@@ -3095,6 +3133,13 @@ fn ride(
             stats.path += surfer.at.distance(last);
         }
         stats.rows.push(surfer.row);
+        // Where he is across the face while there IS a face: on flat water
+        // the row means nothing, so the whole-run range tells you nothing
+        // about whether he ends up behind the wave.
+        if surf::wave_height_at(&sample, surfer.x) > 1.0 {
+            stats.on_rows.push(surfer.row);
+            stats.on_crest.push(surf::crest_row(&sample, surfer.x));
+        }
         stats.off.push(surfer.off_line);
         stats.heading.push(surfer.heading.sin().abs());
         // Rates, as `ridestats` measures them: world units a second across

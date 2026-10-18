@@ -736,14 +736,25 @@ pub fn drive(
     // The wave's own ride line supplies where across the face the query sits;
     // steering only moves the rider relative to it. Off the ends of the crest
     // the line has nothing to say, and the last row is held instead.
-    if let Some(row) = ride_line.and_then(|s| sample.ride_row(s, surfer.x)) {
+    let line = ride_line.and_then(|s| sample.ride_row(s, surfer.x));
+    if let Some(row) = line {
+        // Bounded by the wave itself: as far as the crest one way and as far
+        // as the water goes the other. The offset alone runs to fourteen
+        // units either way and the whole wave is about that wide, so without
+        // this he marches clean over the crest and down the back.
+        let (up, down) = face_limits(sample, surfer.x, row);
+        surfer.off_line = surfer.off_line.clamp(-up, down);
         surfer.row = row_at_distance(sample, surfer.x, row, surfer.off_line, rows);
     }
-    // Stay on the face. The crest is the top of the wave and everything past
-    // it is the back, where there is nothing to ride; without this a rider
-    // who steered too hard up the face went over the top and was stuck there.
-    let crest = crest_row(sample, surfer.x);
-    surfer.row = surfer.row.clamp((crest + 0.4).min(rows - 0.6), rows - 0.6);
+    // Stay on the **face**, which is the side of the crest the marker line is
+    // on. The crest is the top of the wave and the far side of it is the
+    // back, where there is nothing to ride and no way back over.
+    //
+    // Which side that is cannot be assumed. An earlier version held him above
+    // the crest row without asking, and at Bells the line sits at row 3 of
+    // 14 -- so it pinned him on the back of the wave, which is the opposite
+    // of what it was for.
+    surfer.row = surfer.row.clamp(0.6, rows - 0.6);
 
     // 4. The constraint, toward the surface point under the query.
     let target = sample.at(surfer.x, surfer.row);
@@ -901,6 +912,53 @@ pub const LIP_REACH: f32 = 1.2;
 
 /// How tall the wave has to be at him for the top of it to be a lip at all.
 pub const LIP_HEIGHT: f32 = 2.0;
+
+/// The world distance across the face between two rows at one crest position.
+pub fn span_between(sample: &WaveSample, x: f32, from: f32, to: f32) -> f32 {
+    const STEP: f32 = 0.25;
+    if (to - from).abs() < 1e-4 {
+        return 0.0;
+    }
+    let dir = (to - from).signum();
+    let mut row = from;
+    let mut here = sample.at(x, row);
+    let mut total = 0.0;
+    while (to - row) * dir > 0.0 {
+        let next_row = row + dir * STEP;
+        let next_row = if (to - next_row) * dir < 0.0 { to } else { next_row };
+        let next = sample.at(x, next_row);
+        total += (next - here).length();
+        row = next_row;
+        here = next;
+    }
+    total
+}
+
+/// How far either side of the marker line the rider may ride, in world units.
+///
+/// Returns `(towards_lower_rows, towards_higher_rows)`, both positive. The
+/// face is bounded by the crest on one side -- past it is the back of the
+/// wave, with nothing to ride and no way back over -- and by the end of the
+/// water on the other.
+///
+/// This has to be asked of the wave rather than assumed. At Bells the crest
+/// sits at row 9 and the line at 10.5, so the face is *above* the line's row;
+/// an earlier attempt assumed the opposite and pinned the rider on the back.
+pub fn face_limits(sample: &WaveSample, x: f32, line: f32) -> (f32, f32) {
+    let rows = sample.rows();
+    let crest = crest_row(sample, x);
+    // A margin so he rides up to the lip rather than over it.
+    const LIP: f32 = 0.5;
+    if crest < line {
+        let up = span_between(sample, x, line, (crest + LIP).min(line)).max(0.5);
+        let down = span_between(sample, x, line, rows - 0.6).max(0.5);
+        (up, down)
+    } else {
+        let up = span_between(sample, x, line, 0.6).max(0.5);
+        let down = span_between(sample, x, line, (crest - LIP).max(line)).max(0.5);
+        (up, down)
+    }
+}
 
 /// The row of the crest at a crest position: the highest water across the
 /// face.
