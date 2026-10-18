@@ -919,8 +919,14 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     if surfer.airborne {
         let (sin_h, cos_h) = surfer.heading.sin_cos();
         let flat = Vec3::new(cos_h, 0.0, sin_h);
-        // Pitched by the flight path: nose up going up, down coming down.
-        let along = (flat * surfer.speed.abs().max(1.0) + Vec3::Y * surfer.vertical)
+        // Pitched by the flight path -- nose up going up, down coming down --
+        // but only partly. Taking the whole flight angle stands the board on
+        // its tail the moment he is dropping faster than he is travelling,
+        // and a rider who has just come off the lip at four units a second is
+        // doing exactly that.
+        const PITCH: f32 = 0.45;
+        let along = (flat * surfer.speed.abs().max(1.0)
+            + Vec3::Y * surfer.vertical * PITCH)
             .normalize_or(flat);
         let right = Vec3::Y.cross(along).normalize_or(Vec3::Z);
         let up = along.cross(right).normalize_or(Vec3::Y);

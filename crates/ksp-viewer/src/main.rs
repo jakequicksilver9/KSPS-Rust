@@ -2019,6 +2019,7 @@ fn orbit(
     pads: Query<&bevy::input::gamepad::Gamepad>,
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
+    rider: Option<Res<surf::Surfer>>,
     mut camera: Query<&mut Transform, With<Orbit>>,
 ) {
     // The right stick swings the camera, the same way dragging does.
@@ -2044,7 +2045,15 @@ fn orbit(
             .and_then(|d| d.velocity())
             .filter(|v| v.length() > 1.0)
             .map(|v| v.normalize())
-            .unwrap_or_else(|| (target.rotation * Vec3::Z).normalize_or(Vec3::X));
+            .unwrap_or_else(|| {
+                // Where he is **going**, not where the board points. The two
+                // are different now that the board slides, and a camera on
+                // the board's nose swings sideways through every carve.
+                rider
+                    .as_ref()
+                    .map(|s| Vec3::new(s.travel.cos(), 0.0, s.travel.sin()))
+                    .unwrap_or_else(|| (target.rotation * Vec3::Z).normalize_or(Vec3::X))
+            });
         // **Trail the turn.** Taking the camera's direction from the board's
         // instantaneous facing swings the whole world round every time he
         // turns -- and he turns at up to 346 degrees a second -- so the rider
