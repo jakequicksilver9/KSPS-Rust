@@ -240,6 +240,20 @@ pub const GRACE: f32 = 2.5;
 /// The face is the steep side, found by asking which side of the crest needs
 /// less surface to fall half the wave's height.
 pub fn face_z_band(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
+    let (lo, hi) = face_rows(sample, x)?;
+    let a = sample.at(x, lo).z;
+    let b = sample.at(x, hi).z;
+    Some((a.min(b), a.max(b)))
+}
+
+/// The same stretch of wave, as the rows that bound it.
+///
+/// Needed as rows as well as z because one z can cross the wave twice -- the
+/// flat in front and the face above it, and rows either side of the crest --
+/// so the search for the water under a rider has to be told which rows are
+/// his. Without that it picked crossings on the back of the wave and
+/// teleported him between sheets.
+pub fn face_rows(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
     let rows = sample.rows();
     let mut crest = 0.0f32;
     let mut top = f32::MIN;
@@ -297,7 +311,10 @@ pub fn face_z_band(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
     let mut top = crest;
     let mut r = crest;
     loop {
-        let next = if down { r + 0.25 } else { r - 0.25 };
+        // Towards the face. `down` says the face is at the lower rows, so the
+        // walk out of the wall goes down them; stepping the other way put the
+        // top of the rail on the back of the wave and let the rider onto it.
+        let next = if down { r - 0.25 } else { r + 0.25 };
         if next < 0.0 || next > rows {
             break;
         }
@@ -311,9 +328,7 @@ pub fn face_z_band(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
             break;
         }
     }
-    let a = sample.at(x, top).z;
-    let b = sample.at(x, out).z;
-    Some((a.min(b), a.max(b)))
+    Some((top.min(out), top.max(out)))
 }
 
 /// The stretch of crest where the wave is standing up, as `(from, to)`.
@@ -929,7 +944,10 @@ pub fn drive(
         }
         None => moved.z,
     };
-    let (water, row) = sample.height_at(x, z);
+    // Asked within the rows he may ride and relative to the row he was on, so
+    // he stays on one sheet of water where the wave crosses a z more than
+    // once. See `height_within`.
+    let (water, row) = sample.height_within(x, z, Some(surfer.row), face_rows(sample, x));
     surfer.x = x;
     surfer.row = row.clamp(0.0, rows);
     // Kept for the readout; nothing steers by it.

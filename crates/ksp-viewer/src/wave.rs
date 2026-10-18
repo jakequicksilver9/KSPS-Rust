@@ -861,23 +861,47 @@ impl WaveSample<'_> {
 
     /// The same, but staying on the sheet of water the rider is already on.
     ///
-    /// A breaking wave is multivalued in z: at Bells rows 6 to 9 all sit at
-    /// z -23 with heights from 3.5 to 4.5, because that stretch of the face
-    /// is a vertical wall. Taking the highest crossing snapped a rider three
-    /// units upward the instant he touched it -- 201 units a second of
-    /// vertical rate in one frame, against the 15 to 35 the recordings hold
-    /// at their very fastest -- and threw him into the air from a standing
-    /// ride. A surfer stays on the water he is on, so the crossing nearest
-    /// his present height is the one that is his.
+    /// A breaking wave is multivalued in z: one z crosses the flat in front
+    /// of the wave and the face above it, and at Bells a whole stretch of
+    /// rows shares a single z where the profile goes vertical. Taking the
+    /// highest crossing flips between sheets as the surface animates -- the
+    /// rider's row was seen jumping between 2.5 and 9.3 at one z, which
+    /// teleported him 1.6 units of height in a frame, three times the fastest
+    /// rate in any recording.
+    ///
+    /// So the crossing nearest the row he was on is his. Keyed on the row and
+    /// not on his height: height traps him, because once he is low the low
+    /// sheet is always the nearer one and he can never climb, while his row
+    /// moves smoothly as he rides up the face.
     pub fn height_near(&self, x: f32, z: f32, near: Option<f32>) -> (f32, f32) {
+        self.height_within(x, z, near, None)
+    }
+
+    /// The same, with the search confined to a span of rows.
+    ///
+    /// One z crosses a breaking wave more than once -- the flat in front, the
+    /// face above it, and the back beyond the crest -- so which crossing is
+    /// the rider's cannot be decided from z alone. Told which rows he may be
+    /// on, the question has one answer.
+    pub fn height_within(
+        &self,
+        x: f32,
+        z: f32,
+        near: Option<f32>,
+        within: Option<(f32, f32)>,
+    ) -> (f32, f32) {
         let rows = self.rows();
         let mut best = (0.0f32, 0.0f32);
         let mut best_gap = f32::MAX;
         let mut top: Option<(f32, f32)> = None;
 
-        let mut r = 0.0;
+        let (from, to) = match within {
+            Some((a, b)) => (a.max(0.0), b.min(rows)),
+            None => (0.0, rows),
+        };
+        let mut r = from;
         let mut previous: Option<(f32, f32, f32)> = None;
-        while r <= rows {
+        while r <= to {
             let p = self.at(x, r);
             let gap = (p.z - z).abs();
             if gap < best_gap {
@@ -894,8 +918,8 @@ impl WaveSample<'_> {
                 let y = py + (p.y - py) * k;
                 let row = pr + (r - pr) * k;
                 let better = match (top, near) {
-                    // Nearest to where he already is, when that is known.
-                    (Some((ty, _)), Some(was)) => (y - was).abs() < (ty - was).abs(),
+                    // On the sheet he was on, when that is known.
+                    (Some((_, tr)), Some(was)) => (row - was).abs() < (tr - was).abs(),
                     // Otherwise the highest, so an overhang reads as the lip
                     // rather than as the water underneath it.
                     (Some((ty, _)), None) => y > ty,

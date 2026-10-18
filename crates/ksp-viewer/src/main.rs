@@ -3264,7 +3264,15 @@ fn ride(
         stats.rows.push(surfer.row);
         stats.world_y.push(surfer.at.y);
         if let Some(was) = stats.prev_y {
-            stats.rise.push((surfer.at.y - was).abs() / SCRIPTED_STEP);
+            let rate = (surfer.at.y - was).abs() / SCRIPTED_STEP;
+            stats.rise.push(rate);
+            if rate > 40.0 {
+                info!(
+                    "  JUMP {:.2} -> {:.2} at x {:.1} z {:.1} row {:.2} air {} rate {:.0}",
+                    was, surfer.at.y, surfer.at.x, surfer.at.z, surfer.row,
+                    surfer.airborne, rate
+                );
+            }
         }
         stats.prev_y = Some(surfer.at.y);
         // Where he is across the face while there IS a face: on flat water
