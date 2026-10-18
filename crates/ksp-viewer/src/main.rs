@@ -640,6 +640,8 @@ struct RideStats {
     looked: bool,
     on_rows: Vec<f32>,
     on_crest: Vec<f32>,
+    up_face: Vec<f32>,
+    slope: Vec<f32>,
     /// How far the rider is from it.
     gap: Vec<f32>,
     /// Where the board was last frame, for the rates.
@@ -677,6 +679,8 @@ impl RideStats {
             looked: false,
             on_rows: Vec::new(),
             on_crest: Vec::new(),
+            up_face: Vec::new(),
+            slope: Vec::new(),
             gap: Vec::new(),
             last: None,
         })
@@ -722,15 +726,20 @@ impl RideStats {
         if !self.on_rows.is_empty() {
             let (lo, hi) = span(&self.on_rows);
             let (clo, chi) = span(&self.on_crest);
-            let behind = self
-                .on_rows
-                .iter()
-                .zip(&self.on_crest)
-                .filter(|(r, c)| *r < *c)
-                .count();
+            // "Behind" is not a side of the crest -- which side is the face
+            // depends on the wave -- so it is counted where it can be seen:
+            // water with no slope under him is not a face.
+            let behind = self.slope.iter().filter(|s| **s < 0.15).count();
             info!(
-                "  on a standing wave: row {lo:.2}..{hi:.2}, crest {clo:.1}..{chi:.1},                  behind it {:.1}% of the time",
-                100.0 * behind as f32 / self.on_rows.len() as f32
+                "  on a standing wave: row {lo:.2}..{hi:.2}, crest {clo:.1}..{chi:.1},                  off the face {:.1}% of the time",
+                100.0 * behind as f32 / self.slope.len().max(1) as f32
+            );
+            line("height up the face", &self.up_face);
+            line("slope under him", &self.slope);
+            let flat = self.slope.iter().filter(|s| **s < 0.15).count();
+            info!(
+                "  on flat water beside the wave {:.1}% of the time",
+                100.0 * flat as f32 / self.slope.len().max(1) as f32
             );
         }
         let (lo, hi) = span(&self.off);
@@ -3047,22 +3056,43 @@ fn ride(
         }
         *stats.states.entry(rider_state.state).or_default() += 1;
         // One look at the face, where the wave is actually standing.
-        if !stats.looked && surf::wave_height_at(&sample, surfer.x) > 2.0 {
+        if !stats.looked && surf::wave_height_at(&sample, surf::breaking_x(&sample)) > 4.5 {
             stats.looked = true;
             let rows = sample.rows();
-            let crest = surf::crest_row(&sample, surfer.x);
+            // At the breaking section, which is the only place worth riding.
+            let surfer_x = surf::breaking_x(&sample);
+            let crest = surf::crest_row(&sample, surfer_x);
             let line = warp
                 .ride_line
                 .as_ref()
-                .and_then(|s| sample.ride_row(s, surfer.x));
+                .and_then(|s| sample.ride_row(s, surfer_x));
             let mut profile = String::new();
             let mut r = 0.0;
             while r <= rows {
-                profile.push_str(&format!(" {r:.0}:{:.1}", sample.at(surfer.x, r).y));
+                let q = sample.at(surfer_x, r);
+                profile.push_str(&format!(" {r:.0}:(y{:.1} z{:.0})", q.y, q.z));
                 r += 1.0;
             }
-            info!("face at x {:.0}: crest row {crest:.1}, line {line:?}, rider {:.1}", surfer.x, surfer.row);
+            info!("breaking face at x {surfer_x:.0}: crest row {crest:.1}, line {line:?}, rider at x {:.0} row {:.1}", surfer.x, surfer.row);
             info!("  heights:{profile}");
+            // How wide the rideable part of the wave actually is, in x.
+            let (s_from, s_to) = surf::standing_section(&sample);
+            let mut tall_from = f32::MAX;
+            let mut tall_to = f32::MIN;
+            let mut x = s_from;
+            while x <= s_to {
+                if surf::wave_height_at(&sample, x) > 2.0 {
+                    tall_from = tall_from.min(x);
+                    tall_to = tall_to.max(x);
+                }
+                x += 1.0;
+            }
+            info!(
+                "  standing {s_from:.0}..{s_to:.0} ({:.0} wide); over 2 units tall                  {tall_from:.0}..{tall_to:.0} ({:.0} wide); rider {:.0} from the peak",
+                s_to - s_from,
+                tall_to - tall_from,
+                (surfer.x - surfer_x).abs()
+            );
         }
         // Where the wave is actually standing up, and how fast that moves.
         {
@@ -3136,9 +3166,25 @@ fn ride(
         // Where he is across the face while there IS a face: on flat water
         // the row means nothing, so the whole-run range tells you nothing
         // about whether he ends up behind the wave.
-        if surf::wave_height_at(&sample, surfer.x) > 1.0 {
+        let tall = surf::wave_height_at(&sample, surfer.x);
+        if tall > 1.0 {
             stats.on_rows.push(surfer.row);
             stats.on_crest.push(surf::crest_row(&sample, surfer.x));
+            // How far up the face he is, as a share of the wave's height
+            // there. On the face this is a real fraction; sitting on the flat
+            // water beside the wave it is nothing, however near the wave he
+            // happens to be.
+            stats.up_face.push((surfer.at.y / tall).clamp(-0.5, 1.5));
+            // And how steep the water is under him. A face is steep; the flat
+            // either side of it is not.
+            let a = sample.at(surfer.x, (surfer.row - 0.5).max(0.0));
+            let b = sample.at(surfer.x, (surfer.row + 0.5).min(sample.rows()));
+            let run = ((b.x - a.x).powi(2) + (b.z - a.z).powi(2)).sqrt();
+            stats.slope.push(if run > 1e-3 {
+                ((b.y - a.y) / run).abs()
+            } else {
+                0.0
+            });
         }
         stats.off.push(surfer.off_line);
         stats.heading.push(surfer.heading.sin().abs());

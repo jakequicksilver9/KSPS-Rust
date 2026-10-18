@@ -633,7 +633,10 @@ pub fn drive(
     surfer: &mut Surfer,
     handling: &Handling,
     sample: &WaveSample,
-    ride_line: Option<&ksp_formats::spline::Spline>,
+    // Kept: the marker line is the engine's own query path and still worth
+    // having, but it is not where the rider sits -- at Bells it lies on the
+    // gentle back of the wave.
+    _ride_line: Option<&ksp_formats::spline::Spline>,
     steer: f32,
     thrust: f32,
     dt: f32,
@@ -736,15 +739,26 @@ pub fn drive(
     // The wave's own ride line supplies where across the face the query sits;
     // steering only moves the rider relative to it. Off the ends of the crest
     // the line has nothing to say, and the last row is held instead.
-    let line = ride_line.and_then(|s| sample.ride_row(s, surfer.x));
-    if let Some(row) = line {
-        // Bounded by the wave itself: as far as the crest one way and as far
-        // as the water goes the other. The offset alone runs to fourteen
-        // units either way and the whole wave is about that wide, so without
-        // this he marches clean over the crest and down the back.
-        let (up, down) = face_limits(sample, surfer.x, row);
-        surfer.off_line = surfer.off_line.clamp(-up, down);
-        surfer.row = row_at_distance(sample, surfer.x, row, surfer.off_line, rows);
+    // Across the face: measured from the foot of the steep side, with the
+    // rider's offset moving him up and down it. The marker line is not used
+    // here -- at Bells it lies on the gentle back of the wave, and placing
+    // the rider on it is what left him behind the thing he is meant to ride.
+    {
+        let (lo, hi) = face_band(sample, surfer.x);
+        let across = span_between(sample, surfer.x, lo, hi).max(0.5);
+        surfer.off_line = surfer.off_line.clamp(-across * 0.5, across * 0.5);
+        // Neutral is part-way up the face; steering takes him from there.
+        let from_foot = across * FACE_BIAS + surfer.off_line;
+        let foot_first = lo < hi;
+        let start = if foot_first { lo } else { hi };
+        let dir = if foot_first { 1.0 } else { -1.0 };
+        surfer.row = row_at_distance(
+            sample,
+            surfer.x,
+            start,
+            from_foot.clamp(0.0, across) * dir,
+            rows,
+        );
     }
     // Stay on the **face**, which is the side of the crest the marker line is
     // on. The crest is the top of the wave and the far side of it is the
@@ -934,29 +948,79 @@ pub fn span_between(sample: &WaveSample, x: f32, from: f32, to: f32) -> f32 {
     total
 }
 
+/// Whether the face -- the steep, rideable side -- is below the crest row.
+///
+/// Measured, because it cannot be assumed: it is where the water stands up,
+/// and the two sides of a breaking wave are not alike. The span of surface
+/// needed to fall half the wave's height is taken on each side of the crest,
+/// and the shorter one is the face.
+pub fn face_below_crest(sample: &WaveSample, x: f32, crest: f32) -> bool {
+    let rows = sample.rows();
+    let top = sample.at(x, crest).y;
+    let half = top * 0.5;
+    // How far along the surface, each way, until the water is half as high.
+    let reach = |dir: f32| {
+        let mut r = crest;
+        let mut here = sample.at(x, r);
+        let mut span = 0.0;
+        while r >= 0.0 && r <= rows {
+            let next_row = r + dir * 0.25;
+            if next_row < 0.0 || next_row > rows {
+                break;
+            }
+            let next = sample.at(x, next_row);
+            span += (next - here).length();
+            r = next_row;
+            here = next;
+            if here.y <= half {
+                return span;
+            }
+        }
+        f32::MAX
+    };
+    reach(-1.0) < reach(1.0)
+}
+
+/// How far up the face the rider sits when he is not steering, as a share of
+/// the distance from the marker line to the crest.
+///
+/// Measured rather than chosen: at zero he sits at the foot of the face, and
+/// at one he is up under the lip. Half-way up is where a rider trims.
+pub const FACE_BIAS: f32 = 0.55;
+
 /// How far either side of the marker line the rider may ride, in world units.
 ///
-/// Returns `(towards_lower_rows, towards_higher_rows)`, both positive. The
-/// face is bounded by the crest on one side -- past it is the back of the
-/// wave, with nothing to ride and no way back over -- and by the end of the
-/// water on the other.
+/// Where the rider may be across the face, as `(from_row, to_row)`.
 ///
-/// This has to be asked of the wave rather than assumed. At Bells the crest
-/// sits at row 9 and the line at 10.5, so the face is *above* the line's row;
-/// an earlier attempt assumed the opposite and pinned the rider on the back.
-pub fn face_limits(sample: &WaveSample, x: f32, line: f32) -> (f32, f32) {
+/// The band runs from just under the lip down to the foot of the face, on
+/// whichever side of the crest is the steep one. The marker line is **not**
+/// used for this: at Bells it sits on the gentle back of the wave, and
+/// placing the rider there is what left him behind it.
+pub fn face_band(sample: &WaveSample, x: f32) -> (f32, f32) {
     let rows = sample.rows();
     let crest = crest_row(sample, x);
-    // A margin so he rides up to the lip rather than over it.
-    const LIP: f32 = 0.5;
-    if crest < line {
-        let up = span_between(sample, x, line, (crest + LIP).min(line)).max(0.5);
-        let down = span_between(sample, x, line, rows - 0.6).max(0.5);
-        (up, down)
+    let top = sample.at(x, crest).y;
+    // A margin so he rides under the lip rather than over it.
+    const LIP: f32 = 0.6;
+    // The foot of the face: where the water has come back down to nothing.
+    let foot = |dir: f32| {
+        let mut r = crest;
+        while r >= 0.0 && r <= rows {
+            let next = r + dir * 0.25;
+            if next < 0.0 || next > rows {
+                break;
+            }
+            r = next;
+            if sample.at(x, r).y <= top * 0.1 {
+                break;
+            }
+        }
+        r
+    };
+    if face_below_crest(sample, x, crest) {
+        (foot(-1.0).max(0.6), (crest - LIP).max(0.6))
     } else {
-        let up = span_between(sample, x, line, 0.6).max(0.5);
-        let down = span_between(sample, x, line, (crest - LIP).max(line)).max(0.5);
-        (up, down)
+        ((crest + LIP).min(rows - 0.6), foot(1.0).min(rows - 0.6))
     }
 }
 
