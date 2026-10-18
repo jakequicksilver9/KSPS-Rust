@@ -2889,7 +2889,14 @@ fn ride(
     // twenty-two times more path than progress.
     if let Some(stats) = stats.as_mut() {
         stats.elapsed += time.delta_secs().min(0.05);
-        controls.thrust = 1.0;
+        // Pump down the line, not through the carve. Holding it the whole
+        // time pins him at the ceiling and the measured spread collapses --
+        // the recordings run from a tenth percentile of 2 to a maximum of 30.
+        controls.thrust = if (stats.elapsed / 2.2).fract() < 0.62 {
+            1.0
+        } else {
+            0.0
+        };
         // A closed loop, because open-loop input does not ride a wave: a sine
         // sits near centre and measures the ramp, a square wave pins the turn
         // at its clamp and spins the board in circles. A player steers
@@ -2923,7 +2930,17 @@ fn ride(
         } else {
             std::f32::consts::PI
         };
-        let weave = 1.0 * (stats.elapsed * std::f32::consts::TAU / 3.0).sin();
+        // Drive, then carve, then drive. A pilot that turns without pause
+        // never lets speed build, and the measurement then says the rider
+        // cannot go fast when it is the pilot that will not let him. The
+        // recordings' riders spend most of a ride driving down the line.
+        let cycle = (stats.elapsed / 2.2).fract();
+        let weave = if cycle < 0.62 {
+            // Down the line, holding whatever he has.
+            0.15 * (stats.elapsed * std::f32::consts::TAU / 2.2).sin()
+        } else {
+            1.2 * ((cycle - 0.62) / 0.38 * std::f32::consts::PI).sin()
+        };
         let want = toward + weave;
         let error = {
             let mut e = want - surfer.heading;

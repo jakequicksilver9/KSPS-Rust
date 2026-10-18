@@ -142,13 +142,21 @@ pub const BURIED: f32 = 1.0;
 /// climbing, and he never slows down at all.
 pub const SCRUB: f32 = 1.5;
 
+/// How much speed the wave's own rise gives a rider riding it.
+///
+/// Not recovered: the engine's rider is assigned a solved point rather than
+/// accelerated, so whatever does this there is not a term anyone wrote. Set
+/// against the recordings, whose speeds reach 23.9 to 30 -- well past the
+/// 16 a drop down a 5.8-unit face is worth.
+pub const PUMP_GAIN: f32 = 2.4;
+
 /// The fastest a rider can get by working the board alone.
 ///
 /// Past this the thrust does nothing and the speed has to come from the wave.
 /// Sized at the recordings' own median, 8.7 to 10.4: that is what a rider
 /// cruises at, and anything above it in the demos is bought by dropping down
 /// the face rather than by pushing.
-pub const PUMP_CEILING: f32 = 9.5;
+pub const PUMP_CEILING: f32 = 13.0;
 
 /// How fast he has to be rising for the water leaving him to be an air.
 ///
@@ -799,6 +807,16 @@ pub fn drive(
             surfer.airborne = true;
             surfer.at.y += surfer.vertical * dt;
         } else {
+            // The wave doing work. A surfer generates speed by weighting the
+            // board while the face rises under him -- pumping -- and that is
+            // energy the wave puts in, not energy he trades for height. It
+            // is also the only thing that can take him past what a drop down
+            // the face is worth: this one is 5.8 units tall, so gravity alone
+            // caps him near 16, and the recordings reach 30.
+            if smoothed > 0.0 {
+                surfer.speed = (surfer.speed + smoothed * PUMP_GAIN * dt)
+                    .min(handling.top_speed);
+            }
             surfer.vertical = smoothed;
             surfer.at.y = target.y;
         }
