@@ -190,11 +190,6 @@ fn rider_clip(
 #[derive(Component)]
 struct RiderAnchor(f32);
 
-/// How fast the lift chases the lowest bone, per second.
-///
-/// Fast enough to follow a clip change within a few frames, slow enough that
-/// a single odd frame of animation does not jolt him.
-const PLANT_RATE: f32 = 12.0;
 
 /// The clip the rider holds while surfing.
 ///
@@ -553,7 +548,6 @@ fn spawn_rider(
 /// The anchor takes the board's place and heading but not its scale, and the
 /// clip poses the bones under it.
 fn carry_rider(
-    time: Res<Time>,
     demo: Option<Res<demo::Demo>>,
     surfer: Option<Res<surf::Surfer>>,
     rig: Option<Res<anim::Rig>>,
@@ -588,12 +582,18 @@ fn carry_rider(
         if let Some(lowest) = lowest
             && !airborne
         {
-            let error = board.translation.y - lowest;
-            let k = (time.delta_secs() * PLANT_RATE).min(1.0);
-            lift.0 += error * k;
+            // Corrected outright, not eased. The plant measures where his
+            // lowest bone actually ended up last frame, so a full correction
+            // settles in one frame and cannot overshoot; easing it left him
+            // hanging in the air for a third of a second every time the clip
+            // changed, which is every time he starts a turn.
+            lift.0 += board.translation.y - lowest;
         }
         t.rotation = board.rotation;
-        t.translation = board.translation + board.rotation * Vec3::Y * lift.0;
+        // Lifted along **world** up, not the board's. The board banks hard in
+        // a turn, and a lift along its own up swings out sideways with it and
+        // takes the surfer off the deck.
+        t.translation = board.translation + Vec3::Y * lift.0;
     }
 }
 

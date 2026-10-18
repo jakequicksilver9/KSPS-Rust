@@ -134,13 +134,20 @@ impl Default for Handling {
 /// under.
 pub const BURIED: f32 = 1.0;
 
+/// The speed a carve will not take him below.
+///
+/// Turning costs speed -- that is the whole exchange a surf game runs on --
+/// but a board that can be scrubbed to a standstill leaves the rider stalled
+/// on the face with no way off it. He keeps enough to steer with.
+pub const CARVE_FLOOR: f32 = 3.0;
+
 /// How much of his speed a fully sideways board scrubs away, per second.
 ///
 /// Set against the recordings: with it the median comes out at 8.7 to 10.4
 /// and the tenth percentile at 2 to 4, which is a rider who sometimes has to
 /// work for his speed again. Without it nothing takes speed away except
 /// climbing, and he never slows down at all.
-pub const SCRUB: f32 = 1.5;
+pub const SCRUB: f32 = 0.85;
 
 /// How much speed the wave's own rise gives a rider riding it.
 ///
@@ -698,8 +705,12 @@ pub fn drive(
         // it is the only thing in the model that takes speed away from a
         // rider who is not climbing: without it he accumulates and never
         // drops below ten, where the recordings' tenth percentile is 2 to 4.
+        // A carve costs speed; it does not stop the board dead. Scrubbing
+        // hard enough to take him to nothing leaves him stalled on the face
+        // with no way off it, which is worse than not scrubbing at all.
         let drift = gap.sin().abs();
-        surfer.speed -= surfer.speed * drift * SCRUB * dt;
+        let keep = (surfer.speed - surfer.speed * drift * SCRUB * dt).max(0.0);
+        surfer.speed = keep.max(surfer.speed.min(CARVE_FLOOR));
     }
 
     // The crest is x and the face is the row axis, so the travel direction
@@ -728,7 +739,11 @@ pub fn drive(
     if let Some(row) = ride_line.and_then(|s| sample.ride_row(s, surfer.x)) {
         surfer.row = row_at_distance(sample, surfer.x, row, surfer.off_line, rows);
     }
-    surfer.row = surfer.row.clamp(0.6, rows - 0.6);
+    // Stay on the face. The crest is the top of the wave and everything past
+    // it is the back, where there is nothing to ride; without this a rider
+    // who steered too hard up the face went over the top and was stuck there.
+    let crest = crest_row(sample, surfer.x);
+    surfer.row = surfer.row.clamp((crest + 0.4).min(rows - 0.6), rows - 0.6);
 
     // 4. The constraint, toward the surface point under the query.
     let target = sample.at(surfer.x, surfer.row);
@@ -887,6 +902,27 @@ pub const LIP_REACH: f32 = 1.2;
 /// How tall the wave has to be at him for the top of it to be a lip at all.
 pub const LIP_HEIGHT: f32 = 2.0;
 
+/// The row of the crest at a crest position: the highest water across the
+/// face.
+///
+/// Everything at a lower row index than this is the back of the wave. A rider
+/// who crosses it is behind the wall with no face to ride and no way back
+/// over, which is where players were getting stuck.
+pub fn crest_row(sample: &WaveSample, x: f32) -> f32 {
+    let rows = sample.rows();
+    let (mut best, mut best_y) = (0.0f32, f32::MIN);
+    let mut r = 0.0;
+    while r <= rows {
+        let y = sample.at(x, r).y;
+        if y > best_y {
+            best_y = y;
+            best = r;
+        }
+        r += 0.5;
+    }
+    best
+}
+
 /// Whether he is running along the top of the breaking wave.
 pub fn on_the_lip(sample: &WaveSample, x: f32, row: f32, at: Vec3) -> bool {
     let rows = sample.rows();
@@ -979,6 +1015,14 @@ fn row_at_distance(
     row
 }
 
+/// How much of the water's slope the board lies down on, rather than planing
+/// across it.
+///
+/// A board that takes the whole slope stands on its nose on a steep face. One
+/// that takes none of it floats flat through a wave it is supposed to be
+/// riding. This is the share of the contact points' pitch that is kept.
+pub const PLANE: f32 = 0.45;
+
 /// Half the board's width, for the contact points that give it its bank.
 const HALF_WIDTH: f32 = 0.35;
 
@@ -993,7 +1037,10 @@ const HALF_WIDTH: f32 = 0.35;
 /// about 59 degrees, which is what a hard carve looks like. The cap keeps a
 /// momentary spike from laying the board flat on the water.
 pub fn lean(speed: f32, turn_rate_degrees: f32) -> f32 {
-    const MOST: f32 = 1.15;
+    // Capped well short of the balancing angle. A board at sixty degrees has
+    // half its width below the water it is riding on, and what reads as a
+    // hard carve on screen is nearer thirty.
+    const MOST: f32 = 0.52;
     let omega = turn_rate_degrees.to_radians();
     (speed.abs() * omega / ksp_formats::rider::HEIGHT_FOR_SPEED)
         .atan()
@@ -1057,9 +1104,14 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     let tail = at(-HALF_LEN, 0.0);
     let mid = at(0.0, 0.0);
 
-    // Along the board: nose minus tail, so it pitches with the water under it.
+    // Along the board: nose minus tail, so it pitches with the water under
+    // it -- but only partly. A board **planes**: it rides across a slope
+    // rather than lying down on it, and taking the contact points whole
+    // stands it on its nose wherever the face is steep, which is everywhere
+    // worth riding.
     let fallback = Vec3::new(cos_h, 0.0, sin_h);
-    let along = (nose - tail).normalize_or(fallback);
+    let conform = (nose - tail).normalize_or(fallback);
+    let along = fallback.lerp(conform, PLANE).normalize_or(fallback);
     // Across it: from the surface, so it banks with the face.
     let across = at(0.0, HALF_WIDTH) - at(0.0, -HALF_WIDTH);
     let up = along.cross(across).normalize_or(Vec3::Y);
@@ -1070,9 +1122,14 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
 
     // Lean into the turn. A surfer banks to carve, and the angle is not a
     // choice: it is what balances the turn at this speed and rate.
-    let bank = Quat::from_axis_angle(along, lean(surfer.speed, surfer.turn.rate));
+    let tilt = lean(surfer.speed, surfer.turn.rate);
+    let bank = Quat::from_axis_angle(along, tilt);
     let up = bank * up;
     let right = bank * right;
+    // Lifted by what the bank buries. Rotating about the board's centre line
+    // puts its lower rail under the surface; raising it by the half-width
+    // that rail drops keeps the board on the water it is turning on.
+    let clear = HALF_WIDTH * tilt.abs().sin();
 
     // Sit the board on the mean of its contact points rather than on its
     // middle, so a board spanning a crest rides it instead of cutting in.
@@ -1085,7 +1142,7 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
         (nose + tail + mid) / 3.0
     };
     Transform {
-        translation: seat + up * CONTACT_HEIGHT,
+        translation: seat + up * (CONTACT_HEIGHT + clear),
         rotation: Quat::from_mat3(&Mat3::from_cols(right, up, along)),
         scale: Vec3::splat(BOARD_SCALE),
     }
