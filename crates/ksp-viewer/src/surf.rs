@@ -875,6 +875,26 @@ pub fn lean(speed: f32, turn_rate_degrees: f32) -> f32 {
 }
 
 pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
+    // In the air the board flies: its attitude comes from where it is going,
+    // not from water it is no longer touching. Built from the surface
+    // contacts it would take the shape of the wave several units below him,
+    // which is what put the board at an angle to the rider on every jump.
+    if surfer.airborne {
+        let (sin_h, cos_h) = surfer.heading.sin_cos();
+        let flat = Vec3::new(cos_h, 0.0, sin_h);
+        // Pitched by the flight path: nose up going up, down coming down.
+        let along = (flat * surfer.speed.abs().max(1.0) + Vec3::Y * surfer.vertical)
+            .normalize_or(flat);
+        let right = Vec3::Y.cross(along).normalize_or(Vec3::Z);
+        let up = along.cross(right).normalize_or(Vec3::Y);
+        let bank = Quat::from_axis_angle(along, lean(surfer.speed, surfer.turn.rate));
+        return Transform {
+            translation: surfer.at + (bank * up) * CONTACT_HEIGHT,
+            rotation: Quat::from_mat3(&Mat3::from_cols(bank * right, bank * up, along)),
+            scale: Vec3::splat(BOARD_SCALE),
+        };
+    }
+
     // Three contact points -- nose, middle, tail -- each put on the water,
     // and the board laid through them. `FUN_005acd90` does exactly this with
     // the board's three points, which is the engine's own account of how a

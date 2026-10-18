@@ -299,6 +299,14 @@ pub fn pose(mut rig: ResMut<Rig>, time: Res<Time>, mut joints: Query<&mut Transf
         .zip(&rig.joints)
         .map(|(bone, &joint)| {
             let mut transform = bone.rest;
+            // The root sits exactly where it is hung from. Its rest position
+            // is the figure's origin inside the mesh and its clip track is
+            // the figure's path through the world; with the rig hanging off a
+            // board, both are offsets from a place the board already decides,
+            // and either one leaves the surfer standing beside his board.
+            if bone.parent.is_none() {
+                transform.translation = Vec3::ZERO;
+            }
             if let Some(node) = bone.node.and_then(|i| clip.nodes.get(i))
                 && let Some(track) = &node.track
             {
@@ -308,9 +316,17 @@ pub fn pose(mut rig: ResMut<Rig>, time: Res<Time>, mut joints: Query<&mut Transf
                 {
                     transform.rotation = quat(q);
                 }
-                if let Some(anmx::Value::Position(p)) = track
-                    .stream(anmx::Channel::Position)
-                    .and_then(|s| s.sample(at))
+                // The **root** keeps its rest position. A clip's root track
+                // carries the whole figure's motion through the world, which
+                // is what an animator authored it against — and hanging the
+                // rig off a board means that motion is already supplied by
+                // the board. Taking both walks the surfer off his own board,
+                // which is exactly what he was doing: standing a stride
+                // behind it and a foot above it.
+                if bone.parent.is_some()
+                    && let Some(anmx::Value::Position(p)) = track
+                        .stream(anmx::Channel::Position)
+                        .and_then(|s| s.sample(at))
                 {
                     transform.translation = Vec3::from(p);
                 }

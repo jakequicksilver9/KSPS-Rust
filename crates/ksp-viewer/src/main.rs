@@ -555,6 +555,7 @@ fn spawn_rider(
 fn carry_rider(
     time: Res<Time>,
     demo: Option<Res<demo::Demo>>,
+    surfer: Option<Res<surf::Surfer>>,
     rig: Option<Res<anim::Rig>>,
     globals: Query<&GlobalTransform>,
     board: Query<&Transform, (With<surf::Board>, Without<RiderAnchor>)>,
@@ -568,6 +569,7 @@ fn carry_rider(
     let Some(board) = board.iter().next() else {
         return;
     };
+    let airborne = surfer.is_some_and(|s| s.airborne);
 
     // Where his lowest bone ended up last frame. Reading it back rather than
     // predicting it is what makes this work for any clip.
@@ -579,7 +581,13 @@ fn carry_rider(
     });
 
     for (mut t, mut lift) in &mut anchor {
-        if let Some(lowest) = lowest {
+        // Only plant his feet while he is standing on the board. The plant
+        // chases the lowest bone, and in a freefall or an air clip the lowest
+        // bone is an outstretched arm -- which drove the lift until the
+        // surfer came away from the board entirely.
+        if let Some(lowest) = lowest
+            && !airborne
+        {
             let error = board.translation.y - lowest;
             let k = (time.delta_secs() * PLANT_RATE).min(1.0);
             lift.0 += error * k;
