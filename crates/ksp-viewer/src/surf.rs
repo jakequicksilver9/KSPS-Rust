@@ -849,6 +849,7 @@ pub fn drive(
     // slope under him accelerates him downhill, his speed carries him along
     // the wave, and the balance of the two is a ride. Without it the height
     // field is only a shape to walk over, and he wanders off it.
+    let climb;
     {
         let here = sample.height_at(surfer.at.x, surfer.at.z).0;
         let step = 1.0;
@@ -871,8 +872,26 @@ pub fn drive(
         // the solved point with the marker line's. What is left here is a
         // drift, so the water still leans on a rider without taking him off
         // the wave.
-        let accel = downhill * rider::HEIGHT_FOR_SPEED * SLIDE;
-        surfer.vel += accel * dt;
+        // Gravity, split along the board and across it. A surfboard has
+        // fins: it resists being pushed sideways and resists nothing at all
+        // along its length. So the whole of `g` drives him down the face when
+        // he points down it -- which is where the speed in a ride comes from,
+        // a 5.8-unit drop at Bells being worth 16.5 units a second -- while
+        // across the board only a drift gets through, which is what stops the
+        // face dumping him into the trough however he is pointed.
+        //
+        // Holding the whole of gravity back to a drift left him no energy
+        // source at all: the pump's ceiling of 13 became his top speed, and
+        // the recordings reach 30.
+        let accel = downhill * rider::HEIGHT_FOR_SPEED;
+        let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
+        let along = accel.dot(pointing);
+        let across = accel - pointing * along;
+        surfer.vel += (pointing * along + across * SLIDE) * dt;
+        // How fast his own motion is taking him up the water, which is what
+        // he leaves the lip with. Not the same thing as how fast the surface
+        // is rising under him.
+        climb = surfer.vel.dot(Vec2::new(dzdx, dzdz));
     }
 
     // The board turns the velocity it has. Grip rises with speed, as before:
@@ -1031,7 +1050,20 @@ pub fn drive(
         // wobble becomes a hop and the rider never settles on the water.
         if needed < -g && surfer.vertical > LAUNCH_RISE {
             // The water dropped out from under him while he was going up.
+            //
+            // He leaves with the rate his own motion was taking him up the
+            // water, which is his velocity projected onto the slope -- not
+            // the rate the surface happened to be rising, which is what the
+            // follow term measures and is far smaller. On Bells' face, which
+            // stands at about fifty-five degrees where a rider may still be
+            // on it, the recordings' ninetieth-percentile crossing rate of
+            // 11.6 units a second is 16 units a second upward, and `v^2/2g`
+            // makes that 5.6 units of air -- which is their ninetieth
+            // percentile of height. Launching at the follow rate instead
+            // bought a tenth of that and capped the whole ride at 5.5 units
+            // against the recordings' 11.
             surfer.airborne = true;
+            surfer.vertical = surfer.vertical.max(climb);
             surfer.at.y += surfer.vertical * dt;
         } else {
             // The wave doing work. A surfer generates speed by weighting the

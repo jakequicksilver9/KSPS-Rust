@@ -3061,7 +3061,15 @@ fn ride(
                 // Along the crest towards the break, with a push across the
                 // face sized by how far off that line he is.
                 let along = if toward == 0.0 { 1.0 } else { -1.0 };
-                let across = ((want_z - surfer.at.z) / 0.5).clamp(-1.0, 1.0);
+                // Damped on how fast he is already crossing, not just on
+                // where he is. With the whole of gravity driving him down the
+                // face the dynamics are quick, and a pilot that only reacts
+                // to its error overshoots the trim line and ends up in the
+                // trough -- which is a limitation of the pilot, not of the
+                // ride. A player anticipates; so does this.
+                let error = want_z - surfer.at.z;
+                let closing = surfer.vel.y;
+                let across = ((error - closing * 0.35) / 0.5).clamp(-1.0, 1.0);
                 across.atan2(along)
             }
             None => toward + weave,
