@@ -3061,7 +3061,7 @@ fn ride(
                 // Along the crest towards the break, with a push across the
                 // face sized by how far off that line he is.
                 let along = if toward == 0.0 { 1.0 } else { -1.0 };
-                let across = ((want_z - surfer.at.z) / 1.5).clamp(-1.0, 1.0);
+                let across = ((want_z - surfer.at.z) / 0.5).clamp(-1.0, 1.0);
                 across.atan2(along)
             }
             None => toward + weave,

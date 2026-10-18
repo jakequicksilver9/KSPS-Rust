@@ -111,6 +111,31 @@ fn main() {
             .collect();
         percentiles("|change in height| /s", &rise);
 
+        // The wave's own cross-section, as the recordings draw it. Every
+        // sample carries both the rider's across-face position and his
+        // height, and a surfer is on the water nearly all the time, so
+        // binning height against z recovers the shape of the water the game
+        // actually put him on -- which is the only check there is on a
+        // reconstructed wave profile.
+        {
+            const BIN: f32 = 4.0;
+            let mut bins: std::collections::BTreeMap<i32, Vec<f32>> = Default::default();
+            for s in &demo.samples {
+                bins.entry((s.position_b[2] / BIN).floor() as i32)
+                    .or_default()
+                    .push(s.position_b[1]);
+            }
+            let cells: Vec<String> = bins
+                .iter()
+                .map(|(b, ys)| {
+                    let mut v = ys.clone();
+                    v.sort_by(|a, c| a.partial_cmp(c).unwrap());
+                    format!("{:.0}:{:.1}", *b as f32 * BIN, v[v.len() / 2])
+                })
+                .collect();
+            println!("  height by z (median): {}", cells.join("  "));
+        }
+
         // And along the crest, which is what the steering walks.
         let along: Vec<f32> = demo
             .samples
