@@ -95,6 +95,22 @@ fn main() {
             .collect();
         percentiles("crossing rate /s", &crossing);
 
+        // How high the rider actually was. This is the one thing the
+        // recordings say about where a surfer sits on a wave that needs no
+        // reconstruction of the water at all: the height is in the sample.
+        // A viewer whose rider sits below this is not on the face, whatever
+        // its own statistics say about slopes and rows.
+        let height: Vec<f32> = demo.samples.iter().map(|s| s.position_b[1]).collect();
+        percentiles("height", &height);
+        // And how fast that height changes, which is the pumping -- a surfer
+        // on a face is climbing and dropping all ride long, and one being
+        // carried along a trough is not.
+        let rise: Vec<f32> = height
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs() / SAMPLE_SECONDS)
+            .collect();
+        percentiles("|change in height| /s", &rise);
+
         // And along the crest, which is what the steering walks.
         let along: Vec<f32> = demo
             .samples

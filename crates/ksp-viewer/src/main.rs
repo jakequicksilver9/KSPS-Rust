@@ -641,6 +641,17 @@ struct RideStats {
     on_rows: Vec<f32>,
     on_crest: Vec<f32>,
     up_face: Vec<f32>,
+    /// How high the rider is, in world units, every frame.
+    ///
+    /// The recordings give this directly -- it is in every sample -- so it is
+    /// the one claim about where a surfer sits on a wave that can be checked
+    /// without reconstructing the water. The invented "off the face" share
+    /// cannot: it is a slope threshold of this project's own making, and the
+    /// recordings cannot be scored on it.
+    world_y: Vec<f32>,
+    /// And how fast that height changes, which is the climbing and dropping.
+    rise: Vec<f32>,
+    prev_y: Option<f32>,
     slope: Vec<f32>,
     /// How far the rider is from it.
     gap: Vec<f32>,
@@ -680,6 +691,9 @@ impl RideStats {
             on_rows: Vec::new(),
             on_crest: Vec::new(),
             up_face: Vec::new(),
+            world_y: Vec::new(),
+            rise: Vec::new(),
+            prev_y: None,
             slope: Vec::new(),
             gap: Vec::new(),
             last: None,
@@ -735,6 +749,17 @@ impl RideStats {
                 100.0 * behind as f32 / self.slope.len().max(1) as f32
             );
             line("height up the face", &self.up_face);
+            line("height", &self.world_y);
+            line("|change in height| /s", &self.rise);
+            // What the recordings hold, for the same two lines. A rider is
+            // low on the face most of the time and high in bursts, and is
+            // climbing or dropping at a few units a second throughout.
+            info!(
+                "  the demos:           height  p10 -1.6..-0.5  p50  0.1..2.1  p90  5.3..7.8  max 10.9..11.6"
+            );
+            info!(
+                "  the demos:   |change in height| /s  p10 0.2..0.3  p50  2.1..3.6  p90  7.6..14.9  max 15.2..35.4"
+            );
             line("slope under him", &self.slope);
             let flat = self.slope.iter().filter(|s| **s < 0.15).count();
             info!(
@@ -3001,17 +3026,43 @@ fn ride(
         // and the ride is the balance of that against gravity.
         let want = match surf::face_z_band(&sample, surfer.x) {
             Some((lo, hi)) => {
-                // Which end of the band is the lip, and where he should sit.
+                // Where he should sit, as a **height** on the face rather
+                // than a distance across the wave. Aiming part-way along the
+                // z band put him in the trough in front of the wave: at Bells
+                // the face is three units of z out of twenty-seven, so a
+                // third of the way across the band is flat water. A surfer
+                // trims part-way up the face, and that is a height.
                 let crest = surf::crest_row(&sample, surfer.x);
-                let lip = sample.at(surfer.x, crest).z;
-                let foot = if (lip - lo).abs() < (lip - hi).abs() { hi } else { lo };
-                const TRIM: f32 = 0.35;
-                let want_z = lip + (foot - lip) * TRIM;
+                let lip = sample.at(surfer.x, crest);
+                // And the trim moves, because that is what a pump is: climb
+                // to the lip, turn down the face, drive, climb again. Swinging
+                // the *heading* a radian and a bit instead threw him off the
+                // face altogether and left him climbing in brief bursts with
+                // the median of his ride spent below the water line.
+                let trim = 0.55 + 0.45 * (stats.elapsed * std::f32::consts::TAU / 2.2).sin();
+                let aim = lip.y * trim;
+                // Walk down the steep side until the water is that high.
+                let down = (lip.z - lo).abs() > (lip.z - hi).abs();
+                let mut want_z = lip.z;
+                let mut r = crest;
+                let rows = sample.rows();
+                loop {
+                    let next = if down { r - 0.25 } else { r + 0.25 };
+                    if next < 0.0 || next > rows {
+                        break;
+                    }
+                    r = next;
+                    let p = sample.at(surfer.x, r);
+                    want_z = p.z;
+                    if p.y <= aim {
+                        break;
+                    }
+                }
                 // Along the crest towards the break, with a push across the
                 // face sized by how far off that line he is.
                 let along = if toward == 0.0 { 1.0 } else { -1.0 };
-                let across = ((want_z - surfer.at.z) / 3.0).clamp(-1.0, 1.0);
-                across.atan2(along) + weave
+                let across = ((want_z - surfer.at.z) / 1.5).clamp(-1.0, 1.0);
+                across.atan2(along)
             }
             None => toward + weave,
         };
@@ -3211,6 +3262,11 @@ fn ride(
             stats.path += surfer.at.distance(last);
         }
         stats.rows.push(surfer.row);
+        stats.world_y.push(surfer.at.y);
+        if let Some(was) = stats.prev_y {
+            stats.rise.push((surfer.at.y - was).abs() / SCRIPTED_STEP);
+        }
+        stats.prev_y = Some(surfer.at.y);
         // Where he is across the face while there IS a face: on flat water
         // the row means nothing, so the whole-run range tells you nothing
         // about whether he ends up behind the wave.
