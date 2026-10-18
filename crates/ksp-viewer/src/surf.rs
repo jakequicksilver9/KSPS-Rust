@@ -141,6 +141,16 @@ pub const BURIED: f32 = 1.0;
 /// on the face with no way off it. He keeps enough to steer with.
 pub const CARVE_FLOOR: f32 = 3.0;
 
+/// How much of gravity pulls a rider down the face, as a share.
+///
+/// Not one. The recordings hold riders on the face at a median of 9 to 10
+/// units a second, and climbing three units of Bells' face against the whole
+/// of `g` would take 11.9 before they started -- so the engine cannot be
+/// making them fall down it. It rails them across the face instead. This is
+/// the remainder: enough for the water to lean on a rider, not enough to
+/// take him off the wave.
+pub const SLIDE: f32 = 0.12;
+
 /// How much of his speed a fully sideways board scrubs away, per second.
 ///
 /// Set against the recordings: with it the median comes out at 8.7 to 10.4
@@ -258,11 +268,17 @@ pub fn face_z_band(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
         }
         (r, span)
     };
-    let (down_row, down_span) = foot(-1.0);
-    let (up_row, up_span) = foot(1.0);
-    let steep = if down_span < up_span { down_row } else { up_row };
+    let (_, down_span) = foot(-1.0);
+    let (_, up_span) = foot(1.0);
+    // One-sided. The crest stops him -- past it is the back of the wave, with
+    // nothing to ride -- but the water in front does not. Holding him between
+    // the lip and the foot of the face left him ten units of room where the
+    // recordings roam twenty-nine, because at Bells the steep face is only
+    // three units of z: a rider runs out onto the flat in front of the wave
+    // and climbs back up it, and that run-out is most of where he goes.
+    let out = if down_span < up_span { 0.6 } else { rows - 0.6 };
     let a = sample.at(x, crest).z;
-    let b = sample.at(x, steep).z;
+    let b = sample.at(x, out).z;
     Some((a.min(b), a.max(b)))
 }
 
@@ -797,7 +813,16 @@ pub fn drive(
         // Downhill is the negative gradient, and the acceleration along it is
         // g times the slope -- the plain result for a body on an incline.
         let downhill = Vec2::new(-dzdx, -dzdz);
-        let accel = downhill * rider::HEIGHT_FOR_SPEED;
+        // Not the whole of gravity. A rider at the speeds the recordings
+        // hold -- a median of 9 to 10 units a second -- cannot climb three
+        // units of Bells' face against 23.6 units a second squared: that
+        // takes 11.9 before he starts. The recorded riders climb it all ride
+        // long, so the engine is not making them fall down the face. It rails
+        // them across it, which is what `FUN_005c22b0` does when it replaces
+        // the solved point with the marker line's. What is left here is a
+        // drift, so the water still leans on a rider without taking him off
+        // the wave.
+        let accel = downhill * rider::HEIGHT_FOR_SPEED * SLIDE;
         surfer.vel += accel * dt;
     }
 

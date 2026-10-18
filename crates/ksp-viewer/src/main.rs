@@ -931,6 +931,14 @@ fn run_sound(
 /// Long enough that a hard carve happens in front of the camera rather than
 /// dragging it round, short enough that the camera is behind him again by the
 /// time he has finished.
+/// The step a scripted ride advances by, in seconds.
+///
+/// Fixed, so a measured ride is the same ride every time. With the real frame
+/// time two runs of one build reported 71.3% and 95.9% of the ride off the
+/// face: every statistic the harness prints depends on how long a frame took,
+/// and tuning against that fits the frame rate rather than the game.
+const SCRIPTED_STEP: f32 = 1.0 / 60.0;
+
 const CAMERA_TRAIL: f32 = 0.55;
 
 /// How bright the ambient is, before the beach's own colour tints it.
@@ -2275,6 +2283,7 @@ fn run_timeline(
     rider_state: Res<surf::Rider>,
     rig: Option<Res<anim::Rig>>,
     tricks: Option<Res<Tricks>>,
+    stats: Option<Res<RideStats>>,
     mut text: Query<&mut Text, With<wave::TimelineText>>,
     surfaces: Query<(&wave::WaveSurface, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -2286,8 +2295,18 @@ fn run_timeline(
     if timeline.running {
         let life = warp.as_ref().map_or(60.0, |w| w.life);
         let velocity = oscillators.as_ref().and_then(|o| o.1);
+        // On the fixed step while measuring, so the rider and the water keep
+        // one clock. Stepping the rider at 1/60 and the wave at the real
+        // frame time rides a differently posed wave every run, which is why
+        // two runs of the same build still disagreed by fifteen points after
+        // the rider's own step was fixed.
+        let step = if stats.is_some() {
+            SCRIPTED_STEP
+        } else {
+            time.delta_secs()
+        };
         timeline.advance(
-            time.delta_secs() * wave::CLOCK_RATE * view.time_scale,
+            step * wave::CLOCK_RATE * view.time_scale,
             life,
             velocity,
         );
@@ -2917,7 +2936,11 @@ fn ride(
     // recordings show -- they reverse often enough to cover sixteen to
     // twenty-two times more path than progress.
     if let Some(stats) = stats.as_mut() {
-        stats.elapsed += time.delta_secs().min(0.05);
+        // A fixed step while measuring. Two runs of the same build came back
+        // 71.3% and 95.9% off the face, because every number here depends on
+        // how long a frame took and a scripted ride is 35 seconds of them.
+        // Calibrating against that fits the frame rate, not the game.
+        stats.elapsed += SCRIPTED_STEP;
         // Pump down the line, not through the carve. Holding it the whole
         // time pins him at the ceiling and the measured spread collapses --
         // the recordings run from a tenth percentile of 2 to a maximum of 30.
@@ -2970,7 +2993,28 @@ fn ride(
         } else {
             1.2 * ((cycle - 0.62) / 0.38 * std::f32::consts::PI).sin()
         };
-        let want = toward + weave;
+        // Trim: hold a line part-way up the face, which is the thing a stick
+        // is actually for. Without it the pilot drove and carved on a timer
+        // and never once climbed, so every ride ended on the flat in front of
+        // the wave and the measurement blamed the physics for it. A player
+        // pushes up the face when he is low and eases off when he is high,
+        // and the ride is the balance of that against gravity.
+        let want = match surf::face_z_band(&sample, surfer.x) {
+            Some((lo, hi)) => {
+                // Which end of the band is the lip, and where he should sit.
+                let crest = surf::crest_row(&sample, surfer.x);
+                let lip = sample.at(surfer.x, crest).z;
+                let foot = if (lip - lo).abs() < (lip - hi).abs() { hi } else { lo };
+                const TRIM: f32 = 0.35;
+                let want_z = lip + (foot - lip) * TRIM;
+                // Along the crest towards the break, with a push across the
+                // face sized by how far off that line he is.
+                let along = if toward == 0.0 { 1.0 } else { -1.0 };
+                let across = ((want_z - surfer.at.z) / 3.0).clamp(-1.0, 1.0);
+                across.atan2(along) + weave
+            }
+            None => toward + weave,
+        };
         let error = {
             let mut e = want - surfer.heading;
             while e > std::f32::consts::PI {
@@ -2986,7 +3030,11 @@ fn ride(
     let steer = controls.turn;
     let thrust = controls.thrust;
 
-    let dt = time.delta_secs().min(0.05);
+    let dt = if stats.is_some() {
+        SCRIPTED_STEP
+    } else {
+        time.delta_secs().min(0.05)
+    };
     // The first ride starts on the wave as well, not wherever the level
     // loader happened to put him before any wave existed.
     if !surfer.placed {
