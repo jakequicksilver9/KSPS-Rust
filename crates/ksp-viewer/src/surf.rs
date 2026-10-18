@@ -141,6 +141,13 @@ pub const BURIED: f32 = 1.0;
 /// on the face with no way off it. He keeps enough to steer with.
 pub const CARVE_FLOOR: f32 = 3.0;
 
+/// How steep water has to be before a rider cannot ride across it.
+///
+/// Above this it is the pitching lip rather than the face: a surfer passes
+/// under it or hits it for an air. Set from the recordings, whose
+/// cross-section of Bells stops just below where the profile goes vertical.
+pub const VERTICAL: f32 = 1.5;
+
 /// How much of gravity pulls a rider down the face, as a share.
 ///
 /// Not one. The recordings hold riders on the face at a median of 9 to 10
@@ -276,8 +283,35 @@ pub fn face_z_band(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
     // recordings roam twenty-nine, because at Bells the steep face is only
     // three units of z: a rider runs out onto the flat in front of the wave
     // and climbs back up it, and that run-out is most of where he goes.
-    let out = if down_span < up_span { 0.6 } else { rows - 0.6 };
-    let a = sample.at(x, crest).z;
+    let down = down_span < up_span;
+    let out = if down { 0.6 } else { rows - 0.6 };
+    // The top of the rail is where the face stands up vertical, not the
+    // geometric crest. At Bells rows 6 to 9 all sit at z -23 for three units
+    // of height: that stretch is a wall, and the recordings show no rider on
+    // it -- their cross-section of Bells stops at z -24 and y 2.7, just below
+    // where it goes vertical. It is the pitching lip, which a surfer passes
+    // under and hits for an air; it is not water he rides across. Holding him
+    // to the crest instead let a vertical stretch snap him three units upward
+    // in a frame, 183 units a second against the 35 the recordings hold at
+    // their fastest.
+    let mut top = crest;
+    let mut r = crest;
+    loop {
+        let next = if down { r + 0.25 } else { r - 0.25 };
+        if next < 0.0 || next > rows {
+            break;
+        }
+        let here = sample.at(x, r);
+        let there = sample.at(x, next);
+        let run = (there.z - here.z).abs();
+        let rise = (there.y - here.y).abs();
+        top = next;
+        // Out of the wall as soon as the water has some run to it again.
+        if run > 1e-3 && rise / run < VERTICAL {
+            break;
+        }
+    }
+    let a = sample.at(x, top).z;
     let b = sample.at(x, out).z;
     Some((a.min(b), a.max(b)))
 }

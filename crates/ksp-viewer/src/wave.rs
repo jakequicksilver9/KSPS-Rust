@@ -856,6 +856,20 @@ impl WaveSample<'_> {
     /// is a single float: this takes the **highest**, which is the lip rather
     /// than the water under it.
     pub fn height_at(&self, x: f32, z: f32) -> (f32, f32) {
+        self.height_near(x, z, None)
+    }
+
+    /// The same, but staying on the sheet of water the rider is already on.
+    ///
+    /// A breaking wave is multivalued in z: at Bells rows 6 to 9 all sit at
+    /// z -23 with heights from 3.5 to 4.5, because that stretch of the face
+    /// is a vertical wall. Taking the highest crossing snapped a rider three
+    /// units upward the instant he touched it -- 201 units a second of
+    /// vertical rate in one frame, against the 15 to 35 the recordings hold
+    /// at their very fastest -- and threw him into the air from a standing
+    /// ride. A surfer stays on the water he is on, so the crossing nearest
+    /// his present height is the one that is his.
+    pub fn height_near(&self, x: f32, z: f32, near: Option<f32>) -> (f32, f32) {
         let rows = self.rows();
         let mut best = (0.0f32, 0.0f32);
         let mut best_gap = f32::MAX;
@@ -879,7 +893,15 @@ impl WaveSample<'_> {
                 let k = ((z - pz) / (p.z - pz)).clamp(0.0, 1.0);
                 let y = py + (p.y - py) * k;
                 let row = pr + (r - pr) * k;
-                if top.is_none_or(|(ty, _)| y > ty) {
+                let better = match (top, near) {
+                    // Nearest to where he already is, when that is known.
+                    (Some((ty, _)), Some(was)) => (y - was).abs() < (ty - was).abs(),
+                    // Otherwise the highest, so an overhang reads as the lip
+                    // rather than as the water underneath it.
+                    (Some((ty, _)), None) => y > ty,
+                    (None, _) => true,
+                };
+                if better {
                     top = Some((y, row));
                 }
             }
