@@ -2527,25 +2527,30 @@ put him on**. At Bells (`REPLAY8.RPL`, 1046 samples, median height per 4-unit
 bin of z):
 
 ```
-z   -52  -48  -44  -40  -36  -32  -28  -24
-y    0.1  0.1  0.0 -0.2 -0.6 -0.5  0.9  2.7
+z      -45  -38  -33  -30  -28  -27  -26  -24  -22  -21
+y      0.1 -0.5 -0.6 -0.4 -0.0  0.6  1.4  2.3  4.7  2.2
+slope  0.00 -0.08 -0.01 0.09 0.28 0.41 0.54 0.58 1.59
 ```
 
 Against this project's reconstruction of `BELLS.WAVE` at the same x: 0.0 at
-z −56, −0.3 at −46, −0.8 at −32, 0.0 at −27, 2.5 at −24. **The profile is
-right**, including the trough in front of the wave, which is a real feature
-and not an artefact. Three earlier attempts to decide which side of the crest
-is the face each got it wrong; this settles it from the recordings.
+z −56, −0.3 at −46, −0.8 at −32, 0.0 at −27, 1.3 at −25, 2.5 at −24, 4.5 at
+−23 to −22. **The profile is substantially right** — the trough in front of
+the wave is a real feature and not an artefact, and the crest height agrees
+to within 0.2 of a unit. Three earlier attempts to decide which side of the
+crest is the face each got it wrong; this settles it from the recordings.
 
-Two further things fall out of the same table:
+One discrepancy is left, and the finer bins are what show it. The recordings'
+face runs from z −28 to the crest at −22, six units of z for 4.7 of height,
+with the slope climbing gradually: 0.28, 0.41, 0.54, 0.58. The
+reconstruction's runs from −27 to −23, four units for 4.5, so **its face is
+about half again as steep as the one the recorded riders are on**. That shows
+up in a reimplementation as a rider who cannot follow the surface across it.
 
-- The recorded rider **never crosses z −24**, the crest. The wave bounds him on
-  the crest side and not on the front: he runs out onto the flat water in front
-  and climbs back, and that run-out is most of where he goes.
-- The cross-section **stops just below where the profile goes vertical**. At
-  Bells rows 6 to 9 all sit at z −23 for three units of height — that stretch
-  is a wall — and no sample is on it. It is the pitching lip, which a surfer
-  passes under or hits for an air; it is not water he rides across.
+A caution on the coarse version of this table, which was wrong in a way worth
+recording: at 4-unit bins the recorded rider appears never to cross z −24, and
+that reads as the crest bounding him. At 1.5-unit bins he reaches −22 at 4.7
+units of height and −21 at 2.2 — he **does** cross the crest, and the bins
+were hiding it. A median over a wide bin is not a profile.
 
 How hard a rider works the face, per demo:
 
@@ -2573,6 +2578,93 @@ scripted-ride harness reported **71.3%** and **95.9%** of a ride off the face
 before its clock was fixed; calibrating against that fits the frame rate rather
 than the game. The rider's step and the wave's phase accumulator both have to
 come off the same fixed step, not just the rider's.
+
+## 8f-3. `FUN_004b50e0`: how the rider is put on the wave
+
+Read in full, this corrects two earlier conclusions in this document.
+
+### The query point is an output, not an input
+
+```c
+local_2e4 = 0.0;  local_2e0 = 0.0;  local_2dc = 0.0;
+uVar9 = FUN_005c25d0(&local_2e4, CONCAT31((int3)((uint)local_2cc >> 8), uVar9),
+                     cVar4 == ' ', uVar12, 0, 0xffffffff, 0xffffffff);
+// ... local_2cc = in_ECX + 0x338
+```
+
+The three floats handed to `FUN_005c25d0` are **zeroed first**, so they are not
+the rider's position being used as a query — the call *fills* them. What it
+fills them from is its second argument, which packs `in_ECX + 0x338`: a
+540-byte block (`0x87` dwords, copied to `+0x11c` each frame as the previous
+frame's copy, and matched by the 540-byte local the other branch writes into).
+
+So the earlier reading here — that the wave is a height field and the rider
+moves freely in world x and z over it — is half right. `FUN_005c25d0`'s plain
+path does write `param_1[1] = FUN_005b71b0(param_1[0], param_1[2])`, so **y is
+a height field over x and z**; but x and z themselves come out of the wave
+parameter block at `+0x338`, not from the rider's own motion. The rider is
+parametrised on the wave after all, and `+0x338` is where that parametrisation
+lives. What writes it is the next thing to find.
+
+`FUN_005c22b0` then replaces the solved point with the marker-1 line's for x
+inside a range table at `DAT_0090cd38`, as recorded in 8f.
+
+### The constraint is perpendicular to the direction of travel
+
+```c
+offset = *(in_ECX + 0xa88..0xa90) - solved_point;
+fVar2  = dot(offset, direction);          // direction = local_308/304/300
+perp   = offset - direction * fVar2;
+FUN_00403440(perp * (DAT_0066834c + DAT_0066834c));
+FUN_00403440(along * param_1);            // param_1 is dt
+FUN_00403440(along * 30.0);
+```
+
+The offset between the body and the solved wave point is decomposed about the
+direction of travel, and only the **perpendicular** remainder is scaled by
+`2 * DAT_0066834c` and pushed. The along-travel component is pushed separately,
+once scaled by `dt` and once by `30.0`.
+
+So the wave holds a rider onto itself across his direction of travel and
+treats motion along it differently — which is what a board with fins does,
+but as a constraint rather than as friction. A reimplementation that springs
+the rider isotropically towards the surface is not modelling this.
+
+Near the end the body's position is **assigned** outright:
+
+```c
+*(iVar5 + 0x20) = local_2fc;   // x
+*(iVar5 + 0x24) = local_2f8;   // y
+*(iVar5 + 0x28) = local_2f4;   // z
+```
+
+which confirms the placement model in 8b: nothing integrates the rider's
+position.
+
+### The momentum's direction is read from the other object
+
+```c
+fVar2 = *(in_ECX + 0xa84) - _DAT_006682c0 * _DAT_006682c4 * param_1;
+*(in_ECX + 0xa84) = fVar2;
+if (7.0 < fVar2) *(in_ECX + 0xa84) = 7.0;
+pfVar15[0x1b] = local_308 * fVar2 * mass;
+pfVar15[0x1c] = local_304 * fVar2 * mass;
+pfVar15[0x1d] = local_300 * fVar2 * mass;
+```
+
+The scalar is the decayed, 7.0-capped value at `+0xa84`
+([`SPEED_SCALAR_CAP`]), as already recorded. The direction it multiplies is
+`local_308/304/300`, which Ghidra shows **uninitialised at this point**: they
+are filled by `FUN_00406ba0(iVar5 + 0x1934)` on the line above, through a
+vector-stack machine (`FUN_00403440` pushes, `FUN_00406490` and
+`FUN_00406b60` pop) that the decompiler cannot follow. `iVar5` here is
+`*(in_ECX + 0x9c0)` — the same companion object whose `[0x34]` gates the
+thrust.
+
+That is as far as this goes statically: **the magnitude of that direction is
+still unknown**, and it is what would explain the recordings' top speed of 30
+against a 7.0-capped scalar. What writes `+0x1934` of the `+0x9c0` object is
+the question to answer next.
 
 ## 8g. Where a rider's speed comes from
 

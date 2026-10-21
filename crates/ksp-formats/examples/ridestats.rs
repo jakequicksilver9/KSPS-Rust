@@ -118,7 +118,7 @@ fn main() {
         // actually put him on -- which is the only check there is on a
         // reconstructed wave profile.
         {
-            const BIN: f32 = 4.0;
+            const BIN: f32 = 1.5;
             let mut bins: std::collections::BTreeMap<i32, Vec<f32>> = Default::default();
             for s in &demo.samples {
                 bins.entry((s.position_b[2] / BIN).floor() as i32)
@@ -134,6 +134,24 @@ fn main() {
                 })
                 .collect();
             println!("  height by z (median): {}", cells.join("  "));
+            // And the slope those bins imply, which is the number a
+            // reconstruction has to match: how steep the water a rider is
+            // actually on is, rather than how steep the mesh can get.
+            let mut pts: Vec<(f32, f32)> = bins
+                .iter()
+                .filter(|(_, ys)| ys.len() >= 5)
+                .map(|(b, ys)| {
+                    let mut v = ys.clone();
+                    v.sort_by(|a, c| a.partial_cmp(c).unwrap());
+                    (*b as f32 * BIN, v[v.len() / 2])
+                })
+                .collect();
+            pts.sort_by(|a, c| a.0.partial_cmp(&c.0).unwrap());
+            let slopes: Vec<String> = pts
+                .windows(2)
+                .map(|w| format!("{:.0}:{:.2}", w[1].0, (w[1].1 - w[0].1) / (w[1].0 - w[0].0)))
+                .collect();
+            println!("  slope by z        : {}", slopes.join("  "));
         }
 
         // And along the crest, which is what the steering walks.
