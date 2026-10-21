@@ -1152,7 +1152,22 @@ pub fn drive(
                     .min(handling.top_speed);
             }
             surfer.vertical = smoothed;
-            surfer.at.y = target.y;
+            // Rate-limited. Estimating the bound in rows from the slope where
+            // he is rather than where he is going underestimated it on a
+            // steepening face: he was still crossing 0.4 rows a frame and
+            // that was 0.8 units of height, 48 a second, when the fastest
+            // rate in any recording is 35.4. Bounding his height itself
+            // cannot be fooled that way.
+            //
+            // Where the surface outruns the bound he is briefly off it -- in
+            // front of a face that has fallen away faster than he can follow,
+            // which is what the launch test above is for, or behind one that
+            // has risen faster, which is what the burial test is for. Both
+            // are real events and both now get to happen instead of being
+            // flattened by assignment.
+            let step = RISE_LIMIT * dt;
+            let gap = target.y - surfer.at.y;
+            surfer.at.y += gap.clamp(-step, step);
         }
     }
 
