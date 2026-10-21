@@ -2968,6 +2968,13 @@ fn ride(
     // built from, and the board floats.
     let accum = timeline.as_ref().map_or(0.0, |t| t.phase);
     let clock = timeline.as_ref().map_or(0.0, |t| t.clock);
+    // How fast the wave is moving, which is what carries a rider along when
+    // he is not steering. From `WAVEDATA.DAT`, not chosen here; taken here
+    // because the oscillators are consumed on the next line.
+    let wave_speed = oscillators
+        .as_ref()
+        .and_then(|o| o.1)
+        .map_or(0.0, |v| Vec2::new(v.speed_x, v.speed_z).length());
     let sample = wave::WaveSample {
         surface: &warp.surface,
         curve,
@@ -3174,6 +3181,9 @@ fn ride(
         warp.ride_line.as_ref(),
         steer,
         thrust,
+        // How fast the wave is moving, which is what carries him along when
+        // he is not steering. From `WAVEDATA.DAT`, not chosen here.
+        wave_speed,
         dt,
         paddling,
         steering,

@@ -166,6 +166,42 @@ pub const ROWS_PER_SECOND: f32 = 24.0;
 /// cross-section of Bells stops just below where the profile goes vertical.
 pub const VERTICAL: f32 = 1.5;
 
+/// How near the lip, in rows, a rider has to be to leave the water.
+///
+/// Gating this at all is what the recordings ask for: ungated, with the wave
+/// carrying him, he has the speed to trip the launch test anywhere on the
+/// face and spends 48% of a ride in the air against their 32%. Widening it
+/// from here to 2.5 rows did not raise the airborne share at all and cost
+/// twice as much time off the face, so the launches that were being added
+/// were not off the lip.
+pub const LAUNCH_REACH: f32 = 1.2;
+
+/// The turn rate, in radians a second, at which a carve costs its most.
+///
+/// The recordings' riders turn their boards at a median of 172 to 293 degrees
+/// a second, so a few radians a second is a hard carve and this is where the
+/// scrub saturates.
+pub const CARVE_LOAD: f32 = 3.0;
+
+/// What share of the wave's own speed carries a rider along.
+///
+/// Measured, and the tightest relation the recordings hold: a rider's median
+/// speed is 0.70 of the magnitude of his beach's `(SpeedX, SpeedZ)` on all
+/// three demos -- 0.72, 0.64, 0.75, a mean of 0.70 with a spread of 0.04 --
+/// and the three beaches have different wave speeds, so this tracks the wave
+/// rather than the rider.
+///
+/// It is why a surfer moves without being told to. Before this a rider who
+/// was not holding the stick simply stopped, which is not what the wave he is
+/// standing on does.
+pub const CARRY_SHARE: f32 = 0.70;
+
+/// How fast a rider's speed closes on what the wave is carrying him at.
+///
+/// Not instant: a rider who has just stood up is slower than the wave and
+/// gathers its speed over a second or so.
+pub const CARRY_RATE: f32 = 0.8;
+
 /// How much of gravity pulls a rider down the face, as a share.
 ///
 /// Not one. The recordings hold riders on the face at a median of 9 to 10
@@ -214,7 +250,7 @@ pub const LAUNCH_RISE: f32 = 1.8;
 /// meaning is still open -- so it is set from the recordings' own paths,
 /// which turn at a median of 26 to 72 degrees a second with a radius of 4 to
 /// 7 units.
-pub const GRIP: f32 = 0.85;
+pub const GRIP: f32 = 3.0;
 
 /// How long taking off lasts, in seconds.
 ///
@@ -784,6 +820,9 @@ pub fn drive(
     _ride_line: Option<&ksp_formats::spline::Spline>,
     steer: f32,
     thrust: f32,
+    // How fast the wave itself is moving, in world units a second; it is
+    // what carries a rider along when he is not steering.
+    wave_speed: f32,
     dt: f32,
     paddling: bool,
     steering: bool,
@@ -814,7 +853,7 @@ pub fn drive(
     // angle in radians, already scaled by `dt`. The rate ramps from rest and
     // snaps to the proportional expression once it is turning hard, so the
     // state has to persist between frames rather than be recomputed.
-    surfer.heading += if surfer.airborne {
+    let yawed = if surfer.airborne {
         // In the air the engine uses a different formula entirely -- state
         // 0x12's spin, which ramps far harder and clamps far higher. Being
         // unable to steer at all in the air is not what the recordings do:
@@ -833,6 +872,7 @@ pub fn drive(
             0,
         )
     };
+    surfer.heading += yawed;
 
     // 3. The board slides. The travel direction eases towards the heading
     // rather than matching it, and the gap between them is the drift angle a
@@ -858,9 +898,23 @@ pub fn drive(
         // A carve costs speed; it does not stop the board dead. Scrubbing
         // hard enough to take him to nothing leaves him stalled on the face
         // with no way off it, which is worse than not scrubbing at all.
-        let drift = gap.sin().abs();
-        let keep = (surfer.speed - surfer.speed * drift * SCRUB * dt).max(0.0);
+        // What a carve costs is measured by how hard he is turning, not by
+        // how far the board has slid sideways. A board that grips barely
+        // slides, so with the grip tightened to match the recordings' path
+        // radius the old test went quiet and nothing took speed away at all:
+        // the median rose to 14.15 against their 8.7 to 10.4. Loading the
+        // fins is what costs energy, and that is the turn.
+        let load = ((yawed / dt.max(1e-4)).abs() / CARVE_LOAD).min(1.0);
+        let keep = (surfer.speed - surfer.speed * load * SCRUB * dt).max(0.0);
         surfer.speed = keep.max(surfer.speed.min(CARVE_FLOOR));
+        // Taken out of the velocity too, or it is not taken out at all: the
+        // block below re-derives `speed` from `vel`, so scrubbing `speed`
+        // alone has been a no-op since the rider got a velocity. That is why
+        // nothing had been removing speed from a ride.
+        if surfer.vel.length() > 1e-4 {
+            surfer.vel = surfer.vel.normalize() * surfer.speed;
+        }
+        let _ = gap;
     }
 
     // Gravity, down the face. This is what keeps a surfer on a wave: the
@@ -1123,7 +1177,21 @@ pub fn drive(
         // warped surface is rebuilt every frame from a travelling break, so
         // it wobbles under him constantly, and without a floor here every
         // wobble becomes a hop and the rider never settles on the water.
-        if needed < -g && surfer.vertical > LAUNCH_RISE {
+        // Only off the lip. A surfer leaves the water where the face runs
+        // out, not wherever the surface happens to drop away under him: with
+        // the wave carrying him he had the speed to trip that test all over
+        // the face and spent 48.1% of a ride in the air against the
+        // recordings' 32%.
+        let at_the_top = match face_rows(sample, x) {
+            Some((lo, hi)) => {
+                // The lip end of the band is whichever end the crest is at.
+                let crest = crest_row(sample, x);
+                let top = if (crest - lo).abs() < (crest - hi).abs() { lo } else { hi };
+                (surfer.row - top).abs() < LAUNCH_REACH
+            }
+            None => true,
+        };
+        if needed < -g && surfer.vertical > LAUNCH_RISE && at_the_top {
             // The water dropped out from under him while he was going up.
             //
             // He leaves with the rate his own motion was taking him up the
@@ -1187,6 +1255,24 @@ pub fn drive(
             if surfer.vel.length() > 1e-4 {
                 surfer.vel = surfer.vel.normalize() * surfer.speed;
             }
+        }
+    }
+
+    // The wave carrying him. A surfer on a moving wall of water does not
+    // stop when he stops steering, and the recordings put his median speed at
+    // a fixed share of his beach's wave speed on all three of them.
+    if surfer.placed && !surfer.airborne && !paddling {
+        // Both ways. The share holds to 0.04 across three beaches with
+        // different wave speeds, which is what an attractor looks like rather
+        // than a floor: a rider slower than his wave is gathered up by it and
+        // one faster than it outruns it and drops back. As a floor only, the
+        // median came out at 14.4 against the recordings' 8.7 to 10.4,
+        // because a board that grips barely scrubs and nothing else took
+        // speed away.
+        let carried = wave_speed * CARRY_SHARE;
+        surfer.speed += (carried - surfer.speed) * CARRY_RATE * dt;
+        if surfer.vel.length() > 1e-4 {
+            surfer.vel = surfer.vel.normalize() * surfer.speed;
         }
     }
 

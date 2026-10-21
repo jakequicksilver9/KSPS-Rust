@@ -154,6 +154,73 @@ fn main() {
             println!("  slope by z        : {}", slopes.join("  "));
         }
 
+        // The drift angle: how far the board points away from where it is
+        // actually going.
+        //
+        // This does not work yet, and the reason is worth printing rather
+        // than hiding. All three local axes come out uniformly distributed
+        // against the velocity direction -- medians near 45 degrees, 99th
+        // percentiles near 90 -- which is what no correlation looks like. So
+        // either the quaternion convention assumed here is wrong or the
+        // momentum's direction is not the path's. Until one of those is
+        // settled this cannot calibrate anything, and the path's own
+        // curvature has to serve instead.
+        //
+        // Which local axis is forward is not assumed: all three are measured
+        // against the velocity and the one that lines up is forward.
+        {
+            let mut angles: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            for s in &demo.samples {
+                let v = s.velocity(ksp_formats::rider::MASS);
+                let len = (v[0] * v[0] + v[2] * v[2]).sqrt();
+                if len < 1.0 {
+                    // Too slow for a direction of travel to mean anything.
+                    continue;
+                }
+                let [w, x, y, z] = unit(s.rotation);
+                // The rotation as matrix rows, per `ksp_formats::replay`; a
+                // node's local axes are the conjugate rotation's axes, so the
+                // columns are taken here.
+                let axes = [
+                    [
+                        1.0 - 2.0 * (y * y + z * z),
+                        2.0 * (x * y + w * z),
+                        2.0 * (x * z - w * y),
+                    ],
+                    [
+                        2.0 * (x * y - w * z),
+                        1.0 - 2.0 * (x * x + z * z),
+                        2.0 * (y * z + w * x),
+                    ],
+                    [
+                        2.0 * (x * z + w * y),
+                        2.0 * (y * z - w * x),
+                        1.0 - 2.0 * (x * x + y * y),
+                    ],
+                ];
+                for (k, a) in axes.iter().enumerate() {
+                    let al = (a[0] * a[0] + a[2] * a[2]).sqrt();
+                    if al < 1e-3 {
+                        continue;
+                    }
+                    // Flat angle between the axis and the velocity, in the
+                    // plane: a board that is upside down is still pointing
+                    // somewhere.
+                    let cos = ((a[0] * v[0] + a[2] * v[2]) / (al * len)).clamp(-1.0, 1.0);
+                    angles[k].push(cos.acos().to_degrees());
+                }
+            }
+            for (k, mut a) in angles.into_iter().enumerate() {
+                if a.is_empty() {
+                    continue;
+                }
+                a.sort_by(|p, q| p.partial_cmp(q).unwrap());
+                let med = a[a.len() / 2];
+                let name = ["local x", "local y", "local z"][k];
+                percentiles(&format!("drift from {name}, deg (median {med:.0})"), &a);
+            }
+        }
+
         // And along the crest, which is what the steering walks.
         let along: Vec<f32> = demo
             .samples
