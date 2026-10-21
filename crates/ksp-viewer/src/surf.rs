@@ -141,6 +141,24 @@ pub const BURIED: f32 = 1.0;
 /// on the face with no way off it. He keeps enough to steer with.
 pub const CARVE_FLOOR: f32 = 3.0;
 
+/// How fast a rider's height may change, in units a second.
+///
+/// Taken from the recordings, whose fastest rate across three rides is 35.4
+/// units a second; this sits just above it. It is a bound on the solve rather
+/// than a rule about surfing -- it stops one frame moving him to a different
+/// sheet of water where a z crosses the wave twice -- and it is stated in
+/// height because that is what the recordings measure.
+pub const RISE_LIMIT: f32 = 40.0;
+
+/// How many rows of wave a rider may cross in a second.
+///
+/// A bound on the solve, not a rule about surfing: it stops one frame moving
+/// him to a different sheet of water where a z crosses the wave twice. The
+/// recordings cross the face at a median of 3.9 world units a second and a
+/// ninetieth percentile of 11.6, which is a few rows a second on these waves,
+/// so this is far above anything a rider does and far below a teleport.
+pub const ROWS_PER_SECOND: f32 = 24.0;
+
 /// How steep water has to be before a rider cannot ride across it.
 ///
 /// Above this it is the pitching lip rather than the face: a surfer passes
@@ -849,6 +867,9 @@ pub fn drive(
     // slope under him accelerates him downhill, his speed carries him along
     // the wave, and the balance of the two is a ride. Without it the height
     // field is only a shape to walk over, and he wanders off it.
+    // Where he was, before the move: the exchange below is paid on what he
+    // actually gained or lost in height.
+    let was_y = surfer.at.y;
     let climb;
     {
         let here = sample.height_at(surfer.at.x, surfer.at.z).0;
@@ -883,11 +904,26 @@ pub fn drive(
         // Holding the whole of gravity back to a drift left him no energy
         // source at all: the pump's ceiling of 13 became his top speed, and
         // the recordings reach 30.
+        // Only the sideways drift. Gravity does **not** resist a rider's
+        // climb here, and that is not a simplification -- it is what the
+        // engine does and what the recordings require.
+        //
+        // The engine assigns the rider's position to the solved wave point
+        // rather than integrating it against a force, and what the recordings
+        // show is the *energy* exchange that follows from being carried over
+        // a shape: `d(v^2/2) = -g dh` with `g` = 23.6, measured over 2,634
+        // steps. Those are different claims. Integrating `g` down the face
+        // makes climbing three units cost 11.9 units a second before a rider
+        // starts, so a rider at the recorded median of 9 to 10 can never get
+        // up the face at all -- and the recorded riders reach eleven units of
+        // height. Paying for the climb *after* it, out of speed, is what lets
+        // them.
+        //
+        // So he climbs where he points, and the exchange below bills him.
         let accel = downhill * rider::HEIGHT_FOR_SPEED;
         let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
-        let along = accel.dot(pointing);
-        let across = accel - pointing * along;
-        surfer.vel += (pointing * along + across * SLIDE) * dt;
+        let sideways = accel - pointing * accel.dot(pointing);
+        surfer.vel += sideways * SLIDE * dt;
         // How fast his own motion is taking him up the water, which is what
         // he leaves the lip with. Not the same thing as how fast the surface
         // is rising under him.
@@ -966,7 +1002,46 @@ pub fn drive(
     // Asked within the rows he may ride and relative to the row he was on, so
     // he stays on one sheet of water where the wave crosses a z more than
     // once. See `height_within`.
-    let (water, row) = sample.height_within(x, z, Some(surfer.row), face_rows(sample, x));
+    let (solved, found) = sample.height_within(x, z, Some(surfer.row), face_rows(sample, x));
+    // Bounded by how fast a rider can actually cross the wave.
+    //
+    // Solving for the water under him from his z alone cannot be continuous:
+    // the crossing set changes between frames, because the ridable row window
+    // moves as the wave animates, so a crossing exists one frame and is cut
+    // off the next. His row was seen alternating between 9.3 and 10.6 on
+    // successive frames at one z, taking his height with it -- 1.6 units in a
+    // sixtieth of a second, three times the fastest rate in any recording.
+    //
+    // His own motion is the bound. The recordings cross the face at a median
+    // of 3.9 units a second and a ninetieth percentile of 11.6, which on this
+    // wave is a few rows a second; the limit here is loose enough not to be
+    // felt by a rider and tight enough that no frame can move him to another
+    // sheet of water.
+    let (water, row) = if surfer.placed {
+        // The bound is on how fast his **height** may change, because that is
+        // what the recordings measure: their fastest rate over three rides is
+        // 35.4 units a second. Bounding rows instead let him slide down a
+        // near-vertical face at 73 units a second while never moving more
+        // than the row limit, since a row of that face is two units of
+        // height.
+        let dydrow = (sample.at(x, (surfer.row + 0.25).min(sample.rows())).y
+            - sample.at(x, (surfer.row - 0.25).max(0.0)).y)
+            .abs()
+            / 0.5;
+        let most = if dydrow > 1e-3 {
+            (RISE_LIMIT * dt / dydrow).min(ROWS_PER_SECOND * dt)
+        } else {
+            ROWS_PER_SECOND * dt
+        };
+        let held = found.clamp(surfer.row - most, surfer.row + most);
+        if (held - found).abs() > 1e-4 {
+            (sample.at(x, held).y, held)
+        } else {
+            (solved, found)
+        }
+    } else {
+        (solved, found)
+    };
     surfer.x = x;
     surfer.row = row.clamp(0.0, rows);
     // Kept for the readout; nothing steers by it.
@@ -1078,6 +1153,25 @@ pub fn drive(
             }
             surfer.vertical = smoothed;
             surfer.at.y = target.y;
+        }
+    }
+
+    // The exchange. Climbing costs speed and dropping gains it, which is the
+    // one relation the recordings establish directly: over 2,634 steps the
+    // change in specific kinetic energy goes as `-g dh` with `g` = 23.6,
+    // negative on each of the three demos separately. It is applied here,
+    // after the move, rather than as a force resisting the move -- see the
+    // note on gravity above.
+    if surfer.placed && !surfer.airborne {
+        let rose = surfer.at.y - was_y;
+        if rose.abs() > 1e-5 {
+            let traded = rider::trade_height(surfer.speed, -rose);
+            // Never billed below a crawl: a rider who has stalled on the face
+            // falls off it, which the wipeout tests decide, not this.
+            surfer.speed = traded.max(CARVE_FLOOR * 0.5);
+            if surfer.vel.length() > 1e-4 {
+                surfer.vel = surfer.vel.normalize() * surfer.speed;
+            }
         }
     }
 

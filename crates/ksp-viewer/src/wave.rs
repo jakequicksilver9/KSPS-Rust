@@ -138,12 +138,29 @@ impl Timeline {
     /// ([`WaveVelocity`]). With no `WAVEDATA.DAT` record to read a speed from
     /// there is nothing recovered to use, so the phase tracks the clock —
     /// what this viewer did everywhere before the speed was known.
-    pub fn advance(&mut self, dt: f32, life: f32, velocity: Option<WaveVelocity>) {
+    pub fn advance(
+        &mut self,
+        dt: f32,
+        life: f32,
+        velocity: Option<WaveVelocity>,
+        restart: bool,
+    ) {
         self.clock += dt;
-        // Run a little past the last keyframe, then start the wave again.
+        // Run a little past the last keyframe, then start the wave again --
+        // but not under a rider. Restarting sets the clock and the phase back
+        // to zero, which moves the whole surface at once: the water's own
+        // vertical rate at a fixed point measures 195 units a second through
+        // one of these, 3.3 units of height in a sixtieth of a second,
+        // against a ninetieth percentile of 4.35. A rider on it is flung or
+        // buried. The restart is this viewer's own convenience and not
+        // something the engine does under a rider, so it waits for him.
         if self.clock > self.span * 1.15 {
-            self.clock = 0.0;
-            self.phase = 0.0;
+            if restart {
+                self.clock = 0.0;
+                self.phase = 0.0;
+            } else {
+                self.clock = self.span * 1.15;
+            }
         }
         let rate = match velocity {
             Some(v) => v.at(wave_phase(self.clock, life)).0,

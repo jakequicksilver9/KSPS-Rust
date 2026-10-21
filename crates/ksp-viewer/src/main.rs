@@ -657,6 +657,14 @@ struct RideStats {
     /// comes from. Holding a smooth trim line and taking that drop are
     /// opposites, so a pilot that does one can never show the other.
     climbing: bool,
+    /// How fast the water itself moves, at a point that never changes.
+    ///
+    /// Separate from the rider's own rise, and the one way to tell a jumpy
+    /// reconstruction from a fast ride: this is the surface's motion with no
+    /// rider in it at all. If it runs faster than the recordings' fastest
+    /// rider, the wave is the thing that is wrong.
+    surface: Vec<f32>,
+    prev_surface: Option<f32>,
     /// When the pilot last changed its mind, on the ride clock.
     turned_at: f32,
     /// And how fast that height changes, which is the climbing and dropping.
@@ -703,6 +711,8 @@ impl RideStats {
             up_face: Vec::new(),
             world_y: Vec::new(),
             climbing: true,
+            surface: Vec::new(),
+            prev_surface: None,
             turned_at: 0.0,
             rise: Vec::new(),
             prev_y: None,
@@ -763,6 +773,7 @@ impl RideStats {
             line("height up the face", &self.up_face);
             line("height", &self.world_y);
             line("|change in height| /s", &self.rise);
+            line("the water's own |rise| /s", &self.surface);
             // What the recordings hold, for the same two lines. A rider is
             // low on the face most of the time and high in bursts, and is
             // climbing or dropping at a few units a second throughout.
@@ -2342,10 +2353,13 @@ fn run_timeline(
         } else {
             time.delta_secs()
         };
+        // Not while someone is riding it.
+        let riding = surfer.as_ref().is_some_and(|s| s.placed && s.ridden > 0.0);
         timeline.advance(
             step * wave::CLOCK_RATE * view.time_scale,
             life,
             velocity,
+            !riding,
         );
     }
     let now = timeline.current();
@@ -3314,6 +3328,17 @@ fn ride(
         }
         stats.rows.push(surfer.row);
         stats.world_y.push(surfer.at.y);
+        {
+            // A fixed probe: the middle of the standing section, a row under
+            // the crest, which is water a rider would be on.
+            let (b4, b8) = surf::standing_section(&sample);
+            let px = (b4 + b8) * 0.5;
+            let probe = sample.at(px, surf::crest_row(&sample, px) - 1.0).y;
+            if let Some(was) = stats.prev_surface {
+                stats.surface.push((probe - was).abs() / SCRIPTED_STEP);
+            }
+            stats.prev_surface = Some(probe);
+        }
         if let Some(was) = stats.prev_y {
             let rate = (surfer.at.y - was).abs() / SCRIPTED_STEP;
             stats.rise.push(rate);
