@@ -649,6 +649,16 @@ struct RideStats {
     /// cannot: it is a slope threshold of this project's own making, and the
     /// recordings cannot be scored on it.
     world_y: Vec<f32>,
+    /// Which half of the surf cycle the pilot is in: climbing or dropping.
+    ///
+    /// A sine on the trim line never committed to either. Surfing is a cycle
+    /// of two deliberate halves -- climb the face to the lip, then turn and
+    /// drop the whole of it -- and the drop is where the speed for a big air
+    /// comes from. Holding a smooth trim line and taking that drop are
+    /// opposites, so a pilot that does one can never show the other.
+    climbing: bool,
+    /// When the pilot last changed its mind, on the ride clock.
+    turned_at: f32,
     /// And how fast that height changes, which is the climbing and dropping.
     rise: Vec<f32>,
     prev_y: Option<f32>,
@@ -692,6 +702,8 @@ impl RideStats {
             on_crest: Vec::new(),
             up_face: Vec::new(),
             world_y: Vec::new(),
+            climbing: true,
+            turned_at: 0.0,
             rise: Vec::new(),
             prev_y: None,
             slope: Vec::new(),
@@ -3039,8 +3051,33 @@ fn ride(
                 // the *heading* a radian and a bit instead threw him off the
                 // face altogether and left him climbing in brief bursts with
                 // the median of his ride spent below the water line.
-                let trim = 0.55 + 0.45 * (stats.elapsed * std::f32::consts::TAU / 2.2).sin();
-                let aim = lip.y * trim;
+                // Climb to the lip, then commit to the whole drop. The two
+                // halves swap when he arrives or when he has plainly stopped
+                // getting there, which is what a surfer does and what a sine
+                // on the trim line could not: it was always part-way between
+                // the two and never took the drop that buys an air.
+                // Both ends of the cycle stay **on the face**. Dropping to
+                // the water line walks the target out onto the flat in front
+                // of the wave, and an undamped pilot commits to it and then
+                // cannot climb back before it gives up -- which spent 90% of
+                // a ride off the face. The bottom of a bottom turn is the
+                // foot of the face, not the trough.
+                const LIP: f32 = 0.95;
+                const FOOT: f32 = 0.25;
+                const AT_THE_LIP: f32 = 0.85;
+                const AT_THE_BOTTOM: f32 = 0.35;
+                const GIVE_UP: f32 = 2.5;
+                let share = (surfer.at.y / lip.y.max(0.1)).clamp(-0.5, 1.5);
+                let arrived = if stats.climbing {
+                    share >= AT_THE_LIP
+                } else {
+                    share <= AT_THE_BOTTOM
+                };
+                if arrived || stats.elapsed - stats.turned_at > GIVE_UP {
+                    stats.climbing = !stats.climbing;
+                    stats.turned_at = stats.elapsed;
+                }
+                let aim = lip.y * if stats.climbing { LIP } else { FOOT };
                 // Walk down the steep side until the water is that high.
                 let down = (lip.z - lo).abs() > (lip.z - hi).abs();
                 let mut want_z = lip.z;
@@ -3068,8 +3105,14 @@ fn ride(
                 // trough -- which is a limitation of the pilot, not of the
                 // ride. A player anticipates; so does this.
                 let error = want_z - surfer.at.z;
-                let closing = surfer.vel.y;
-                let across = ((error - closing * 0.35) / 0.5).clamp(-1.0, 1.0);
+                // Damped while climbing, so he settles under the lip instead
+                // of sailing over it; undamped on the way down, because the
+                // point of a drop is to commit to it.
+                // Damped either way, but less on the way down: the point of
+                // a drop is to commit to it, and the point of a climb is to
+                // settle under the lip rather than sail over it.
+                let closing = surfer.vel.y * if stats.climbing { 0.35 } else { 0.15 };
+                let across = ((error - closing) / 0.5).clamp(-1.0, 1.0);
                 across.atan2(along)
             }
             None => toward + weave,

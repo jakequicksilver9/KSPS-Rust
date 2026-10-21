@@ -2517,6 +2517,63 @@ clips must carry its own surfer's initials.
 The viewer's overlay now names the clip during demo playback, so what the
 recorded surfer is doing can be read off the screen.
 
+## 8f-2. What the recordings say about where a rider sits
+
+A reconstructed wave can be checked against the game without reading any more
+of the binary. Every `.RPL` sample carries both the rider's across-face
+position and his height, and a surfer is on the water nearly all the time, so
+binning one against the other **draws the cross-section of the water the game
+put him on**. At Bells (`REPLAY8.RPL`, 1046 samples, median height per 4-unit
+bin of z):
+
+```
+z   -52  -48  -44  -40  -36  -32  -28  -24
+y    0.1  0.1  0.0 -0.2 -0.6 -0.5  0.9  2.7
+```
+
+Against this project's reconstruction of `BELLS.WAVE` at the same x: 0.0 at
+z −56, −0.3 at −46, −0.8 at −32, 0.0 at −27, 2.5 at −24. **The profile is
+right**, including the trough in front of the wave, which is a real feature
+and not an artefact. Three earlier attempts to decide which side of the crest
+is the face each got it wrong; this settles it from the recordings.
+
+Two further things fall out of the same table:
+
+- The recorded rider **never crosses z −24**, the crest. The wave bounds him on
+  the crest side and not on the front: he runs out onto the flat water in front
+  and climbs back, and that run-out is most of where he goes.
+- The cross-section **stops just below where the profile goes vertical**. At
+  Bells rows 6 to 9 all sit at z −23 for three units of height — that stretch
+  is a wall — and no sample is on it. It is the pitching lip, which a surfer
+  passes under or hits for an air; it is not water he rides across.
+
+How hard a rider works the face, per demo:
+
+| | Mundaka | Pipeline | Bells |
+|---|---|---|---|
+| height p50 | 0.10 | 2.13 | 1.10 |
+| height p90 | 7.77 | 7.51 | 5.27 |
+| height max | 10.94 | 11.58 | 11.13 |
+| \|change in height\| /s p50 | 2.79 | 3.57 | 2.08 |
+| crossing rate /s p50 | 2.77 | 2.08 | 3.86 |
+| along-crest rate /s p50 | 5.30 | 4.85 | 6.12 |
+
+So a rider is **low on the face most of the time and high in bursts**, crossing
+at about thirty degrees to the crest and never parked. The height maxima are
+around twice the wave's own height, which is air off the lip: `v²/2g` at the
+recorded crossing rates accounts for it.
+
+Reproduce all of the above with `cargo run --example ridestats`.
+
+### A measurement that is only valid on a fixed clock
+
+Every statistic of this kind is accumulated over tens of seconds of frames and
+depends on how long a frame took. Two runs of one build of this project's
+scripted-ride harness reported **71.3%** and **95.9%** of a ride off the face
+before its clock was fixed; calibrating against that fits the frame rate rather
+than the game. The rider's step and the wave's phase accumulator both have to
+come off the same fixed step, not just the rider's.
+
 ## 8g. Where a rider's speed comes from
 
 Everything recovered about the rider says he should not be able to surf. There
