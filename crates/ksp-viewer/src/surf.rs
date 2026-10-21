@@ -183,6 +183,12 @@ pub const LAUNCH_REACH: f32 = 1.2;
 /// scrub saturates.
 pub const CARVE_LOAD: f32 = 3.0;
 
+/// How gentle the water under a rider has to be to count as off the face.
+///
+/// The same threshold the ride statistics have always used for "water with no
+/// slope under him", so what is measured and what ends a ride agree.
+pub const OFF_THE_FACE: f32 = 0.15;
+
 /// What share of the wave's own speed carries a rider along.
 ///
 /// Measured, and the tightest relation the recordings hold: a rider's median
@@ -1250,14 +1256,36 @@ pub fn drive(
 
     // Kept for the camera, which wants a steady up rather than one that
     // pitches with every contact point.
-    let n = sample.normal(surfer.x, surfer.row);
-    surfer.up = surfer.up.lerp(n, (dt * 8.0).min(1.0)).normalize_or(Vec3::Y);
+    // Smoothed towards the normal the projection returned, which is the one
+    // the engine's solver writes -- not a second normal computed another way.
+    surfer.up = surfer.up.lerp(normal, (dt * 8.0).min(1.0)).normalize_or(Vec3::Y);
 
     // Did the ride end? Only once he is up — a paddler is meant to be lying
     // in the water, and the ends of the crest are where he started from.
     // Still on a wave? He was riding flat water a hundred units from the
     // break, which is not a ride at all.
-    if wave_height_at(sample, surfer.x) < ON_THE_WAVE {
+    //
+    // Two ways to lose it, and the engine treats both the same way: when the
+    // solved point leaves the wave's box `FUN_004b50e0` clears the
+    // on-the-wave flags at `+0x98c` and `+0x98d` outright. A rider is never
+    // held at the edge of the wave -- he comes off it.
+    //
+    // This viewer held him there instead, projecting him onto the end of the
+    // cross-section every frame, and a rider who climbed over the crest sat
+    // on the back of the wave while one who ran out front sat on the flat.
+    // Both read as being stuck, because that is what they were.
+    //
+    // So: either the wave has stopped standing up at his x, or the water
+    // directly under him is flat and low -- the back of the wave past the
+    // crest, or the flat in front of it. Both end the ride.
+    let flat_under_him = {
+        let a = sample.at(surfer.x, (surfer.row - 0.5).max(0.0));
+        let b = sample.at(surfer.x, (surfer.row + 0.5).min(sample.rows()));
+        let run = ((b.x - a.x).powi(2) + (b.z - a.z).powi(2)).sqrt();
+        let slope = if run > 1e-3 { ((b.y - a.y) / run).abs() } else { 0.0 };
+        slope < OFF_THE_FACE && surfer.at.y < ON_THE_WAVE
+    };
+    if wave_height_at(sample, surfer.x) < ON_THE_WAVE || flat_under_him {
         surfer.off_wave += dt;
     } else {
         surfer.off_wave = 0.0;
