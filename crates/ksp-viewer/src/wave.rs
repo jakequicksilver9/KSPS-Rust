@@ -872,6 +872,104 @@ impl WaveSample<'_> {
     /// one row above it. A height field has a single answer, and the engine's
     /// is a single float: this takes the **highest**, which is the lip rather
     /// than the water under it.
+    /// The rider put back on the wave: his x kept, his y and z replaced by
+    /// the nearest point on the cross-section at that x.
+    ///
+    /// **This is what the engine does.** `FUN_005c0cd0` builds eight arrays
+    /// of sixteen cubic coefficients for one x (`FUN_005be520`), evaluates
+    /// two cubic splines over a single parameter -- one for y, one for z --
+    /// and runs Newton's method on the squared distance from the query:
+    ///
+    /// ```text
+    /// dy = spline_y(t) - query_y;   dz = spline_z(t) - query_z
+    /// first  = 2 * (dy'*dy + dz'*dz)
+    /// second = 2 * (dy''*dy + dy'^2 + dz'^2 + dz''*dz)
+    /// t -= first / second
+    /// ```
+    ///
+    /// with the parameter clamped to the spline's ends, a halving bisection
+    /// fallback when Newton misbehaves (`DAT_0090ccb0` = 0.56), and a
+    /// tolerance of 0.0002. Then:
+    ///
+    /// ```text
+    /// *out = query_x;        // x passed straight through
+    /// out[1] = spline_y(t);  out[2] = spline_z(t);
+    /// ```
+    ///
+    /// So a rider's x is his own and his place across the wave is wherever on
+    /// the cross-section he is nearest. He is never off the curve. The row
+    /// parameter here is that spline parameter, so this is the same solve on
+    /// the same curve, by scan-and-refine rather than by Newton -- the answer
+    /// is the parameter, and how it is found is not observable.
+    ///
+    /// Returns the point, its row, and the surface normal there.
+    pub fn project(&self, query: Vec3) -> (Vec3, f32, Vec3) {
+        let rows = self.rows();
+        // Coarse sweep for the basin, then refine. Newton needs a starting
+        // guess and the engine has one -- the rider's parameter from last
+        // frame -- but a cross-section can fold back on itself at the lip,
+        // and a scan cannot be fooled by that.
+        let dist2 = |row: f32| {
+            let p = self.at(query.x, row);
+            let dy = p.y - query.y;
+            let dz = p.z - query.z;
+            dy * dy + dz * dz
+        };
+        let mut best = 0.0f32;
+        let mut best_d = f32::MAX;
+        let mut r = 0.0;
+        while r <= rows {
+            let d = dist2(r);
+            if d < best_d {
+                best_d = d;
+                best = r;
+            }
+            r += 0.125;
+        }
+        // Refine by halving, which is the engine's own fallback step.
+        let mut step = 0.0625;
+        for _ in 0..12 {
+            let lo = (best - step).max(0.0);
+            let hi = (best + step).min(rows);
+            let (dl, dh) = (dist2(lo), dist2(hi));
+            if dl < best_d {
+                best_d = dl;
+                best = lo;
+            }
+            if dh < best_d {
+                best_d = dh;
+                best = hi;
+            }
+            step *= 0.5;
+        }
+        let point = self.at(query.x, best);
+        (point, best, self.normal_at(query.x, best))
+    }
+
+    /// The water's normal at a point on the cross-section.
+    ///
+    /// `FUN_005c0cd0` writes this when its flag bit 5 is set, and its shape is
+    /// worth keeping: the x component is a **constant**, `-DAT_00948cc8`, and
+    /// the other two come from the spline's derivatives scaled by
+    /// `-1/(...) * DAT_00948cac`. So the wave's normal leans a fixed amount
+    /// along the crest and the rest of it is the cross-section's own slope.
+    ///
+    /// The constants are not read, so the along-crest lean is left out here
+    /// and the normal is the cross-section's.
+    pub fn normal_at(&self, x: f32, row: f32) -> Vec3 {
+        let rows = self.rows();
+        let step = 0.125;
+        let a = self.at(x, (row - step).max(0.0));
+        let b = self.at(x, (row + step).min(rows));
+        let dy = b.y - a.y;
+        let dz = b.z - a.z;
+        // Perpendicular to the tangent, in the cross-section plane, pointing
+        // up out of the water.
+        let n = Vec3::new(0.0, dz, -dy);
+        let n = if n.y < 0.0 { -n } else { n };
+        n.normalize_or(Vec3::Y)
+    }
+
     pub fn height_at(&self, x: f32, z: f32) -> (f32, f32) {
         self.height_near(x, z, None)
     }

@@ -1029,75 +1029,41 @@ pub fn drive(
     // far wider, and sailing off the wave onto flat water is not a ride.
     let (b4, b8) = standing_section(sample);
     let x = moved.x.clamp(b4, b8);
-    // Held to the face. The height field says how high he is but holds him
-    // nowhere across the wave, and gravity alone takes him to the trough and
-    // leaves him there -- off the face 72% of a ride. The engine rails the
-    // rider onto the marker line over much of the wave; this rails him onto
-    // the steep side, which is the same thing said by the geometry.
-    let z = match face_z_band(sample, x) {
-        Some((lo, hi)) => {
-            let held = moved.z.clamp(lo, hi);
-            // Take the velocity into the rail away with the movement. Gravity
-            // pulls him down the face every frame, and a clamp that only moves
-            // him back leaves that velocity on the books -- it accumulates and
-            // the ride runs away (median speed 24, peak 66, against recorded
-            // 8.7 to 10.4). A constraint that holds a position has to hold the
-            // velocity through it too.
-            if held != moved.z {
-                let into = (moved.z - held).signum();
-                if surfer.vel.y.signum() == into {
-                    surfer.vel.y = 0.0;
-                }
-            }
-            held
-        }
-        None => moved.z,
-    };
-    // Asked within the rows he may ride and relative to the row he was on, so
-    // he stays on one sheet of water where the wave crosses a z more than
-    // once. See `height_within`.
-    let (solved, found) = sample.height_within(x, z, Some(surfer.row), face_rows(sample, x));
-    // Bounded by how fast a rider can actually cross the wave.
+
+    // Put back on the wave, the way the engine does it: his x is his own and
+    // his y and z become the nearest point on the cross-section at that x.
     //
-    // Solving for the water under him from his z alone cannot be continuous:
-    // the crossing set changes between frames, because the ridable row window
-    // moves as the wave animates, so a crossing exists one frame and is cut
-    // off the next. His row was seen alternating between 9.3 and 10.6 on
-    // successive frames at one z, taking his height with it -- 1.6 units in a
-    // sixtieth of a second, three times the fastest rate in any recording.
+    // `FUN_005c0cd0` is a Newton solve for the closest point on a pair of
+    // cubic splines -- one for y, one for z, over a single parameter -- and it
+    // writes the query's x straight back out. So a rider is never off the
+    // curve, and where he sits across the wave is wherever on that curve he
+    // is nearest, not a place he can steer to freely.
     //
-    // His own motion is the bound. The recordings cross the face at a median
-    // of 3.9 units a second and a ninetieth percentile of 11.6, which on this
-    // wave is a few rows a second; the limit here is loose enough not to be
-    // felt by a rider and tight enough that no frame can move him to another
-    // sheet of water.
-    let (water, row) = if surfer.placed {
-        // The bound is on how fast his **height** may change, because that is
-        // what the recordings measure: their fastest rate over three rides is
-        // 35.4 units a second. Bounding rows instead let him slide down a
-        // near-vertical face at 73 units a second while never moving more
-        // than the row limit, since a row of that face is two units of
-        // height.
-        let dydrow = (sample.at(x, (surfer.row + 0.25).min(sample.rows())).y
-            - sample.at(x, (surfer.row - 0.25).max(0.0)).y)
-            .abs()
-            / 0.5;
-        let most = if dydrow > 1e-3 {
-            (RISE_LIMIT * dt / dydrow).min(ROWS_PER_SECOND * dt)
-        } else {
-            ROWS_PER_SECOND * dt
-        };
-        let held = found.clamp(surfer.row - most, surfer.row + most);
-        if (held - found).abs() > 1e-4 {
-            (sample.at(x, held).y, held)
-        } else {
-            (solved, found)
-        }
-    } else {
-        (solved, found)
-    };
+    // This replaces a rail, a one-sided clamp, a row window, a sheet-nearest
+    // search and a rise bound, all of which were this project's own
+    // inventions for a problem the engine does not have: a projected rider
+    // cannot leave the surface, so nothing has to stop him.
+    let (point, row, normal) = sample.project(Vec3::new(x, moved.y, moved.z));
     surfer.x = x;
-    surfer.row = row.clamp(0.0, rows);
+    surfer.row = row;
+    surfer.up = normal;
+    // The velocity that pointed off the curve is gone with the movement: a
+    // constraint that moves a position has to take the velocity through it
+    // too, or it accumulates and the ride runs away.
+    {
+        let along = Vec2::new(
+            sample.at(x, (row + 0.125).min(sample.rows())).x - sample.at(x, (row - 0.125).max(0.0)).x,
+            sample.at(x, (row + 0.125).min(sample.rows())).z - sample.at(x, (row - 0.125).max(0.0)).z,
+        );
+        if along.length_squared() > 1e-8 {
+            let tangent = along.normalize();
+            // Keep what runs along the cross-section and along the crest;
+            // drop what pushed into it.
+            let crest = Vec2::new(1.0, 0.0);
+            let kept = tangent * surfer.vel.dot(tangent) + crest * surfer.vel.dot(crest);
+            surfer.vel = kept;
+        }
+    }
     // Kept for the readout; nothing steers by it.
     surfer.off_line = 0.0;
 
@@ -1106,7 +1072,7 @@ pub fn drive(
     }
 
     // 4. Where the water is under him.
-    let target = Vec3::new(x, water, z);
+    let target = point;
 
     // Height for speed. The engine has no gravity term, but its recordings
     // trade one for the other at a rate the demos measure, and without it a
@@ -1493,10 +1459,25 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     let fallback = Vec3::new(cos_h, 0.0, sin_h);
     let conform = (nose - tail).normalize_or(fallback);
     let along = fallback.lerp(conform, PLANE).normalize_or(fallback);
-    // Across it: from the surface, so it banks with the face.
-    let across = at(0.0, HALF_WIDTH) - at(0.0, -HALF_WIDTH);
-    let up = along.cross(across).normalize_or(Vec3::Y);
-    let up = if up.y < 0.0 { -up } else { up };
+    // Up: the water's own normal, not a cross-product of two samples taken
+    // across the board.
+    //
+    // That is what the engine uses. `FUN_005c0cd0` writes a normal when its
+    // flag bit 5 is set, built from the cross-section spline's derivatives
+    // with a constant along-crest lean -- one vector at one point, not a
+    // difference of nearby points.
+    //
+    // The difference matters at the only place a rider spends his time. The
+    // baseline was `at(0, 0.35) - at(0, -0.35)`, seven tenths of a unit
+    // across a face that can stand near vertical, so `across` came out nearly
+    // vertical itself and the `up` built from it came out nearly horizontal:
+    // the board stood on its rail and every turn looked like a board tipped
+    // at a strange angle. A normal cannot do that.
+    //
+    // Blended towards world up by the same share a board planes rather than
+    // conforms, so a wall does not lay him flat against it.
+    let water_up = surfer.up.normalize_or(Vec3::Y);
+    let up = Vec3::Y.lerp(water_up, PLANE).normalize_or(Vec3::Y);
     let right = up.cross(along).normalize_or(Vec3::Z);
     // Re-orthogonalise, so a steep face cannot shear the board.
     let along = right.cross(up).normalize_or(fallback);
