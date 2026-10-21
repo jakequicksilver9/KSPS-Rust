@@ -2623,7 +2623,7 @@ on the wave last frame (`+0x98d == 0` sets them to 1.0 and 0.0 instead), and
 otherwise both are `|body position - last solved point| + 1.0` — a search
 radius that grows with how far he moved.
 
-### The query point passed in is zeroed
+### The query point is the rider's own position
 
 ```c
 local_2e4 = 0.0;  local_2e0 = 0.0;  local_2dc = 0.0;
@@ -2632,17 +2632,32 @@ uVar9 = FUN_005c25d0(&local_2e4, CONCAT31((int3)((uint)local_2cc >> 8), uVar9),
 // ... local_2cc = in_ECX + 0x338
 ```
 
-The x, y and z handed in are **zeroed on the lines before the call**, which
-means the rider's world position does not reach the solver through this block.
-It reaches it through `FUN_00406ba0((float *)(iVar5 + 0x20))` on the line
-above — the body's position pushed onto the same vector-stack machine that
-`FUN_00403440` pushes to and `FUN_00406490`/`FUN_00406b60` pop from, and that
-the decompiler cannot follow.
+`FUN_00406ba0` settles this, and it is three lines:
 
-With x and z zero, the box test is decided by whether the origin lies inside
-`DAT_006840b4..c0`, which is not yet read. Either way the engine is taking one
-of the two paths every frame for every rider, and which one is worth settling
-before any more of this project's wave model is built on either.
+```c
+void FUN_00406ba0(undefined4 *param_1) {
+  undefined4 *in_ECX;
+  *in_ECX = *param_1;  in_ECX[1] = param_1[1];  in_ECX[2] = param_1[2];
+}
+```
+
+A three-float copy into its `this`. Ghidra does not resolve the `ECX` that
+selects the destination, which is why the block appears to be zeroed and never
+filled: the zero stores are followed immediately by
+`FUN_00406ba0((float *)(iVar5 + 0x20))`, with `iVar5` the body, and the copy
+overwrites them. **The query point is the rider's own world position.**
+
+That is an inference about which local `ECX` holds, not a decoded register.
+What supports it: the copy sits between the zero stores and the call, the
+destination is three floats wide, and the body's position otherwise never
+reaches the solver at all. What would refute it: any other three-float local
+live across those lines.
+
+So the rider's position is the query, the box test decides whether the full
+solver or the height-field fallback answers it, and the answer is assigned
+back to the body. "He moves in the world and the wave says where he is" is
+right; which of the two answers he gets depends on a box that has not been
+read.
 
 The 540-byte block at `+0x338` is copied to `+0x11c` every frame as the
 previous frame's version, and the other `FUN_005c22b0` branch writes into a
@@ -2703,10 +2718,16 @@ vector-stack machine (`FUN_00403440` pushes, `FUN_00406490` and
 `*(in_ECX + 0x9c0)` — the same companion object whose `[0x34]` gates the
 thrust.
 
-That is as far as this goes statically: **the magnitude of that direction is
-still unknown**, and it is what would explain the recordings' top speed of 30
-against a 7.0-capped scalar. What writes `+0x1934` of the `+0x9c0` object is
-the question to answer next.
+`FUN_00406ba0` is a three-float copy into its `this` (see above), so
+**`local_308/304/300` are the vector at `+0x1934` of the `+0x9c0` object** —
+there is no vector-stack machine hiding it, only an unresolved `ECX`.
+
+So the momentum's direction is a stored vector on the companion object, and
+the open question is now specific: **what writes `+0x1934`, and is it a unit
+vector?** If its magnitude runs to about four, the 7.0-capped scalar gives the
+30 the recordings reach. That is the single number that would close the
+top-speed gap, and it is one cross-reference away rather than behind a machine
+the decompiler cannot follow.
 
 ## 8g. Where a rider's speed comes from
 
