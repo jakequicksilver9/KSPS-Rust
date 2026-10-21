@@ -2583,7 +2583,47 @@ come off the same fixed step, not just the rider's.
 
 Read in full, this corrects two earlier conclusions in this document.
 
-### The query point is an output, not an input
+### `y = f(x, z)` is the out-of-bounds fallback, not the model
+
+`FUN_005c25d0` has two paths and a bounding-box test chooses between them:
+
+```c
+if ((*param_1 < DAT_006840b8) && (DAT_006840b4 < *param_1) &&
+    (param_1[2] < DAT_006840c0) && (DAT_006840bc < param_1[2])) {
+    // ... pack flags from param_1[3..6], then:
+    return FUN_005c0cd0(&local_2c);
+}
+// otherwise:
+param_1[1] = (float)FUN_005b71b0(*param_1, param_1[2]);   // y = f(x, z)
+```
+
+So the plain `y = f(x, z)` line is what runs when x and z are **outside** the
+box at `DAT_006840b4..c0` — the wave's active area. Inside it, which is where
+a ride happens, the work is `FUN_005c0cd0`. An earlier section of this
+document read the fallback as the model; it is the fallback.
+
+The block handed in is nine fields, not three:
+
+| field | from (`FUN_004b50e0`) | meaning |
+|---|---|---|
+| `[0] [1] [2]` | zeroed | x, y, z — `[1]` is written on the fallback path |
+| `[3]` | `in_ECX + 0x9f4` | the axis the constraint later dots against |
+| `[4]` | `in_ECX + 0x9e8` | |
+| `[5]` | `in_ECX + 0xa48` | set to 5 later in the same function |
+| `[6]` | `in_ECX + 0x338` | the 540-byte wave block |
+| `[7] [8]` | `DAT_00684554/8`, or `dist + 1.0` | two radii; see below |
+
+`FUN_005c25d0` tests `[3]`, `[4]`, `[5]` and `[6]` against zero as floats and
+turns each into a flag bit (`2`, `0x20`, `0x40`, `8`, with `0xc` when
+`param_2`), so they are optional inputs and outputs rather than a fixed
+signature. `FUN_005c0cd0` is the next thing to read.
+
+`[7]` and `[8]` are `DAT_00684554` and `DAT_00684558` when the rider was not
+on the wave last frame (`+0x98d == 0` sets them to 1.0 and 0.0 instead), and
+otherwise both are `|body position - last solved point| + 1.0` — a search
+radius that grows with how far he moved.
+
+### The query point passed in is zeroed
 
 ```c
 local_2e4 = 0.0;  local_2e0 = 0.0;  local_2dc = 0.0;
@@ -2592,19 +2632,21 @@ uVar9 = FUN_005c25d0(&local_2e4, CONCAT31((int3)((uint)local_2cc >> 8), uVar9),
 // ... local_2cc = in_ECX + 0x338
 ```
 
-The three floats handed to `FUN_005c25d0` are **zeroed first**, so they are not
-the rider's position being used as a query — the call *fills* them. What it
-fills them from is its second argument, which packs `in_ECX + 0x338`: a
-540-byte block (`0x87` dwords, copied to `+0x11c` each frame as the previous
-frame's copy, and matched by the 540-byte local the other branch writes into).
+The x, y and z handed in are **zeroed on the lines before the call**, which
+means the rider's world position does not reach the solver through this block.
+It reaches it through `FUN_00406ba0((float *)(iVar5 + 0x20))` on the line
+above — the body's position pushed onto the same vector-stack machine that
+`FUN_00403440` pushes to and `FUN_00406490`/`FUN_00406b60` pop from, and that
+the decompiler cannot follow.
 
-So the earlier reading here — that the wave is a height field and the rider
-moves freely in world x and z over it — is half right. `FUN_005c25d0`'s plain
-path does write `param_1[1] = FUN_005b71b0(param_1[0], param_1[2])`, so **y is
-a height field over x and z**; but x and z themselves come out of the wave
-parameter block at `+0x338`, not from the rider's own motion. The rider is
-parametrised on the wave after all, and `+0x338` is where that parametrisation
-lives. What writes it is the next thing to find.
+With x and z zero, the box test is decided by whether the origin lies inside
+`DAT_006840b4..c0`, which is not yet read. Either way the engine is taking one
+of the two paths every frame for every rider, and which one is worth settling
+before any more of this project's wave model is built on either.
+
+The 540-byte block at `+0x338` is copied to `+0x11c` every frame as the
+previous frame's version, and the other `FUN_005c22b0` branch writes into a
+540-byte local, so it is a double-buffered wave state of exactly that size.
 
 `FUN_005c22b0` then replaces the solved point with the marker-1 line's for x
 inside a range table at `DAT_0090cd38`, as recorded in 8f.
