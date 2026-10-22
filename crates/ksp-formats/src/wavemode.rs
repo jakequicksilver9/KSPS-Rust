@@ -1135,6 +1135,10 @@ mod surface_tests {
             index_to_x: Spline::fit(&idx, &xs).expect("x"),
             x_samples: 5,
             z_samples: 5,
+            // The test patch is plain geometry with no authored zones; zone 0
+            // reads as the back of a wave, which none of these tests ask
+            // about.
+            zones: vec![0; 25],
         }
     }
 
