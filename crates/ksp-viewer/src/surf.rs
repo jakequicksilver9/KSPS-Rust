@@ -1002,18 +1002,20 @@ pub fn drive(
 
         surfer.vel += force * dt;
 
-        // Turned into the surface plane without being slowed. The engine does
-        // this every frame on the water: take the speed, remove the component
-        // along the normal, renormalise, and give the speed back.
-        {
-            let v = Vec3::new(surfer.vel.x, surfer.vertical, surfer.vel.y);
-            let speed = v.length();
-            let tangential = v - n * v.dot(n);
-            if tangential.length_squared() > 1e-10 && speed > 1e-4 {
-                let turned = tangential.normalize() * speed;
-                surfer.vel = Vec2::new(turned.x, turned.z);
-            }
-        }
+        // The engine turns momentum into the surface plane every frame on the
+        // water -- take the speed, remove the component along the normal,
+        // renormalise, give the speed back -- and that step is **not ported
+        // here**, deliberately.
+        //
+        // It operates on a real three-dimensional momentum. This model carries
+        // a horizontal velocity and derives the vertical from the surface it
+        // is following, so building a 3-vector out of the two and rescaling
+        // the horizontal remainder to its length converts vertical speed into
+        // horizontal speed. On a steep face the derived vertical is large, so
+        // pointing up the face sent the rider shooting backwards at a speed
+        // that came out of nowhere. The constraint is already carried by the
+        // projection of his position onto the cross-section; the velocity
+        // does not need it in a model where the vertical is not free.
 
         surfer.speed = surfer.vel.length();
         if surfer.speed > 0.05 {
