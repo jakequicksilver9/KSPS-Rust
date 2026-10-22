@@ -2586,7 +2586,21 @@ fn warp_surface(
             // so an unwrapped offset reaches thousands of units and the
             // texture coordinates lose the precision that keeps the water
             // sharp -- it smears into streaks.
-            let f = Vec2::new(v.speed_x, v.speed_z) * accum;
+            // The along-crest component goes on x. `wavemode`'s fields are
+            // named from the engine's debug-menu label order, which pairs
+            // "SpeedZ, SpeedX" with the two globals in that sequence -- but
+            // the global fed from slot 6 (12 at Bells) is the one scaled by
+            // `TileU / (xmax - xmin)`, an **x** factor, and the one that
+            // drives the wave clock in crest units a second. So slot 6 is the
+            // along-crest speed whatever it is labelled, and this project
+            // reads it into `speed_z`. Putting it on x here scrolls the water
+            // along the crest rather than across it.
+            //
+            // The names are left alone: resolving which label belongs to
+            // which global needs the menu's registration order read properly,
+            // and renaming the fields on a guess would make the next reader
+            // trust the wrong one.
+            let f = Vec2::new(v.speed_z, v.speed_x) * accum;
             Vec2::new(
                 f.x.rem_euclid(wave::WATER_TILE),
                 f.y.rem_euclid(wave::WATER_TILE),

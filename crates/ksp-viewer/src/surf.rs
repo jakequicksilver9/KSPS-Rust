@@ -1492,13 +1492,13 @@ pub fn drive(
     // So: either the wave has stopped standing up at his x, or the water
     // directly under him is flat and low -- the back of the wave past the
     // crest, or the flat in front of it. Both end the ride.
-    // The wave says whether he is on it. Zone 0 is its back, 14 the flat
-    // trough in front and 4 the flat sea off the grid's front edge, and the
-    // two complaints that would not go away -- stuck off the back, stuck far
-    // into the flat -- are those three zones. A slope threshold was standing
-    // in for them and could not tell the back of a wave from its face.
-    let off_the_wave = !rides(sample.zone(surfer.x, surfer.row));
-    if wave_height_at(sample, surfer.x) < ON_THE_WAVE || off_the_wave {
+    // The zone decides whether a ride is over, and only for the zones the
+    // engine names: see `zone_ends_a_ride`. The flat trough in front and the
+    // strip off the grid's front edge are **not** falls, so a rider who runs
+    // out there is left to paddle rather than reset -- which is what this
+    // was doing to him.
+    let zone = sample.zone(surfer.x, surfer.row);
+    if wave_height_at(sample, surfer.x) < ON_THE_WAVE {
         surfer.off_wave += dt;
     } else {
         surfer.off_wave = 0.0;
