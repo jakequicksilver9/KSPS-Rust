@@ -183,6 +183,16 @@ pub const LAUNCH_REACH: f32 = 1.2;
 /// scrub saturates.
 pub const CARVE_LOAD: f32 = 3.0;
 
+/// What share of a rider's lean the **board** takes.
+///
+/// The engine's turn is pure yaw: `FUN_004aefb0` rotates the body about
+/// `DAT_006e7030`, which the initialiser at 0x4a9e40 sets to (0, 1, 0). So no
+/// part of the bank this project puts on the board comes from the turn, and
+/// the water's normal already tilts it. Most of a surfer's lean is
+/// presumably in his own animation; where the engine keeps it is not
+/// established, so a quarter stays on the board.
+pub const BOARD_BANK: f32 = 0.25;
+
 /// How hard the fins resist being pushed sideways through the water.
 ///
 /// `DAT_006682a8` is 4.0 and the engine's force build-up adds
@@ -1503,7 +1513,8 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
             .normalize_or(flat);
         let right = Vec3::Y.cross(along).normalize_or(Vec3::Z);
         let up = along.cross(right).normalize_or(Vec3::Y);
-        let bank = Quat::from_axis_angle(along, lean(surfer.speed, surfer.turn.rate));
+        let bank =
+            Quat::from_axis_angle(along, lean(surfer.speed, surfer.turn.rate) * BOARD_BANK);
         return Transform {
             translation: surfer.at + (bank * up) * CONTACT_HEIGHT,
             rotation: Quat::from_mat3(&Mat3::from_cols(bank * right, bank * up, along)),
@@ -1572,9 +1583,22 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     // Re-orthogonalise, so a steep face cannot shear the board.
     let along = right.cross(up).normalize_or(fallback);
 
-    // Lean into the turn. A surfer banks to carve, and the angle is not a
-    // choice: it is what balances the turn at this speed and rate.
-    let tilt = lean(surfer.speed, surfer.turn.rate);
+    // Lean into the turn -- but only a little, and the board is not where
+    // most of it belongs.
+    //
+    // `FUN_004aefb0` rotates the body's orientation matrix about
+    // `DAT_006e7030`, and the initialiser at 0x4a9e40 sets that global to
+    // exactly (0, 1, 0): **world up**. The engine's turn is pure yaw and
+    // contributes no roll at all, so a board that banks by the balance of its
+    // own turn is this project's invention stacked on top of the water's
+    // normal, which already tilts it. Taking the whole of it rolled the board
+    // onto its rail on every carve, which is the turn that reads as a strange
+    // angle.
+    //
+    // Not removed outright: a surfer plainly does lean, and whether the
+    // engine keeps that in the rider's animation rather than the board's
+    // matrix is not established here.
+    let tilt = lean(surfer.speed, surfer.turn.rate) * BOARD_BANK;
     let bank = Quat::from_axis_angle(along, tilt);
     let up = bank * up;
     let right = bank * right;
