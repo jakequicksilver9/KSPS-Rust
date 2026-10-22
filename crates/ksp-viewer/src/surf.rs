@@ -193,6 +193,19 @@ pub const CARVE_LOAD: f32 = 3.0;
 /// established, so a quarter stays on the board.
 pub const BOARD_BANK: f32 = 0.25;
 
+/// Water's linear drag on a rider, per second.
+///
+/// `DAT_006682a4` is 0.1 and the engine's force build-up adds
+/// `-0.1 * m60 * vrel` -- on the **whole** of his velocity relative to the
+/// water, not just the part across his board. This is the dissipation this
+/// model did without, which is why its median speed ran half again above the
+/// recordings' however much else was tuned.
+///
+/// `m60` is 1.0 by default and rises to as much as sixteen through
+/// `1 + 15 * d / ((P1d - P1b) . a)` as a rider passes a zone boundary, which
+/// is not modelled here.
+pub const DRAG: f32 = 0.1;
+
 /// How hard the fins resist being pushed sideways through the water.
 ///
 /// `DAT_006682a8` is 4.0 and the engine's force build-up adds
@@ -201,10 +214,12 @@ pub const BOARD_BANK: f32 = 0.25;
 /// acceleration, so sideways slip decays with a quarter-second time constant.
 pub const FIN: f32 = 4.0;
 
-/// The same while paddling, where the engine's lateral multiplier is 0.22.
+/// The multiplier on both the fin and the drag while paddling.
 ///
-/// A board that is not yet under way skates instead of biting.
-pub const FIN_PADDLING: f32 = 4.0 * 0.22;
+/// The engine's `m74` and `m60` are 1.0 while riding and **0.22** in zones 9
+/// and 0xa, and also when `+0xa68` is 4 or 5. A board that is not yet under
+/// way skates instead of biting.
+pub const FIN_LATERAL_PADDLING: f32 = 0.22;
 
 /// How hard the thrust pushes along the board.
 ///
@@ -916,47 +931,90 @@ pub fn drive(
     };
     surfer.heading += yawed;
 
-    // 3. The fin. This is what drives a rider across a wave, and it is a
-    // force rather than any of the three mechanisms this viewer invented for
-    // it (a grip lerp of the travel direction towards the heading, a scrub on
-    // the drift angle, and latterly a scrub on the turn rate).
+    // 3. The forces, as the engine's rider update builds them.
     //
-    // In the engine's rider update -- the large function at 0x4b2480 that
-    // Ghidra never defined, which calls `FUN_004b50e0` only in board mode 2 --
-    // the force on a rider is built as:
+    // Mass is exactly 1.0 -- the constructor at 0x4efcf0 sets both mass and
+    // inverse mass to 1.0 -- so momentum and velocity are the same number and
+    // a force is an acceleration.
     //
     // ```text
-    // vrel      = p/mass - W                  // W = water velocity, W.x * 0.5
-    // remainder = vrel - (vrel . h) h         // h = the heading
-    // F += -DAT_006682a8 * remainder          // -4.0, the fin
-    // F += k * thrust * h                     // k = 3.0, or 4.5 in state 0xf
-    // F += (0, -g * mass, 0)                  // g per beach
+    // vrel = v - (0.5*W.x, W.y, W.z)          // W = water velocity, +0x9e8
+    // h    = R_body * localdir(+0xf8)          // and +0xf8 is (0, 0, 1)
+    // F += |n.y * -g| * n                      // normal support, if Y.n > 0
+    // F += (0, -g, 0)                          // gravity
+    // F += -4.0  * m74 * (vrel - (vrel.h)h)    // the fin, lateral only
+    // F += -0.1  * m60 * vrel                  // linear drag, all of it
+    // F += k * (+0x18) * h                     // thrust -- but +0x18 is 0
+    // F *= stat                                // about 0.85 to 1.0
+    // p += F * dt
     // ```
     //
-    // So a board resists being pushed sideways **through the water** and
-    // resists nothing along its length, and turning the board therefore
-    // carries the rider across the face. The lateral multiplier is 1.0 while
-    // riding and 0.22 in the paddling states, which is a board that skates
-    // before it is under way.
+    // Three of those are new here and each replaces an invention:
+    //
+    // The **support force** cancels gravity's component along the surface
+    // normal, so what is left of gravity is its in-plane part. That is the
+    // slope term this project had been applying as a share (`SLIDE`) of `g`
+    // along the board, and it is the reason a rider accelerates down a face
+    // without being dragged through it.
+    //
+    // The **linear drag** on the whole of `vrel` is the dissipation this model
+    // never had. Its absence is why the median speed ran half again above the
+    // recordings whatever else was tuned.
+    //
+    // And because the drag acts on velocity *relative to the water*, it pulls
+    // a rider towards the water's own velocity. That is the carry -- as a
+    // force, not as the attractor towards 0.70 of the wave's speed that this
+    // project had fitted to the recordings.
     {
         let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
-        // The water he is slipping against, not the ground. Its x is halved
-        // in the engine before the subtraction.
+        // The water he is moving through. Its x is halved before the
+        // subtraction (`DAT_0062e3b4` = 0.5).
         let water = Vec2::new(wave_speed * 0.5, 0.0);
         let vrel = surfer.vel - water;
+
+        let mut force = Vec2::ZERO;
+
+        // Gravity, less its component along the normal -- which is what the
+        // support force removes.
+        let n = surfer.up.normalize_or(Vec3::Y);
+        let down = Vec3::new(0.0, -rider::HEIGHT_FOR_SPEED, 0.0);
+        let in_plane = down - n * down.dot(n);
+        force += Vec2::new(in_plane.x, in_plane.z);
+
+        // The fin: the part of his motion through the water that is not along
+        // the board. Clamped as the engine clamps it, so a frame cannot
+        // over-correct.
         let lateral = vrel - pointing * vrel.dot(pointing);
-        let bite = if paddling { FIN_PADDLING } else { FIN };
-        surfer.vel -= lateral * bite * dt;
-        // Thrust along the board -- but only while paddling, which is what
-        // gates it in the engine. The build-up's multiplier is 1.0 unless
-        // `bl`, and `bl` is true only when the rider state `+0xa48` is 0xa,
-        // or 9 and `FUN_004da5c0` is false: the paddling states. A rider who
-        // is up and riding gets no along-board thrust at all, and treating it
-        // as a free accelerator put the median speed at 15.81 against the
-        // recordings' 8.7 to 10.4.
+        let bite = if paddling { FIN_LATERAL_PADDLING } else { 1.0 };
+        force -= lateral * FIN * bite.min(0.95 / (FIN * dt.max(1e-4)));
+
+        // Linear drag on all of it, with the same style of clamp.
+        let slow = if paddling { FIN_LATERAL_PADDLING } else { 1.0 };
+        force -= vrel * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
+
+        // Thrust along the board. The engine's `+0x18` is zeroed at the top of
+        // every surfer pass (0x4d7339) and only written by the state-7
+        // handlers, so a rider who is up and surfing gets none: the term is
+        // here for the paddle out, which is the only place it applies.
         if paddling && thrust.abs() > 0.0 {
-            surfer.vel += pointing * (THRUST * thrust) * dt;
+            force += pointing * (THRUST * thrust);
         }
+
+        surfer.vel += force * dt;
+
+        // Turned into the surface plane without being slowed. The engine does
+        // this every frame on the water: take the speed, remove the component
+        // along the normal, renormalise, and give the speed back.
+        {
+            let v = Vec3::new(surfer.vel.x, surfer.vertical, surfer.vel.y);
+            let speed = v.length();
+            let tangential = v - n * v.dot(n);
+            if tangential.length_squared() > 1e-10 && speed > 1e-4 {
+                let turned = tangential.normalize() * speed;
+                surfer.vel = Vec2::new(turned.x, turned.z);
+            }
+        }
+
         surfer.speed = surfer.vel.length();
         if surfer.speed > 0.05 {
             surfer.travel = surfer.vel.y.atan2(surfer.vel.x);
@@ -1276,47 +1334,6 @@ pub fn drive(
             let step = RISE_LIMIT * dt;
             let gap = target.y - surfer.at.y;
             surfer.at.y += gap.clamp(-step, step);
-        }
-    }
-
-    // The exchange. Climbing costs speed and dropping gains it, which is the
-    // one relation the recordings establish directly: over 2,634 steps the
-    // change in specific kinetic energy goes as `-g dh` with `g` = 23.6,
-    // negative on each of the three demos separately. It is applied here,
-    // after the move, rather than as a force resisting the move -- see the
-    // note on gravity above.
-    if surfer.placed && !surfer.airborne {
-        let rose = surfer.at.y - was_y;
-        if rose.abs() > 1e-5 {
-            // Floored at a crawl. The floor is an asymmetry -- climbing
-            // cannot cost a rider below it while dropping is uncapped -- and
-            // removing it was tried, on the argument that an exchange has to
-            // be symmetric. It made the speed *higher*, not lower: p50 16.82
-            // and p90 28.70 against 15.44 and 22.06 with the floor. The
-            // reasoning was sound and the result contradicted it, so the
-            // floor stays and the coupling it sits in is not understood.
-            surfer.speed = rider::trade_height(surfer.speed, -rose).max(CARVE_FLOOR * 0.5);
-            if surfer.vel.length() > 1e-4 {
-                surfer.vel = surfer.vel.normalize() * surfer.speed;
-            }
-        }
-    }
-
-    // The wave carrying him. A surfer on a moving wall of water does not
-    // stop when he stops steering, and the recordings put his median speed at
-    // a fixed share of his beach's wave speed on all three of them.
-    if surfer.placed && !surfer.airborne && !paddling {
-        // Both ways. The share holds to 0.04 across three beaches with
-        // different wave speeds, which is what an attractor looks like rather
-        // than a floor: a rider slower than his wave is gathered up by it and
-        // one faster than it outruns it and drops back. As a floor only, the
-        // median came out at 14.4 against the recordings' 8.7 to 10.4,
-        // because a board that grips barely scrubs and nothing else took
-        // speed away.
-        let carried = wave_speed * CARRY_SHARE;
-        surfer.speed += (carried - surfer.speed) * CARRY_RATE * dt;
-        if surfer.vel.length() > 1e-4 {
-            surfer.vel = surfer.vel.normalize() * surfer.speed;
         }
     }
 
