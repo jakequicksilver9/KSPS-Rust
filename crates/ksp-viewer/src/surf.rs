@@ -125,6 +125,14 @@ impl Default for Handling {
     }
 }
 
+/// How long a rider has to stay under the water for it to end his ride.
+///
+/// The burial test fired on a single frame, and the height he is placed at is
+/// rate-limited on purpose, so a fast-rising surface puts him behind it
+/// briefly by design. The test was reading that clamp as a drowning and
+/// ending rides that were still going.
+pub const BURIED_SECONDS: f32 = 0.4;
+
 /// How far under the water counts as a wipeout, in units.
 ///
 /// The `warpprobe` example measures how often a *recorded* rider is under the
@@ -724,6 +732,13 @@ pub struct Surfer {
     /// being steered off the wave most of the time, and that is a fault in
     /// what drives him across it rather than in the redirect.
     pub redirected: bool,
+    /// How long he has been under the water, in seconds.
+    ///
+    /// A single frame of it is not a wipeout. The height he is placed at is
+    /// rate-limited, deliberately, so a fast-rising surface leaves him behind
+    /// it for a frame or two by design -- and the burial test was reading its
+    /// own clamp as a rider drowning.
+    pub under: f32,
     /// Which way the board is actually **going**, in the same radians.
     ///
     /// Not the same as the heading, and the difference is the whole look of a
@@ -781,6 +796,7 @@ impl Surfer {
             heading: std::f32::consts::PI,
             travel: std::f32::consts::PI,
             redirected: false,
+            under: 0.0,
             vel: Vec2::ZERO,
             vertical: 0.0,
             airborne: false,
@@ -1430,6 +1446,11 @@ pub fn drive(
 
     if !paddling && !surfer.airborne {
         if target.y - surfer.at.y > BURIED {
+            surfer.under += dt;
+        } else {
+            surfer.under = 0.0;
+        }
+        if surfer.under > BURIED_SECONDS {
             return Some(Wipeout::Buried);
         }
         if surfer.off_wave > GRACE {
