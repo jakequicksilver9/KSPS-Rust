@@ -183,6 +183,25 @@ pub const LAUNCH_REACH: f32 = 1.2;
 /// scrub saturates.
 pub const CARVE_LOAD: f32 = 3.0;
 
+/// How hard the fins resist being pushed sideways through the water.
+///
+/// `DAT_006682a8` is 4.0 and the engine's force build-up adds
+/// `-4.0 * (vrel - (vrel . h) h)` -- the part of a rider's velocity relative
+/// to the water that is not along his board. At unit mass that is an
+/// acceleration, so sideways slip decays with a quarter-second time constant.
+pub const FIN: f32 = 4.0;
+
+/// The same while paddling, where the engine's lateral multiplier is 0.22.
+///
+/// A board that is not yet under way skates instead of biting.
+pub const FIN_PADDLING: f32 = 4.0 * 0.22;
+
+/// How hard the thrust pushes along the board.
+///
+/// The build-up adds `k * thrust * h` with `k` = 3.0 normally and 4.5 in
+/// state 0xf (`DAT_0066831c` and `DAT_00668318`).
+pub const THRUST: f32 = 3.0;
+
 /// How gentle the water under a rider has to be to count as off the face.
 ///
 /// The same threshold the ride statistics have always used for "water with no
@@ -206,7 +225,7 @@ pub const CARRY_SHARE: f32 = 0.70;
 ///
 /// Not instant: a rider who has just stood up is slower than the wave and
 /// gathers its speed over a second or so.
-pub const CARRY_RATE: f32 = 0.8;
+pub const CARRY_RATE: f32 = 1.0;
 
 /// How much of gravity pulls a rider down the face, as a share.
 ///
@@ -887,53 +906,56 @@ pub fn drive(
     };
     surfer.heading += yawed;
 
-    // 3. The board slides. The travel direction eases towards the heading
-    // rather than matching it, and the gap between them is the drift angle a
-    // carve is made of. Without this every degree of yaw is a degree of path
-    // and the board turns on the spot.
+    // 3. The fin. This is what drives a rider across a wave, and it is a
+    // force rather than any of the three mechanisms this viewer invented for
+    // it (a grip lerp of the travel direction towards the heading, a scrub on
+    // the drift angle, and latterly a scrub on the turn rate).
+    //
+    // In the engine's rider update -- the large function at 0x4b2480 that
+    // Ghidra never defined, which calls `FUN_004b50e0` only in board mode 2 --
+    // the force on a rider is built as:
+    //
+    // ```text
+    // vrel      = p/mass - W                  // W = water velocity, W.x * 0.5
+    // remainder = vrel - (vrel . h) h         // h = the heading
+    // F += -DAT_006682a8 * remainder          // -4.0, the fin
+    // F += k * thrust * h                     // k = 3.0, or 4.5 in state 0xf
+    // F += (0, -g * mass, 0)                  // g per beach
+    // ```
+    //
+    // So a board resists being pushed sideways **through the water** and
+    // resists nothing along its length, and turning the board therefore
+    // carries the rider across the face. The lateral multiplier is 1.0 while
+    // riding and 0.22 in the paddling states, which is a board that skates
+    // before it is under way.
     {
-        let mut gap = surfer.heading - surfer.travel;
-        while gap > std::f32::consts::PI {
-            gap -= std::f32::consts::TAU;
+        let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
+        // The water he is slipping against, not the ground. Its x is halved
+        // in the engine before the subtraction.
+        let water = Vec2::new(wave_speed * 0.5, 0.0);
+        let vrel = surfer.vel - water;
+        let lateral = vrel - pointing * vrel.dot(pointing);
+        let bite = if paddling { FIN_PADDLING } else { FIN };
+        surfer.vel -= lateral * bite * dt;
+        // Thrust along the board -- but only while paddling, which is what
+        // gates it in the engine. The build-up's multiplier is 1.0 unless
+        // `bl`, and `bl` is true only when the rider state `+0xa48` is 0xa,
+        // or 9 and `FUN_004da5c0` is false: the paddling states. A rider who
+        // is up and riding gets no along-board thrust at all, and treating it
+        // as a free accelerator put the median speed at 15.81 against the
+        // recordings' 8.7 to 10.4.
+        if paddling && thrust.abs() > 0.0 {
+            surfer.vel += pointing * (THRUST * thrust) * dt;
         }
-        while gap < -std::f32::consts::PI {
-            gap += std::f32::consts::TAU;
+        surfer.speed = surfer.vel.length();
+        if surfer.speed > 0.05 {
+            surfer.travel = surfer.vel.y.atan2(surfer.vel.x);
         }
-        // Grip rises with speed: a board moving slowly skates, a board with
-        // speed bites. Capped, so it never completes the turn in one frame.
-        let grip = (GRIP * (0.3 + surfer.speed.abs() / 12.0)).min(1.0 / dt.max(1e-4));
-        surfer.travel += gap * (dt * grip).min(1.0);
-
-        // Sliding sideways scrubs speed. That is what a hard carve costs, and
-        // it is the only thing in the model that takes speed away from a
-        // rider who is not climbing: without it he accumulates and never
-        // drops below ten, where the recordings' tenth percentile is 2 to 4.
-        // A carve costs speed; it does not stop the board dead. Scrubbing
-        // hard enough to take him to nothing leaves him stalled on the face
-        // with no way off it, which is worse than not scrubbing at all.
-        // What a carve costs is measured by how hard he is turning, not by
-        // how far the board has slid sideways. A board that grips barely
-        // slides, so with the grip tightened to match the recordings' path
-        // radius the old test went quiet and nothing took speed away at all:
-        // the median rose to 14.15 against their 8.7 to 10.4. Loading the
-        // fins is what costs energy, and that is the turn.
-        let load = ((yawed / dt.max(1e-4)).abs() / CARVE_LOAD).min(1.0);
-        let keep = (surfer.speed - surfer.speed * load * SCRUB * dt).max(0.0);
-        surfer.speed = keep.max(surfer.speed.min(CARVE_FLOOR));
-        // Taken out of the velocity too, or it is not taken out at all: the
-        // block below re-derives `speed` from `vel`, so scrubbing `speed`
-        // alone has been a no-op since the rider got a velocity. That is why
-        // nothing had been removing speed from a ride.
-        if surfer.vel.length() > 1e-4 {
-            surfer.vel = surfer.vel.normalize() * surfer.speed;
+        if surfer.speed.abs() > 1.0 {
+            surfer.facing = if surfer.heading.cos() < 0.0 { -1.0 } else { 1.0 };
         }
-        let _ = gap;
     }
 
-    // Gravity, down the face. This is what keeps a surfer on a wave: the
-    // slope under him accelerates him downhill, his speed carries him along
-    // the wave, and the balance of the two is a ride. Without it the height
-    // field is only a shape to walk over, and he wanders off it.
     // Where he was, before the move: the exchange below is paid on what he
     // actually gained or lost in height.
     let was_y = surfer.at.y;
@@ -1256,10 +1278,14 @@ pub fn drive(
     if surfer.placed && !surfer.airborne {
         let rose = surfer.at.y - was_y;
         if rose.abs() > 1e-5 {
-            let traded = rider::trade_height(surfer.speed, -rose);
-            // Never billed below a crawl: a rider who has stalled on the face
-            // falls off it, which the wipeout tests decide, not this.
-            surfer.speed = traded.max(CARVE_FLOOR * 0.5);
+            // Floored at a crawl. The floor is an asymmetry -- climbing
+            // cannot cost a rider below it while dropping is uncapped -- and
+            // removing it was tried, on the argument that an exchange has to
+            // be symmetric. It made the speed *higher*, not lower: p50 16.82
+            // and p90 28.70 against 15.44 and 22.06 with the floor. The
+            // reasoning was sound and the result contradicted it, so the
+            // floor stays and the coupling it sits in is not understood.
+            surfer.speed = rider::trade_height(surfer.speed, -rose).max(CARVE_FLOOR * 0.5);
             if surfer.vel.length() > 1e-4 {
                 surfer.vel = surfer.vel.normalize() * surfer.speed;
             }
