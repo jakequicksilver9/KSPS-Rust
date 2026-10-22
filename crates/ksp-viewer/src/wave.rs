@@ -845,6 +845,15 @@ impl WaveSample<'_> {
     }
 
     /// World position at a crest position and a fractional row.
+    /// The authored zone of the wave under a world position.
+    ///
+    /// The engine's own notion of where a rider is. `line(x)` is the warped
+    /// column parameter, which is what `FUN_005c0cd0` rounds to a slice, and
+    /// the row is the cross-section parameter it rounds to a point.
+    pub fn zone(&self, x: f32, row: f32) -> u8 {
+        self.surface.zone(self.line(x), row)
+    }
+
     pub fn at(&self, x: f32, row: f32) -> Vec3 {
         let p = self
             .surface

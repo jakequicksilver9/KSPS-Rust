@@ -368,80 +368,78 @@ pub fn face_z_band(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
 /// teleported him between sheets.
 pub fn face_rows(sample: &WaveSample, x: f32) -> Option<(f32, f32)> {
     let rows = sample.rows();
-    let mut crest = 0.0f32;
-    let mut top = f32::MIN;
+    // The longest contiguous run of ridable rows at this x.
+    let mut best: Option<(f32, f32)> = None;
+    let mut run: Option<(f32, f32)> = None;
     let mut r = 0.0;
     while r <= rows {
-        let y = sample.at(x, r).y;
-        if y > top {
-            top = y;
-            crest = r;
-        }
-        r += 0.25;
-    }
-    if top < ON_THE_WAVE {
-        return None;
-    }
-    // How much surface each way until the water is half as high.
-    let foot = |dir: f32| {
-        let mut r = crest;
-        let mut span = 0.0;
-        let mut here = sample.at(x, r);
-        while r >= 0.0 && r <= rows {
-            let next_row = r + dir * 0.25;
-            if next_row < 0.0 || next_row > rows {
-                break;
-            }
-            let next = sample.at(x, next_row);
-            span += (next - here).length();
-            r = next_row;
-            here = next;
-            if here.y <= top * 0.1 {
-                break;
+        if rides(sample.zone(x, r)) {
+            run = Some(match run {
+                Some((lo, _)) => (lo, r),
+                None => (r, r),
+            });
+        } else if let Some((lo, hi)) = run.take() {
+            if best.is_none_or(|(a, b)| hi - lo > b - a) {
+                best = Some((lo, hi));
             }
         }
-        (r, span)
-    };
-    let (_, down_span) = foot(-1.0);
-    let (_, up_span) = foot(1.0);
-    // One-sided. The crest stops him -- past it is the back of the wave, with
-    // nothing to ride -- but the water in front does not. Holding him between
-    // the lip and the foot of the face left him ten units of room where the
-    // recordings roam twenty-nine, because at Bells the steep face is only
-    // three units of z: a rider runs out onto the flat in front of the wave
-    // and climbs back up it, and that run-out is most of where he goes.
-    let down = down_span < up_span;
-    let out = if down { 0.6 } else { rows - 0.6 };
-    // The top of the rail is where the face stands up vertical, not the
-    // geometric crest. At Bells rows 6 to 9 all sit at z -23 for three units
-    // of height: that stretch is a wall, and the recordings show no rider on
-    // it -- their cross-section of Bells stops at z -24 and y 2.7, just below
-    // where it goes vertical. It is the pitching lip, which a surfer passes
-    // under and hits for an air; it is not water he rides across. Holding him
-    // to the crest instead let a vertical stretch snap him three units upward
-    // in a frame, 183 units a second against the 35 the recordings hold at
-    // their fastest.
-    let mut top = crest;
-    let mut r = crest;
-    loop {
-        // Towards the face. `down` says the face is at the lower rows, so the
-        // walk out of the wall goes down them; stepping the other way put the
-        // top of the rail on the back of the wave and let the rider onto it.
-        let next = if down { r - 0.25 } else { r + 0.25 };
-        if next < 0.0 || next > rows {
-            break;
-        }
-        let here = sample.at(x, r);
-        let there = sample.at(x, next);
-        let run = (there.z - here.z).abs();
-        let rise = (there.y - here.y).abs();
-        top = next;
-        // Out of the wall as soon as the water has some run to it again.
-        if run > 1e-3 && rise / run < VERTICAL {
-            break;
+        r += 1.0;
+    }
+    if let Some((lo, hi)) = run {
+        if best.is_none_or(|(a, b)| hi - lo > b - a) {
+            best = Some((lo, hi));
         }
     }
-    Some((top.min(out), top.max(out)))
+    best
+}
+
+/// Whether a rider can ride the water a zone marks.
+///
+/// Zone 0 is the back of the wave, 14 the flat trough in front of it, and 4
+/// the strip off the front edge of the grid where the height comes from
+/// `FUN_005b71b0` -- the flat sea. Everything else is some part of the wave:
+/// 9 the pocket face, 1 under the lip, 2 the lip tip, 7 and 8 the lip's top
+/// and the curl's throat, 3 and 11 the lower and upper shoulder, 5 and 12 the
+/// crest, 6 the shoulder's base, 13 the dying face, 10 the broken-out end.
+///
+/// At Bells this makes rows 3 to 9 the face, 10 and 11 the lip, 12 to 14 the
+/// back and 0 to 2 the flat -- which is what five separate inventions of this
+/// project's were approximating, each one worse than reading the file.
+pub fn rides(zone: u8) -> bool {
+    !matches!(zone, 0 | 4 | 14)
+}
+
+/// Whether a zone turns a board more sharply.
+///
+/// The crest and the upper shoulder, where the engine multiplies the turn
+/// rate by 1.3 (`DAT_00633610`).
+pub fn turns_tighter(zone: u8) -> bool {
+    matches!(zone, 5 | 11 | 12)
+}
+
+/// What a carve adds along the board, in units a second squared.
+///
+/// `Ctl+0x18 = 0.5 * (Ctl+0x04)` in the carve and crouch states, with
+/// `Ctl+0x04` = 17.0 from 0x4adb62, and the force term is `k * (Ctl+0x18) * h`
+/// with `k` = 1.0 while riding. So a carve is worth 8.5 and needs no input of
+/// its own beyond the stick that is already turning the board.
+pub const CARVE_THRUST: f32 = 0.5 * 17.0;
+
+/// How far the stick has to move before the engine calls it a carve.
+///
+/// `FUN_004cd180` buckets the steer axis at 0.25 and 0.75; the first bucket
+/// is where the carve states begin.
+pub const CARVE_BUCKET: f32 = 0.25;
+
+/// The zone of the water under the lip, which is the barrel.
+pub const ZONE_UNDER_THE_LIP: u8 = 1;
+
+/// Whether a zone is loose underfoot.
+///
+/// The pocket face and the broken-out end, where the engine drops both the fin
+/// and the drag multipliers to 0.22.
+pub fn skates(zone: u8) -> bool {
+    matches!(zone, 9 | 10)
 }
 
 /// The stretch of crest where the wave is standing up, as `(from, to)`.
@@ -892,6 +890,9 @@ pub fn drive(
     dt: f32,
     paddling: bool,
     steering: bool,
+    // Whether the rider is in one of the carve states, which is what carries
+    // the engine's along-board thrust.
+    carve_state: bool,
 ) -> Option<Wipeout> {
     use ksp_formats::rider;
 
@@ -926,14 +927,18 @@ pub fn drive(
         // their fastest turns happen there.
         surfer.turn.spin(rider::TURN_GAIN_FIELD, steer, dt)
     } else {
+        // The 1.3x bonus is gated on the zone, which can now be asked for:
+        // the engine applies it on the crest and the upper shoulder, zones 5,
+        // 0xb and 0xc. Until the zones were read this flag was always false
+        // and the bonus unreachable.
         surfer.turn.step(
-        rider::TURN_GAIN_FIELD,
-        handling.turn_factor,
-        surfer.speed,
-        if steering { steer } else { 0.0 },
-        dt,
-        false,
-        false,
+            rider::TURN_GAIN_FIELD,
+            handling.turn_factor,
+            surfer.speed,
+            if steering { steer } else { 0.0 },
+            dt,
+            false,
+            turns_tighter(sample.zone(surfer.x, surfer.row)),
             0,
             0,
         )
@@ -993,18 +998,42 @@ pub fn drive(
         // The fin: the part of his motion through the water that is not along
         // the board. Clamped as the engine clamps it, so a frame cannot
         // over-correct.
+        // The zone the wave itself declares he is on decides how much the
+        // board bites. The engine drops both multipliers to 0.22 on the
+        // pocket face and the broken-out end, and while paddling.
+        let zone = sample.zone(surfer.x, surfer.row);
+        let loose = paddling || skates(zone);
         let lateral = vrel - pointing * vrel.dot(pointing);
-        let bite = if paddling { FIN_LATERAL_PADDLING } else { 1.0 };
+        let bite = if loose { FIN_LATERAL_PADDLING } else { 1.0 };
         force -= lateral * FIN * bite.min(0.95 / (FIN * dt.max(1e-4)));
 
         // Linear drag on all of it, with the same style of clamp.
-        let slow = if paddling { FIN_LATERAL_PADDLING } else { 1.0 };
+        let slow = if loose { FIN_LATERAL_PADDLING } else { 1.0 };
         force -= vrel * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
 
-        // Thrust along the board. The engine's `+0x18` is zeroed at the top of
-        // every surfer pass (0x4d7339) and only written by the state-7
-        // handlers, so a rider who is up and surfing gets none: the term is
-        // here for the paddle out, which is the only place it applies.
+        // Thrust along the board -- and a carve is what supplies it.
+        //
+        // `Ctl+0x18` is zeroed at the top of every surfer pass (0x4d7339),
+        // which is why it first read as always zero, but the riding states
+        // rewrite it in the same frame. It is `factor * (Ctl+0x04)` with
+        // `Ctl+0x04` = 17.0 (set at 0x4adb62), and the factor is 0.5 in the
+        // carve states 0x1c and 0x3d and the crouch states 0x23, 0x1d and
+        // 0x3e. So **carving accelerates a rider**: 8.5 units a second
+        // squared along his board, with no separate input for it.
+        //
+        // That is the pump of the actual game, and it is why a rider who only
+        // held a line had nothing driving him.
+        // Gated on the rider being *in* a carve, not on the stick being
+        // deflected. The engine's factor belongs to the carve animation
+        // states 0x1c and 0x3d, which are entered and left through the state
+        // machine; keying it on the stick alone made it continuous, because a
+        // pilot holding a line holds the stick, and that was worth a median
+        // speed of 17.81 and a maximum of 50.04.
+        let carving = carve_state && steer.abs() > CARVE_BUCKET;
+        if carving {
+            force += pointing * CARVE_THRUST;
+        }
+        // The paddle out keeps its own thrust, on the analog input.
         if paddling && thrust.abs() > 0.0 {
             force += pointing * (THRUST * thrust);
         }
@@ -1351,7 +1380,13 @@ pub fn drive(
         }
     }
 
-    surfer.tubed = in_tube(sample, surfer.x, surfer.row, surfer.at);
+    // In the barrel when the wave says so. Zone 1 is the water under the lip
+    // -- at Bells, rows 6 to 8 of the pitching columns, which is exactly the
+    // inside of the curl -- and the engine's own tube codes 0xf and 0x10 are
+    // an override on top of it, keyed on the marker lines. A geometric guess
+    // at the overhang stood here and put a rider in the barrel 15.1% of a
+    // ride against the recordings' 4.6%.
+    surfer.tubed = sample.zone(surfer.x, surfer.row) == ZONE_UNDER_THE_LIP;
     // On the lip: up where the wave is breaking, which the surface's own
     // whiteness marks -- the same value that draws the foam.
     surfer.on_the_lip =
@@ -1381,14 +1416,13 @@ pub fn drive(
     // So: either the wave has stopped standing up at his x, or the water
     // directly under him is flat and low -- the back of the wave past the
     // crest, or the flat in front of it. Both end the ride.
-    let flat_under_him = {
-        let a = sample.at(surfer.x, (surfer.row - 0.5).max(0.0));
-        let b = sample.at(surfer.x, (surfer.row + 0.5).min(sample.rows()));
-        let run = ((b.x - a.x).powi(2) + (b.z - a.z).powi(2)).sqrt();
-        let slope = if run > 1e-3 { ((b.y - a.y) / run).abs() } else { 0.0 };
-        slope < OFF_THE_FACE && surfer.at.y < ON_THE_WAVE
-    };
-    if wave_height_at(sample, surfer.x) < ON_THE_WAVE || flat_under_him {
+    // The wave says whether he is on it. Zone 0 is its back, 14 the flat
+    // trough in front and 4 the flat sea off the grid's front edge, and the
+    // two complaints that would not go away -- stuck off the back, stuck far
+    // into the flat -- are those three zones. A slope threshold was standing
+    // in for them and could not tell the back of a wave from its face.
+    let off_the_wave = !rides(sample.zone(surfer.x, surfer.row));
+    if wave_height_at(sample, surfer.x) < ON_THE_WAVE || off_the_wave {
         surfer.off_wave += dt;
     } else {
         surfer.off_wave = 0.0;

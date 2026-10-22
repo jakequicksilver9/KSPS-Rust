@@ -875,6 +875,18 @@ pub struct Surface {
     pub index_to_x: Spline,
     pub x_samples: usize,
     pub z_samples: usize,
+    /// The authored zone of every grid vertex, in `[row][column]` order.
+    ///
+    /// This is `Point::region`, straight out of the `.WAVE` file, and the
+    /// engine reads it exactly as data: `FUN_005c0cd0` rounds the solved
+    /// cross-section parameter to the nearest point index `i` and the solved
+    /// x to the nearest slice `j`, and returns `table[(i + 0x80) * 0x10 + j]`
+    /// -- the loader having stored it at `+0x2000 + point * 0x40 + slice * 4`.
+    ///
+    /// So where a rider is on a wave is **looked up, not computed**. Nothing
+    /// in the engine derives the face, the lip or the back from the geometry;
+    /// the author of each beach painted it on.
+    pub zones: Vec<u8>,
 }
 
 /// One cross-section of the surface: y and z as functions of the row index.
@@ -914,13 +926,35 @@ impl Surface {
             rows_z.push(Spline::fit(&xs, &zs).ok()?);
         }
         let x_idx: Vec<f32> = (0..grid.x_samples).map(|i| i as f32).collect();
+        let mut zones = Vec::with_capacity(grid.x_samples * grid.z_samples);
+        for zi in 0..grid.z_samples {
+            for xi in 0..grid.x_samples {
+                zones.push(grid.point(xi, zi).expect("in range").region);
+            }
+        }
         Some(Surface {
             rows_y,
             rows_z,
             index_to_x: Spline::fit(&x_idx, &xs).ok()?,
             x_samples: grid.x_samples,
             z_samples: grid.z_samples,
+            zones,
         })
+    }
+
+    /// The authored zone at a column and row, both rounded as the engine
+    /// rounds them.
+    ///
+    /// `FUN_005c0cd0` takes the nearest point index and the nearest slice and
+    /// indexes the grid; there is no interpolation, so a zone changes in
+    /// steps as a rider crosses a wave.
+    pub fn zone(&self, column: f32, row: f32) -> u8 {
+        if self.zones.is_empty() {
+            return 0;
+        }
+        let j = (column.round().max(0.0) as usize).min(self.x_samples - 1);
+        let i = (row.round().max(0.0) as usize).min(self.z_samples - 1);
+        self.zones[i * self.x_samples + j]
     }
 
     /// The cross-section the engine leaves in its output buffer for one x.

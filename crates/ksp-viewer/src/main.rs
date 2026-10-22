@@ -3200,6 +3200,13 @@ fn ride(
         dt,
         paddling,
         steering,
+        // In a carve: the engine's along-board thrust lives in the carve
+        // animation states, so it is asked of the state machine rather than
+        // of the stick.
+        matches!(
+            rider_state.activity(),
+            Some(ksp_formats::state::Activity::Turning(_))
+        ),
     );
     // A ride that ended puts him back where one starts: lying down, out the
     // back, waiting for the next wave.
