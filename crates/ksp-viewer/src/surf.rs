@@ -1049,25 +1049,52 @@ pub fn drive(
     // search and a rise bound, all of which were this project's own
     // inventions for a problem the engine does not have: a projected rider
     // cannot leave the surface, so nothing has to stop him.
-    let (point, row, normal) = sample.project(Vec3::new(x, moved.y, moved.z));
+    let (mut point, mut row, mut normal) = sample.project(Vec3::new(x, moved.y, moved.z));
     surfer.x = x;
     surfer.row = row;
     surfer.up = normal;
-    // The velocity that pointed off the curve is gone with the movement: a
-    // constraint that moves a position has to take the velocity through it
-    // too, or it accumulates and the ride runs away.
-    {
-        let along = Vec2::new(
-            sample.at(x, (row + 0.125).min(sample.rows())).x - sample.at(x, (row - 0.125).max(0.0)).x,
-            sample.at(x, (row + 0.125).min(sample.rows())).z - sample.at(x, (row - 0.125).max(0.0)).z,
-        );
-        if along.length_squared() > 1e-8 {
-            let tangent = along.normalize();
-            // Keep what runs along the cross-section and along the crest;
-            // drop what pushed into it.
-            let crest = Vec2::new(1.0, 0.0);
-            let kept = tangent * surfer.vel.dot(tangent) + crest * surfer.vel.dot(crest);
-            surfer.vel = kept;
+    // Held to the water worth riding, by **redirecting** him rather than
+    // stopping him.
+    //
+    // This is the engine's own pattern, and it appears twice in
+    // `FUN_004af8d0`:
+    //
+    // ```text
+    // fVar4 = |velocity|                     // save the magnitude
+    // fVar5 = dot(velocity, axis at +0xaa0)  // the component to remove
+    // local = velocity - axis * fVar5
+    // normalize(local)
+    // velocity = local * fVar4               // restore the ORIGINAL speed
+    // ```
+    //
+    // The component is removed and the speed is then put back. A rider is
+    // turned, not slowed. Killing the component instead -- which is what this
+    // did -- costs him the speed as well as the direction, so he arrives at
+    // the edge of the wave, stops, and stays: "off the back" and "far into
+    // the flat" were both that.
+    if let Some((lo, hi)) = face_rows(sample, x) {
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        if row < lo || row > hi {
+            let held = row.clamp(lo, hi);
+            let kept = sample.at(x, held);
+            // Which way is across the wave here, in the plane.
+            let a = sample.at(x, (held - 0.25).max(0.0));
+            let b = sample.at(x, (held + 0.25).min(sample.rows()));
+            let across = Vec2::new(b.x - a.x, b.z - a.z);
+            if across.length_squared() > 1e-8 {
+                let axis = across.normalize();
+                let was = surfer.vel.length();
+                let shed = surfer.vel - axis * surfer.vel.dot(axis);
+                // Along the crest if nothing is left, so he always has
+                // somewhere to go.
+                let dir = shed.normalize_or(Vec2::new(surfer.facing, 0.0));
+                surfer.vel = dir * was;
+            }
+            point = kept;
+            row = held;
+            normal = sample.normal_at(x, held);
+            surfer.row = held;
+            surfer.up = normal;
         }
     }
     // Kept for the readout; nothing steers by it.
