@@ -657,6 +657,13 @@ struct RideStats {
     /// comes from. Holding a smooth trim line and taking that drop are
     /// opposites, so a pilot that does one can never show the other.
     climbing: bool,
+    /// How often the rider is pushed back from the edge of the ridable wave.
+    ///
+    /// A ride that needs the redirect constantly is a ride whose steering is
+    /// pointing it off the wave the rest of the time, which is a different
+    /// fault from the redirect itself.
+    redirects: u32,
+    frames: u32,
     /// How fast the water itself moves, at a point that never changes.
     ///
     /// Separate from the rider's own rise, and the one way to tell a jumpy
@@ -712,6 +719,8 @@ impl RideStats {
             world_y: Vec::new(),
             climbing: true,
             surface: Vec::new(),
+            redirects: 0,
+            frames: 0,
             prev_surface: None,
             turned_at: 0.0,
             rise: Vec::new(),
@@ -774,6 +783,10 @@ impl RideStats {
             line("height", &self.world_y);
             line("|change in height| /s", &self.rise);
             line("the water's own |rise| /s", &self.surface);
+            info!(
+                "  pushed back from the edge {:.1}% of frames",
+                100.0 * self.redirects as f32 / self.frames.max(1) as f32
+            );
             // What the recordings hold, for the same two lines. A rider is
             // low on the face most of the time and high in bursts, and is
             // climbing or dropping at a few units a second throughout.
@@ -3338,6 +3351,10 @@ fn ride(
         }
         stats.rows.push(surfer.row);
         stats.world_y.push(surfer.at.y);
+        stats.frames += 1;
+        if surfer.redirected {
+            stats.redirects += 1;
+        }
         {
             // A fixed probe: the middle of the standing section, a row under
             // the crest, which is water a rider would be on.

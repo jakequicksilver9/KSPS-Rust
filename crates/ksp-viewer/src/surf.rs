@@ -667,6 +667,12 @@ pub struct Surfer {
     /// it, with gravity pulling it down the slope he is on. Speed and travel
     /// are read off this rather than held separately.
     pub vel: Vec2,
+    /// Whether the wave pushed him back from its edge this frame.
+    ///
+    /// Reported, not used: a ride that needs the redirect on most frames is
+    /// being steered off the wave most of the time, and that is a fault in
+    /// what drives him across it rather than in the redirect.
+    pub redirected: bool,
     /// Which way the board is actually **going**, in the same radians.
     ///
     /// Not the same as the heading, and the difference is the whole look of a
@@ -723,6 +729,7 @@ impl Surfer {
             speed: 0.0,
             heading: std::f32::consts::PI,
             travel: std::f32::consts::PI,
+            redirected: false,
             vel: Vec2::ZERO,
             vertical: 0.0,
             airborne: false,
@@ -1072,9 +1079,11 @@ pub fn drive(
     // did -- costs him the speed as well as the direction, so he arrives at
     // the edge of the wave, stops, and stays: "off the back" and "far into
     // the flat" were both that.
+    surfer.redirected = false;
     if let Some((lo, hi)) = face_rows(sample, x) {
         let (lo, hi) = (lo.min(hi), lo.max(hi));
         if row < lo || row > hi {
+            surfer.redirected = true;
             let held = row.clamp(lo, hi);
             let kept = sample.at(x, held);
             // Which way is across the wave here, in the plane.
