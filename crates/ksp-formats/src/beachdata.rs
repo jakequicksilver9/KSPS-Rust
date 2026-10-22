@@ -309,6 +309,31 @@ impl Beach {
         self.float(HANDLING_COLUMNS[4].0)
     }
 
+    /// The four columns the in-ride camera reads, 16 to 19.
+    ///
+    /// `FUN_004e2770` and `FUN_004e1620` -- the `BEACH_CAM` offset and the
+    /// common camera update -- take these from the beach's own record at
+    /// `+0x24`, `+0x28`, `+0x2c` and `+0x30`:
+    ///
+    /// - **16** scales the camera's distance, through `col16 * 0.97`.
+    /// - **17** sets the position spring's rate, through
+    ///   `col17 * 0.667 * 1.1`.
+    /// - **18** is 1.5 on every shipped beach and scales the distance again
+    ///   in one sub-branch.
+    /// - **19** also appears in the camera's yaw-from-x branch. It is the
+    ///   same column [`Self::turn_factor`] reads for the rider's turn, so one
+    ///   value serves both.
+    ///
+    /// Shipped: Bells 1.0, 1.15, 1.5, -0.64; Antarctica 1.25, 1.8, 1.5,
+    /// -0.64; Cortes 1.4, 2.8, 1.5, -0.64; Pipeline 1.1, 1.7, 1.5, -0.64.
+    pub fn camera(&self) -> Option<[f32; 4]> {
+        let mut out = [0.0; 4];
+        for (i, column) in (16..20).enumerate() {
+            out[i] = self.float(column)?;
+        }
+        Some(out)
+    }
+
     /// Whether this wave breaks right, from [`BREAK_DIRECTION_COLUMN`].
     ///
     /// This is the engine's `DAT_00952a20`, which mirrors the breaking line

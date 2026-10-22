@@ -1002,6 +1002,92 @@ const SCRIPTED_STEP: f32 = 1.0 / 60.0;
 
 const CAMERA_TRAIL: f32 = 0.55;
 
+/// The engine's camera smoothing filter, `FUN_004df3e0`.
+///
+/// A two-pole low-pass, used for the camera's position and again for its
+/// look-at offset. Ported as written, including the one line that looks like
+/// a slip:
+///
+/// ```text
+/// dt = clamp(dt, 0.014, 0.1)
+/// p  = 0.36787945 ^ (6.9282 * rate * dt)        // e^-1 to the power
+/// th = 4 * rate2 * dt
+/// K  = 1 - 2p*cos(th) + p*p
+/// out = (1 + p*p) * y1 - p*p * y2 + K * d_prev
+/// y2 = y1;  y1 = out;  d_prev = d;  d = x - y1_old
+/// ```
+///
+/// `y1`'s coefficient is `1 + p^2` where a textbook two-pole would have
+/// `2p cos(th)`. That is what the instructions do, so it is what this does:
+/// the filter's actual response is the thing being matched, not the filter it
+/// was meant to be. Nominally omega_n = 8*rate and zeta = 6.9282/8 = 0.866.
+#[derive(Default, Clone, Copy)]
+struct Smoothed {
+    y1: Vec3,
+    y2: Vec3,
+    d: Vec3,
+    d_prev: Vec3,
+    started: bool,
+}
+
+impl Smoothed {
+    fn step(&mut self, x: Vec3, dt: f32, rate: f32) -> Vec3 {
+        if !self.started {
+            self.y1 = x;
+            self.y2 = x;
+            self.d = Vec3::ZERO;
+            self.d_prev = Vec3::ZERO;
+            self.started = true;
+            return x;
+        }
+        let dt = dt.clamp(0.014, 0.1);
+        let p = 0.367_879_45f32.powf(6.9282 * rate * dt);
+        let th = 4.0 * rate * dt;
+        let k = 1.0 - 2.0 * p * th.cos() + p * p;
+        let was = self.y1;
+        let out = self.y1 * (1.0 + p * p) - self.y2 * (p * p) + self.d_prev * k;
+        self.y2 = self.y1;
+        self.y1 = out;
+        self.d_prev = self.d;
+        self.d = x - was;
+        out
+    }
+}
+
+/// How far behind the rider the in-ride camera sits, before the beach's own
+/// scale.
+///
+/// `DAT_006355b0` = 5.8, which `FUN_004e2770` multiplies the smoothed
+/// direction by. The beach then scales the whole offset by
+/// `col16 * 0.97 * 1.0`, so Bells comes out at 5.63 units -- far closer than
+/// the thirteen, then seven, this viewer had guessed at.
+const CAM_BACK: f32 = 5.8;
+
+/// How high above the rider it sits. `FUN_004e0f60` writes `DAT_006e2434`
+/// from `DAT_0066a108` = 1.0 on every camera reset. A static initialiser puts
+/// 1.6 there first, which the reset overwrites.
+const CAM_HEIGHT: f32 = 1.0;
+
+/// The yaw the `BEACH_CAM` holds, in degrees, before handedness.
+///
+/// `DAT_006355c0` = -35.0. It is a **world** yaw, not an offset from the
+/// rider's heading: the engine's in-ride camera does not sit behind the
+/// board, it holds a bearing on the wave and lets the rider move across the
+/// frame. That is the single biggest difference from what this viewer did,
+/// which trailed the direction of travel and so turned the world instead of
+/// the rider.
+const CAM_YAW_DEGREES: f32 = -35.0;
+
+/// How fast the yaw's direction eases, per second. `DAT_0062e328` = 4.0.
+const CAM_DIR_RATE: f32 = 4.0;
+
+/// The field of view, as `DAT_0067bc94` times a right angle.
+///
+/// 0.8, so 72 degrees, written by `FUN_00514110` on every camera install;
+/// 0.62 in split-screen and on OPENSEA. **No writer depends on speed**, so
+/// the field of view does not open up as a rider goes faster.
+const CAM_FOV_SHARE: f32 = 0.8;
+
 /// How bright the ambient is, before the beach's own colour tints it.
 const AMBIENT_BRIGHTNESS: f32 = 220.0;
 
@@ -1069,6 +1155,13 @@ struct View {
     chase: bool,
     /// The direction the chase camera is looking along, eased.
     chase_dir: Vec3,
+    /// The in-ride camera's position filter, `FUN_004df3e0`'s state.
+    cam_pos: Smoothed,
+    /// Whether this beach breaks right, which flips the camera's yaw.
+    cam_breaks_right: bool,
+    /// The beach's camera distance scale and spring rate: BEACHDATA columns
+    /// 16 and 17, as `col16 * 0.97` and `col17 * 0.667 * 1.1`.
+    cam_columns: (f32, f32),
     /// How fast the wave clock runs against real time.
     ///
     /// Purely a viewing aid. `1.0` is the engine's own rate, which is real
@@ -1103,6 +1196,10 @@ impl Default for View {
             // surface and nothing else.
             chase: std::env::var_os("KSP_ORBIT").is_none(),
             chase_dir: Vec3::ZERO,
+            cam_pos: Smoothed::default(),
+            cam_breaks_right: true,
+            // Bells' own columns, until a beach says otherwise.
+            cam_columns: (1.0 * 0.97, 1.15 * 0.667 * 1.1),
             time_scale: 3.0,
             isolate: None,
         }
@@ -1624,6 +1721,13 @@ fn load_mesh(
                         ..default()
                     });
                 }
+                // The camera's own per-beach numbers, so the in-ride view
+                // sits where this beach puts it.
+                view.cam_breaks_right = breaks_right;
+                view.cam_columns = beach_camera(&data_root(), &request.stash.to_string_lossy())
+                    .map_or((1.0 * 0.97, 1.15 * 0.667 * 1.1), |c| {
+                        (c[0] * 0.97, c[1] * 0.667 * 1.1)
+                    });
                 let mut loaded = level::load(
                     &stash,
                     &parsed,
@@ -2071,6 +2175,12 @@ fn spawn_viewpoint(
     let projection = Projection::Perspective(PerspectiveProjection {
         near: (far / 20_000.0).max(0.02),
         far,
+        // The engine's own field of view: `DAT_0067bc94` times a right angle,
+        // and that global is 0.8, so 72 degrees. `FUN_00514110` writes it on
+        // every camera install -- 0.62 in split-screen and on OPENSEA, 0.6 in
+        // the front end -- and **no writer of it depends on speed**, so the
+        // view does not open up as a rider goes faster.
+        fov: CAM_FOV_SHARE * std::f32::consts::FRAC_PI_2,
         ..default()
     });
     commands.spawn((
@@ -2174,45 +2284,62 @@ fn orbit(
                     .map(|s| Vec3::new(s.travel.cos(), 0.0, s.travel.sin()))
                     .unwrap_or_else(|| (target.rotation * Vec3::Z).normalize_or(Vec3::X))
             });
-        // **Trail the turn.** Taking the camera's direction from the board's
-        // instantaneous facing swings the whole world round every time he
-        // turns -- and he turns at up to 346 degrees a second -- so the rider
-        // appears to pivot on the spot while the wave spins about him. He is
-        // in fact covering 114 by 24 units of water; the camera was hiding
-        // it. Easing the direction lets the turn happen against a background
-        // that stays put, which is what makes it read as a turn.
+        // **The engine's `BEACH_CAM`.** `FUN_004e2770` builds the offset and
+        // `FUN_004e1620` applies it, and the shape of it is not what this
+        // viewer had:
+        //
+        // ```text
+        // yaw   = -35 degrees, sign flipped on a left-breaking wave
+        // dir   = (-sin yaw, 0, -cos yaw)              // a WORLD bearing
+        // dir   = dir*4*dt + dir_prev*(1 - 4*dt)       // eased
+        // off   = s * (5.8*dir.x, 1.0, 5.8*dir.z)      // s = col16 * 0.97
+        // L     = |off|, eased the same way
+        // P*    = target + unit(off) * L
+        // P     = two-pole filter of P*, rate = col17 * 0.667 * 1.1
+        // ```
+        //
+        // The yaw is a **world bearing**, not an offset from the rider's
+        // heading. The engine's in-ride camera holds a line on the wave and
+        // lets the rider move across the frame; this viewer trailed the
+        // direction of travel, which turns the world instead of the rider and
+        // is why a carve read as the wave spinning about a rider who stood
+        // still. It is also far closer in: 5.63 units at Bells against the
+        // seven, and thirteen before that, guessed here.
+        let hand = if view.cam_breaks_right { 1.0 } else { -1.0 };
+        let yaw_deg = CAM_YAW_DEGREES * hand;
+        let yaw_rad = yaw_deg.to_radians();
+        let bearing = Vec3::new(-yaw_rad.sin(), 0.0, -yaw_rad.cos());
         view.chase_dir = if view.chase_dir.length_squared() < 0.1 {
-            want
+            bearing
         } else {
-            view.chase_dir
-                .lerp(want, (time.delta_secs() / CAMERA_TRAIL).min(1.0))
-                .normalize_or(want)
+            let k = (CAM_DIR_RATE * time.delta_secs()).min(1.0);
+            (view.chase_dir * (1.0 - k) + bearing * k).normalize_or(bearing)
         };
-        let along = view.chase_dir;
-        let yaw = Quat::from_rotation_y(view.yaw * 0.35);
-        // Back and up, and swung a little off the line of travel so the
-        // board is seen against the face rather than edge-on down the wave.
-        let side = Vec3::Y.cross(along).normalize_or(Vec3::Z);
-        // Close enough that the rider is the subject. These distances were
-        // set when the board was a stand-in drawn at three times scale; with
-        // the game's own board and a surfer two units tall, thirteen units
-        // back and six up put him in the middle distance and threw away the
-        // sense of speed, which is most of what a surf camera is for.
-        let eye = target.translation + yaw * (-along * 7.0 + side * 2.5)
-            + Vec3::Y * (2.6 + view.pitch.clamp(-0.4, 1.2) * 3.0);
-        // Look a little ahead of him rather than at him, so the wave he is
-        // riding into is on screen.
-        let look = target.translation + along * 4.0 + Vec3::Y * 1.0;
+        let dir = view.chase_dir;
+        // The beach's own distance and spring rate.
+        let (dist_scale, spring) = view.cam_columns;
+        let offset = Vec3::new(
+            dir.x * CAM_BACK * dist_scale,
+            CAM_HEIGHT * dist_scale,
+            dir.z * CAM_BACK * dist_scale,
+        );
+        // The player's own orbit still applies on top, so the free look and
+        // the pitch control keep working.
+        let orbit = Quat::from_rotation_y(view.yaw * 0.35);
+        let eye_want = target.translation
+            + orbit * offset
+            + Vec3::Y * (view.pitch.clamp(-0.4, 1.2) * 3.0);
+        let look = target.translation;
         for mut transform in &mut camera {
-            // Ease toward the ideal spot so the wave's motion under the board
-            // does not jolt the camera -- but snap if we are nowhere near it,
-            // which is the case on the first frame.
-            let k = if transform.translation.distance(eye) > 40.0 {
-                1.0
+            let eye = if transform.translation.distance(eye_want) > 40.0 {
+                // Nowhere near it, which is the first frame: snap, as the
+                // engine's own snap byte does.
+                view.cam_pos = Smoothed::default();
+                eye_want
             } else {
-                (time.delta_secs() * 6.0).min(1.0)
+                view.cam_pos.step(eye_want, time.delta_secs(), spring)
             };
-            transform.translation = transform.translation.lerp(eye, k);
+            transform.translation = eye;
             transform.look_at(look, Vec3::Y);
         }
         return;
@@ -2689,6 +2816,29 @@ fn beach_stem(stash_path: &str) -> String {
         .next()
         .unwrap_or("")
         .to_ascii_uppercase()
+}
+
+/// The beach's camera columns, 16 and 17, or nothing if it is not in the
+/// table.
+///
+/// `FUN_004e2770` scales the camera's distance by column 16 and
+/// `FUN_004e1620` takes its position spring's rate from column 17. Bells is
+/// 1.0 and 1.15; Cortes, at 1.4 and 2.8, puts the camera further out and
+/// chases harder.
+fn beach_camera(root: &Path, stash_path: &str) -> Option<[f32; 4]> {
+    let stem = beach_stem(stash_path);
+    let table = find_beachdata(root)?;
+    let row = table
+        .iter()
+        .find(|b| b.stash().eq_ignore_ascii_case(&stem))
+        .or_else(|| ksp_formats::beachdata::find(&table, &stem))?;
+    let cols = row.camera()?;
+    info!(
+        "camera: distance x{:.2}, spring rate {:.2} (BEACHDATA 16 and 17)",
+        cols[0] * 0.97,
+        cols[1] * 0.667 * 1.1
+    );
+    Some(cols)
 }
 
 fn beach_breaks_right(root: &Path, stash_path: &str) -> bool {
