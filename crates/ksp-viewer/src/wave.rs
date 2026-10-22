@@ -1091,6 +1091,36 @@ impl WaveSample<'_> {
     }
 
     /// The row range the grid covers.
+    /// The wave grid's own box in x and z, inset by a margin.
+    ///
+    /// `FUN_005c2760(lo, hi, m, m)` returns
+    /// `(DAT_006840b4 + m, -20, DAT_006840bc + m)` to
+    /// `(DAT_006840b8 - m, +20, DAT_006840c0 - m)`, and the rider update
+    /// clamps its solved position to that box with **m = 5.0** at 0x4b4231
+    /// before writing it to the body. The four globals are the wave grid's
+    /// extent, filled at beach load.
+    ///
+    /// So a rider cannot reach the edge of the wave's own model: he stops
+    /// five units short of it, which is what keeps him off the flat sheet
+    /// the grid sits on.
+    pub fn arena(&self, margin: f32) -> (Vec2, Vec2) {
+        let rows = self.rows();
+        let columns = (self.surface.x_samples - 1) as f32;
+        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        // Walk the grid's corners through the same sampler the rider uses, so
+        // the box is in the space he is actually in.
+        for &column in &[0.0, columns] {
+            let x = self.surface.index_to_x.eval(column);
+            for &row in &[0.0, rows] {
+                let p = self.at(x, row);
+                lo = lo.min(Vec2::new(p.x, p.z));
+                hi = hi.max(Vec2::new(p.x, p.z));
+            }
+        }
+        let inset = Vec2::splat(margin);
+        (lo + inset, hi - inset)
+    }
+
     pub fn rows(&self) -> f32 {
         (self.surface.z_samples - 1) as f32
     }

@@ -425,6 +425,13 @@ pub fn turns_tighter(zone: u8) -> bool {
     matches!(zone, 5 | 11 | 12)
 }
 
+/// How far short of the wave model's edge a rider is held, in units.
+///
+/// `FUN_005c2760` is called with 5.0 for both margins at 0x4b4231, and the
+/// rider update clamps its solved position to the box it returns before
+/// writing it to the body.
+pub const ARENA_MARGIN: f32 = 5.0;
+
 /// How much harder the water drags at the end of the shoulder.
 ///
 /// `DAT_006682b4` = 15, as `m60 = 1 + 15 * d / span`, so the drag runs from
@@ -1248,6 +1255,18 @@ pub fn drive(
     // far wider, and sailing off the wave onto flat water is not a ride.
     let (b4, b8) = standing_section(sample);
     let x = moved.x.clamp(b4, b8);
+    // And held inside the wave's own box, five units short of its edge. The
+    // rider update clamps its solved position to `FUN_005c2760`'s box with a
+    // margin of 5.0 before writing it to the body (0x4b4231), and without the
+    // z side of that a rider could run right out to the edge of the wave
+    // model in the flats -- which is what he was doing.
+    let (lo, hi) = sample.arena(ARENA_MARGIN);
+    let moved = Vec3::new(
+        moved.x.clamp(lo.x, hi.x),
+        moved.y,
+        moved.z.clamp(lo.y, hi.y),
+    );
+    let x = x.clamp(lo.x, hi.x);
 
     // Put back on the wave, the way the engine does it: his x is his own and
     // his y and z become the nearest point on the cross-section at that x.
