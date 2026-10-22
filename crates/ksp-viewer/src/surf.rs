@@ -276,7 +276,16 @@ pub const SCRUB: f32 = 0.85;
 /// accelerated, so whatever does this there is not a term anyone wrote. Set
 /// against the recordings, whose speeds reach 23.9 to 30 -- well past the
 /// 16 a drop down a 5.8-unit face is worth.
+#[allow(dead_code)]
 pub const PUMP_GAIN: f32 = 2.4;
+
+/// What share of his falling speed a rider keeps on landing.
+///
+/// `DAT_0062e40c` = 0.25, applied as `p.y *= 0.25` at 0x4b2fdf when a rider
+/// lands out of the air states 0xc, 0xb, 0x59 or 1 and no trick predicate
+/// fires. This project had recorded that no landing penalty was found; it is
+/// on the vertical rather than on the speed, which is why it was missed.
+pub const LANDING_KEEP: f32 = 0.25;
 
 /// The fastest a rider can get by working the board alone.
 ///
@@ -1252,11 +1261,14 @@ pub fn drive(
         surfer.vertical -= g * dt;
         surfer.at.y += surfer.vertical * dt;
         if surfer.at.y <= target.y {
-            // Back on the water. The landing keeps his speed: the engine has
-            // no landing penalty that has been found, and the height he has
-            // given back is already paid for by the exchange above.
+            // Back on the water, and the landing costs him most of what he
+            // was falling at. The engine does `p.y *= 0.25` at 0x4b2fdf
+            // (`DAT_0062e40c` = 0.25) when a rider lands out of the air
+            // states 0xc, 0xb, 0x59 and 1 without a trick predicate firing.
+            // A penalty was looked for before and recorded as not found; it
+            // is on the vertical, which is why.
             surfer.at.y = target.y;
-            surfer.vertical = 0.0;
+            surfer.vertical *= LANDING_KEEP;
             surfer.airborne = false;
         }
     } else {
@@ -1309,16 +1321,16 @@ pub fn drive(
             surfer.vertical = surfer.vertical.max(climb);
             surfer.at.y += surfer.vertical * dt;
         } else {
-            // The wave doing work. A surfer generates speed by weighting the
-            // board while the face rises under him -- pumping -- and that is
-            // energy the wave puts in, not energy he trades for height. It
-            // is also the only thing that can take him past what a drop down
-            // the face is worth: this one is 5.8 units tall, so gravity alone
-            // caps him near 16, and the recordings reach 30.
-            if smoothed > 0.0 {
-                surfer.speed = (surfer.speed + smoothed * PUMP_GAIN * dt)
-                    .min(handling.top_speed);
-            }
+            // No pump. This used to add `rise * 2.4` to his speed whenever
+            // the surface came up under him, on the argument that a surfer
+            // generates speed by weighting the board while the face rises --
+            // which is true of surfing and is not what the engine does. Its
+            // only energy inputs are in-plane gravity, the thrust (which is
+            // zero while riding), and the linear drag pulling his velocity
+            // towards the water's own. With the surface rate reaching the
+            // rise bound of 40 this term was worth up to 96 units a second
+            // squared of free speed, which is most of why the median ran
+            // above the recordings'.
             surfer.vertical = smoothed;
             // Rate-limited. Estimating the bound in rows from the slope where
             // he is rather than where he is going underestimated it on a
