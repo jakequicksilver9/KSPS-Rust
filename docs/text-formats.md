@@ -2729,6 +2729,130 @@ vector?** If its magnitude runs to about four, the 7.0-capped scalar gives the
 top-speed gap, and it is one cross-reference away rather than behind a machine
 the decompiler cannot follow.
 
+## 8f-4. The rider update, and the force build-up
+
+The function this document called the per-frame rider update, `FUN_004b50e0`,
+is not it. It has **no direct callers**: its only reference is a call at
+0x4b2641 inside a large function at **0x4b2480**, ending near 0x4b4d1e, that
+Ghidra never defines — so `procedure_pseudo_code` fails on it and it has to be
+read as disassembly. That function is the real update, and it dispatches on
+board mode `[esi+0x9a8]`:
+
+| mode | path |
+|---|---|
+| 2 | `FUN_004b50e0` — a guided/rail mode |
+| 8 | `FUN_004b58f0` |
+| 6 | the normal inline physics, below |
+| other | logs *"Board under animation control. Untested."* |
+
+Everything 8f-3 records about `FUN_004b50e0` — the closest-point solve, the
+marker-line rail, the arena box, the momentum direction at `+0x1934` — is
+therefore **mode 2 only**, not riding. And `+0x1934` is exactly `±(1, 0, 0)`:
+`DAT_006e6814/18/1c` are set by the initialiser at 0x4a9e10 to 1.0, 0.0, 0.0,
+so that mode's momentum runs along world x at a speed capped at 7.0.
+
+### Objects and the frame order
+
+`esi` in the update is a controller object. The surfer object is
+`*(Ctl + 0x9c0)` and holds the controller back at `surfer + 0x36c`; the physics
+body is `surfer + 0x374`. Body `+0x00` is mass and `+0x04` inverse mass, both
+set to **1.0** by the constructor at 0x4efcf0 and the reset at 0x4adb50, so
+momentum and velocity are the same number and a force is an acceleration.
+Body `+0x20/24/28` is position, `+0x6c/70/74` momentum, `+0x2c..0x68` the
+orientation matrix.
+
+`FUN_004cc3d0` sets the order: the surfer state machine `FUN_004d6f30(dt)`
+first, which zeroes `Ctl+0x18` at 0x4d7339; then the body step
+`FUN_004eff90(dt)`, an RK4 whose derivative is `d(pos)/dt = p/mass` with the
+body force array at `+0x08..0x10` (never written, so momentum is unchanged
+there); then `FUN_004d78b0(dt)`, which calls the update through a vtable slot.
+
+### The forces
+
+```text
+vrel = v - (0.5*W.x, W.y, W.z)          // W = water velocity, Ctl+0x9e8
+h    = R_body * localdir(Ctl+0xf8)       // and +0xf8 is (0, 0, 1)
+F += |n.y * -g| * n                      // normal support, only if Y.n > 0
+F += (0, -g, 0)                          // gravity
+F += -4.0 * m74 * (vrel - (vrel.h)h)     // the fin, lateral only
+F += -0.1 * m60 * vrel                   // linear drag, on all of it
+F += k * (Ctl+0x18) * h                  // thrust
+F *= stat                                // 0.85 .. 1.0
+p += F * dt
+```
+
+- The **support force** cancels gravity's component along the surface normal,
+  so what is left of gravity is its in-plane part. A rider accelerates down a
+  face without being dragged through it, and no separate slope term is needed.
+- The **fin** is `-4.0` (`DAT_006682a8`) times the part of a rider's velocity
+  *relative to the water* that is not along his board. This is what carries him
+  across a wave when he turns.
+- The **linear drag** is `-0.1` (`DAT_006682a4`) times the whole of `vrel`.
+  Because it acts relative to the water it also pulls a rider towards the
+  water's own velocity, which is the carry.
+- `m74` and `m60` are 1.0 while riding and **0.22** in zones 9 and 0xa and when
+  `Ctl+0xa68` is 4 or 5. `m60` also ramps with position: where
+  `d = (pos - P1b).a > 0`, `m60 = 1 + 15 * d / ((P1d - P1b).a)` with `P1b` and
+  `P1d` from `FUN_005c2470(0x1b)` and `(0x1d)`, `a = Ctl+0xa94`, and 15 at
+  `DAT_006682b4` — up to sixteen times the drag. Both are clamped so a frame
+  cannot over-correct: `m74 <= 0.95/(4.0*dt)`, `m60 <= 0.95/(0.1*dt)`.
+- **Thrust is zero while riding.** `Ctl+0x18` is zeroed at the top of every
+  surfer pass and written only by the state-7 handlers (`FUN_004b5fd0`, with
+  `Ctl+0x04` = 17.0 and factors 0.18 and ±0.09). `k` is 1.0, or 4.5/3.0
+  (`DAT_00668318/1c`) in zones 9/0xa.
+- `stat` is `surfer+0x19f8`, written at 0x4cb9e7 as
+  `0.85 + (1 - 0.85) * (A + B) / 30` from runtime attributes, so every force is
+  scaled by about 0.85 to 1.0. The airborne path skips it.
+- Gravity is per beach: `1.0` (`DAT_00668298`) times a table entry at
+  `0x6e9928` with stride 0x214, indexed by `*(DAT_0071bff4 + 0x268)` — which is
+  the **beach index**, not a mode. In the air it is `20.0 * 0.72 = 14.4`.
+
+### The constraint and the air
+
+Position is snapped, not sprung: the query point is `pos + R*(0,0,0.2)` (the
+board offset `DAT_006e2b28`), and when the surface gap is under
+**0.05** (`DAT_0062e5ac`) the position becomes `surface - R*(0,0,0.2)` on all
+three axes. The gap is compared at 0x4b2dde and the airborne flag `+0xe8` is
+set at 0x4b3005 when it is larger, so **leaving the water is one subtraction**
+rather than an event. The result is then clamped to the arena box from
+`FUN_005c2760` with 5.0 margins.
+
+Landing applies `p.y *= 0.25` (`DAT_0062e40c`) out of the air states 0xc, 0xb,
+0x59 and 1 when no trick predicate fires. An earlier version of this document
+recorded that no landing penalty had been found; it is on the **vertical**,
+which is why.
+
+The deliberate launch is a state transition rather than a force. The surfer
+enters state 0x57 when the zone `Ctl+0xa48` is in {7, 0x10, 8, 2, 0xf}
+(0x4cdcd2), or {7, 0} after an animation ends (0x4d56b8); the 0x57 case at
+0x4d0b8b moves to **state 0x12** with `+0x34 = 6` when `(-Z).n > 0.65`
+(`DAT_00633020`) or the zone is 2, 0xf or 0x10, and then calls
+`FUN_004af8d0(1.0)`, which applies:
+
+```text
+p.x -= 0.28 * W.x;  p.z = 0
+p.y += 20, or 25 if Y.n > 0.93 and FUN_004b2250()
+p.y *= stat[0] * 0.59
+p.x *= 0.85
+// horizontal part re-projected perpendicular to Ctl+0xaa0, magnitude kept
+// in the 25 case, p.z = -4.5
+```
+
+`FUN_004b0520(type, flag)` is **not** a launch: it sets `+0xa34 = type` and
+`+0xa08 = 1`, which is the bail path, and plays the wipeout animation through
+`FUN_004d8db0`. `FUN_004b2250` is a boolean lip/curl test against
+cross-section control points, not a momentum integrator as this document once
+had it.
+
+### What of this a reimplementation needs
+
+In dependency order: mass 1.0; in-plane gravity via the support force; the fin
+at 4.0 on velocity relative to the water; the linear drag at 0.1 on the same
+quantity, which supplies both dissipation and the carry; no thrust while
+riding; the landing cut on the vertical; and the 0.05 surface gap for the air.
+The zone codes in `Ctl+0xa48` gate most of the multipliers and are not yet
+enumerated.
+
 ## 8g. Where a rider's speed comes from
 
 Everything recovered about the rider says he should not be able to surf. There
