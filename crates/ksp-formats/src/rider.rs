@@ -397,16 +397,33 @@ pub const ALONG_DIRECTION_DRIVE: f32 = 4.0;
 
 /// The field `+0xe0`, which scales both the turn rate and its clamp.
 ///
-/// `11.0`, stored as an immediate at `0x4adcfe`:
+/// **11.0 is only its initial value.** It is stored as an immediate at
+/// `0x4adcfe` by the motion-object initialiser, which is why reading the
+/// steering function end to end found that number and no other — but the
+/// state machine overwrites `+0xdc` and `+0xe0` together as a pair whenever
+/// the maneuver code `+0xa68` changes (copy sites at 0x4adc00..0x4adcfe,
+/// written from the ride states):
 ///
-/// ```text
-/// mov dword ptr [ecx + 0xe0], 0x41300000
-/// ```
+/// | `+0xa68` | `+0xdc` | `+0xe0` | when |
+/// |---|---|---|---|
+/// | 0 | 45 | **4.0** | neutral steering: state 0x33, and any change of input class |
+/// | 1 | 52 | **6.0** | riding: state 0x4a, the carve 0x2d, the crouches 0x23 and 0x2f |
+/// | 0x14 | `+0xd4` | **5.0** | paddling, and state 0x24 |
 ///
-/// the only immediate store to that field in the rider's code, made by the
-/// same initialiser as the rest of [`MOTION_DEFAULTS`]. Carried as an
-/// unrecovered parameter until the steering function was read end to end.
+/// So it is a per-maneuver preset, not a per-board number, and **an ordinary
+/// ride turns at 6.0**. Since the clamp is `gain * (+0xe0) * 21`, a
+/// reimplementation that uses the initial 11.0 turns 1.8 times too fast at
+/// full stick.
 pub const TURN_GAIN_FIELD: f32 = 11.0;
+
+/// `+0xe0` while riding: maneuver code 1, which is state 0x4a and the carves.
+pub const TURN_GAIN_RIDING: f32 = 6.0;
+
+/// `+0xe0` with no maneuver chosen: code 0, the neutral steer.
+pub const TURN_GAIN_NEUTRAL: f32 = 4.0;
+
+/// `+0xe0` while paddling: code 0x14.
+pub const TURN_GAIN_PADDLING: f32 = 5.0;
 
 /// Accumulated turn, in radians, past which the overspin paths take over:
 /// `DAT_006682dc`.

@@ -425,6 +425,21 @@ pub fn turns_tighter(zone: u8) -> bool {
     matches!(zone, 5 | 11 | 12)
 }
 
+/// What every force is multiplied by before integration.
+///
+/// The engine's `stat[1]`, the SPEED rating:
+/// `0.85 + 0.15 * (board.speed + surfer.speed) / 30`, built by
+/// `FUN_004cb740` from `SURFERDATA` column 12 and the board's own rating,
+/// then applied at 0x4b3c81 together with `DAT_00668328` and the beach's
+/// column 18.
+///
+/// This is Kelly Slater on his first board: a speed rating of 12 and a board
+/// of 4, so `0.85 + 0.15 * 16/30` = 0.93. Across every shipped combination
+/// the figure runs 0.915 to 0.97, so no choice of surfer or board moves it
+/// more than about three per cent -- which is worth knowing before building
+/// a roster to carry it.
+pub const FORCE_SCALE: f32 = 0.93;
+
 /// How far the board's up vector leans towards the water's normal.
 ///
 /// The frame rebuild uses `f = max(0.5, |roll| / a70)` and
@@ -1021,8 +1036,17 @@ pub fn drive(
         // the engine applies it on the crest and the upper shoulder, zones 5,
         // 0xb and 0xc. Until the zones were read this flag was always false
         // and the bonus unreachable.
+        // The maneuver's own `+0xe0`, not the initialiser's 11.0. Riding is
+        // maneuver code 1 and carries 6.0; paddling is 0x14 and carries 5.0.
+        // Using 11.0 made the board turn 1.8 times too fast at full stick,
+        // because the clamp is `gain * (+0xe0) * 21`.
+        let gain_field = if paddling {
+            rider::TURN_GAIN_PADDLING
+        } else {
+            rider::TURN_GAIN_RIDING
+        };
         surfer.turn.step(
-            rider::TURN_GAIN_FIELD,
+            gain_field,
             handling.turn_factor,
             surfer.speed,
             if steering { steer } else { 0.0 },
@@ -1210,7 +1234,20 @@ pub fn drive(
             force += pointing * (THRUST * thrust);
         }
 
-        surfer.vel += force * dt;
+        // Every force is scaled by the board-and-surfer SPEED stat before it
+        // is integrated: `F *= stat[1] * DAT_00668328 * (beach column 18)` at
+        // 0x4b3c81, with
+        //
+        // ```text
+        // stat[1] = 0.85 + 0.15 * (board.speed + surfer.speed) / 30
+        // ```
+        //
+        // filled by `FUN_004cb740` from the surfer's `SURFERDATA` column 12
+        // and the board's hard-coded rating in `FUN_0042e670`. Over every
+        // shipped surfer and board it runs 0.915 to 0.97 -- about three per
+        // cent either way -- so it matters less than its reach suggests, but
+        // it is a real multiplier and this had none.
+        surfer.vel += force * FORCE_SCALE * dt;
 
         // The engine turns momentum into the surface plane every frame on the
         // water -- take the speed, remove the component along the normal,
