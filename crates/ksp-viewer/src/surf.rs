@@ -425,6 +425,48 @@ pub fn turns_tighter(zone: u8) -> bool {
     matches!(zone, 5 | 11 | 12)
 }
 
+/// How much harder the water drags at the end of the shoulder.
+///
+/// `DAT_006682b4` = 15, as `m60 = 1 + 15 * d / span`, so the drag runs from
+/// one to sixteen times.
+pub const BRAKE_RAMP: f32 = 15.0;
+
+/// The grid columns of the three marker records the brake is measured from.
+///
+/// `FUN_005c2470(n)` returns record n as `{column, row, position, ...}`, and
+/// the three the braking ramp and its axis use are at row 9: column 11 for
+/// record 0x17, 11.8 for 0x1b and 13 for 0x1d.
+pub const BRAKE_FROM: f32 = 11.8;
+pub const BRAKE_TO: f32 = 13.0;
+pub const BRAKE_AXIS_FROM: f32 = 11.0;
+/// The row those marker records sit on: the lip line.
+pub const MARKER_ROW: f32 = 9.0;
+
+/// The drag multiplier at a position, from one to sixteen.
+pub fn shoulder_brake(sample: &WaveSample, at: Vec3) -> f32 {
+    let p = |column: f32| {
+        let x = sample.column_x(column);
+        sample.at(x, MARKER_ROW)
+    };
+    let (p1b, p1d, p17) = (p(BRAKE_FROM), p(BRAKE_TO), p(BRAKE_AXIS_FROM));
+    // The axis runs along the lip towards the shoulder's end, horizontally.
+    let axis = Vec2::new(p1d.x - p17.x, p1d.z - p17.z);
+    if axis.length_squared() < 1e-8 {
+        return 1.0;
+    }
+    let axis = axis.normalize();
+    let here = Vec2::new(at.x - p1b.x, at.z - p1b.z);
+    let d = here.dot(axis);
+    if d <= 0.0 {
+        return 1.0;
+    }
+    let span = Vec2::new(p1d.x - p1b.x, p1d.z - p1b.z).dot(axis);
+    if span <= 1e-4 {
+        return 1.0;
+    }
+    1.0 + BRAKE_RAMP * (d / span)
+}
+
 /// What a carve adds along the board, in units a second squared.
 ///
 /// `Ctl+0x18 = 0.5 * (Ctl+0x04)` in the carve and crouch states, with
@@ -1023,8 +1065,26 @@ pub fn drive(
         let bite = if loose { FIN_LATERAL_PADDLING } else { 1.0 };
         force -= lateral * FIN * bite.min(0.95 / (FIN * dt.max(1e-4)));
 
-        // Linear drag on all of it, with the same style of clamp.
-        let slow = if loose { FIN_LATERAL_PADDLING } else { 1.0 };
+        // Linear drag on all of it, with the same style of clamp -- and the
+        // brake that rises along the end of the shoulder.
+        //
+        // The engine ramps `m60` from 1 to sixteen as a rider runs past the
+        // shoulder's crest line: where `d = (pos - P1b) . a > 0`,
+        //
+        // ```text
+        // m60 = 1 + 15 * d / ((P1d - P1b) . a)        // 15 at DAT_006682b4
+        // ```
+        //
+        // with `P1b` and `P1d` the marker records at grid columns 11.8 and
+        // 13, row 9, and `a` the horizontal direction from the record at
+        // column 11 to the one at column 13 -- along the lip towards the
+        // shoulder's end. So the far end of a wave brakes hard, which is what
+        // stops a rider who keeps running down the line from accelerating
+        // without limit. Without it the carve thrust had nothing to balance
+        // it at the end of the crest and a scripted ride reached 60 units a
+        // second against the recordings' 30.
+        let brake = shoulder_brake(sample, surfer.at);
+        let slow = if loose { FIN_LATERAL_PADDLING } else { brake };
         force -= vrel * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
 
         // Thrust along the board -- and a carve is what supplies it.

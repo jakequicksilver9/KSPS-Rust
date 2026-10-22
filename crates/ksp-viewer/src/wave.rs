@@ -187,23 +187,39 @@ impl Timeline {
 
     /// Where the stage machine is, on one continuous schedule.
     ///
-    /// The machine starts at wave start with a wait equal to the first
-    /// keyframe's time — `FUN_005bddf0` passes exactly
-    /// `keyframe[0].time - DAT_00949840` to `FUN_005bd8d0` — and from then on
-    /// it cycles without interruption, as `FUN_005beec0` shows.
+    /// One break per keyframe, with stage 0 in between.
     ///
-    /// It is **not** restarted at each keyframe. An earlier version measured
-    /// the stage from the most recent keyframe, which reset the machine five
-    /// times a ride and chopped every cycle short.
+    /// `FUN_005beec0` advances `stage = (stage + 1) % 6`, and on the wrap to 0
+    /// it re-runs the same mode after a second **only when `BreakLoop`
+    /// (`DAT_006841f4`) is set — and that defaults to 0**. With it off the
+    /// wrap moves the cursor to the next `.BREAK` keyframe
+    /// (`FUN_005bd860`) and schedules stage 0 to last until that keyframe's
+    /// time.
+    ///
+    /// So a wave breaks once per keyframe and sits in stage 0 the rest of the
+    /// time, where the mode curve is gated off entirely. Bells' keyframes are
+    /// twenty to sixty seconds apart and a break lasts 22.5 to 28 seconds,
+    /// so most of a wave's life has no break in it at all.
+    ///
+    /// Measuring a ride against the previous version, which cycled on
+    /// `RESCHEDULE_WAIT`, put a break in effect **100% of the time** and the
+    /// installed mode changed under the rider every thirty to forty seconds
+    /// -- six mode curves with spans from 78 to 193 units, so each change
+    /// visibly redrew the whole wave. That is the `BreakLoop` debug path,
+    /// which this had been modelling as if it shipped.
     pub fn stage_of(&self, mode: Mode) -> Stage {
-        let first = self
+        // The keyframe this break belongs to: the latest rolled one that has
+        // already fired.
+        let started = self
             .script
             .keyframes
             .iter()
             .zip(&self.rolls)
-            .find(|(_, r)| r.is_some())
-            .map_or(0.0, |(f, _)| f.time);
-        ModeCurve::stage_at(mode, first, self.clock)
+            .filter(|(f, r)| r.is_some() && f.time <= self.clock)
+            .map(|(f, _)| f.time)
+            .next_back()
+            .unwrap_or(f32::MAX);
+        ModeCurve::stage_from(mode, started, self.clock)
     }
 
     /// One line saying what the wave is doing right now.
@@ -852,6 +868,12 @@ impl WaveSample<'_> {
     /// the row is the cross-section parameter it rounds to a point.
     pub fn zone(&self, x: f32, row: f32) -> u8 {
         self.surface.zone(self.line(x), row)
+    }
+
+    /// The world x of a grid column, which is how the marker records are
+    /// addressed: `FUN_005bcda0` evaluates them as `x = spline_x(column)`.
+    pub fn column_x(&self, column: f32) -> f32 {
+        self.surface.index_to_x.eval(column)
     }
 
     pub fn at(&self, x: f32, row: f32) -> Vec3 {

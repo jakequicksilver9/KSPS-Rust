@@ -815,7 +815,7 @@ impl RideStats {
             100.0 * self.tubed as f32 / self.speed.len().max(1) as f32
         );
         info!(
-            "  a break was in effect {:.1}% of the time",
+            "  a break was in effect {:.1}% of the time (stage past 0)",
             100.0 * self.breaking as f32 / self.speed.len().max(1) as f32
         );
         // The share of time in each state, beside the share the recordings
@@ -3242,7 +3242,14 @@ fn ride(
         if surfer.airborne {
             stats.air += 1;
         }
-        if sample.curve.is_some() {
+        // A break is in effect when the stage machine is past stage 0, not
+        // merely when a mode is installed. This counted the latter and so
+        // read 100% of every ride by construction -- which I reported as the
+        // wave always breaking when it was the metric that was wrong.
+        if sample
+            .curve
+            .is_some_and(|(_, at, _)| at.stage != 0)
+        {
             stats.breaking += 1;
         }
         if surfer.tubed {
@@ -3313,10 +3320,16 @@ fn ride(
                 }
                 probe += 4.0;
             }
+            // Where the breaking line is, which is what travels. Scanning
+            // for the tallest water in four-unit steps quantises the answer
+            // to those steps, so it measured zero until the peak jumped a
+            // whole step and then a spike of 4/dt -- which is the 0.00 median
+            // and 10560 maximum I mistook for a break that never travels.
+            let line_now = sample.line(surfer.x);
             if let Some(prev) = stats.peak_x {
-                stats.peak_rate.push((best_x - prev).abs() / dt.max(1e-4));
+                stats.peak_rate.push((line_now - prev).abs() / dt.max(1e-4));
             }
-            stats.peak_x = Some(best_x);
+            stats.peak_x = Some(line_now);
             stats.gap.push((best_x - surfer.x).abs());
         }
         {

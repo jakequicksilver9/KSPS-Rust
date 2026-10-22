@@ -602,12 +602,19 @@ impl ModeCurve {
     /// current stage's duration elapsed, and a stage with **zero** duration
     /// yields `k = 1.0` so the machine steps straight past it.
     ///
-    /// **The machine cycles.** `FUN_005beec0` advances with
-    /// `stage = (stage + 1) % 6`, and when that wraps to 0 it calls
-    /// `FUN_005bd8d0(1.0)` — re-installing the mode and laying the six stage
-    /// times out again with a one-second wait. So a wave does not break once
-    /// and stop: it breaks over and over, and the `.BREAK` keyframes only
-    /// change *which* mode each cycle uses.
+    /// **The machine does not cycle on shipped data.** `FUN_005beec0`
+    /// advances with `stage = (stage + 1) % 6`, and on the wrap to 0 it
+    /// re-runs the same mode after one second **only when `BreakLoop`
+    /// (`DAT_006841f4`) is set, which defaults to 0**. With it off, the wrap
+    /// to 0 instead moves the cursor to the next `.BREAK` keyframe
+    /// (`FUN_005bd860`) and schedules stage 0 to last until that keyframe's
+    /// time. So a wave breaks **once per keyframe**, with stage 0 filling
+    /// every gap, and `BreakLoop` is a debug aid that makes it repeat.
+    ///
+    /// Use [`Self::stage_within`] against a keyframe schedule for shipped
+    /// behaviour. This function models the `BreakLoop` path and is kept for
+    /// the viewer's own break-watching mode, where a continuous cycle is the
+    /// point.
     ///
     /// Stage 0 is the wait between cycles, and it is not "nothing happening":
     /// the mode curve is gated off there, but `FUN_005be2b0` takes the
@@ -651,6 +658,25 @@ impl ModeCurve {
             }
         }
         Stage { stage: 0, k: 0.0 }
+    }
+
+    /// One pass of the stage machine from a break's start time, which is
+    /// what shipped data does.
+    ///
+    /// Before the break's keyframe and after its stages have run out, the
+    /// machine sits in stage 0, where the mode curve is gated off entirely
+    /// and `FUN_005be2b0` takes the ambient ripple alone. That is the gap
+    /// between breaks, and it is most of a wave's life: Bells' keyframes are
+    /// twenty to sixty seconds apart and a break lasts 22.5 to 28.
+    pub fn stage_from(mode: Mode, started: f32, t: f32) -> Stage {
+        if t < started {
+            return Stage { stage: 0, k: 0.0 };
+        }
+        let within = t - started;
+        if within >= Self::break_length(mode) {
+            return Stage { stage: 0, k: 1.0 };
+        }
+        Self::stage_within(mode, 0.0, within)
     }
 
     /// How long one pass through stages 1 to 5 lasts, after the wait.
