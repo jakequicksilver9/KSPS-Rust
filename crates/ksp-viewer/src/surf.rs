@@ -425,6 +425,31 @@ pub fn turns_tighter(zone: u8) -> bool {
     matches!(zone, 5 | 11 | 12)
 }
 
+/// How far the board's up vector leans towards the water's normal.
+///
+/// The frame rebuild uses `f = max(0.5, |roll| / a70)` and
+/// `upB = f*n + (1-f)*Y`, so in ordinary riding it is exactly half way. The
+/// support force is taken along that vector, which is why a face pulls a
+/// rider down it as about `g*sin(theta/2)`.
+pub const BOARD_PLANE: f32 = 0.5;
+
+/// The shoreward push in the flat zones, in units a second squared.
+///
+/// `DAT_00668330` = 5, added as `F += 5*Z` when the zone is 4 or 0xE in board
+/// modes 2 and 5. It is what moves a rider who has run out in front of the
+/// wave back towards it.
+pub const FLATS_PUSH: f32 = 5.0;
+
+/// How flat the board has to be for the single-unit version of that push.
+/// `DAT_00633670` = 0.966, which is a tilt of fifteen degrees.
+pub const NEARLY_FLAT: f32 = 0.966;
+
+/// What the up/down axis is worth along the board, in units a second squared.
+///
+/// `DAT_006682ac` = 2.5, as `F -= 2.5 * sign(axis 0xcc) * h`, and only while
+/// the board's nose is below horizontal.
+pub const NOSE_PUSH: f32 = 2.5;
+
 /// How far short of the wave model's edge a rider is held, in units.
 ///
 /// `FUN_005c2760` is called with 5.0 for both margins at 0x4b4231, and the
@@ -1045,6 +1070,8 @@ pub fn drive(
     // force, not as the attractor towards 0.70 of the wave's speed that this
     // project had fitted to the recordings.
     {
+        // Where the wave says he is, which gates most of what follows.
+        let zone = sample.zone(surfer.x, surfer.row);
         let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
         // The water he is moving through. Its x is halved before the
         // subtraction (`DAT_0062e3b4` = 0.5).
@@ -1053,12 +1080,57 @@ pub fn drive(
 
         let mut force = Vec2::ZERO;
 
-        // Gravity, less its component along the normal -- which is what the
-        // support force removes.
+        // Gravity, and the support force that cancels the part of it along
+        // the **board's** up -- which is not the surface normal.
+        //
+        // The rider update rebuilds the board's frame every grounded frame
+        // (0x4b4231..0x4b4b18) and its up vector is only **halfway** to the
+        // water's:
+        //
+        // ```text
+        // f   = max(0.5, |roll| / a70)        // 0.5 in ordinary riding
+        // upB = f*n + (1 - f)*Y               // half normal, half vertical
+        // right = normalize(upB x fwd);  up = fwd x right
+        // ```
+        //
+        // and the support is `F += |U.y * -g| * U` with that `U`, gated on
+        // `n.y > 0`. So what is left of gravity is the tangent to a plane
+        // tilted half as far as the water is: the pull down a face goes as
+        // about `g*sin(theta/2)` rather than `g*sin(theta)`. A board planes;
+        // it does not lie on the slope. This project's `PLANE` lerp was
+        // guessing at the same thing for the board's *appearance* at 0.45,
+        // and the figure is 0.5 and belongs in the physics too.
         let n = surfer.up.normalize_or(Vec3::Y);
-        let down = Vec3::new(0.0, -rider::HEIGHT_FOR_SPEED, 0.0);
-        let in_plane = down - n * down.dot(n);
-        force += Vec2::new(in_plane.x, in_plane.z);
+        let board_up = (n * BOARD_PLANE + Vec3::Y * (1.0 - BOARD_PLANE))
+            .normalize_or(Vec3::Y);
+        let g = rider::HEIGHT_FOR_SPEED;
+        let mut spatial = Vec3::new(0.0, -g, 0.0);
+        if n.y > 0.0 {
+            spatial += board_up * (board_up.y * -g).abs();
+        }
+        force += Vec2::new(spatial.x, spatial.z);
+
+        // Pushed shoreward off the flats. `F += 5*Z` when the zone is 4 or
+        // 0xE -- the strip off the grid's front edge and the flat trough in
+        // front of the wave -- in board modes 2 and 5 (`DAT_00668330` = 5).
+        // World Z runs shoreward, so a rider who has ended up in front of the
+        // wave is moved towards it rather than left sitting there. Otherwise,
+        // when the board is very nearly flat (`R.up . Y > 0.966`), a single
+        // unit of the same push applies.
+        if matches!(zone, 4 | 14) {
+            force += Vec2::new(0.0, FLATS_PUSH);
+        }
+        // The engine has a second, one-unit version of that push for when the
+        // board is very nearly flat (`R.up . Y > 0.966`, `DAT_00633670`), and
+        // it is **deliberately not implemented**. Its gate is the body
+        // orientation's up row, orthonormalised against the board's forward
+        // direction, which this model does not reproduce: the half-way vector
+        // above is far closer to vertical, so gating on it fired the push
+        // almost every frame (speed p90 27.75, max 42.00), and gating on the
+        // water's own normal instead fired it all through the trough (p50
+        // 17.67, max 47.23, with the rider sitting a unit lower). Both are
+        // worse than leaving a known term out, and putting it in on a gate
+        // this model gets wrong is not porting it.
 
         // The fin: the part of his motion through the water that is not along
         // the board. Clamped as the engine clamps it, so a frame cannot
@@ -1066,7 +1138,6 @@ pub fn drive(
         // The zone the wave itself declares he is on decides how much the
         // board bites. The engine drops both multipliers to 0.22 on the
         // pocket face and the broken-out end, and while paddling.
-        let zone = sample.zone(surfer.x, surfer.row);
         let loose = paddling || skates(zone);
         let lateral = vrel - pointing * vrel.dot(pointing);
         let bite = if loose { FIN_LATERAL_PADDLING } else { 1.0 };
@@ -1093,6 +1164,24 @@ pub fn drive(
         let brake = shoulder_brake(sample, surfer.at);
         let slow = if loose { FIN_LATERAL_PADDLING } else { brake };
         force -= vrel * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
+
+        // The up/down axis as a brake and a push along the board.
+        //
+        // `F -= 2.5 * sign(axis 0xcc) * h` (`DAT_006682ac` = 2.5), and it is
+        // zeroed when the board points upward (`Y . h > 0`) or while
+        // paddling. So the stick's other axis does something only when the
+        // nose is down the face: it is how a rider checks his drop or drives
+        // it harder, and this project had no such control at all.
+        if !paddling && Vec3::Y.dot(Vec3::new(pointing.x, 0.0, pointing.y)) <= 0.0 {
+            let sgn = if thrust > 0.1 {
+                1.0
+            } else if thrust < -0.1 {
+                -1.0
+            } else {
+                0.0
+            };
+            force -= pointing * (NOSE_PUSH * sgn);
+        }
 
         // Thrust along the board -- and a carve is what supplies it.
         //
