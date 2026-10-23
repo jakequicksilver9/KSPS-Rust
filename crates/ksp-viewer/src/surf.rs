@@ -125,6 +125,14 @@ impl Default for Handling {
     }
 }
 
+/// How far round a rider's board has to be from his travel to count as
+/// sliding backwards. `DAT_00669f9c` = -0.96, about 165 degrees.
+pub const BACKWARDS: f32 = -0.96;
+
+/// How long that has to last before he loses it, in seconds: `1.3 * K` with
+/// `K = DAT_0066a26c` = 1.0, with a stumble at 0.65 of it.
+pub const BACKWARDS_SECONDS: f32 = 1.3;
+
 /// How long a rider has to stay under the water for it to end his ride.
 ///
 /// The burial test fired on a single frame, and the height he is placed at is
@@ -361,6 +369,50 @@ pub enum Wipeout {
     Buried,
     /// The wave went without him.
     LostIt,
+    /// Over the back of the wave. The engine's fall type 0xC.
+    OverTheBack,
+    /// Caught under the lip. Types 0xD to 0x10, by which way he faced.
+    UnderTheLip,
+    /// Off the lip's tip. Type 0.
+    OffTheLip,
+    /// Slid backwards long enough to lose it. Type 9.
+    Backwards,
+}
+
+/// Whether a zone ends a ride, and how.
+///
+/// `FUN_004b0dd0` switches on the zone, and this is its table:
+///
+/// ```text
+/// zone 0          the back of the wave  -> type 0xC, unless state 0x57
+/// zone 1          under the lip         -> types 0xD..0x10, by facing
+/// zone 2          the lip's tip         -> type 0, unless state 0x57
+/// zones 0xF/0x10  the tube override     -> type 8, unless state 0x57
+/// any zone > 0x10                       -> type 0
+/// zones 3, 5..0xD                       -> no fall
+/// zones 4 and 0xE                       -> nothing at all
+/// ```
+///
+/// Two entries matter most here. **The flat trough in front (0xE) and the
+/// strip off the grid's front edge (4) are not falls**, so a rider who runs
+/// out the front is left to paddle. And **the back of the wave is**.
+pub fn zone_ends_a_ride(zone: u8, upside_down: bool) -> Option<Wipeout> {
+    match zone {
+        // The back of the wave and the lip's tip, outright.
+        0 => Some(Wipeout::OverTheBack),
+        2 => Some(Wipeout::OffTheLip),
+        z if z > 16 => Some(Wipeout::OffTheLip),
+        // Under the lip, in the pocket, and in the tube: only upside down.
+        //
+        // Zone 1 is the water under the lip -- the inside of the curl -- so an
+        // unconditional fall there makes the barrel unrideable, and
+        // `FUN_004cf580`'s preamble says what the real condition is: a
+        // wipeout in zones {1, 9, 0xf, 0x10} needs the board's up vector and
+        // the surface normal **both** pointing down. Taken unconditionally it
+        // ended a ride within a tenth of a second of entering the curl.
+        1 | 9 | 15 | 16 if upside_down => Some(Wipeout::UnderTheLip),
+        _ => None,
+    }
 }
 
 /// How tall the water has to be at him to count as still being on the wave.
@@ -861,6 +913,8 @@ pub struct Surfer {
     /// being steered off the wave most of the time, and that is a fault in
     /// what drives him across it rather than in the redirect.
     pub redirected: bool,
+    /// How long he has been sliding backwards, in seconds.
+    pub sliding: f32,
     /// How long he has been under the water, in seconds.
     ///
     /// A single frame of it is not a wipeout. The height he is placed at is
@@ -926,6 +980,7 @@ impl Surfer {
             travel: std::f32::consts::PI,
             redirected: false,
             under: 0.0,
+            sliding: 0.0,
             vel: Vec2::ZERO,
             vertical: 0.0,
             airborne: false,
@@ -1588,52 +1643,24 @@ pub fn drive(
     surfer.x = x;
     surfer.row = row;
     surfer.up = normal;
-    // Held to the water worth riding, by **redirecting** him rather than
-    // stopping him.
+    // **No row band.** This used to hold the rider inside the longest run of
+    // ridable rows at his x, clamping his row into it and redirecting his
+    // velocity along it.
     //
-    // This is the engine's own pattern, and it appears twice in
-    // `FUN_004af8d0`:
+    // The engine has nothing of the kind. A rider's place across the wave is
+    // the solved point and nothing else; what the zones do is decide whether
+    // he has fallen (`zone_ends_a_ride`) and which force regime he is in. The
+    // band was this project's own, and because `rides` counts the lip's own
+    // zones -- 7 at its top, 8 in the curl's throat -- the band ran from the
+    // face up over the lip, so **the lip was inside it and the clamp held him
+    // there**. That is the fourth place a rider got stuck in a mechanism of
+    // this project's making rather than in anything the game does: the back
+    // of the wave, the flat in front, the wave's edge and now the lip.
     //
-    // ```text
-    // fVar4 = |velocity|                     // save the magnitude
-    // fVar5 = dot(velocity, axis at +0xaa0)  // the component to remove
-    // local = velocity - axis * fVar5
-    // normalize(local)
-    // velocity = local * fVar4               // restore the ORIGINAL speed
-    // ```
-    //
-    // The component is removed and the speed is then put back. A rider is
-    // turned, not slowed. Killing the component instead -- which is what this
-    // did -- costs him the speed as well as the direction, so he arrives at
-    // the edge of the wave, stops, and stays: "off the back" and "far into
-    // the flat" were both that.
+    // What bounds him instead: the arena box above, the zone falls below, and
+    // the per-zone force regimes in the water block -- which is what the
+    // engine bounds him with.
     surfer.redirected = false;
-    if let Some((lo, hi)) = face_rows(sample, x) {
-        let (lo, hi) = (lo.min(hi), lo.max(hi));
-        if row < lo || row > hi {
-            surfer.redirected = true;
-            let held = row.clamp(lo, hi);
-            let kept = sample.at(x, held);
-            // Which way is across the wave here, in the plane.
-            let a = sample.at(x, (held - 0.25).max(0.0));
-            let b = sample.at(x, (held + 0.25).min(sample.rows()));
-            let across = Vec2::new(b.x - a.x, b.z - a.z);
-            if across.length_squared() > 1e-8 {
-                let axis = across.normalize();
-                let was = surfer.vel.length();
-                let shed = surfer.vel - axis * surfer.vel.dot(axis);
-                // Along the crest if nothing is left, so he always has
-                // somewhere to go.
-                let dir = shed.normalize_or(Vec2::new(surfer.facing, 0.0));
-                surfer.vel = dir * was;
-            }
-            point = kept;
-            row = held;
-            normal = sample.normal_at(x, held);
-            surfer.row = held;
-            surfer.up = normal;
-        }
-    }
     // Kept for the readout; nothing steers by it.
     surfer.off_line = 0.0;
 
@@ -1827,6 +1854,26 @@ pub fn drive(
     }
 
     if !paddling && !surfer.airborne {
+        // Where the wave says he is.
+        // Upside down: the board's own up against the world's, which is what
+        // the preamble tests alongside the surface normal.
+        let upside_down = surfer.up.y < 0.0;
+        if let Some(why) = zone_ends_a_ride(zone, upside_down) {
+            return Some(why);
+        }
+        // Sliding backwards. `FUN_004b0dd0` accumulates while
+        // `momentum . boardForward < -0.96` and ends the ride at 1.3 seconds
+        // of it. Mass is 1, so momentum is velocity.
+        let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
+        let backwards = surfer.vel.normalize_or_zero().dot(pointing) < BACKWARDS;
+        if backwards && surfer.speed > 1.0 {
+            surfer.sliding += dt;
+        } else {
+            surfer.sliding = (surfer.sliding - dt).max(0.0);
+        }
+        if surfer.sliding > BACKWARDS_SECONDS {
+            return Some(Wipeout::Backwards);
+        }
         if target.y - surfer.at.y > BURIED {
             surfer.under += dt;
         } else {
