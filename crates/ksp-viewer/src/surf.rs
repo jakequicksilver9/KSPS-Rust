@@ -1050,15 +1050,26 @@ pub fn drive(
         } else {
             turn_gain
         };
+        // **The sign goes in `dir`, not in the amount.** The engine calls
+        // `FUN_004aefb0(dir, |amount|, ...)` with `dir` 4 or 5 and negates by
+        // `dir == 4`; two of its branches produce an unsigned rate that only
+        // `dir` can orient, and the overspin path forces `+100` outright.
+        // Passing the signed amount with `dir` left at 0 therefore turned the
+        // board one way whichever way the stick went, as soon as the
+        // accumulated turn passed 8.2 radians -- which it did within a few
+        // seconds, because `dir` never changing also meant the accumulation
+        // never reset.
+        let amount = if steering { steer } else { 0.0 };
+        let dir = if amount < 0.0 { 4 } else { 5 };
         surfer.turn.step(
             gain_field,
             handling.turn_factor,
             surfer.speed,
-            if steering { steer } else { 0.0 },
+            amount.abs(),
             dt,
             false,
             turns_tighter(sample.zone(surfer.x, surfer.row)),
-            0,
+            dir,
             0,
         )
     };
@@ -1392,11 +1403,32 @@ pub fn drive(
     // z side of that a rider could run right out to the edge of the wave
     // model in the flats -- which is what he was doing.
     let (lo, hi) = sample.arena(ARENA_MARGIN);
-    let moved = Vec3::new(
-        moved.x.clamp(lo.x, hi.x),
-        moved.y,
-        moved.z.clamp(lo.y, hi.y),
-    );
+    let held_x = moved.x.clamp(lo.x, hi.x);
+    let held_z = moved.z.clamp(lo.y, hi.y);
+    // And redirected rather than stopped. Clamping the position alone leaves
+    // the velocity still pointing into the boundary, so a rider arriving at
+    // it diagonally presses against it and stays -- stuck in front of the
+    // wave, or behind it, which is exactly what it looked like.
+    //
+    // The engine has a force for this instead: `FUN_004b4e50` adds up to 25
+    // units (`DAT_00668348`) inward once the rider passes the marker lines
+    // 0x38 and 0x39. Those markers are records filled by `FUN_005b9fd0`,
+    // whose column and row are not recovered, so the magnitude cannot be
+    // reproduced -- and guessing it would be the same mistake as the
+    // one-unit push. What is used here instead is the engine's own
+    // redirect-without-slowing pattern from `FUN_004af8d0`: drop the
+    // component into the boundary and give the speed back, so he runs along
+    // the edge at full pace and can steer off it.
+    if (held_x - moved.x).abs() > 1e-4 || (held_z - moved.z).abs() > 1e-4 {
+        let into = Vec2::new(moved.x - held_x, moved.z - held_z);
+        if into.length_squared() > 1e-8 {
+            let axis = into.normalize();
+            let was = surfer.vel.length();
+            let kept = surfer.vel - axis * surfer.vel.dot(axis);
+            surfer.vel = kept.normalize_or(Vec2::new(surfer.facing, 0.0)) * was;
+        }
+    }
+    let moved = Vec3::new(held_x, moved.y, held_z);
     let x = x.clamp(lo.x, hi.x);
 
     // Put back on the wave, the way the engine does it: his x is his own and

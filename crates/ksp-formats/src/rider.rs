@@ -645,6 +645,16 @@ pub fn turn_gain(speed: f32, states_4_or_5: bool) -> f32 {
 /// the engine's early-out rather than a limit of the formula.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turn {
+    /// Which way the last turn went: the engine's `Ctl+0x9a8`, 4 or 5, and 0
+    /// after a frame of no input.
+    ///
+    /// **The sign of a turn lives here, not in the amount.** `FUN_004aefb0`
+    /// takes the magnitude and negates by `dir == 4`, and two of its branches
+    /// produce an unsigned rate that only `dir` can orient: the overspin path
+    /// forces `+100` outright. A caller that puts the sign in `amount` and
+    /// leaves `dir` at 0 therefore turns one way only, as soon as the
+    /// accumulated turn passes 8.2 radians.
+    pub dir: i32,
     /// `+0xa6c`, degrees a second.
     pub rate: f32,
     /// `+0xa58`, radians, signed.
@@ -660,6 +670,7 @@ impl Turn {
             rate: 0.0,
             turned: 0.0,
             turned_abs: 0.0,
+            dir: 0,
         }
     }
 
@@ -708,12 +719,21 @@ impl Turn {
         // nothing on every fresh turn. Carrying the accumulation across a
         // release instead let it build up over a ride until the forced
         // 100 deg/s path took over for reasons the player could not see.
+        // The engine keeps the previous direction in `Ctl+0x9a8` and sets it
+        // at the end of each turn, so the caller never has to carry it. Doing
+        // the same here, because a caller that passes the wrong thing breaks
+        // the sign silently: see the note on `dir` in the doc above.
+        let prev_dir = if prev_dir == 0 { self.dir } else { prev_dir };
         if dir != prev_dir {
             self.turned = 0.0;
             self.turned_abs = 0.0;
         }
         if amount == 0.0 {
+            // `if amt == 0: Ctl.9a8 = 0; Ctl.a6c = 0; return`, so letting go
+            // of the stick clears the direction as well as the rate -- which
+            // is what makes the next turn, in either direction, a fresh one.
             self.rate = 0.0;
+            self.dir = 0;
             return 0.0;
         }
         let k = turn_gain(speed, states_4_or_5);
@@ -744,6 +764,7 @@ impl Turn {
             }
         };
 
+        self.dir = dir;
         let limit = TURN_LIMIT * k * e0;
         self.rate = self.rate.clamp(-limit, limit);
         if self.turned.abs() < TURN_OVERSPIN && bonus_state {
@@ -1028,6 +1049,56 @@ mod tests {
                 .find(|e| e.0 == 0x6682cc)
                 .map(|e| e.1 * 20.0),
             Some(ACCEL_PER_UNIT)
+        );
+    }
+
+    /// A left turn goes left, even past the overspin threshold.
+    ///
+    /// The overspin path forces an unsigned `+100`, so the only thing that
+    /// can orient it is `dir`. With the sign carried in `amount` and `dir`
+    /// left at 0, the board turned right whichever way the stick went as soon
+    /// as the accumulated turn passed 8.2 radians -- which it reached within
+    /// seconds, because an unchanging `dir` also stopped the accumulation
+    /// ever resetting. This pins both halves.
+    #[test]
+    fn a_left_turn_turns_left_past_the_overspin_threshold() {
+        let gain = 6.0;
+        let factor = 0.6;
+        let mut left = Turn::new();
+        let mut right = Turn::new();
+        // Hold each way for long enough to pass 8.2 radians of accumulation.
+        let mut left_total = 0.0;
+        let mut right_total = 0.0;
+        for _ in 0..600 {
+            left_total += left.step(gain, factor, 10.0, 1.0, 1.0 / 60.0, false, false, 4, 0);
+            right_total += right.step(gain, factor, 10.0, 1.0, 1.0 / 60.0, false, false, 5, 0);
+        }
+        assert!(
+            left.turned.abs() > TURN_OVERSPIN,
+            "the test has to reach the overspin path to be worth anything: {}",
+            left.turned
+        );
+        assert!(left_total < 0.0, "a left turn went {left_total}");
+        assert!(right_total > 0.0, "a right turn went {right_total}");
+    }
+
+    /// Letting go clears the direction, so the next turn starts fresh.
+    #[test]
+    fn releasing_the_stick_clears_the_accumulated_turn() {
+        let mut turn = Turn::new();
+        for _ in 0..240 {
+            turn.step(6.0, 0.6, 10.0, 1.0, 1.0 / 60.0, false, false, 5, 0);
+        }
+        assert!(turn.turned.abs() > 0.5, "nothing accumulated");
+        // One frame of no input.
+        turn.step(6.0, 0.6, 10.0, 0.0, 1.0 / 60.0, false, false, 5, 0);
+        assert_eq!(turn.dir, 0, "a released stick leaves no direction");
+        // And the next turn, the same way, starts from zero.
+        turn.step(6.0, 0.6, 10.0, 1.0, 1.0 / 60.0, false, false, 5, 0);
+        assert!(
+            turn.turned.abs() < 0.2,
+            "the accumulation survived a release: {}",
+            turn.turned
         );
     }
 }
