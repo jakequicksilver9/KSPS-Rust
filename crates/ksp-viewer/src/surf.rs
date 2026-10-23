@@ -544,6 +544,16 @@ pub fn shoulder_brake(sample: &WaveSample, at: Vec3) -> f32 {
 /// its own beyond the stick that is already turning the board.
 pub const CARVE_THRUST: f32 = 0.5 * 17.0;
 
+/// The zone of the lip's top, which has its own force regime.
+pub const ZONE_LIP_TOP: u8 = 7;
+
+/// What share of the water's velocity drives a rider on the lip.
+///
+/// `DAT_0062e478` = 0.6. In zone 7 the fin and the drag are measured against
+/// `0.6 * W` rather than against the rider's velocity relative to the water,
+/// so they push him rather than resist him.
+pub const LIP_WATER: f32 = 0.6;
+
 /// What the thrust is multiplied by in the loose zones.
 ///
 /// `DAT_0066831c` = 3.0, and `DAT_00668318` = 4.5 when the maneuver code is
@@ -1238,8 +1248,39 @@ pub fn drive(
         } else {
             1.0
         };
-        let lateral = vrel - pointing * vrel.dot(pointing);
-        let bite = grip;
+        // **On the lip, the water drives him and his own motion drops out.**
+        //
+        // Zone 7 -- the lip's top -- takes a separate regime at 0x4b363e, and
+        // it is the reason a rider does not sit up there:
+        //
+        // ```text
+        // Wv  = 0.6 * W                     // DAT_0062e478
+        // fin = -4 * (Wv - (Wv.h)h)         // the WATER's velocity, not his
+        // G_t = (0,-g,0) - (U.y*-g)*U       // gravity's tangent to the board
+        // if G_t . Z > 0: F -= 2*G_t        // reversed outright
+        // if p.z > 0: p.z = 0               // momentum pinned non-positive
+        // F  += fin - 0.1*Wv - 2.5*sgn*h
+        // ```
+        //
+        // So the fin and the drag stop resisting him and start pushing him:
+        // they act on the water's velocity alone, gravity's along-wave
+        // component is turned around, and his momentum cannot carry him
+        // further along +z. Without any of it he was in the ordinary regime
+        // on the lip, where nothing at all takes him off it.
+        let on_the_lip = zone == ZONE_LIP_TOP;
+        let against = if on_the_lip { water * LIP_WATER } else { vrel };
+        if on_the_lip {
+            // Gravity's tangent, reversed where it runs along the wave.
+            let tangent = Vec2::new(spatial.x, spatial.z);
+            if tangent.y > 0.0 {
+                force -= tangent * 2.0;
+            }
+            if surfer.vel.y > 0.0 {
+                surfer.vel.y = 0.0;
+            }
+        }
+        let lateral = against - pointing * against.dot(pointing);
+        let bite = if on_the_lip { 1.0 } else { grip };
         force -= lateral * FIN * bite.min(0.95 / (FIN * dt.max(1e-4)));
 
         // Linear drag on all of it, with the same style of clamp -- and the
@@ -1261,8 +1302,14 @@ pub fn drive(
         // it at the end of the crest and a scripted ride reached 60 units a
         // second against the recordings' 30.
         let brake = shoulder_brake(sample, surfer.at);
-        let slow = if prone { grip } else { grip * brake };
-        force -= vrel * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
+        let slow = if on_the_lip {
+            1.0
+        } else if prone {
+            grip
+        } else {
+            grip * brake
+        };
+        force -= against * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
 
         // The up/down axis as a brake and a push along the board.
         //
