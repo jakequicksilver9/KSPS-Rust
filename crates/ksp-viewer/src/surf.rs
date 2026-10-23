@@ -544,6 +544,14 @@ pub fn shoulder_brake(sample: &WaveSample, at: Vec3) -> f32 {
 /// its own beyond the stick that is already turning the board.
 pub const CARVE_THRUST: f32 = 0.5 * 17.0;
 
+/// What the thrust is multiplied by in the loose zones.
+///
+/// `DAT_0066831c` = 3.0, and `DAT_00668318` = 4.5 when the maneuver code is
+/// 0xf. The gate is zones 9 and 0xa with the board not in paddle mode, so a
+/// carve on the pocket face drives three times as hard as the same carve on
+/// the shoulder.
+pub const THRUST_LOOSE: f32 = 3.0;
+
 /// How far the stick has to move before the engine calls it a carve.
 ///
 /// `FUN_004cd180` buckets the steer axis at 0.25 and 0.75; the first bucket
@@ -1303,7 +1311,14 @@ pub fn drive(
         // speed of 17.81 and a maximum of 50.04.
         let carving = carve_state && steer.abs() > CARVE_BUCKET;
         if carving {
-            force += pointing * CARVE_THRUST;
+            // Multiplied by `k`, which the engine raises in the loose zones:
+            // `k = 1.0` normally, and 3.0 -- or 4.5 when the maneuver is 0xf
+            // -- in zones 9 and 0xa (`DAT_0066831c` and `DAT_00668318`). Those
+            // are the pocket face and the broken-out end, which is where a
+            // rider spends a ride, so a carve there drives three times as
+            // hard. This had been applying the bare 8.5 everywhere.
+            let k = if skates(zone) { THRUST_LOOSE } else { 1.0 };
+            force += pointing * (CARVE_THRUST * k);
         }
         // The paddle out, which is its own regime rather than a thrust.
         //
