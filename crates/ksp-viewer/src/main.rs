@@ -19,6 +19,7 @@ mod anim;
 mod demo;
 mod level;
 mod pad;
+mod spray;
 mod surf;
 mod textures;
 mod wave;
@@ -1308,6 +1309,7 @@ fn main() -> AppExit {
                 pad::announce,
                 pad::trace,
                 wave::run_foam,
+                run_spray,
                 run_sound,
             )
                 .chain(),
@@ -1876,6 +1878,41 @@ fn load_mesh(
                     &mut images,
                     &mut bindposes,
                 );
+                // The sheet the board throws. One entity, one mesh rebuilt
+                // each frame from the board's recent path.
+                {
+                    let texture = index
+                        .resolve("FX_BSPRAY_G")
+                        .and_then(|(bytes, label)| textures::decode(&bytes, &label))
+                        .map(|image| images.add(image));
+                    if let Some(texture) = texture {
+                        // Added rather than blended, as water spray is light
+                        // over whatever is behind it: the engine's own render
+                        // flags for the sheet are 0x1011 and it draws over the
+                        // wave without occluding it.
+                        let material = materials.add(StandardMaterial {
+                            base_color_texture: Some(texture),
+                            alpha_mode: AlphaMode::Add,
+                            unlit: true,
+                            cull_mode: None,
+                            ..default()
+                        });
+                        let mesh = meshes.add(Mesh::new(
+                            bevy::render::mesh::PrimitiveTopology::TriangleList,
+                            bevy::asset::RenderAssetUsages::default(),
+                        ));
+                        commands.spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(material.clone()),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            spray::SpraySheet,
+                        ));
+                        commands.insert_resource(spray::Spray::new(mesh, material));
+                    } else {
+                        warn!("no FX_BSPRAY_G in this stash; the board throws no spray");
+                    }
+                }
                 if let Some(w) = &loaded.wave {
                     // Frame the part of the grid the wave occupies, not the
                     // whole sheet: most of a .WAVE is flat water, and over
@@ -2371,6 +2408,57 @@ fn orbit(
     for mut transform in &mut camera {
         transform.translation = framing.center + offset;
         transform.look_at(framing.center, Vec3::Y);
+    }
+}
+
+/// Draw the spray the board throws.
+///
+/// The engine samples the board's rail into a ring and draws a strip from it
+/// (`FUN_005af3d0`); this follows the board's own position, which is the
+/// centre line rather than a rail, and rebuilds the strip each frame. See
+/// `spray.rs` for what that costs in fidelity.
+fn run_spray(
+    mut spray: Option<ResMut<spray::Spray>>,
+    rider: Option<Res<surf::Surfer>>,
+    time: Res<Time>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut sheets: Query<&mut Visibility, With<spray::SpraySheet>>,
+) {
+    let Some(spray) = spray.as_mut() else { return };
+    let Some(rider) = rider else { return };
+    /// How long a segment lasts, in seconds. The engine takes a segment's
+    /// alpha from its age without naming a lifetime, so this is set to about
+    /// the length of a carve.
+    const FADE: f32 = 1.2;
+
+    let dt = time.delta_secs().min(0.05);
+    // Only while he is on the water and moving: spray comes off a board that
+    // is cutting, and the engine skips any sample pair below -2 in height.
+    let riding = rider.placed
+        && !rider.airborne
+        && rider.speed > 1.0
+        && spray::Spray::rides_high_enough(rider.at.y);
+    if riding {
+        let along = Vec3::new(rider.travel.cos(), 0.0, rider.travel.sin());
+        spray.follow(rider.at, along, rider.up, dt, FADE);
+    } else {
+        // Let what is drawn fade rather than vanish.
+        spray.follow(rider.at, Vec3::X, Vec3::Y, dt, FADE);
+    }
+    let shown = spray.drawable();
+    if shown {
+        let mesh = spray.sheet(FADE);
+        meshes.insert(&spray.mesh, mesh);
+    }
+    for mut visibility in &mut sheets {
+        let want = if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
     }
 }
 
