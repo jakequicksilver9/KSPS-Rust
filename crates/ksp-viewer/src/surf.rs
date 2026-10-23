@@ -214,6 +214,19 @@ pub const BOARD_BANK: f32 = 0.25;
 /// is not modelled here.
 pub const DRAG: f32 = 0.1;
 
+/// How much harder a prone rider's board grips: `5.0` (`DAT_00668310` and
+/// `DAT_00668314`), doubled in the loose zones.
+pub const PADDLE_GRIP: f32 = 5.0;
+
+/// What the paddle stroke drives the board along itself at, and the speed it
+/// is pinned to.
+///
+/// `DAT_006682bc` = 4 for the drive and `DAT_006682b8` = 4 for the cap, in
+/// state 7, where both the fin and the drag multipliers are zero. Paddling is
+/// a fixed crawl rather than an acceleration.
+pub const PADDLE_DRIVE: f32 = 4.0;
+pub const PADDLE_SPEED: f32 = 4.0;
+
 /// How hard the fins resist being pushed sideways through the water.
 ///
 /// `DAT_006682a8` is 4.0 and the engine's force build-up adds
@@ -328,9 +341,18 @@ pub const TAKE_OFF_SECONDS: f32 = 1.0;
 
 /// The speed at which a paddling rider is picked up by the wave.
 ///
-/// The recordings' tenth percentile speed is 2 to 4, which is the slowest a
-/// recorded rider ever goes, so that is about where being on the wave starts.
-pub const TAKE_OFF_SPEED: f32 = 4.0;
+/// **The engine does not do this.** Take-off is a button: `FUN_004cdd00`
+/// moves a paddling rider to state 2 when input `0xba` is pressed, and
+/// nothing about his speed enters into it. A speed threshold stands in here
+/// until that input is plumbed through, because the scripted pilot has no
+/// buttons to press.
+///
+/// It has to sit **below** the paddle's own pinned speed. The engine's paddle
+/// stroke drives the board along itself and pins the along-board component at
+/// exactly 4 (`DAT_006682b8`), so a threshold of 4 is one a paddling rider
+/// can never cross: he paddled for ever at 4.0 and never stood up, which took
+/// the measured median speed of a whole ride to 4.10.
+pub const TAKE_OFF_SPEED: f32 = 3.0;
 
 /// Why a ride ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1001,6 +1023,12 @@ pub fn drive(
     // The `+0xe0` preset this frame's maneuver loads, which scales the turn's
     // ramp and its clamp.
     turn_gain: f32,
+    // Whether he is lying on the board. **Not** the same as `paddling`, which
+    // is this project's "thrust is allowed" and is true while riding as well:
+    // the engine's paddle regime is board mode 4, which is prone only, and
+    // using the wider flag for it put a prone board's five-times grip on
+    // every ride and took the median speed to 3.77.
+    prone: bool,
 ) -> Option<Wipeout> {
     use ksp_formats::rider;
 
@@ -1045,7 +1073,7 @@ pub fn drive(
         // `gain_field` is handed in as. Using 11.0 made the board turn 1.8
         // times too fast at full stick, because the clamp is
         // `21 * gain * (+0xe0)`.
-        let gain_field = if paddling {
+        let gain_field = if prone {
             rider::TURN_GAIN_PADDLING
         } else {
             turn_gain
@@ -1178,9 +1206,32 @@ pub fn drive(
         // The zone the wave itself declares he is on decides how much the
         // board bites. The engine drops both multipliers to 0.22 on the
         // pocket face and the broken-out end, and while paddling.
-        let loose = paddling || skates(zone);
+        // What the board bites with. The engine's `m74` and `m60`:
+        //
+        // ```text
+        // state 7 (the paddle stroke): 0      -- no fin, no drag at all
+        // paddle mode (s34 == 4):      5*b    -- b = 2 in the loose zones
+        // zones 9 and 0xa:             0.22
+        // a68 in {4,5} (grab rails):   0.22, the fin only
+        // otherwise:                   1.0, with the drag's shoulder ramp
+        // ```
+        //
+        // Paddling makes a board **stiffer**, not looser: five times the grip
+        // holds it straight while a rider is prone. This had been giving it
+        // the 0.22 of the pocket face instead, which is a twentieth of that,
+        // so a paddling board skated when it should have tracked.
+        let stroking = prone && thrust.abs() > 0.0;
+        let grip = if stroking {
+            0.0
+        } else if prone {
+            PADDLE_GRIP * if skates(zone) { 2.0 } else { 1.0 }
+        } else if skates(zone) {
+            FIN_LATERAL_PADDLING
+        } else {
+            1.0
+        };
         let lateral = vrel - pointing * vrel.dot(pointing);
-        let bite = if loose { FIN_LATERAL_PADDLING } else { 1.0 };
+        let bite = grip;
         force -= lateral * FIN * bite.min(0.95 / (FIN * dt.max(1e-4)));
 
         // Linear drag on all of it, with the same style of clamp -- and the
@@ -1202,7 +1253,7 @@ pub fn drive(
         // it at the end of the crest and a scripted ride reached 60 units a
         // second against the recordings' 30.
         let brake = shoulder_brake(sample, surfer.at);
-        let slow = if loose { FIN_LATERAL_PADDLING } else { brake };
+        let slow = if prone { grip } else { grip * brake };
         force -= vrel * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
 
         // The up/down axis as a brake and a push along the board.
@@ -1212,7 +1263,16 @@ pub fn drive(
         // paddling. So the stick's other axis does something only when the
         // nose is down the face: it is how a rider checks his drop or drives
         // it harder, and this project had no such control at all.
-        if !paddling && Vec3::Y.dot(Vec3::new(pointing.x, 0.0, pointing.y)) <= 0.0 {
+        // Gated on the **board's** forward, which has a vertical component.
+        // `h = R*(0,0,1)` in the engine, and the gate is `Y . h <= 0`: the
+        // nose below horizontal. This used to test a purely horizontal
+        // heading, whose dot with Y is always exactly zero, so the gate
+        // always passed and the brake applied whatever the board was doing.
+        let nose = {
+            let flat = Vec3::new(pointing.x, 0.0, pointing.y);
+            (flat - n * flat.dot(n)).normalize_or(flat)
+        };
+        if !prone && nose.y <= 0.0 {
             let sgn = if thrust > 0.1 {
                 1.0
             } else if thrust < -0.1 {
@@ -1245,9 +1305,27 @@ pub fn drive(
         if carving {
             force += pointing * CARVE_THRUST;
         }
-        // The paddle out keeps its own thrust, on the analog input.
-        if paddling && thrust.abs() > 0.0 {
-            force += pointing * (THRUST * thrust);
+        // The paddle out, which is its own regime rather than a thrust.
+        //
+        // In state 7 the engine turns the fin and the drag **off** and drives
+        // the board along its own forward, pinning the along-board speed at
+        // 4:
+        //
+        // ```text
+        // m74 = m60 = 0
+        // p += 4*h*dt                      // DAT_006682bc
+        // if p.h > 4: p += (4 - p.h)*h     // DAT_006682b8
+        // ```
+        //
+        // So paddling is a fixed-speed crawl along the board, not an
+        // accelerating push, and it cannot be paddled faster than 4 units a
+        // second however long the button is held.
+        if stroking {
+            surfer.vel += pointing * (PADDLE_DRIVE * dt);
+            let along = surfer.vel.dot(pointing);
+            if along > PADDLE_SPEED {
+                surfer.vel += pointing * (PADDLE_SPEED - along);
+            }
         }
 
         // Every force is scaled by the board-and-surfer SPEED stat before it

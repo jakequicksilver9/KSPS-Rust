@@ -3387,6 +3387,11 @@ fn ride(
             Some(ksp_formats::state::Activity::Turning(_))
         ),
         controls.turn_gain,
+        // Lying on the board, which is the engine's paddle regime (board mode
+        // 4) and is narrower than `paddling` above.
+        rider_state
+            .activity()
+            .is_some_and(|a| a.is_prone()),
     );
     // A ride that ended puts him back where one starts: lying down, out the
     // back, waiting for the next wave.
