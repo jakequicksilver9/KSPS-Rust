@@ -59,21 +59,56 @@ use bevy::input::gamepad::{Gamepad, GamepadConnection, GamepadConnectionEvent};
 
 /// Below this a stick is treated as centred.
 ///
-/// Bevy applies its own dead zone as well; this is a second, explicit one so
-/// the viewer's behaviour does not depend on a default changing.
-pub const DEAD_ZONE: f32 = 0.15;
-
-/// How much each hold-modifier tightens the turn.
+/// **0.2, the engine's own.** `FUN_004a1df0` is the whole of its axis
+/// conditioning:
 ///
-/// The **order** is the game's own, from its tutorial text: a carve, then a
-/// grab turn ("aggressive tight turn"), then a tail slide ("the tightest turn
-/// possible"). The three numbers are invented — nothing recovered says how
-/// much tighter each one is.
-pub const CARVE: f32 = 1.4;
-/// See [`CARVE`].
-pub const GRAB_TURN: f32 = 1.8;
-/// See [`CARVE`].
-pub const TAIL_SLIDE: f32 = 2.4;
+/// ```text
+/// v = raw * 0.001                  // DAT_0062e424, from a +-1000 range
+/// if |v| < 0.2: return 0           // DAT_0062e47c
+/// v = (v - 0.2*sign(v)) * 1.25     // DAT_0062e9f8, so full stick reaches 1
+/// return clamp(v, -1, 1)
+/// ```
+///
+/// A linear rescaled dead zone and nothing else: no response curve, and
+/// saturation only at full deflection. The axis is signed. DirectInput is set
+/// up with `DIPROP_RANGE` alone (-1000..1000 at 0x4a0a60) and **no**
+/// `DIPROP_DEADZONE` or `DIPROP_SATURATION`, so nothing else touches it
+/// either.
+///
+/// Note that `1 / (1 - 0.2)` is exactly the 1.25 the engine multiplies by, so
+/// the rescale below is the same arithmetic.
+pub const DEAD_ZONE: f32 = 0.2;
+
+/// The turn gain a modifier selects: the engine's `+0xe0`.
+///
+/// **There is no tightness multiplier.** This file used to carry three
+/// invented magnitudes — 1.4 for a carve, 1.8 for a grab turn, 2.4 for a tail
+/// slide — on the honest note that nothing recovered said how much tighter
+/// each one was. Nothing does, because the engine has no such number.
+///
+/// What a modifier does is change the *maneuver*. `FUN_004cd8c0` classifies
+/// the held buttons into an intent, the matching state writes that intent to
+/// `+0xa68`, and `FUN_004d4840` reloads `+0xdc` and `+0xe0` from a table of
+/// twenty-one presets written by the initialiser at 0x4adbc1..0x4adcfe. The
+/// turn's clamp is then `21 * gain * (+0xe0)` degrees a second.
+///
+/// So a modifier changes the clamp by changing which preset is loaded:
+///
+/// | held | intent | `+0xe0` | clamp at gain 1 |
+/// |---|---|---|---|
+/// | nothing | 0 | 4.0 | 84 deg/s |
+/// | the stick alone | 1 | 6.0 | 126, or 189 above speed 5 |
+/// | the grab rail | 4 or 5 | 12.0 | 252, and 340 at the 1.35 gain |
+/// | the other modifier | 0xf | 7.5 | 157 |
+pub const STEER_GAIN: f32 = 6.0;
+/// The grab-rail maneuvers, intents 4 and 5. They also set `+0xdc` to 3, so
+/// the board barely leans.
+pub const GRAB_GAIN: f32 = 12.0;
+/// Intent 0xf, which also cuts the thrust in the carve states.
+pub const MODIFIER_GAIN: f32 = 7.5;
+/// Intent 0: no steering chosen. Any change of intent passes through this for
+/// a frame.
+pub const NEUTRAL_GAIN: f32 = 4.0;
 
 /// What the player is asking for this frame, from pad or keyboard.
 #[derive(Debug, Clone, Default)]
@@ -83,7 +118,8 @@ pub struct Controls {
     /// Thrust, -1 to 1. Up on the stick, or the speed button.
     pub thrust: f32,
     /// How much the held modifier tightens the turn; 1.0 when none is held.
-    pub tightness: f32,
+    /// The turn gain this frame's maneuver carries: the engine's `+0xe0`.
+    pub turn_gain: f32,
     /// Which hold-modifier is down, if any.
     pub move_held: Option<Move>,
     /// Face buttons pressed this frame, as the trick table spells them.
@@ -153,7 +189,7 @@ fn dead(v: f32) -> f32 {
 /// in and the capture runs have no one holding one.
 pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
     let mut c = Controls {
-        tightness: 1.0,
+        turn_gain: STEER_GAIN,
         ..default()
     };
 
@@ -181,13 +217,13 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
         }
     }
     if keys.pressed(KeyCode::KeyZ) {
-        c.tightness = TAIL_SLIDE;
+        c.turn_gain = GRAB_GAIN;
         c.move_held = Some(Move::TailSlide);
     } else if keys.pressed(KeyCode::KeyX) {
-        c.tightness = GRAB_TURN;
+        c.turn_gain = GRAB_GAIN;
         c.move_held = Some(Move::GrabTurn);
     } else if keys.pressed(KeyCode::ShiftLeft) {
-        c.tightness = CARVE;
+        c.turn_gain = MODIFIER_GAIN;
         c.move_held = Some(Move::Carve);
     }
 
@@ -221,13 +257,13 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
     // The three hold-modifiers, in the game's own order of tightness. The
     // tightest held wins rather than them multiplying together.
     if pad.pressed(GamepadButton::North) {
-        c.tightness = TAIL_SLIDE;
+        c.turn_gain = GRAB_GAIN;
         c.move_held = Some(Move::TailSlide);
     } else if pad.pressed(GamepadButton::East) {
-        c.tightness = GRAB_TURN;
+        c.turn_gain = GRAB_GAIN;
         c.move_held = Some(Move::GrabTurn);
     } else if pad.pressed(GamepadButton::West) {
-        c.tightness = CARVE;
+        c.turn_gain = MODIFIER_GAIN;
         c.move_held = Some(Move::Carve);
     }
 

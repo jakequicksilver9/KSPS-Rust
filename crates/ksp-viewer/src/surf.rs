@@ -998,6 +998,9 @@ pub fn drive(
     // Whether the rider is in one of the carve states, which is what carries
     // the engine's along-board thrust.
     carve_state: bool,
+    // The `+0xe0` preset this frame's maneuver loads, which scales the turn's
+    // ramp and its clamp.
+    turn_gain: f32,
 ) -> Option<Wipeout> {
     use ksp_formats::rider;
 
@@ -1037,13 +1040,15 @@ pub fn drive(
         // 0xb and 0xc. Until the zones were read this flag was always false
         // and the bonus unreachable.
         // The maneuver's own `+0xe0`, not the initialiser's 11.0. Riding is
-        // maneuver code 1 and carries 6.0; paddling is 0x14 and carries 5.0.
-        // Using 11.0 made the board turn 1.8 times too fast at full stick,
-        // because the clamp is `gain * (+0xe0) * 21`.
+        // maneuver code 1 and carries 6.0, paddling is 0x14 and carries 5.0,
+        // and a held modifier loads a different preset again -- which is what
+        // `gain_field` is handed in as. Using 11.0 made the board turn 1.8
+        // times too fast at full stick, because the clamp is
+        // `21 * gain * (+0xe0)`.
         let gain_field = if paddling {
             rider::TURN_GAIN_PADDLING
         } else {
-            rider::TURN_GAIN_RIDING
+            turn_gain
         };
         surfer.turn.step(
             gain_field,

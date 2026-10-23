@@ -693,6 +693,25 @@ impl Turn {
         dir: i32,
         prev_dir: i32,
     ) -> f32 {
+        // The accumulated turn resets whenever the direction changes, and
+        // that includes the first frame after any frame of no input --
+        // because releasing the stick sets `+0x9a8` to 0, so the next frame's
+        // `dir` of 4 or 5 differs from it. `FUN_004aefb0` does this **first**,
+        // before the zero-input exit:
+        //
+        // ```text
+        // if Ctl.9a8 != dir: Ctl.a58 = 0; Ctl.a54 = 0
+        // if amt == 0: Ctl.9a8 = 0; Ctl.a6c = 0; return
+        // ```
+        //
+        // So the overspin machinery, which keys on `|a58| > 8.2`, starts from
+        // nothing on every fresh turn. Carrying the accumulation across a
+        // release instead let it build up over a ride until the forced
+        // 100 deg/s path took over for reasons the player could not see.
+        if dir != prev_dir {
+            self.turned = 0.0;
+            self.turned_abs = 0.0;
+        }
         if amount == 0.0 {
             self.rate = 0.0;
             return 0.0;

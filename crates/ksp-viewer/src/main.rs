@@ -3348,7 +3348,10 @@ fn ride(
     // The hold-modifiers tighten the turn, in the order the game's own
     // tutorial text ranks them.
     let handling = surf::Handling {
-        turn_factor: handling.turn_factor * controls.tightness,
+        // The beach's own "Carving" factor, unmodified. A held modifier does
+        // **not** scale this: it changes which `+0xe0` preset the maneuver
+        // loads, which `controls.turn_gain` carries instead.
+        turn_factor: handling.turn_factor,
         ..*handling
     };
     let ended = surf::drive(
@@ -3371,6 +3374,7 @@ fn ride(
             rider_state.activity(),
             Some(ksp_formats::state::Activity::Turning(_))
         ),
+        controls.turn_gain,
     );
     // A ride that ended puts him back where one starts: lying down, out the
     // back, waiting for the next wave.
