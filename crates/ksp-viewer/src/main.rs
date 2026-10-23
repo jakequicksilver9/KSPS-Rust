@@ -1200,7 +1200,19 @@ impl Default for View {
             cam_breaks_right: true,
             // Bells' own columns, until a beach says otherwise.
             cam_columns: (1.0 * 0.97, 1.15 * 0.667 * 1.1),
-            time_scale: 3.0,
+            // **The engine's own rate.** This defaulted to 3.0, which was a
+            // convenience for watching a wave break while the geometry was
+            // being recovered -- and only the wave's clock is scaled by it,
+            // never the rider's, so for the whole time a board has been
+            // rideable the water has been animating three times faster than
+            // the surfer on it. The break swept past at three times its
+            // speed, the oscillators ran three times fast, and the mode's
+            // stages lasted a third as long. That is most of what made the
+            // wave look like something other than the game's.
+            //
+            // `[2]` and `[3]` still halve and double it for inspection, and
+            // `[1]` snaps back here.
+            time_scale: 1.0,
             isolate: None,
         }
     }
