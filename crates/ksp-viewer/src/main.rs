@@ -684,6 +684,9 @@ struct RideStats {
     gap: Vec<f32>,
     /// Where the board was last frame, for the rates.
     last: Option<Vec3>,
+    /// Where the pilot is holding the stick, which it moves at a thumb's pace
+    /// rather than recomputing from scratch every frame.
+    stick: f32,
 }
 
 impl RideStats {
@@ -730,6 +733,7 @@ impl RideStats {
             slope: Vec::new(),
             gap: Vec::new(),
             last: None,
+            stick: 0.0,
         })
     }
 
@@ -3468,7 +3472,29 @@ fn ride(
             }
             e
         };
-        controls.turn = (error * 2.0).clamp(-1.0, 1.0);
+        // **A thumb, not a solver.** The proportional term above is
+        // recomputed every frame from a target that is itself moving, so the
+        // demand jitters; feeding that straight to the stick makes the pilot
+        // do something no player can. It also defeats the engine's own carve,
+        // which drives the board only on frames where the lean step has not
+        // changed: a stick that will not sit still keeps the lean moving, the
+        // clip is re-picked, and the thrust never lands. The first ride
+        // measured after the carve gate went in had a median speed of 4.55
+        // against the recordings' 8.7 to 10.4 and a median turn rate of zero,
+        // which was the instrument and not the model.
+        //
+        // So the stick moves at a thumb's pace and holds where it is put. A
+        // tenth of a second from centre to full lock is about as fast as a
+        // hand goes, and a small dead band keeps the last fraction of the
+        // demand from wiggling it.
+        const STICK_RATE: f32 = 10.0;
+        const STICK_STEADY: f32 = 0.08;
+        let demand = (error * 2.0).clamp(-1.0, 1.0);
+        if (demand - stats.stick).abs() > STICK_STEADY {
+            let step = STICK_RATE * SCRIPTED_STEP;
+            stats.stick += (demand - stats.stick).clamp(-step, step);
+        }
+        controls.turn = stats.stick;
     }
     let steer = controls.turn;
     let thrust = controls.thrust;
