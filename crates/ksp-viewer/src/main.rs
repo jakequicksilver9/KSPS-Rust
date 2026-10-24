@@ -3739,6 +3739,7 @@ fn ride(
     rider_state.step(
         surfer.speed,
         surfer.turn.rate,
+        steer,
         dt,
         controls.move_held,
         surfer.airborne,
@@ -3952,6 +3953,17 @@ fn ride(
                 watch.0.saw_launch,
                 watch.0.best_tip,
                 surf::LAUNCH_TIP
+            );
+            let d = watch.0.riding.max(1) as f32;
+            info!(
+                "  of {} riding frames: carve drove {} ({:.1}%), gate withheld {} ({:.1}%), no control {} ({:.1}%)",
+                watch.0.riding,
+                watch.0.carving,
+                100.0 * watch.0.carving as f32 / d,
+                watch.0.carve_withheld,
+                100.0 * watch.0.carve_withheld as f32 / d,
+                watch.0.no_control,
+                100.0 * watch.0.no_control as f32 / d,
             );
             let total: u32 = watch.0.zone_seen.iter().sum();
             let mut seen: Vec<(usize, u32)> = watch

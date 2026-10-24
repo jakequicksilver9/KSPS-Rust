@@ -232,6 +232,14 @@ pub const LANDING_KICK: f32 = -4.5;
 /// tenth of the evidence.
 #[derive(Debug, Default)]
 pub struct Watch {
+    /// Frames the carve thrust actually drove the board on.
+    pub carving: u32,
+    /// Frames the carve state was on but the clip-pick gate withheld it.
+    pub carve_withheld: u32,
+    /// Frames with no control at all.
+    pub no_control: u32,
+    /// Frames the rider was riding, for a denominator.
+    pub riding: u32,
     /// Frames spent in the pre-launch.
     pub saw_prelaunch: u32,
     /// Launches taken out of it.
@@ -918,7 +926,11 @@ impl Rider {
     pub fn step(
         &mut self,
         speed: f32,
-        turn_rate: f32,
+        // No longer read: the turn states come from the stick, not from how
+        // fast the board has come round. See `TURN_STATE_RATE`.
+        _turn_rate: f32,
+        // Where the stick is, which is what the engine picks a turn state from.
+        steer: f32,
         dt: f32,
         move_held: Option<crate::pad::Move>,
         airborne: bool,
@@ -991,8 +1003,9 @@ impl Rider {
             Some(Activity::Floater) if !on_the_lip => 0x4a,
             Some(Activity::TubeTrick) if !tubed => 0x4a,
             Some(a) if a.is_surfing() => {
-                let right = turn_rate > TURN_STATE_RATE;
-                let left = turn_rate < -TURN_STATE_RATE;
+                // The stick, and only its sign. See `TURN_STATE_RATE`.
+                let right = steer > 0.0;
+                let left = steer < 0.0;
                 match (move_held, right, left) {
                     (Some(crate::pad::Move::TailSlide), true, _) => 0x29,
                     (Some(crate::pad::Move::TailSlide), _, true) => 0x2a,
@@ -1027,7 +1040,19 @@ impl Rider {
 
 /// The turn rate that puts the rider into a turning state, degrees a second.
 ///
-/// A third of the slow-gain clamp, the same threshold the pose uses.
+/// **No longer used, and it was invented.** It was a third of the slow-gain
+/// clamp, chosen to match the pose, and the engine has no such test: the turn
+/// states are entered from the **stick**, not from how fast the board has
+/// come round. `FUN_004cd8c0` classes a deflected stick with no button as
+/// class 1, state `0x32` sends class 1 to `0x2d`, and that chains to `0x1c` or
+/// `0x3d` in the same frame by the sign of `FUN_004cd180`'s bucket -- which is
+/// zero only when the stick is exactly centred.
+///
+/// Requiring 80 degrees a second first meant the rider counted as turning on
+/// 16% of his frames where the recordings' turn and carve states cover about
+/// 45%, and since the carve thrust is the model's main energy input and runs
+/// only in those states, it drove the board on 13.2% of frames and his median
+/// speed came out at 4.20 against the Bells recording's 10.4.
 pub const TURN_STATE_RATE: f32 = 80.0;
 
 /// Where the board is and how it is moving, in wave coordinates.
@@ -1741,6 +1766,17 @@ pub fn drive(
         surfer.lean_step = step;
         surfer.bucket = bucket;
         let carving = carve_state && steer.abs() > CARVE_BUCKET && held;
+        if let Some(w) = watch.as_deref_mut() {
+            w.riding += 1;
+            if carving {
+                w.carving += 1;
+            } else if carve_state && steer.abs() > CARVE_BUCKET {
+                w.carve_withheld += 1;
+            }
+            if no_control {
+                w.no_control += 1;
+            }
+        }
         if carving {
             // Multiplied by `k`, which the engine raises in the loose zones:
             // `k = 1.0` normally, and 3.0 -- or 4.5 when the maneuver is 0xf
@@ -2615,19 +2651,19 @@ mod tests {
         let mut r = Rider::default();
         // Below the take-off speed he stays down however long he paddles.
         for _ in 0..600 {
-            r.step(TAKE_OFF_SPEED - 0.1, 0.0, DT, None, false, false, false, false);
+            r.step(TAKE_OFF_SPEED - 0.1, 0.0, 0.0, DT, None, false, false, false, false);
         }
         assert_eq!(r.activity(), Some(Activity::Paddling));
 
         // At it, he takes off.
-        r.step(TAKE_OFF_SPEED, 0.0, DT, None, false, false, false, false);
+        r.step(TAKE_OFF_SPEED, 0.0, 0.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::TakeOff));
         assert!(!r.can_thrust() && !r.can_turn(), "take-off does neither");
 
         // Which lasts about a clip, and then he is up.
         let mut t = 0.0;
         while r.activity() == Some(Activity::TakeOff) && t < 5.0 {
-            r.step(10.0, 0.0, DT, None, false, false, false, false);
+            r.step(10.0, 0.0, 0.0, DT, None, false, false, false, false);
             t += DT;
         }
         assert!(
@@ -2649,16 +2685,16 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(10.0, TURN_STATE_RATE + 1.0, DT, None, false, false, false, false);
+        r.step(10.0, TURN_STATE_RATE + 1.0, 1.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
         assert_eq!(r.state, 0x1c);
 
-        r.step(10.0, -TURN_STATE_RATE - 1.0, DT, None, false, false, false, false);
+        r.step(10.0, -TURN_STATE_RATE - 1.0, -1.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
         assert_eq!(r.state, 0x3d);
 
         // And letting go returns him to standing.
-        r.step(10.0, 0.0, DT, None, false, false, false, false);
+        r.step(10.0, 0.0, 0.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Standing));
     }
 
@@ -2669,7 +2705,7 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        r.step(0.5, 0.0, DT, None, false, false, false, false);
+        r.step(0.5, 0.0, 0.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Paddling));
     }
 
@@ -2686,7 +2722,7 @@ mod tests {
             (5.0, 0.0),
         ] {
             for _ in 0..120 {
-                r.step(speed, rate, DT, None, false, false, false, false);
+                r.step(speed, rate, rate.signum() * (rate != 0.0) as i32 as f32, DT, None, false, false, false, false);
                 seen.push(r.state);
             }
         }
@@ -2707,26 +2743,26 @@ mod tests {
 
         let hard = TURN_STATE_RATE + 1.0;
         let mut r = Rider { state: 0x4a, frames: 0 };
-        r.step(10.0, hard, DT, Some(Move::TailSlide), false, false, false, false);
+        r.step(10.0, hard, 1.0, DT, Some(Move::TailSlide), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::TailSlide), false, false, false, false);
+        r.step(10.0, -hard, -1.0, DT, Some(Move::TailSlide), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::TailSlide(Side::Left)));
 
-        r.step(10.0, hard, DT, Some(Move::GrabTurn), false, false, false, false);
+        r.step(10.0, hard, 1.0, DT, Some(Move::GrabTurn), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Snap(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::GrabTurn), false, false, false, false);
+        r.step(10.0, -hard, -1.0, DT, Some(Move::GrabTurn), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Snap(Side::Left)));
 
         // A carve has a right-handed id in the recordings and no left-handed
         // one, so turning left with it held stays the plain turn rather than
         // inventing a state.
-        r.step(10.0, hard, DT, Some(Move::Carve), false, false, false, false);
+        r.step(10.0, hard, 1.0, DT, Some(Move::Carve), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Carving(Side::Right)));
-        r.step(10.0, -hard, DT, Some(Move::Carve), false, false, false, false);
+        r.step(10.0, -hard, -1.0, DT, Some(Move::Carve), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
 
         // And none of them does anything while the turn is gentle.
-        r.step(10.0, 0.0, DT, Some(Move::TailSlide), false, false, false, false);
+        r.step(10.0, 0.0, 0.0, DT, Some(Move::TailSlide), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Standing));
     }
 
