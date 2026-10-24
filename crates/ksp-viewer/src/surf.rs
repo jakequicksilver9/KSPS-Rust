@@ -199,6 +199,30 @@ pub const LANDING_SECONDS: f32 = 0.33;
 /// The shove the rider gets when the landing state ends: `p.z -= 4.5`.
 pub const LANDING_KICK: f32 = -4.5;
 
+/// Where the ride actually goes wrong, as of the last measurement.
+///
+/// A forty-five second run on Bells spends **37.3% of its frames in zone
+/// 0x0e and 6.9% in zone 0**, and the first commit to report that guessed the
+/// cause wrong: it read those as the far end of the crest and blamed the
+/// water for carrying the rider down the line. Bells' zone map says
+/// otherwise. Zone 0x0e fills **rows 1 to 3** across almost every column --
+/// the flat in front of the wave, where the authored heights are -0.34, -0.89
+/// and 0.00 -- as well as the grid's far column. The rider's measured height
+/// has a median of 0.13, which is row 3.
+///
+/// So he is not downwind of the wave. He is **sitting in the flat in front of
+/// it**, which is the thing that has been complained about from the start, and
+/// the numbers now say it plainly: against the Bells recording his height runs
+/// 0.13 to 3.42 at the median and ninetieth percentile where the recording
+/// runs 1.10 to 5.27, and he tops out at 4.5 against its 11.1. He cannot
+/// climb, or cannot stay up.
+///
+/// That is one thing to find, not the several this was chasing. It also
+/// explains the rest at a stroke: the lip zones 7 and 8 are authored at rows
+/// 7 to 11, so a rider who lives at row 3 never reaches them, which is why
+/// the launch never fires, the barrel reads 0.6% against 4.6%, and the height
+/// never approaches a recording whose own 99th percentile is reached by airs.
+///
 /// What a measuring run wants to know about the ride, kept where a respawn
 /// cannot clear it.
 ///
