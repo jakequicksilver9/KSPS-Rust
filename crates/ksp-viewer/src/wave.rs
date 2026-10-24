@@ -1303,7 +1303,7 @@ fn warped_mesh(
             ]
         })
         .collect();
-    Mesh::new(
+    let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
@@ -1311,7 +1311,23 @@ fn warped_mesh(
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(Indices::U32(indices))
+    .with_inserted_indices(Indices::U32(indices));
+    // **Tangents, or the normal map does nothing.**
+    //
+    // The water material has carried `wtcnormal` -- all 110 frames of it,
+    // which do load -- since it was written, and the water still rendered as
+    // a flat colour gradient. A normal map is applied in tangent space, and
+    // without `ATTRIBUTE_TANGENT` the renderer has no basis to apply it in,
+    // so it is silently ignored. Nothing warns.
+    //
+    // That is the whole reason our water had no surface while the real
+    // game's catches light across both the flat water and the wave's face.
+    // It was never the material or the textures: it was a missing vertex
+    // attribute.
+    if let Err(e) = mesh.generate_tangents() {
+        warn!("water tangents: {e}; the normal map will not show");
+    }
+    mesh
 }
 
 fn warp_normals(positions: &[[f32; 3]], nx: usize, nz: usize) -> Vec<[f32; 3]> {
