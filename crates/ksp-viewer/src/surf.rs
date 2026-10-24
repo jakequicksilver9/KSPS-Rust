@@ -199,6 +199,25 @@ pub const LANDING_SECONDS: f32 = 0.33;
 /// The shove the rider gets when the landing state ends: `p.z -= 4.5`.
 pub const LANDING_KICK: f32 = -4.5;
 
+/// What a measuring run wants to know about the ride, kept where a respawn
+/// cannot clear it.
+///
+/// It lived on the [`Surfer`] first, which is replaced outright when a ride
+/// ends -- so a forty-five second run reported the three hundred frames since
+/// the last wipeout and I read "the rider never reaches the lip zones" off a
+/// tenth of the evidence.
+#[derive(Debug, Default)]
+pub struct Watch {
+    /// Frames spent in the pre-launch.
+    pub saw_prelaunch: u32,
+    /// Launches taken out of it.
+    pub saw_launch: u32,
+    /// The most the board was ever tipped while waiting to launch.
+    pub best_tip: f32,
+    /// Frames spent in each zone.
+    pub zone_seen: [u32; 32],
+}
+
 /// How fast the board's lean chases the stick, per second.
 ///
 /// The fourth argument to `FUN_004aefb0` -- 4.5, which this project read as a
@@ -1245,6 +1264,8 @@ pub fn drive(
     // The `+0xdc` that comes with that gain: how far the board may bank. The
     // two are written as a pair, so a held modifier changes both.
     lean_max: f32,
+    // Where a measuring run accumulates what it wants to know. `None` in play.
+    mut watch: Option<&mut Watch>,
     // Whether he is lying on the board. **Not** the same as `paddling`, which
     // is this project's "thrust is allowed" and is true while riding as well:
     // the engine's paddle regime is board mode 4, which is prone only, and
@@ -1262,6 +1283,10 @@ pub fn drive(
     // Neither accepts thrust. So a hop off the lip and the landing that
     // follows it are both out of the rider's hands, which is a third of a
     // second each where the board does what the wave left it doing.
+    // The grab rail, from the preset pair it loads. Maneuver codes 4 and 5
+    // are the only ones that take a three-degree bank with a gain of 12, so
+    // the pair names them without needing the code carried separately.
+    let rail = lean_max <= 3.0 && turn_gain >= 12.0;
     let no_control = surfer.prelaunch || surfer.landing > 0.0;
     let thrust = if no_control { 0.0 } else { thrust };
     let steering = steering && !no_control;
@@ -1510,6 +1535,26 @@ pub fn drive(
             PADDLE_GRIP * if skates(zone) { 2.0 } else { 1.0 }
         } else if skates(zone) {
             FIN_LATERAL_PADDLING
+        } else if rail {
+            // **The grab rail lets the board slip.**
+            //
+            // `FUN_004b2480`'s grip chain at `0x4b34f2` takes a branch for
+            // maneuver codes 4 and 5 that writes `0x3e6147ae` -- 0.22 -- into
+            // the lateral coefficient and leaves the linear one at 1.0, and
+            // skips the positional drag term with it. So the fin's damping
+            // falls from 4.0 a second to 0.88 and nothing re-aims the velocity
+            // at the heading: the board pivots and keeps going where it was
+            // going.
+            //
+            // That is why a grab carve does not cost a rider his speed, and
+            // why switching only the turn gain to the rail's 12 made this
+            // model scrub itself to a halt -- the board pivoted at 378 degrees
+            // a second into a fin still biting at full strength.
+            //
+            // It comes *after* the loose zones in the engine's chain, so a
+            // rail turn in zone 9 or 0xa gets the zone's 0.22 on both
+            // coefficients rather than this one on the fin alone.
+            FIN_LATERAL_PADDLING
         } else {
             1.0
         };
@@ -1576,6 +1621,11 @@ pub fn drive(
             1.0
         } else if prone {
             grip
+        } else if rail {
+            // The rail cuts the fin and not the drag: `cLin` stays at 1.0 and
+            // the positional term is skipped, which is what `brake` stands in
+            // for here.
+            1.0
         } else {
             grip * brake
         };
@@ -2008,7 +2058,14 @@ pub fn drive(
         if PRELAUNCH_ZONES.contains(&here) {
             surfer.prelaunch = true;
         }
+        if let Some(w) = watch.as_deref_mut() {
+            w.zone_seen[here.min(31) as usize] += 1;
+        }
         if surfer.prelaunch {
+            if let Some(w) = watch.as_deref_mut() {
+                w.saw_prelaunch += 1;
+                w.best_tip = w.best_tip.max(-normal.z);
+            }
             // `p.z <= 0` is clamped for the whole of `0x57`, in the force
             // branch the board physics takes for it.
             surfer.vel.y = surfer.vel.y.min(0.0);
@@ -2024,6 +2081,9 @@ pub fn drive(
                 surfer.speed = surfer.vel.length();
                 surfer.airborne = true;
                 surfer.prelaunch = false;
+                if let Some(w) = watch.as_deref_mut() {
+                    w.saw_launch += 1;
+                }
             }
         }
     } else {

@@ -1308,6 +1308,7 @@ fn main() -> AppExit {
         })
         .init_resource::<View>()
         .init_resource::<surf::Rider>()
+        .init_resource::<Watch>()
         .init_resource::<Palette>()
         .add_systems(Startup, load_mesh)
         .add_systems(Update, capture_frames)
@@ -3216,6 +3217,10 @@ fn play_demo(
 // what the board needs to be placed on the wave, not by anything that could be
 // factored out.
 #[allow(clippy::too_many_arguments)]
+/// The measuring run's accumulator, as a resource.
+#[derive(Resource, Default)]
+struct Watch(surf::Watch);
+
 fn ride(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -3229,6 +3234,7 @@ fn ride(
     surfer: Option<ResMut<surf::Surfer>>,
     mut rider_state: ResMut<surf::Rider>,
     mut stats: Option<ResMut<RideStats>>,
+    mut watch: ResMut<Watch>,
     mut exit: MessageWriter<AppExit>,
     mut board: Query<(&mut Transform, &mut Visibility), With<surf::Board>>,
 ) {
@@ -3537,7 +3543,25 @@ fn ride(
             stats.stick += (demand - stats.stick).clamp(-step, step);
         }
         controls.turn = stats.stick;
-        // **The grab rail is recovered, and holding it is not yet right.**
+        // **And it holds the grab rail while it carves.**
+        //
+        // The top clip of state 0x1c across the three demos is
+        // `ALL_TRN_GRAB_R_9`, against `NF_TRN_R_9` and `NF_TRN_BOTTOM_R_9`,
+        // so a real rider carves on maneuver code 4 or 5 about half the time.
+        // That rail turns at a gain of 12 against riding's 6, banks three
+        // degrees instead of fifty-two, and -- the part that was missing --
+        // cuts the fin's lateral coefficient to 0.22 while leaving the drag
+        // alone. See the grip chain in `surf::drive`.
+        // Not held by the pilot yet, though, and the reason is not the rail:
+        // with the slip in place and the rail held on every committed turn the
+        // ride measured *worse* again -- speed 6.6, swing median 41, off the
+        // face 27% -- because a fin at 0.22 for the whole ride cannot hold any
+        // line at all, and the rider slides out into the flat. A real rider is
+        // on the rail for about half his carving, not all of it, and what
+        // picks the half is not yet known. It waits on the bigger problem
+        // below.
+        //
+        // **Recorded, from when the rail was tried without its slip.**
         //
         // The top clip of state 0x1c across the three demos is
         // `ALL_TRN_GRAB_R_9` -- a *grab* turn at full lean step -- against
@@ -3617,6 +3641,7 @@ fn ride(
         ),
         controls.turn_gain,
         controls.lean_max,
+        stats.as_ref().map(|_| &mut watch.0),
         // Lying on the board, which is the engine's paddle regime (board mode
         // 4) and is narrower than `paddling` above.
         rider_state
@@ -3873,6 +3898,29 @@ fn ride(
         }
         stats.last = Some(surfer.at);
         if stats.elapsed >= stats.seconds {
+            info!(
+                "  pre-launch {} frames, {} launches, best tip {:.3} (needs > {})",
+                watch.0.saw_prelaunch,
+                watch.0.saw_launch,
+                watch.0.best_tip,
+                surf::LAUNCH_TIP
+            );
+            let total: u32 = watch.0.zone_seen.iter().sum();
+            let mut seen: Vec<(usize, u32)> = watch
+                .0
+                .zone_seen
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| **n > 0)
+                .map(|(z, n)| (z, *n))
+                .collect();
+            seen.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            for (z, n) in seen {
+                info!(
+                    "    zone {z:#04x}  {n:>5}  {:>5.1}%",
+                    100.0 * n as f32 / total.max(1) as f32
+                );
+            }
             stats.report();
             exit.write(AppExit::Success);
         }
