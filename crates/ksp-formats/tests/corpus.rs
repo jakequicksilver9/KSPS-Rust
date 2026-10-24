@@ -1608,9 +1608,9 @@ fn the_wave_velocity_formula_reproduces_the_demos() {
 
         let plateau = r.plateau_speed().expect("plateau");
         assert!(
-            (plateau.abs() - v.speed_z.abs()).abs() < 0.2,
+            (plateau.abs() - v.speed_x.abs()).abs() < 0.2,
             "{name}: settles at {plateau} but SpeedZ is {}",
-            v.speed_z
+            v.speed_x
         );
         let sign = if plateau < 0.0 { -1.0 } else { 1.0 };
 
@@ -1630,7 +1630,7 @@ fn the_wave_velocity_formula_reproduces_the_demos() {
             }
             let measured = (w[1].value - w[0].value) / dt;
             let predicted = WaveVelocity {
-                speed_z: sign * v.speed_z.abs(),
+                speed_x: sign * v.speed_x.abs(),
                 ..v
             }
             .at(WavePhase {

@@ -80,7 +80,7 @@
 //!
 //! Ten are attributed so far. The four oscillator slots ([`OSC_SLOTS`]) came
 //! from the surface evaluator. Slots 2, 3, 6, 7, 8 and 9 are the wave's
-//! velocity and its ease ([`SPEED_Z_SLOT`], [`SPEED_X_SLOT`],
+//! velocity and its ease ([`SPEED_X_SLOT`], [`SPEED_Z_SLOT`],
 //! [`SPEED_EASE_SLOTS`], [`SPEED_SCALE_SLOTS`]) — two of them carry labels the
 //! game's own debug menu supplies — and slots 4 and 5 duplicate two of those
 //! ([`SPEED_DUPLICATE_SLOTS`]). Every other slot is exposed exactly and typed
@@ -143,30 +143,37 @@ pub struct OscillatorSlots {
     pub scale_rate: usize,
 }
 
-/// Slot 6: the wave's velocity along Z, **named `SpeedZ` by the game itself**.
+/// Slot 6: the wave's velocity along X, **named `SpeedX` by the game itself**.
 ///
 /// `FUN_005baa60` registers each of these globals on the wave debug menu with
 /// `FUN_004eebf0(label, &global, -50.0, 50.0, 1.0)`, and the inline label
 /// block at `0x684b40` spells the names out: `StaticWave, ShowRegions,
 /// ShowGridLines, SpeedZ, SpeedX, Shadows, RestartWave, ReloadWave,
-/// ProfileYBias, ProfileIndex, PrintInfo, OneWave`. The global that gets
-/// `SpeedZ` is `0x6842bc`, which `FUN_005bba60` loads from this slot.
+/// ProfileYBias, ProfileIndex, PrintInfo, OneWave`.
 ///
-/// Attribution did not start from the name, though; it started from the
-/// shipped `.RPL` demos, which record the wave's phase every frame (see
-/// [`crate::replay`]). See [`SPEED_EASE_SLOTS`] for the measurement that ties
-/// the two together.
-pub const SPEED_Z_SLOT: usize = 6;
-
-/// Slot 7: the wave's velocity along X, the game's `SpeedX`.
+/// The label block lists `SpeedZ` before `SpeedX`, and reading the order off
+/// the block is how these two constants came to be named the wrong way round
+/// for a while. The order in the block is not the order of registration. The
+/// calls settle it: `0x5baa94` pushes the label `SpeedX` with the global
+/// `0x6842bc`, which `FUN_005bba60` loads from **slot 6**, and `0x5baad6`
+/// pushes `SpeedZ` with `0x6842c0`, slot 7.
 ///
-/// Global `0x6842c0`. It reads `-7` on every beach in the shipped table, so
-/// the wave always drifts the same way in X; that it is a velocity component
-/// and not the other end of a range is settled by the code, which consumes
-/// slots 6 and 7 together and scales each by its own factor.
-pub const SPEED_X_SLOT: usize = 7;
+/// So this slot is `SpeedX`, and it reads 12 at Bells. Attribution did not
+/// start from the name either way; it started from the shipped `.RPL` demos,
+/// which record the wave's phase every frame (see [`crate::replay`]). See
+/// [`SPEED_EASE_SLOTS`] for the measurement that ties the two together.
+pub const SPEED_X_SLOT: usize = 6;
 
-/// Slots 8 and 9: the ease applied to [`SPEED_Z_SLOT`] and [`SPEED_X_SLOT`]
+/// Slot 7: the wave's velocity along Z, the game's `SpeedZ`.
+///
+/// Global `0x6842c0`, pushed with the label `SpeedZ` at `0x5baad6`. It reads
+/// `-7` on every beach in the shipped table, so the wave always drifts the
+/// same way in Z; that it is a velocity component and not the other end of a
+/// range is settled by the code, which consumes slots 6 and 7 together and
+/// scales each by its own factor.
+pub const SPEED_Z_SLOT: usize = 7;
+
+/// Slots 8 and 9: the ease applied to [`SPEED_X_SLOT`] and [`SPEED_Z_SLOT`]
 /// while the wave builds.
 ///
 /// `FUN_005beac0` writes the wave's current velocity from the phase
@@ -212,8 +219,8 @@ pub const SPEED_EASE_SLOTS: [usize; 2] = [8, 9];
 /// records is the unscaled one.
 pub const SPEED_SCALE_SLOTS: [usize; 2] = [2, 3];
 
-/// Slots 4 and 5: bit-identical copies of [`SPEED_Z_SLOT`] and
-/// [`SPEED_X_SLOT`] on all 31 rows.
+/// Slots 4 and 5: bit-identical copies of [`SPEED_X_SLOT`] and
+/// [`SPEED_Z_SLOT`] on all 31 rows.
 ///
 /// They are read by different code (`0x4b8960`, `0x4b8970`, and three sites in
 /// `0x515825`..`0x51583e`) and not by the wave module, so they are a second
@@ -225,7 +232,7 @@ pub const SPEED_DUPLICATE_SLOTS: [usize; 2] = [4, 5];
 /// by the same `slot = (addr - 0x92c6e8) / 4` conversion.
 ///
 /// All six are now attributed: 2 and 3 are [`SPEED_SCALE_SLOTS`], 6 and 7 are
-/// [`SPEED_Z_SLOT`] and [`SPEED_X_SLOT`], 8 and 9 are [`SPEED_EASE_SLOTS`].
+/// [`SPEED_X_SLOT`] and [`SPEED_Z_SLOT`], 8 and 9 are [`SPEED_EASE_SLOTS`].
 /// Their globals are `0x6842e4`, `0x6842e8`, `0x6842bc`, `0x6842c0`,
 /// `0x6841d8` and `0x6841dc`.
 pub const COPIED_SLOTS: [usize; 6] = [2, 3, 6, 7, 8, 9];

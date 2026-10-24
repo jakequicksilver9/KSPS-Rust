@@ -1279,8 +1279,18 @@ fn main() -> AppExit {
                 ..default()
             }),
             ..default()
-        }))
-        .insert_resource(Request { stash, mesh, clip })
+        }));
+    // The measuring harness runs unattended, and winit throttles an
+    // unfocused window to a trickle, so a forty-five second ride took a
+    // quarter of an hour of wall clock and had to be killed. When the
+    // harness is driving, ask for updates regardless of focus.
+    if std::env::var("KSP_RIDESTATS").is_ok() {
+        app.insert_resource(bevy::winit::WinitSettings {
+            focused_mode: bevy::winit::UpdateMode::Continuous,
+            unfocused_mode: bevy::winit::UpdateMode::Continuous,
+        });
+    }
+    app.insert_resource(Request { stash, mesh, clip })
         .insert_resource(GlobalAmbientLight {
             brightness: AMBIENT_BRIGHTNESS,
             ..default()
@@ -2448,7 +2458,7 @@ fn run_spray(
     let shown = spray.drawable();
     if shown {
         let mesh = spray.sheet(FADE);
-        meshes.insert(&spray.mesh, mesh);
+        let _ = meshes.insert(&spray.mesh, mesh);
     }
     for mut visibility in &mut sheets {
         let want = if shown {
@@ -2820,14 +2830,14 @@ fn warp_surface(
             // `TileU / (xmax - xmin)`, an **x** factor, and the one that
             // drives the wave clock in crest units a second. So slot 6 is the
             // along-crest speed whatever it is labelled, and this project
-            // reads it into `speed_z`. Putting it on x here scrolls the water
+            // reads it into `speed_x`. Putting it on x here scrolls the water
             // along the crest rather than across it.
             //
             // The names are left alone: resolving which label belongs to
             // which global needs the menu's registration order read properly,
             // and renaming the fields on a guess would make the next reader
             // trust the wrong one.
-            let f = Vec2::new(v.speed_z, v.speed_x) * accum;
+            let f = Vec2::new(v.speed_x, v.speed_z) * accum;
             Vec2::new(
                 f.x.rem_euclid(wave::WATER_TILE),
                 f.y.rem_euclid(wave::WATER_TILE),
@@ -3069,10 +3079,10 @@ fn load_oscillators(root: &std::path::Path, wanted: &str) -> wave::WaveOscillato
                     info!(
                         "wave velocity for {wanted}: SpeedZ {:+.1} (ease {:.1}), \
                          SpeedX {:+.1} (ease {:.1}){}",
-                        v.speed_z,
-                        v.ease_z,
                         v.speed_x,
                         v.ease_x,
+                        v.speed_z,
+                        v.ease_z,
                         if v.is_still() {
                             "  (still: this wave does not travel)"
                         } else {
@@ -3248,10 +3258,33 @@ fn ride(
     // How fast the wave is moving, which is what carries a rider along when
     // he is not steering. From `WAVEDATA.DAT`, not chosen here; taken here
     // because the oscillators are consumed on the next line.
+    // The wave's own velocity, by component. The debug menu's registration
+    // settles which slot is which: at 0x5baa94 it pushes "SpeedX" with
+    // `0x6842bc`, which is WAVEDATA slot 6, and at 0x5baad6 "SpeedZ" with
+    // `0x6842c0`, slot 7. So slot 6 is **SpeedX** -- 12 at Bells -- and slot
+    // 7 is SpeedZ, the -7 every beach shares. `wavedata.rs` had those two
+    // names the wrong way round for a while, from reading the order of the
+    // label block instead of the order of the calls; both it and this now
+    // say the same thing, and `speed_x` is the along-crest component.
+    //
+    // The along-crest sign follows the mirror flag, which is the same thing
+    // as the wave breaking right.
+    let wave_along = oscillators
+        .as_ref()
+        .and_then(|o| o.1)
+        .map_or(0.0, |v| if view.cam_breaks_right { v.speed_x } else { -v.speed_x });
+    // Negated: the solver's scale is `f = (-1.0 / s'(u)) * 948cac` with
+    // `948cac = SpeedZ`, so a SpeedZ of -7 gives a flow of **+7** along the
+    // profile's tangent. Taking it unnegated drove the rider down into the
+    // trough and left him off the face 76% of a ride.
+    let wave_across = oscillators
+        .as_ref()
+        .and_then(|o| o.1)
+        .map_or(0.0, |v| -v.speed_z);
     let wave_speed = oscillators
         .as_ref()
         .and_then(|o| o.1)
-        .map_or(0.0, |v| Vec2::new(v.speed_x, v.speed_z).length());
+        .map_or(0.0, |v| Vec2::new(v.speed_z, v.speed_x).length());
     let sample = wave::WaveSample {
         surface: &warp.surface,
         curve,
@@ -3463,7 +3496,8 @@ fn ride(
         thrust,
         // How fast the wave is moving, which is what carries him along when
         // he is not steering. From `WAVEDATA.DAT`, not chosen here.
-        wave_speed,
+        wave_along,
+        wave_across,
         dt,
         paddling,
         steering,

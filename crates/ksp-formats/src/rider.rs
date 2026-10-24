@@ -209,13 +209,66 @@
 //! picks `±1` for a lateral offset added to the body's position at
 //! `0x4b0163`.
 //!
+//! # What the states are, counted off the recordings
+//!
+//! `FUN_004cf580` switches on `player + 0x2c` across 56 arms and the disasm
+//! does not say what any arm means. The demos do: every frame of a `.RPL`
+//! carries that same id together with the animation clip the rider was
+//! playing, and the clip names are self-describing. Counting all three
+//! shipped demos -- 10546 frames, 176 seconds, 36 distinct states -- gives a
+//! census (`cargo run -p ksp-formats --example states -- <data>`), and the
+//! frame-to-frame changes give the transition graph. Both are measurements,
+//! not readings of code.
+//!
+//! The air cycle, which is the part this project needed:
+//!
+//! ```text
+//! 0x25  AERIAL_HOP_UP       0.4%     ->  the take-off hop
+//! 0x12  IDLE_ON_AIR         1.1%     ->  0xb x18, 0x1 x11
+//! 0x1   grabs (MELON,
+//!       INDIAN, NACNAC)    15.3%     ->  0xb x29
+//! 0xb   BAS_FREEFALL        9.9%     ->  0x11 x30, 0x1 x16
+//! 0x11  AERIAL_HOP_DOWN     5.6%     ->  0x3d x8, 0x1c x7, 0x1d x4, 0x14 x3
+//! 0x57  BAS_FREEFALL        0.1%     (8 frames in 176 seconds)
+//! ```
+//!
+//! Two things fall out of that, and both changed what this project built.
+//!
+//! **State `0x57` is not the way into the air.** It holds for eight frames in
+//! three demos. The launch impulse reached from it (`FUN_004af8d0`, the
+//! `p.y += 20` one-shot) is a rare event, so a model that drives every
+//! take-off through it is wrong about the common case before any constant is
+//! argued over. A reimplementation that did exactly that walked 2626 units of
+//! path in forty-five seconds against the recordings' 669.
+//!
+//! **The thirty-two percent of frames spent airborne is mostly trick
+//! animation, not physics.** Summing the air states above gives 32.4%, but
+//! 15.3 of those points are state `0x1`, which plays grabs, and another 5.6
+//! are `0x11`, the landing hop. Those are states the player enters by
+//! pressing a trick button. A physics model with no trick input cannot reach
+//! 32% and should not be tuned towards it; the share of a ride that *launches*
+//! is a much smaller number.
+//!
+//! Riding, by the same census, is a loop and not a stance. The three heaviest
+//! transitions in the whole corpus are `0x3d -> 0x32` (289), `0x32 -> 0x3d`
+//! (253) and `0x1c -> 0x32` (250), where `0x3d` and `0x1c` play `NF_TRN_L`
+//! and `NF_TRN_R` and `0x32` plays `RM_TRN_CARVE_R`. Standing (`0x4a`,
+//! `BAS_STAND`) is 6.0% of frames. So the rider is turning or carving almost
+//! all the time, which is worth knowing before tuning a model whose default
+//! condition is upright and straight.
+//!
+//! `0x11` holds 591 frames over about thirty landings, so a landing is held
+//! for roughly a third of a second, and it hands off to a *turning* state
+//! every time -- never to standing.
+//!
 //! # What is not recovered
 //!
 //! - **Gravity.** The global triple at `0x6e91e0` that `0x4d5785` scales by
 //!   `-4.5` is *not* a gravity vector: it has 113, 59 and 61 writers spread
 //!   across `0x4a9e72`..`0x4be68b`, so it is general-purpose scratch. No
 //!   dedicated gravity constant was found in `0x4af000`..`0x4af740`.
-//! - **What puts the body in state 7**, or in 4, 5 or `0x12`.
+//! - **What puts the body in state 7**, or in 4 or 5. `0x12` is answered
+//!   above: it is the first airborne state, and it plays `IDLE_ON_AIR`.
 //! - **`FUN_004aef70`**, whose boolean result forces the gain to 1.0 and
 //!   selects the snap branch regardless of the current rate.
 //! - **`FUN_004c8d20(2)`**, the scale on the state-`0x12` spin path.
@@ -394,6 +447,15 @@ pub const ALONG_DIRECTION_LIMIT: f32 = 4.0;
 
 /// The integrator's drive coefficient, `DAT_006682bc`.
 pub const ALONG_DIRECTION_DRIVE: f32 = 4.0;
+
+/// Gravity while a rider is in the air, in units a second squared.
+///
+/// `DAT_0066829c` = 20.0 times `DAT_00633678` = 0.72, so **14.4**. The rider
+/// update uses it in place of the beach's own gravity whenever the airborne
+/// flag `+0xe8` is set, which is most of why an air lasts as long as it does:
+/// at the 23.6 the recordings give for trading height against speed, the same
+/// launch buys only two thirds of the flight.
+pub const AIRBORNE_GRAVITY: f32 = 20.0 * 0.72;
 
 /// The field `+0xe0`, which scales both the turn rate and its clamp.
 ///

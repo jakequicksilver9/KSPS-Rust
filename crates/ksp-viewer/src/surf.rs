@@ -141,6 +141,64 @@ pub const BACKWARDS_SECONDS: f32 = 1.3;
 /// ending rides that were still going.
 pub const BURIED_SECONDS: f32 = 0.4;
 
+/// The zones that put the rider in the engine's pre-launch state `0x57`.
+///
+/// `FUN_004cdc80`, called from the mode-2 handler at `0x4cfd39` and the
+/// mode-5 one at `0x4ce93f`, forces state `0x57` whenever the board is not
+/// airborne (`R+0x454 == 0`) and the wave zone is one of these. It is a test
+/// on the zone alone, so **leaving the water is a state transition and not a
+/// physics test**: outside the air states the board's own airborne flag is
+/// forced back to zero however far the water has fallen away.
+pub const PRELAUNCH_ZONES: [u8; 5] = [7, 8, 0x0f, 0x10, 2];
+
+/// The zones that launch from `0x57` on arrival, without waiting for the
+/// board to tip.
+pub const LAUNCH_ZONES: [u8; 3] = [2, 0x0f, 0x10];
+
+/// How far the board has to be tipped past the surface to launch from
+/// `0x57`: `-(Z . n) > 0.65`, `DAT_00633020`, tested at `0x4d0c7a`.
+pub const LAUNCH_TIP: f32 = 0.65;
+
+/// What a launch out of `0x57` keeps of the across-wave velocity, and what it
+/// adds: `p.z *= 0.65` then `p.z += -2.5`, then `p.z = min(p.z, 0)`.
+///
+/// This is the **hop**, not the lip launch. `0x57` sets `R+0x461` (the board's
+/// `+0xf5`) at `0x4d0cb3` immediately before calling `FUN_004af8d0`, and that
+/// flag is exactly what makes the function skip its `p.y += 20` branch (the
+/// check at `0x4afccd`) and fall through to the generic path at `0x4afef2`.
+/// So the `+20` impulse is not how a rider leaves the face; it is reached
+/// only on the lip, where `Y . n > 0.93` and the lip test both hold, and
+/// there the flag is not consulted.
+///
+/// Getting this wrong is what made an earlier attempt unusable. Driving every
+/// take-off through `p.y += 20` scaled by `0.70 * 0.59` gives 8.3 units a
+/// second upward, a second of flight, and a rider who spends the ride in
+/// orbit: forty-five seconds walked 2626 units of path against the
+/// recordings' 669. The hop's vertical is **clamped into `[0.9, 5.0]` and
+/// never added to**, which is a flight of at most a third of a second.
+pub const HOP_ACROSS_KEEP: f32 = 0.65;
+pub const HOP_ACROSS: f32 = -2.5;
+
+/// The floor and ceiling the hop clamps the vertical to, `DAT_0062e428` and
+/// `DAT_0062e410`. The `p.y +=` before them reads `DAT_006ecee0`, which lives
+/// in `.bss` with no writer, so it is zero and the clamp is the whole effect.
+pub const HOP_UP_FLOOR: f32 = 0.9;
+pub const HOP_UP_CEILING: f32 = 5.0;
+
+/// What the hop keeps of the along-crest velocity, `DAT_0062e478`.
+pub const HOP_ALONG_KEEP: f32 = 0.6;
+
+/// How long the landing state `0x11` is held, in seconds.
+///
+/// Measured, not read: the state census over the three shipped demos has
+/// `0x11` holding 591 frames across about thirty landings, which is a third
+/// of a second each. The animation it plays (`0x13` or `0x14`) sets the real
+/// length and that length was not recovered from the binary.
+pub const LANDING_SECONDS: f32 = 0.33;
+
+/// The shove the rider gets when the landing state ends: `p.z -= 4.5`.
+pub const LANDING_KICK: f32 = -4.5;
+
 /// How far under the water counts as a wipeout, in units.
 ///
 /// The `warpprobe` example measures how often a *recorded* rider is under the
@@ -181,6 +239,36 @@ pub const ROWS_PER_SECOND: f32 = 24.0;
 /// under it or hits it for an air. Set from the recordings, whose
 /// cross-section of Bells stops just below where the profile goes vertical.
 pub const VERTICAL: f32 = 1.5;
+
+/// How far the surface normal has to lean off the vertical for the freefall
+/// to become a launch: `(-Z) . n > 0.65` (`DAT_00633020`).
+pub const LAUNCH_NORMAL: f32 = 0.65;
+
+/// Above this the launch is the harder one, 25 rather than 20:
+/// `Y . n > 0.93` together with the lip test.
+pub const LAUNCH_HIGH_NORMAL: f32 = 0.93;
+
+/// The launch impulses, before the board's AIR stat scales them.
+pub const LAUNCH_UP: f32 = 20.0;
+pub const LAUNCH_UP_HIGH: f32 = 25.0;
+
+/// What the launch multiplies the vertical by, with the stat:
+/// `p.y *= stat[0] * 0.59` (`DAT_00633628`).
+pub const LAUNCH_SCALE: f32 = 0.59;
+
+/// The board's AIR stat, `stat[0] = 0.5 + 0.5*(board.air + surfer.air)/30`.
+///
+/// Kelly Slater on his first board is `0.5 + 0.5*12/30` = 0.70. Across every
+/// shipped combination it runs about 0.65 to 0.80.
+pub const AIR_STAT: f32 = 0.70;
+
+/// What the launch keeps of the along-crest momentum, and the share of the
+/// water's speed it takes off first: `p.x -= 0.28*W.x` then `p.x *= 0.85`.
+pub const LAUNCH_KEEP: f32 = 0.85;
+pub const LAUNCH_WATER: f32 = 0.28;
+
+/// Where the harder launch sets the across-wave momentum: `p.z = -4.5`.
+pub const LAUNCH_BACK: f32 = -4.5;
 
 /// How near the lip, in rows, a rider has to be to leave the water.
 ///
@@ -913,6 +1001,18 @@ pub struct Surfer {
     /// being steered off the wave most of the time, and that is a fault in
     /// what drives him across it rather than in the redirect.
     pub redirected: bool,
+    /// Whether he is in the engine's pre-launch state `0x57`.
+    ///
+    /// Entered from the zone alone and left through the air, it has no
+    /// steering, is exempt from the zone falls, and clamps the across-wave
+    /// velocity to zero or less.
+    pub prelaunch: bool,
+    /// How much of the landing state `0x11` is left, in seconds.
+    ///
+    /// While this runs the rider has no control, because the engine's `0x11`
+    /// zeroes his momentum on entry and only kicks him along `-Z` when it
+    /// ends.
+    pub landing: f32,
     /// How long he has been sliding backwards, in seconds.
     pub sliding: f32,
     /// How long he has been under the water, in seconds.
@@ -979,6 +1079,8 @@ impl Surfer {
             heading: std::f32::consts::PI,
             travel: std::f32::consts::PI,
             redirected: false,
+            prelaunch: false,
+            landing: 0.0,
             under: 0.0,
             sliding: 0.0,
             vel: Vec2::ZERO,
@@ -1084,9 +1186,11 @@ pub fn drive(
     _ride_line: Option<&ksp_formats::spline::Spline>,
     steer: f32,
     thrust: f32,
-    // How fast the wave itself is moving, in world units a second; it is
-    // what carries a rider along when he is not steering.
-    wave_speed: f32,
+    // The wave's own velocity along the crest and across the profile, in
+    // world units a second: SpeedX and SpeedZ from `WAVEDATA.DAT`, with
+    // SpeedX's sign set by whether the wave is mirrored.
+    wave_along: f32,
+    _wave_across: f32,
     dt: f32,
     paddling: bool,
     steering: bool,
@@ -1104,6 +1208,19 @@ pub fn drive(
     prone: bool,
 ) -> Option<Wipeout> {
     use ksp_formats::rider;
+
+    // Two states take the controls away, and both were set last frame.
+    //
+    // `0x57`, the pre-launch, calls `FUN_004aefb0(4, 0, dt, 4.5)` on entry --
+    // a turn of amount zero, which zeroes the rate -- and never steers again;
+    // `0x11`, the landing, calls the same thing on **every** frame it holds.
+    // Neither accepts thrust. So a hop off the lip and the landing that
+    // follows it are both out of the rider's hands, which is a third of a
+    // second each where the board does what the wave left it doing.
+    let no_control = surfer.prelaunch || surfer.landing > 0.0;
+    let thrust = if no_control { 0.0 } else { thrust };
+    let steering = steering && !no_control;
+    let steer = if no_control { 0.0 } else { steer };
 
     // 1. Thrust, which the engine gates on the rider's state: a surfer who
     // is up and riding is not accelerating by pushing. The ceiling stands in
@@ -1214,9 +1331,57 @@ pub fn drive(
         // Where the wave says he is, which gates most of what follows.
         let zone = sample.zone(surfer.x, surfer.row);
         let pointing = Vec2::new(surfer.heading.cos(), surfer.heading.sin());
-        // The water he is moving through. Its x is halved before the
-        // subtraction (`DAT_0062e3b4` = 0.5).
-        let water = Vec2::new(wave_speed * 0.5, 0.0);
+        // The water he is moving through, which the solver writes:
+        //
+        // ```text
+        // W.x   = -948cc8  = -(+-SpeedX)        // +-12 at Bells, by mirror
+        // W.y,z = 948cac * (Y', Z') / s'(u)     // SpeedZ = -7 along the
+        //                                       // profile's own tangent
+        // ```
+        //
+        // where `s(u)` is each profile point's **rest** z, so the across part
+        // is the surface tangent scaled by how far the profile is stretched or
+        // compressed against its rest spacing. At rest that ratio is one and
+        // the across flow is simply SpeedZ.
+        //
+        // Two things this had wrong. The along-crest part was
+        // `|(SpeedX, SpeedZ)| * 0.5` = 6.95, where it should be
+        // `0.5 * SpeedX` = 6.0 -- the 0.5 applies to **x alone**, from
+        // `vrel.x += 0.5*W.x` after `vrel = v - W`. And the across part was
+        // **zero**, so the water had no flow across the face at all, when it
+        // runs at about SpeedZ. That is the flow a rider's fin works against
+        // when he holds a line up or down the wave.
+        //
+        // The rest-spacing ratio is not reproduced: it needs the spline
+        // through each point's rest z, which this project does not fit. At
+        // rest it is one, and on Bells' face it runs from about one to three,
+        // so the across flow here is an underestimate where the profile is
+        // most compressed -- near the lip.
+        // **The across-profile flow is deliberately left out**, and that is
+        // worth stating plainly because it is a term the solver definitely
+        // writes.
+        //
+        // Three shapes for it were tried and each measurably broke the ride:
+        // a constant -7 in world z took the rider into the trough and left
+        // him off the face 76% of a ride; a constant +7 jammed him under the
+        // lip until a forty-five second ride walked 7672 units of path
+        // against the recordings' 669; and taking the direction from the
+        // profile's tangent with a magnitude of 7 pinned him high on the
+        // face at a median height of 4.40 and walked 7257.
+        //
+        // The reason is the factor none of them has. The real flow is
+        // `SpeedZ * (Y', Z') / s'(u)`, where `s(u)` is a spline through each
+        // profile point's **rest** z -- its position in the unbroken
+        // cross-section -- so the magnitude is scaled by how far the profile
+        // has been stretched or compressed against its rest spacing, which on
+        // Bells' face runs from about one to three. This project does not fit
+        // that spline, so the scale is unavailable, and a flow of the right
+        // direction with the wrong magnitude is worse here than none: it is
+        // multiplied by the fin's 4.0 and fights everything else.
+        //
+        // What is kept is the along-crest part, which needed no spline: it is
+        // `0.5 * SpeedX`, and this had been using `0.5 * |(SpeedX, SpeedZ)|`.
+        let water = Vec2::new(wave_along * 0.5, 0.0);
         let vrel = surfer.vel - water;
 
         let mut force = Vec2::ZERO;
@@ -1486,7 +1651,7 @@ pub fn drive(
 
     // Where he was, before the move: the exchange below is paid on what he
     // actually gained or lost in height.
-    let was_y = surfer.at.y;
+    let _was_y = surfer.at.y;
     let climb;
     {
         let here = sample.height_at(surfer.at.x, surfer.at.z).0;
@@ -1639,7 +1804,21 @@ pub fn drive(
     // search and a rise bound, all of which were this project's own
     // inventions for a problem the engine does not have: a projected rider
     // cannot leave the surface, so nothing has to stop him.
-    let (mut point, mut row, mut normal) = sample.project(Vec3::new(x, moved.y, moved.z));
+    // **Not while he is flying.** The engine skips the surface query outright
+    // in the air states -- `if st in {0x58, 0x12, 0x25}: gap = 1.05` and no
+    // solve at all -- so a rider in the air keeps the position his momentum
+    // gives him. Projecting him anyway snapped his across-wave position onto
+    // the cross-section on every frame of every flight, which walked 2159
+    // units of path in forty-five seconds against the recordings' 669.
+    let (point, row, normal) = if surfer.airborne {
+        (
+            Vec3::new(x, moved.y, moved.z),
+            surfer.row,
+            surfer.up.normalize_or(Vec3::Y),
+        )
+    } else {
+        sample.project(Vec3::new(x, moved.y, moved.z))
+    };
     surfer.x = x;
     surfer.row = row;
     surfer.up = normal;
@@ -1710,7 +1889,63 @@ pub fn drive(
     // acceleration greater than gravity. That is the whole test, and it needs
     // no threshold: past the lip the water falls away faster than `g` and he
     // is in the air by arithmetic rather than by a rule.
-    let g = rider::HEIGHT_FOR_SPEED;
+    // Gravity in the air is **14.4**, not the 23.6 the recordings give for
+    // the height-for-speed exchange: `DAT_0066829c` = 20 times
+    // `DAT_00633678` = 0.72, which the rider update uses whenever the
+    // airborne flag is set. A launch of 8.3 units a second upward is a second
+    // of flight at 14.4 and only two thirds of that at 23.6, so the wrong one
+    // cut every air short.
+    let g = if surfer.airborne {
+        rider::AIRBORNE_GRAVITY
+    } else {
+        rider::HEIGHT_FOR_SPEED
+    };
+    // The air cycle: `0x57` in, the hop, the flight, `0x11` out.
+    //
+    // `FUN_004cdc80` forces `0x57` from the zone alone whenever the board is
+    // on the water, and `0x57` launches when the board has tipped past the
+    // surface -- `-(Z . n) > 0.65` -- or the zone is one that launches on
+    // arrival. There is **no re-entry guard** anywhere: the engine puts a
+    // rider back into `0x57` on the next mode-2 frame after he lands, and
+    // `0x11` jumps straight back into it in the same frame when the zone is
+    // 7. What keeps that from running away is not a guard but the arithmetic
+    // -- the hop is tiny and the landing takes all the speed.
+    let here = sample.zone(surfer.x, surfer.row);
+    if !surfer.airborne && surfer.landing <= 0.0 {
+        if PRELAUNCH_ZONES.contains(&here) {
+            surfer.prelaunch = true;
+        }
+        if surfer.prelaunch {
+            // `p.z <= 0` is clamped for the whole of `0x57`, in the force
+            // branch the board physics takes for it.
+            surfer.vel.y = surfer.vel.y.min(0.0);
+            if -normal.z > LAUNCH_TIP || LAUNCH_ZONES.contains(&here) {
+                // Twice, because `0x57` and then `0x12`'s entry both apply it.
+                for _ in 0..2 {
+                    surfer.vel.y =
+                        (HOP_ACROSS_KEEP * surfer.vel.y + HOP_ACROSS).min(0.0);
+                    surfer.vertical =
+                        surfer.vertical.clamp(HOP_UP_FLOOR, HOP_UP_CEILING);
+                    surfer.vel.x *= HOP_ALONG_KEEP;
+                }
+                surfer.speed = surfer.vel.length();
+                surfer.airborne = true;
+                surfer.prelaunch = false;
+            }
+        }
+    } else {
+        surfer.prelaunch = false;
+    }
+    if surfer.landing > 0.0 {
+        surfer.landing -= dt;
+        if surfer.landing <= 0.0 {
+            // What `0x11` gives back on its way out, and the only speed a
+            // rider has when it ends.
+            surfer.vel.y += LANDING_KICK;
+            surfer.speed = surfer.vel.length();
+        }
+    }
+
     if surfer.airborne {
         surfer.vertical -= g * dt;
         surfer.at.y += surfer.vertical * dt;
@@ -1724,6 +1959,23 @@ pub fn drive(
             surfer.at.y = target.y;
             surfer.vertical *= LANDING_KEEP;
             surfer.airborne = false;
+            // **And then the landing state takes everything else.** The
+            // engine lands out of the air at `0x4b2dde` when the gap closes
+            // and the body is moving down, scales the vertical, re-projects
+            // the horizontal momentum onto the surface keeping its magnitude
+            // -- and then, on the very next rider update, `0x11`'s entry
+            // block at `0x4d546f` writes `p = mass * (0,0,0)`. The
+            // re-projection is undone before anything reads it. A landing
+            // costs the rider **all** of his speed, and `0x11` gives it back
+            // as a single shove of `-4.5` along Z when it ends.
+            //
+            // This is the brake the model was missing. Without it a rider who
+            // hops keeps his speed through the landing and hops again, and
+            // forty-five seconds walked 2626 units of path against the
+            // recordings' 669.
+            surfer.vel = Vec2::ZERO;
+            surfer.speed = 0.0;
+            surfer.landing = LANDING_SECONDS;
         }
     } else {
         // How fast the surface is carrying him up, but never faster than he
@@ -1738,43 +1990,21 @@ pub fn drive(
         // rider launching, and testing the raw rate puts him in the air 46%
         // of the time against the recordings' 32%.
         let smoothed = surfer.vertical + (follow - surfer.vertical) * (dt * 20.0).min(1.0);
-        let needed = (smoothed - surfer.vertical) / dt.max(1e-4);
         // Going up with something behind it, not merely not going down. The
         // warped surface is rebuilt every frame from a travelling break, so
         // it wobbles under him constantly, and without a floor here every
         // wobble becomes a hop and the rider never settles on the water.
-        // Only off the lip. A surfer leaves the water where the face runs
-        // out, not wherever the surface happens to drop away under him: with
-        // the wave carrying him he had the speed to trip that test all over
-        // the face and spent 48.1% of a ride in the air against the
-        // recordings' 32%.
-        let at_the_top = match face_rows(sample, x) {
-            Some((lo, hi)) => {
-                // The lip end of the band is whichever end the crest is at.
-                let crest = crest_row(sample, x);
-                let top = if (crest - lo).abs() < (crest - hi).abs() { lo } else { hi };
-                (surfer.row - top).abs() < LAUNCH_REACH
-            }
-            None => true,
-        };
-        if needed < -g && surfer.vertical > LAUNCH_RISE && at_the_top {
-            // The water dropped out from under him while he was going up.
-            //
-            // He leaves with the rate his own motion was taking him up the
-            // water, which is his velocity projected onto the slope -- not
-            // the rate the surface happened to be rising, which is what the
-            // follow term measures and is far smaller. On Bells' face, which
-            // stands at about fifty-five degrees where a rider may still be
-            // on it, the recordings' ninetieth-percentile crossing rate of
-            // 11.6 units a second is 16 units a second upward, and `v^2/2g`
-            // makes that 5.6 units of air -- which is their ninetieth
-            // percentile of height. Launching at the follow rate instead
-            // bought a tenth of that and capped the whole ride at 5.5 units
-            // against the recordings' 11.
-            surfer.airborne = true;
-            surfer.vertical = surfer.vertical.max(climb);
-            surfer.at.y += surfer.vertical * dt;
-        } else {
+        // **Leaving the water is a state transition, not a physics test.**
+        //
+        // This used to launch him whenever the water fell away under him
+        // faster than gravity, which is how a surfer leaves a wave and is not
+        // how the engine decides it. Outside the air states `FUN_004b2480`
+        // forces the board's airborne flag back to zero however big the gap
+        // has become, so no amount of falling water lifts a rider off it. The
+        // ways up are the hop out of `0x57`, the one out of `0x58`, the lip
+        // launch, and the trick states. The zone decides, through
+        // `PRELAUNCH_ZONES`, and that is handled below rather than here.
+        {
             // No pump. This used to add `rise * 2.4` to his speed whenever
             // the surface came up under him, on the argument that a surfer
             // generates speed by weighting the board while the face rises --
@@ -1853,7 +2083,12 @@ pub fn drive(
         surfer.off_wave = 0.0;
     }
 
-    if !paddling && !surfer.airborne {
+    // `0x57` and `0x11` are exempt. The pre-launch is reached *through* zone
+    // 2, which `zone_ends_a_ride` calls a fall off the lip, so without this
+    // the rider is wiped out at the one moment the engine is about to throw
+    // him into the air -- and the board physics skips `FUN_004b0dd0`, the
+    // zone falls, for the whole of `0x57`.
+    if !paddling && !surfer.airborne && !surfer.prelaunch && surfer.landing <= 0.0 {
         // Where the wave says he is.
         // Upside down: the board's own up against the world's, which is what
         // the preamble tests alongside the surface normal.

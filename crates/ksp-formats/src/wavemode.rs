@@ -170,7 +170,7 @@ pub const CLOSE_DURATION: f32 = 5.0;
 ///
 /// # How this was recovered, and checked
 ///
-/// The constants come from `WAVEDATA.DAT` ([`crate::wavedata::SPEED_Z_SLOT`]
+/// The constants come from `WAVEDATA.DAT` ([`crate::wavedata::SPEED_X_SLOT`]
 /// and friends) and the durations from the binary. The *check* comes from the
 /// shipped `.RPL` demos, which record the wave's phase every single frame
 /// ([`crate::replay`]) and which had no hand in producing either. Evaluating
@@ -189,13 +189,13 @@ pub const CLOSE_DURATION: f32 = 5.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaveVelocity {
     /// `SpeedZ`, raw from the table.
-    pub speed_z: f32,
-    /// `SpeedX`, raw from the table.
     pub speed_x: f32,
-    /// The ease applied to `speed_z` while building.
-    pub ease_z: f32,
+    /// `SpeedX`, raw from the table.
+    pub speed_z: f32,
     /// The ease applied to `speed_x` while building.
     pub ease_x: f32,
+    /// The ease applied to `speed_z` while building.
+    pub ease_z: f32,
 }
 
 impl WaveVelocity {
@@ -204,20 +204,20 @@ impl WaveVelocity {
     /// `None` when any of the four slots is not a float, which would mean the
     /// record is not the shape this reading describes.
     pub fn from_record(record: &crate::wavedata::Record) -> Option<WaveVelocity> {
-        use crate::wavedata::{SPEED_EASE_SLOTS, SPEED_X_SLOT, SPEED_Z_SLOT};
+        use crate::wavedata::{SPEED_EASE_SLOTS, SPEED_Z_SLOT, SPEED_X_SLOT};
         Some(WaveVelocity {
-            speed_z: record.float(SPEED_Z_SLOT)?,
             speed_x: record.float(SPEED_X_SLOT)?,
-            ease_z: record.float(SPEED_EASE_SLOTS[0])?,
-            ease_x: record.float(SPEED_EASE_SLOTS[1])?,
+            speed_z: record.float(SPEED_Z_SLOT)?,
+            ease_x: record.float(SPEED_EASE_SLOTS[0])?,
+            ease_z: record.float(SPEED_EASE_SLOTS[1])?,
         })
     }
 
     /// The velocity at a point in the wave's life, as `(z, x)`.
     pub fn at(&self, phase: WavePhase) -> (f32, f32) {
         (
-            Self::component(self.speed_z, self.ease_z, phase),
             Self::component(self.speed_x, self.ease_x, phase),
+            Self::component(self.speed_z, self.ease_z, phase),
         )
     }
 
@@ -237,7 +237,7 @@ impl WaveVelocity {
     /// True for `OPENSEA`, the flat-water entry, whose oscillator amplitudes
     /// are zero for the same reason.
     pub fn is_still(&self) -> bool {
-        self.speed_z == 0.0 && self.speed_x == 0.0
+        self.speed_x == 0.0 && self.speed_z == 0.0
     }
 }
 

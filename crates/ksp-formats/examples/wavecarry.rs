@@ -116,8 +116,8 @@ fn main() {
             continue;
         };
         // The wave's own speed, at the fully built phase the rider rides.
-        let (vz, vx) = (v.speed_z, v.speed_x);
-        let wave = (vz * vz + vx * vx).sqrt();
+        let (vx, vz) = (v.speed_x, v.speed_z);
+        let wave = (vx * vx + vz * vz).sqrt();
 
         // The rider's speed, from the recorded momentum at unit mass.
         let mut speeds: Vec<f32> = demo
@@ -133,8 +133,8 @@ fn main() {
         println!(
             "{:<14} {:>8.1} {:>8.1} {:>8.1}   {:>8.1} {:>8.1} {:>8.1} {:>8.1}",
             beach,
-            vz,
             vx,
+            vz,
             wave,
             percentile(&speeds, 0.10),
             percentile(&speeds, 0.50),
@@ -169,7 +169,7 @@ fn main() {
             lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], net, path, path / net.max(0.01)
         );
 
-        rows.push((beach, wave, vz, percentile(&speeds, 0.50)));
+        rows.push((beach, wave, vx, percentile(&speeds, 0.50)));
 
         // The sharp test is direction, not magnitude. If the wave carries the
         // rider, the mean momentum should lie along the wave's own velocity.
@@ -207,7 +207,7 @@ fn main() {
         );
         let mean_len = (mean[0] * mean[0] + mean[1] * mean[1] + mean[2] * mean[2]).sqrt();
         // The wave travels in x and z; y is the face.
-        let w = [vx, 0.0, vz];
+        let w = [vz, 0.0, vx];
         let w_len = (w[0] * w[0] + w[2] * w[2]).sqrt();
         let dot = (mean[0] * w[0] + mean[2] * w[2]) / (mean_len * w_len).max(1e-6);
         println!(
@@ -218,12 +218,12 @@ fn main() {
 
     println!();
     println!("ratio of the rider's median speed to the wave's:");
-    for (beach, wave, vz, p50) in &rows {
+    for (beach, wave, vx, p50) in &rows {
         println!(
             "  {:<14} to |wave| {:.2}   to SpeedZ alone {:.2}",
             beach,
             p50 / wave,
-            p50 / vz.abs()
+            p50 / vx.abs()
         );
     }
     println!();

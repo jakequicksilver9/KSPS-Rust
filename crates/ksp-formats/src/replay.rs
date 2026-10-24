@@ -85,7 +85,7 @@
 //! ```
 //!
 //! with `SpeedZ` and `ease` from `WAVEDATA.DAT`
-//! ([`crate::wavedata::SPEED_Z_SLOT`], [`crate::wavedata::SPEED_EASE_SLOTS`])
+//! ([`crate::wavedata::SPEED_X_SLOT`], [`crate::wavedata::SPEED_EASE_SLOTS`])
 //! and `p` the progress through a five-second phase. Evaluating that against
 //! the recorded channel — code constants against data neither produced — gives
 //! a **mean error of 0.017 to 0.024** across the whole build, under 0.2% of
@@ -284,7 +284,7 @@ impl Replay {
     /// The rate the wave track settles at: the largest magnitude its
     /// derivative reaches.
     ///
-    /// This is the beach's `SpeedZ` ([`crate::wavedata::SPEED_Z_SLOT`]), up to
+    /// This is the beach's `SpeedZ` ([`crate::wavedata::SPEED_X_SLOT`]), up to
     /// the sign and about 1% of discretisation overshoot.
     pub fn plateau_speed(&self) -> Option<f32> {
         let mut best = None::<f32>;
