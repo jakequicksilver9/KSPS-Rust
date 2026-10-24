@@ -684,6 +684,13 @@ struct RideStats {
     gap: Vec<f32>,
     /// Where the board was last frame, for the rates.
     last: Option<Vec3>,
+    /// The board's whole orientation last frame, for the angle it swings
+    /// through -- the quantity the recordings give.
+    prev_rot: Option<Quat>,
+    /// That angle, in degrees a second.
+    swing: Vec<f32>,
+    /// Frames since the last orientation was kept.
+    frames_since_rot: u32,
     /// Where the pilot is holding the stick, which it moves at a thumb's pace
     /// rather than recomputing from scratch every frame.
     stick: f32,
@@ -733,6 +740,9 @@ impl RideStats {
             slope: Vec::new(),
             gap: Vec::new(),
             last: None,
+            prev_rot: None,
+            swing: Vec::new(),
+            frames_since_rot: 0,
             stick: 0.0,
         })
     }
@@ -761,7 +771,8 @@ impl RideStats {
             self.speed.len()
         );
         line("speed", &self.speed);
-        line("turn rate, deg/s", &self.turn);
+        line("board swing, deg/s", &self.swing);
+        line("steer yaw rate, deg/s", &self.turn);
         line("crossing rate /s", &self.row);
         line("along-crest rate /s", &self.along);
         let span = |v: &[f32]| {
@@ -3487,14 +3498,74 @@ fn ride(
         // tenth of a second from centre to full lock is about as fast as a
         // hand goes, and a small dead band keeps the last fraction of the
         // demand from wiggling it.
+        // **And a player slams it, rather than trimming it.** The demos say
+        // so directly. Every turn clip's name ends in its lean step, the
+        // ninth of maximum bank the clip was picked at, and across 4225
+        // turn-clip frames of the three recordings the distribution is
+        // bimodal:
+        //
+        // ```text
+        // step 1   24.9%        step 6    6.2%
+        // step 2    4.6%        step 7    8.9%
+        // step 3    3.8%        step 8   13.6%
+        // step 4    3.4%        step 9   29.5%
+        // step 5    5.1%
+        // ```
+        //
+        // 43% of it at steps 8 and 9 and a quarter at step 1, with the middle
+        // thin -- a hand that goes to full lock and holds, or rests. A
+        // proportional demand puts the stick in precisely the middle the
+        // recordings avoid, which is why the steering yaw's median sat at
+        // 22.5 against a clamp of 189: the engine's rider is near his clamp
+        // most of the time because his stick is near its stop most of the
+        // time.
+        //
+        // So: commit past a few degrees of heading error, rest otherwise. The
+        // thumb rate below still carries it through the steps in between,
+        // which is where the recordings' thin middle comes from.
         const STICK_RATE: f32 = 10.0;
         const STICK_STEADY: f32 = 0.08;
-        let demand = (error * 2.0).clamp(-1.0, 1.0);
+        const COMMIT: f32 = 0.12;
+        const REST: f32 = 0.15;
+        let demand = if error.abs() > COMMIT {
+            error.signum()
+        } else {
+            error.signum() * REST
+        };
         if (demand - stats.stick).abs() > STICK_STEADY {
             let step = STICK_RATE * SCRIPTED_STEP;
             stats.stick += (demand - stats.stick).clamp(-step, step);
         }
         controls.turn = stats.stick;
+        // **The grab rail is recovered, and holding it is not yet right.**
+        //
+        // The top clip of state 0x1c across the three demos is
+        // `ALL_TRN_GRAB_R_9` -- a *grab* turn at full lean step -- against
+        // `NF_TRN_R_9` and `NF_TRN_BOTTOM_R_9`, so a real rider carves on the
+        // grab rail for something like half of it. That rail is maneuver code
+        // 4 or 5: a turn gain of 12 against riding's 6, the 1.35 speed gain as
+        // well, and a clamp near 378 degrees a second instead of 189. Ours was
+        // pinned at exactly 189, which is the plain preset and no other, while
+        // the recordings' board swing reaches a ninetieth percentile of 298 to
+        // 489 -- so the preset is certainly being used.
+        //
+        // Holding it was tried twice and measured both times. On every
+        // committed turn it put the swing's ninetieth percentile at 389,
+        // inside their range, and took the median *down* from 133 to 63 and
+        // the speed from 12.6 to 7.0. On large redirects only it was worse
+        // again: speed 4.6, radius 2.0, path turn median 116 against their
+        // 26 to 72. Both are the same story -- the board pivots hard, the fin
+        // fights it, and the ride scrubs off its speed.
+        //
+        // In the engine it does not, and the reason is almost certainly a
+        // branch this project has not read. `+0xdc` and `+0xe0` are a pair, so
+        // the rail banks three degrees rather than fifty-two, and the board
+        // physics is known to branch on the maneuver code in at least two
+        // places -- `0x4b29a8` for code 0xf's thrust and `0x4b3bef` for code 7
+        // -- neither of which has been audited for the others. Until the
+        // rail's own fin and drag are known, holding it is guesswork that
+        // measures worse, so the pilot stays on the plain preset and the
+        // finding sits here.
     }
     let steer = controls.turn;
     let thrust = controls.thrust;
@@ -3545,6 +3616,7 @@ fn ride(
             Some(ksp_formats::state::Activity::Turning(_))
         ),
         controls.turn_gain,
+        controls.lean_max,
         // Lying on the board, which is the engine's paddle regime (board mode
         // 4) and is narrower than `paddling` above.
         rider_state
@@ -3806,6 +3878,32 @@ fn ride(
         }
     }
     let placed = surf::transform(&surfer, &sample);
+    // **Measured the way the recordings are measured.** `ridestats` reads the
+    // demos' turn rate as the full angle between successive recorded
+    // orientations, which carries the board pitching and rolling to follow the
+    // wave and its bank as well as any steering. This used to report the turn
+    // function's own yaw rate instead and compare the two, which is not the
+    // same quantity: the internal rate is exactly zero whenever the stick is
+    // centred, so its tenth percentile was 0.00 against the recordings' 4.9,
+    // and I read that as a board that would not turn. It was the metric.
+    // Over the same window, too. A `.RPL` keeps one orientation every four
+    // frames (`replay::SAMPLE_EVERY`), so the recordings' figure is an average
+    // over a sixtieth times four and a per-frame one here is not the same
+    // statistic: averaging cannot raise a median but it does flatten peaks,
+    // and comparing a per-frame rate against a four-frame one reads every
+    // single-frame wobble as something the recordings lack.
+    if let Some(stats) = stats.as_mut() {
+        stats.frames_since_rot += 1;
+        if stats.frames_since_rot >= ksp_formats::replay::SAMPLE_EVERY {
+            if let Some(was) = stats.prev_rot {
+                let d = placed.rotation.dot(was).abs().min(1.0);
+                let window = SCRIPTED_STEP * ksp_formats::replay::SAMPLE_EVERY as f32;
+                stats.swing.push(2.0 * d.acos().to_degrees() / window);
+            }
+            stats.prev_rot = Some(placed.rotation);
+            stats.frames_since_rot = 0;
+        }
+    }
     for (mut transform, _) in &mut board {
         *transform = placed;
     }

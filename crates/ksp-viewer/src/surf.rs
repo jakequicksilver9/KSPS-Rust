@@ -208,7 +208,8 @@ pub const LANDING_KICK: f32 = -4.5;
 pub const LEAN_RATE: f32 = 4.5;
 
 /// The board's maximum lean, in degrees: `board+0xdc` for maneuver code 1,
-/// which is what riding loads.
+/// which is what riding loads. A held modifier loads a different one -- see
+/// `pad::STEER_LEAN` for the whole table -- so this is only the default.
 pub const LEAN_MAX: f32 = 52.0;
 
 /// How many steps the lean is quantised into, each way: `FUN_004cd220`
@@ -1241,6 +1242,9 @@ pub fn drive(
     // The `+0xe0` preset this frame's maneuver loads, which scales the turn's
     // ramp and its clamp.
     turn_gain: f32,
+    // The `+0xdc` that comes with that gain: how far the board may bank. The
+    // two are written as a pair, so a held modifier changes both.
+    lean_max: f32,
     // Whether he is lying on the board. **Not** the same as `paddling`, which
     // is this project's "thrust is allowed" and is true while riding as well:
     // the engine's paddle regime is board mode 4, which is prone only, and
@@ -1645,9 +1649,14 @@ pub fn drive(
         // back through every step and changes sign, drives him hardly at all.
         // That is the difference between a carve and a scrub, and it came out
         // of the engine rather than being chosen here.
-        let target = steer.abs() * LEAN_MAX;
+        // Signed, as the engine's is: the target at `0x4b4c36` is
+        // `+/-|stick| * dc * pi/180` and the sign comes from the turn's own
+        // direction, so a reversal drags the lean through zero rather than
+        // jumping it.
+        let most = if lean_max > 0.0 { lean_max } else { LEAN_MAX };
+        let target = steer.clamp(-1.0, 1.0) * most;
         surfer.lean += (target - surfer.lean) * (dt * LEAN_RATE).min(1.0);
-        let step = ((LEAN_STEPS * surfer.lean / LEAN_MAX) as i32).clamp(0, 9);
+        let step = ((LEAN_STEPS * surfer.lean / most) as i32).clamp(-9, 9);
         let bucket = match steer.abs() {
             s if s == 0.0 => 0,
             s if s < STICK_BUCKETS[0] => 1,
@@ -2317,6 +2326,25 @@ const HALF_WIDTH: f32 = 0.35;
 /// At a speed of 10 and the slow-gain clamp of 231 degrees a second that is
 /// about 59 degrees, which is what a hard carve looks like. The cap keeps a
 /// momentary spike from laying the board flat on the water.
+/// How far the board is banked, in radians, from the rider's lean.
+///
+/// The engine's lean is `board+0x9b4`, a first-order lag at `board+0x9b0`
+/// -- 4.5 a second -- toward `|stick| * board+0xdc`, where `+0xdc` is the
+/// maneuver's maximum lean in degrees: **52** for riding. See [`LEAN_MAX`].
+///
+/// This replaced an invented bank built from the centripetal angle of the
+/// rider's own speed and turn rate, capped at thirty degrees and then scaled
+/// by a quarter, so the board never tipped past about seven. The engine tips
+/// it to fifty-two, and the difference is most of why the recordings' boards
+/// swing through so much more angle per second than this one's did.
+pub fn bank(surfer: &Surfer) -> f32 {
+    surfer.lean.to_radians()
+}
+
+/// The centripetal lean this used to bank the board by. **Invented**, and no
+/// longer used for the bank; kept because the rider's pose still reads it and
+/// because it is a reasonable shape for a body's weight shift, which is not
+/// the same thing as the board's angle.
 pub fn lean(speed: f32, turn_rate_degrees: f32) -> f32 {
     // Capped well short of the balancing angle. A board at sixty degrees has
     // half its width below the water it is riding on, and what reads as a
@@ -2347,8 +2375,7 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
             .normalize_or(flat);
         let right = Vec3::Y.cross(along).normalize_or(Vec3::Z);
         let up = along.cross(right).normalize_or(Vec3::Y);
-        let bank =
-            Quat::from_axis_angle(along, lean(surfer.speed, surfer.turn.rate) * BOARD_BANK);
+        let bank = Quat::from_axis_angle(along, bank(surfer));
         return Transform {
             translation: surfer.at + (bank * up) * CONTACT_HEIGHT,
             rotation: Quat::from_mat3(&Mat3::from_cols(bank * right, bank * up, along)),

@@ -101,11 +101,32 @@ pub const DEAD_ZONE: f32 = 0.2;
 /// | the grab rail | 4 or 5 | 12.0 | 252, and 340 at the 1.35 gain |
 /// | the other modifier | 0xf | 7.5 | 157 |
 pub const STEER_GAIN: f32 = 6.0;
+/// The maximum lean that goes with [`STEER_GAIN`], in degrees.
+///
+/// `+0xdc` and `+0xe0` are written **as a pair**: a maneuver code `k` loads
+/// `board+0x34+8k` and `board+0x38+8k`, set as immediates at `0x4adc00`. So a
+/// held modifier does not only change how fast the board turns, it changes how
+/// far it banks, and the two cannot be chosen separately.
+///
+/// | code | max lean | gain | what holds it |
+/// |---|---|---|---|
+/// | 0 | 45 | 4.0 | neutral |
+/// | 1 | **52** | 6.0 | riding |
+/// | 2 | 50 | 9.5 | one modifier |
+/// | 4, 5 | **3** | 12.0 | the grab rail |
+/// | 6 | 3 | 8.0 | |
+/// | 0xf | **59** | 7.5 | the other modifier |
+/// | 0x14 | 20 | 5.0 | paddling |
+pub const STEER_LEAN: f32 = 52.0;
 /// The grab-rail maneuvers, intents 4 and 5. They also set `+0xdc` to 3, so
 /// the board barely leans.
 pub const GRAB_GAIN: f32 = 12.0;
+/// And they bank by three degrees, not fifty-two. See [`STEER_LEAN`].
+pub const GRAB_LEAN: f32 = 3.0;
 /// Intent 0xf, which also cuts the thrust in the carve states.
 pub const MODIFIER_GAIN: f32 = 7.5;
+/// Intent 0xf banks furthest of all: 59 degrees. See [`STEER_LEAN`].
+pub const MODIFIER_LEAN: f32 = 59.0;
 /// Intent 0: no steering chosen. Any change of intent passes through this for
 /// a frame.
 pub const NEUTRAL_GAIN: f32 = 4.0;
@@ -120,6 +141,8 @@ pub struct Controls {
     /// How much the held modifier tightens the turn; 1.0 when none is held.
     /// The turn gain this frame's maneuver carries: the engine's `+0xe0`.
     pub turn_gain: f32,
+    /// The `+0xdc` that comes with it: how far the board may bank, in degrees.
+    pub lean_max: f32,
     /// Which hold-modifier is down, if any.
     pub move_held: Option<Move>,
     /// Face buttons pressed this frame, as the trick table spells them.
@@ -190,6 +213,7 @@ fn dead(v: f32) -> f32 {
 pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
     let mut c = Controls {
         turn_gain: STEER_GAIN,
+        lean_max: STEER_LEAN,
         ..default()
     };
 
@@ -218,12 +242,15 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
     }
     if keys.pressed(KeyCode::KeyZ) {
         c.turn_gain = GRAB_GAIN;
+        c.lean_max = GRAB_LEAN;
         c.move_held = Some(Move::TailSlide);
     } else if keys.pressed(KeyCode::KeyX) {
         c.turn_gain = GRAB_GAIN;
+        c.lean_max = GRAB_LEAN;
         c.move_held = Some(Move::GrabTurn);
     } else if keys.pressed(KeyCode::ShiftLeft) {
         c.turn_gain = MODIFIER_GAIN;
+        c.lean_max = MODIFIER_LEAN;
         c.move_held = Some(Move::Carve);
     }
 
@@ -258,12 +285,15 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
     // tightest held wins rather than them multiplying together.
     if pad.pressed(GamepadButton::North) {
         c.turn_gain = GRAB_GAIN;
+        c.lean_max = GRAB_LEAN;
         c.move_held = Some(Move::TailSlide);
     } else if pad.pressed(GamepadButton::East) {
         c.turn_gain = GRAB_GAIN;
+        c.lean_max = GRAB_LEAN;
         c.move_held = Some(Move::GrabTurn);
     } else if pad.pressed(GamepadButton::West) {
         c.turn_gain = MODIFIER_GAIN;
+        c.lean_max = MODIFIER_LEAN;
         c.move_held = Some(Move::Carve);
     }
 
