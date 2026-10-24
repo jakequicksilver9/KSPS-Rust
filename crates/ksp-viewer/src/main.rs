@@ -3360,16 +3360,58 @@ fn ride(
         // water and aim at it, weaving up and down the face on the way --
         // which is what the recordings do, covering far more path than
         // progress while staying in one stretch of wave.
+        // **The shoulder, not the peak.** Aiming at the tallest water is not
+        // what a surfer does and the recordings say so. Inverting every demo
+        // sample onto the authored zone grid (`demozones`) gives, for Bells:
+        //
+        // ```text
+        //          real rider   this model
+        //   0x03       25.1%          1.6%
+        //   0x0e       24.9%         11.3%
+        //   0x06       24.0%          0.6%
+        //   0x0b       20.6%         20.3%
+        //   0x09        1.9%         20.0%
+        //   0x07        1.0%          8.7%
+        // ```
+        //
+        // and the reading does not depend on which way the crest is mirrored:
+        // both give the same four zones. Those four are grid columns 9 to 13 --
+        // x of 12 to 107 at Bells -- while zone 9 is the pocket at columns 2
+        // to 8 and zone 7 is the lip above it. So a real rider sits out on the
+        // shoulder *ahead* of the breaking section, and this pilot was steering
+        // into the part of the wave that is already breaking, which is where
+        // the whitewater is.
+        //
+        // So it stations itself on the zones the recordings actually occupy,
+        // nearest first. The wave's own authoring picks the line, rather than a
+        // distance chosen here.
+        const RIDDEN_ZONES: [u8; 4] = [3, 6, 0x0b, 0x0e];
         let mut best_x = surfer.x;
-        let mut best_y = f32::MIN;
-        let mut probe = surfer.x - 60.0;
-        while probe <= surfer.x + 60.0 {
-            let y = sample.at(probe, surfer.row).y;
-            if y > best_y {
-                best_y = y;
-                best_x = probe;
+        let mut best_gap = f32::MAX;
+        let mut probe = surfer.x - 90.0;
+        while probe <= surfer.x + 90.0 {
+            if RIDDEN_ZONES.contains(&sample.zone(probe, surfer.row)) {
+                let gap = (probe - surfer.x).abs();
+                if gap < best_gap {
+                    best_gap = gap;
+                    best_x = probe;
+                }
             }
             probe += 4.0;
+        }
+        // Nothing of the kind within reach: fall back on the tallest water,
+        // which at least is wave rather than flat.
+        if best_gap == f32::MAX {
+            let mut best_y = f32::MIN;
+            let mut probe = surfer.x - 60.0;
+            while probe <= surfer.x + 60.0 {
+                let y = sample.at(probe, surfer.row).y;
+                if y > best_y {
+                    best_y = y;
+                    best_x = probe;
+                }
+                probe += 4.0;
+            }
         }
         // Along-crest component towards the break, plus a weave across the
         // face so the ride works the wave instead of sitting on one line.
