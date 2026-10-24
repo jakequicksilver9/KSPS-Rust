@@ -199,6 +199,27 @@ pub const LANDING_SECONDS: f32 = 0.33;
 /// The shove the rider gets when the landing state ends: `p.z -= 4.5`.
 pub const LANDING_KICK: f32 = -4.5;
 
+/// How fast the board's lean chases the stick, per second.
+///
+/// The fourth argument to `FUN_004aefb0` -- 4.5, which this project read as a
+/// tag for a long time -- is stored to `board+0x9b0` and is the rate the lean
+/// at `board+0x9b4` closes on its target by, at `0x4b4c36`. The target is
+/// `|stick| * LEAN_MAX`, so the lean is a first-order lag.
+pub const LEAN_RATE: f32 = 4.5;
+
+/// The board's maximum lean, in degrees: `board+0xdc` for maneuver code 1,
+/// which is what riding loads.
+pub const LEAN_MAX: f32 = 52.0;
+
+/// How many steps the lean is quantised into, each way: `FUN_004cd220`
+/// computes `trunc(9 * lean / LEAN_MAX) +/- 1` clamped to +/-9, and that is
+/// the `_1` to `_9` suffix on every turn clip's name.
+pub const LEAN_STEPS: f32 = 9.0;
+
+/// The stick thresholds `FUN_004cd180` buckets on: 0 only at exactly zero,
+/// then 1, 2 and 3.
+pub const STICK_BUCKETS: [f32; 2] = [0.25, 0.75];
+
 /// How far under the water counts as a wipeout, in units.
 ///
 /// The `warpprobe` example measures how often a *recorded* rider is under the
@@ -1001,6 +1022,22 @@ pub struct Surfer {
     /// being steered off the wave most of the time, and that is a fault in
     /// what drives him across it rather than in the redirect.
     pub redirected: bool,
+    /// The fall in progress, if a ride has just ended.
+    ///
+    /// Held here rather than beside the camera because replacing the rider is
+    /// what ends it: a fall runs, and then this whole struct is made anew.
+    pub fall: Option<crate::fall::Fall>,
+    /// The board's lean, in degrees, chasing the stick at [`LEAN_RATE`].
+    ///
+    /// `board+0x9b4`. It matters beyond the look: the clip the carve states
+    /// play is picked from this, and a carve only drives the board on frames
+    /// where the pick does not change.
+    pub lean: f32,
+    /// The lean step the current carve clip was picked at, `R+0x15c4`.
+    pub lean_step: i32,
+    /// The stick bucket the carve was entered on, `R+0x15c8` -- last frame's,
+    /// which is where the engine's one frame of input latency comes from.
+    pub bucket: i32,
     /// Whether he is in the engine's pre-launch state `0x57`.
     ///
     /// Entered from the zone alone and left through the air, it has no
@@ -1079,6 +1116,10 @@ impl Surfer {
             heading: std::f32::consts::PI,
             travel: std::f32::consts::PI,
             redirected: false,
+            fall: None,
+            lean: 0.0,
+            lean_step: 0,
+            bucket: 0,
             prelaunch: false,
             landing: 0.0,
             under: 0.0,
@@ -1487,7 +1528,12 @@ pub fn drive(
         // component is turned around, and his momentum cannot carry him
         // further along +z. Without any of it he was in the ordinary regime
         // on the lip, where nothing at all takes him off it.
-        let on_the_lip = zone == ZONE_LIP_TOP;
+        // The board physics takes one branch for **either** `0x57` or zone 7
+        // -- the water's velocity at 0.6, gravity's along-wave component
+        // turned around, and the across-wave momentum held at zero or less.
+        // So the pre-launch runs it too, which is the same arithmetic the
+        // state does by itself and is why its own clamp is not repeated here.
+        let on_the_lip = zone == ZONE_LIP_TOP || surfer.prelaunch;
         let against = if on_the_lip { water * LIP_WATER } else { vrel };
         if on_the_lip {
             // Gravity's tangent, reversed where it runs along the wave.
@@ -1576,7 +1622,42 @@ pub fn drive(
         // machine; keying it on the stick alone made it continuous, because a
         // pilot holding a line holds the stick, and that was worth a median
         // speed of 17.81 and a maximum of 50.04.
-        let carving = carve_state && steer.abs() > CARVE_BUCKET;
+        // **The carve drives him only on the frames the state holds.**
+        //
+        // This is the mechanism behind the riding loop, and the loop is most
+        // of what the game feels like: across three demos the heaviest
+        // transitions in the whole corpus are 0x1c -> 0x32 (250),
+        // 0x32 -> 0x3d (253) and 0x3d -> 0x32 (289). It is not a timer and
+        // not an animation ending. Each frame in a carve the rider stays put
+        // only if the stick bucket still has the same sign, the button class
+        // has not changed, **and the lean step is still the one the clip was
+        // picked at** (`0x4d3c9b`..`0x4d3d6f`). Any of those failing drops him
+        // to 0x32, which ends the frame; the next frame picks a fresh clip and
+        // re-enters the carve.
+        //
+        // The thrust at `FUN_004d4730` runs only on the frames that hold, and
+        // the dispatcher zeroes `board+0x18` on every pass (`0x4d7339`), so a
+        // lean that is still moving drives the board on fewer frames than one
+        // that has settled. Rolling into a turn is therefore slower than
+        // holding it -- the lean passes about eight of its nine steps in
+        // `ln 9 / 4.5` of a second, so roughly eight frames of the first half
+        // second are spent re-picking -- and a reversal, which runs the lean
+        // back through every step and changes sign, drives him hardly at all.
+        // That is the difference between a carve and a scrub, and it came out
+        // of the engine rather than being chosen here.
+        let target = steer.abs() * LEAN_MAX;
+        surfer.lean += (target - surfer.lean) * (dt * LEAN_RATE).min(1.0);
+        let step = ((LEAN_STEPS * surfer.lean / LEAN_MAX) as i32).clamp(0, 9);
+        let bucket = match steer.abs() {
+            s if s == 0.0 => 0,
+            s if s < STICK_BUCKETS[0] => 1,
+            s if s < STICK_BUCKETS[1] => 2,
+            _ => 3,
+        } * steer.signum() as i32;
+        let held = step == surfer.lean_step && bucket == surfer.bucket && bucket != 0;
+        surfer.lean_step = step;
+        surfer.bucket = bucket;
+        let carving = carve_state && steer.abs() > CARVE_BUCKET && held;
         if carving {
             // Multiplied by `k`, which the engine raises in the loose zones:
             // `k = 1.0` normally, and 3.0 -- or 4.5 when the maneuver is 0xf
@@ -1652,7 +1733,10 @@ pub fn drive(
     // Where he was, before the move: the exchange below is paid on what he
     // actually gained or lost in height.
     let _was_y = surfer.at.y;
-    let climb;
+    // Kept, and unused: the only reader was the surface-jump launch, which
+    // the engine does not have. The slope dot itself is right and is what a
+    // relaunched version of the lip would want.
+    let _climb;
     {
         let here = sample.height_at(surfer.at.x, surfer.at.z).0;
         let step = 1.0;
@@ -1709,7 +1793,7 @@ pub fn drive(
         // How fast his own motion is taking him up the water, which is what
         // he leaves the lip with. Not the same thing as how fast the surface
         // is rising under him.
-        climb = surfer.vel.dot(Vec2::new(dzdx, dzdz));
+        _climb = surfer.vel.dot(Vec2::new(dzdx, dzdz));
     }
 
     // The board turns the velocity it has. Grip rises with speed, as before:

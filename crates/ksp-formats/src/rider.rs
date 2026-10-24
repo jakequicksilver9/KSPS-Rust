@@ -519,8 +519,16 @@ pub const SPIN_RAMP: f32 = 875.0;
 /// The spin path's clamp, per unit of [`TURN_GAIN_FIELD`].
 pub const SPIN_LIMIT: f32 = 30.0;
 
-/// The states [`TURN_BONUS`] applies in, read from `+0xa48`.
-pub const TURN_BONUS_STATES: [i32; 3] = [5, 11, 12];
+/// The **zones** [`TURN_BONUS`] applies in, read from `+0xa48`.
+///
+/// Named for states for a long time, and wrongly. `board + 0xa48` is the same
+/// memory as `rider + 0xdb4` -- the board sits at `rider + 0x36c`, and
+/// `0x36c + 0xa48 = 0xdb4` -- and `+0xdb4` is the field the state machine
+/// reads as the wave zone. So the bonus comes from where on the wave the
+/// rider is and not from what he is doing: zones 5, 0xb and 0xc, the crest
+/// and the upper shoulder. The viewer was already passing a zone, so only
+/// the name here was wrong.
+pub const TURN_BONUS_ZONES: [i32; 3] = [5, 11, 12];
 
 /// The speed above which the turn gain rises, and what it rises to.
 ///
@@ -667,10 +675,13 @@ pub fn apply_thrust(momentum: f32, mass: f32, amount: f32, dt: f32, backwards: b
 
 /// The turn gain for a speed, and a state.
 ///
-/// `states_4_or_5` selects the 1.35 the engine uses there in place of the
+/// `codes_4_or_5` selects the 1.35 the engine uses there in place of the
+/// ordinary ramp. They are **maneuver codes**, the pair the board loads into
+/// `+0xdc`/`+0xe0`, not rider states: codes 4 and 5 both carry a maximum lean
+/// of 3 degrees and a gain of 12, and are set by states 0x30 and 0x31.
 /// speed test.
-pub fn turn_gain(speed: f32, states_4_or_5: bool) -> f32 {
-    if states_4_or_5 {
+pub fn turn_gain(speed: f32, codes_4_or_5: bool) -> f32 {
+    if codes_4_or_5 {
         TURN_GAIN_STATES_4_5
     } else if speed.abs() * 0.3 > 1.5 {
         TURN_GAIN_FAST
@@ -696,7 +707,7 @@ pub fn turn_gain(speed: f32, states_4_or_5: bool) -> f32 {
 /// per-beach. `dir` and `prev_dir` are the caller's direction code and the one
 /// cached at `+0x9a8`; code 4 reverses, and a 4-to-5 transition either way
 /// resets the rate. `bonus_state` is `+0xa48` being one of
-/// [`TURN_BONUS_STATES`].
+/// [`TURN_BONUS_ZONES`].
 ///
 /// Two gates are **not** modelled, because what drives them is not recovered:
 /// `FUN_004aef70`, whose boolean forces the gain to 1.0 and selects the snap
@@ -761,7 +772,7 @@ impl Turn {
         speed: f32,
         amount: f32,
         dt: f32,
-        states_4_or_5: bool,
+        codes_4_or_5: bool,
         bonus_state: bool,
         dir: i32,
         prev_dir: i32,
@@ -798,12 +809,12 @@ impl Turn {
             self.dir = 0;
             return 0.0;
         }
-        let k = turn_gain(speed, states_4_or_5);
+        let k = turn_gain(speed, codes_4_or_5);
         let mut amount = amount;
 
         self.rate = if self.rate.abs() >= TURN_SNAP_THRESHOLD {
             let mut r = TURN_COEFFICIENT * e0 * factor * k * amount * FRAME_STEP;
-            if self.turned.abs() > TURN_OVERSPIN && !states_4_or_5 {
+            if self.turned.abs() > TURN_OVERSPIN && !codes_4_or_5 {
                 r = TURN_OVERSPIN_RATE;
             }
             if dir == 4 {

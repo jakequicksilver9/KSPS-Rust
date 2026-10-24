@@ -17,6 +17,7 @@
 
 mod anim;
 mod demo;
+mod fall;
 mod level;
 mod pad;
 mod spray;
@@ -1001,6 +1002,11 @@ fn run_sound(
 /// and tuning against that fits the frame rate rather than the game.
 const SCRIPTED_STEP: f32 = 1.0 / 60.0;
 
+/// Whether the scripted-ride harness is driving, rather than a player.
+fn measuring() -> bool {
+    std::env::var("KSP_RIDESTATS").is_ok()
+}
+
 const CAMERA_TRAIL: f32 = 0.55;
 
 /// The engine's camera smoothing filter, `FUN_004df3e0`.
@@ -1279,18 +1285,8 @@ fn main() -> AppExit {
                 ..default()
             }),
             ..default()
-        }));
-    // The measuring harness runs unattended, and winit throttles an
-    // unfocused window to a trickle, so a forty-five second ride took a
-    // quarter of an hour of wall clock and had to be killed. When the
-    // harness is driving, ask for updates regardless of focus.
-    if std::env::var("KSP_RIDESTATS").is_ok() {
-        app.insert_resource(bevy::winit::WinitSettings {
-            focused_mode: bevy::winit::UpdateMode::Continuous,
-            unfocused_mode: bevy::winit::UpdateMode::Continuous,
-        });
-    }
-    app.insert_resource(Request { stash, mesh, clip })
+        }))
+        .insert_resource(Request { stash, mesh, clip })
         .insert_resource(GlobalAmbientLight {
             brightness: AMBIENT_BRIGHTNESS,
             ..default()
@@ -3222,6 +3218,20 @@ fn ride(
     mut board: Query<(&mut Transform, &mut Visibility), With<surf::Board>>,
 ) {
     let (Some(warp), Some(handling), Some(mut surfer)) = (warp, handling, surfer) else {
+        // **Say so, loudly, when there is nothing to ride.** Without a beach
+        // there is no warped surface and no handling, so this system returns
+        // here on every frame; and because the harness only prints at the end
+        // of a ride that never starts, the app sat there for a quarter of an
+        // hour looking busy and printing nothing. That happened repeatedly,
+        // and each time it looked like slow physics rather than a missing
+        // argument. A measuring run with no wave is a mistake, not a state to
+        // wait in.
+        if stats.is_some() {
+            error!(
+                "nothing to ride: no wave is loaded, so KSP_RIDESTATS has                  nothing to measure. Pass a beach, e.g.                  Data/BEACHES/BELLS.ST2 -- the default stash is the rider's,                  which has no wave in it."
+            );
+            exit.write(AppExit::error());
+        }
         return;
     };
     // The board belongs on the breaking surface; on the other views it would
@@ -3515,19 +3525,43 @@ fn ride(
             .activity()
             .is_some_and(|a| a.is_prone()),
     );
-    // A ride that ended puts him back where one starts: lying down, out the
-    // back, waiting for the next wave.
-    if let Some(why) = ended {
+    // A ride that ended throws him, and he is out of play until the fall is
+    // over: thrown clear, falling, hitting the water, tumbling, drifting.
+    // About four seconds, all of it set by the lengths of the clips the engine
+    // plays. He used to be placed back out the back on the same frame he fell,
+    // which is both nothing like the game and a quiet licence to go anywhere
+    // on the wave, since the only cost of being somewhere impossible was a
+    // teleport.
+    if let Some(mut fall) = surfer.fall.take() {
+        let (_, _, normal) = sample.project(fall.at);
+        let (surface, _) = sample.height_at(fall.at.x, fall.at.z);
+        let water = Vec3::new(wave_along, 0.0, 0.0);
+        // The engine's impact test has a second half this cannot ask: the
+        // pelvis against wave marker 0x30, the trough. There are no markers
+        // here, so the surface test carries it alone and the floor is passed
+        // low enough never to fire.
+        let going = fall.step(dt, surface, normal, water, f32::MIN);
+        surfer.at = fall.at;
+        if going {
+            surfer.fall = Some(fall);
+        } else {
+            let rows = sample.rows();
+            *surfer = surf::Surfer::new(surf::breaking_x(&sample), rows);
+            *rider_state = surf::Rider::default();
+        }
+    } else if let Some(why) = ended {
         info!("wipeout: {why:?} after {:.1} s", surfer.ridden);
         if let Some(stats) = stats.as_mut() {
             stats.wipeouts.push((why, surfer.ridden));
         }
-        // Start where the wave is standing, not at a fixed fraction of the
-        // crest: the wave occupies only part of it, so a fixed fraction drops
-        // him on flat water as often as not.
-        let rows = sample.rows();
-        *surfer = surf::Surfer::new(surf::breaking_x(&sample), rows);
-        *rider_state = surf::Rider::default();
+        // Table row 0, the forward fall: flags 0x11, `(0, 6, -5)`.
+        let normal = sample.normal_at(surfer.at.x, surfer.at.z);
+        surfer.fall = Some(fall::Fall::begin(
+            surfer.at,
+            Vec3::new(surfer.vel.x, surfer.vertical, surfer.vel.y),
+            Vec3::new(0.0, 6.0, -5.0),
+            normal,
+        ));
     } else {
         surfer.ridden += dt;
     }

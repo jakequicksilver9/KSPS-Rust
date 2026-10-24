@@ -8,9 +8,12 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 # Debug builds of a Bevy app are unusably slow unless dependencies are
-# optimised. Our own crates stay unoptimised so debugging still works.
+# optimised.
 [profile.dev.package."*"]
 opt-level = 3
 
+# Our own crates at 2 as well: measuring a scripted ride is the inner loop
+# of every physics change here, and at 1 a forty-five second ride took longer
+# than that to run.
 [profile.dev]
-opt-level = 1
+opt-level = 2
