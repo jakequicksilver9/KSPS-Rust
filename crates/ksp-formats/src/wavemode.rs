@@ -974,6 +974,42 @@ impl Surface {
     /// `FUN_005c0cd0` takes the nearest point index and the nearest slice and
     /// indexes the grid; there is no interpolation, so a zone changes in
     /// steps as a rider crosses a wave.
+    /// The fractional grid column a world `x` falls on.
+    ///
+    /// The inverse of [`Surface::index_to_x`], by bisection, because the
+    /// forward map is a spline through unevenly spaced samples -- Bells' are
+    /// at -36, -30, -20, -12, -7, 1, 3, 5, 8, 12, 19, 35, 70, 107 and 140, so
+    /// nothing linear will do.
+    ///
+    /// **This was missing, and [`Surface::zone`] was being handed a world `x`
+    /// where it wanted a column.** It rounds and clamps to `x_samples - 1`, so
+    /// on Bells every x of 14 or more read as column 14 and everything at or
+    /// below zero as column 0. Column 14 is authored as zone 0x0e over rows 1
+    /// to 8 and zone 0 above them, which is precisely the "37% in the flat in
+    /// front, 7% off the grid" that two commits took for a rider who could
+    /// not climb. He was on the wave; the lookup was not.
+    pub fn column_of(&self, x: f32) -> f32 {
+        let last = (self.x_samples - 1) as f32;
+        let (x0, x1) = (self.index_to_x.eval(0.0), self.index_to_x.eval(last));
+        let rising = x1 >= x0;
+        if (rising && x <= x0) || (!rising && x >= x0) {
+            return 0.0;
+        }
+        if (rising && x >= x1) || (!rising && x <= x1) {
+            return last;
+        }
+        let (mut a, mut b) = (0.0f32, last);
+        for _ in 0..32 {
+            let mid = 0.5 * (a + b);
+            if (self.index_to_x.eval(mid) < x) == rising {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
+        0.5 * (a + b)
+    }
+
     pub fn zone(&self, column: f32, row: f32) -> u8 {
         if self.zones.is_empty() {
             return 0;

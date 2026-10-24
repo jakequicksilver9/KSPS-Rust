@@ -3424,7 +3424,13 @@ fn ride(
                 // cannot climb back before it gives up -- which spent 90% of
                 // a ride off the face. The bottom of a bottom turn is the
                 // foot of the face, not the trough.
-                const LIP: f32 = 0.95;
+                // **Under the lip, not into it.** With the zone lookup
+                // fixed, a target of 0.95 of the lip's height actually lands
+                // the pilot in zone 7 -- the lip's own no-control state --
+                // for 27% of a ride, where the three recordings play the
+                // floater for 1.7% of their frames. A real rider trims below
+                // the lip and visits it; this was living there.
+                const LIP: f32 = 0.75;
                 const FOOT: f32 = 0.25;
                 const AT_THE_LIP: f32 = 0.85;
                 const AT_THE_BOTTOM: f32 = 0.35;

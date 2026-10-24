@@ -867,7 +867,10 @@ impl WaveSample<'_> {
     /// column parameter, which is what `FUN_005c0cd0` rounds to a slice, and
     /// the row is the cross-section parameter it rounds to a point.
     pub fn zone(&self, x: f32, row: f32) -> u8 {
-        self.surface.zone(self.line(x), row)
+        // Through the column inverse: `Surface::zone` indexes the authored
+        // grid and wants a column, while `line` gives a warped world x.
+        self.surface
+            .zone(self.surface.column_of(self.line(x)), row)
     }
 
     /// The world x of a grid column, which is how the marker records are

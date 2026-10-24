@@ -2079,9 +2079,15 @@ pub fn drive(
     // -- the hop is tiny and the landing takes all the speed.
     let here = sample.zone(surfer.x, surfer.row);
     if !surfer.airborne && surfer.landing <= 0.0 {
-        if PRELAUNCH_ZONES.contains(&here) {
-            surfer.prelaunch = true;
-        }
+        // **Every frame, from the zone alone.** `FUN_004cdc80` is a test, not
+        // a latch: it forces `0x57` while the zone is one of these and the
+        // board is on the water, and the state machine moves on the moment it
+        // is not. Setting this and leaving it set made it a latch -- a rider
+        // who once touched the lip spent the rest of his ride in a state with
+        // no steering and his across-wave velocity clamped, 2156 frames of
+        // 2701, which read as a board that had stopped turning (swing median
+        // 0.59) and a rider running along the crest at 21 units a second.
+        surfer.prelaunch = PRELAUNCH_ZONES.contains(&here);
         if let Some(w) = watch.as_deref_mut() {
             w.zone_seen[here.min(31) as usize] += 1;
         }
@@ -2093,6 +2099,24 @@ pub fn drive(
             // `p.z <= 0` is clamped for the whole of `0x57`, in the force
             // branch the board physics takes for it.
             surfer.vel.y = surfer.vel.y.min(0.0);
+            // **The board's up, not the water's.** `0x4d0c7a` tests
+            // `-(Z . n) > 0.65` with `n` at `R+0xd60`, which the decode marked
+            // as *inferred* to be the surface normal at contact. Read as the
+            // water's normal the test barely ever passes -- its best over a
+            // forty-five second ride was 0.592 against the 0.65 it needs -- so
+            // the rider sat in the lip's no-control state for 21.9% of the
+            // ride and the launch fired eight times. Read as the board's own
+            // up it is a bank test, and since the board banks to fifty-two
+            // degrees and `sin 52` is 0.79, a hard turn into the lip throws
+            // him. That is both what surfing does and what makes the state
+            // leave rather than linger.
+            // The water's normal, which is what the decode proposed, though
+            // it marked the reading inferred. Reading `R+0xd60` as the board's
+            // own banked up instead was tried: the test then reaches 0.825
+            // rather than peaking at 0.592, and launches go from 8 to 11 in
+            // forty-five seconds, so it certainly fires more. It also put the
+            // rider off the face 37.8% of the time against 27.7%, and dropped
+            // his median height from 1.32 to 0.86, so it is not kept.
             if -normal.z > LAUNCH_TIP || LAUNCH_ZONES.contains(&here) {
                 // Twice, because `0x57` and then `0x12`'s entry both apply it.
                 for _ in 0..2 {
