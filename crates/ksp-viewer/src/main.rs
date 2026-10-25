@@ -3472,10 +3472,28 @@ fn ride(
                 // for 27% of a ride, where the three recordings play the
                 // floater for 1.7% of their frames. A real rider trims below
                 // the lip and visits it; this was living there.
-                const LIP: f32 = 0.75;
-                const FOOT: f32 = 0.25;
-                const AT_THE_LIP: f32 = 0.85;
-                const AT_THE_BOTTOM: f32 = 0.35;
+                // **Where a real rider actually sits**, from `demozones`,
+                // which inverts every demo sample onto the authored zone
+                // grid. For Bells the recordings give 0x03 25.1%, 0x0e 24.9%,
+                // 0x06 24.0% and 0x0b 20.6% -- and on that wave 0x0e is rows
+                // 1 to 3, 0x06 is row 3, 0x03 is row 4 and 0x0b is rows 5 to
+                // 8. So a real ride lives in the **lower half** of the face
+                // and visits the upper part.
+                //
+                // Trimming at 0.75 of the lip's height put this pilot in
+                // 0x0b for 39.5% of a ride against their 20.6%, with 0x03 at
+                // 4.8% against 25.1% and 0x06 at 4.4% against 24.0%. He was
+                // riding high and staying there.
+                //
+                // Matching where the ride happens has to come before
+                // comparing how it moves: the zone picks the force regime,
+                // so a rider in the wrong zones is running different physics
+                // and every speed and turn number is measured against the
+                // wrong thing.
+                const LIP: f32 = 0.5;
+                const FOOT: f32 = 0.12;
+                const AT_THE_LIP: f32 = 0.6;
+                const AT_THE_BOTTOM: f32 = 0.2;
                 const GIVE_UP: f32 = 2.5;
                 let share = (surfer.at.y / lip.y.max(0.1)).clamp(-0.5, 1.5);
                 let arrived = if stats.climbing {
