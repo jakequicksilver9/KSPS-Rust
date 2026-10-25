@@ -3504,10 +3504,16 @@ fn ride(
                 // so a rider in the wrong zones is running different physics
                 // and every speed and turn number is measured against the
                 // wrong thing.
-                const LIP: f32 = 0.5;
-                const FOOT: f32 = 0.12;
-                const AT_THE_LIP: f32 = 0.6;
-                const AT_THE_BOTTOM: f32 = 0.2;
+                const LIP: f32 = 0.55;
+                const FOOT: f32 = 0.22;
+                // **These have to sit inside the targets, not outside
+                // them.** `AT_THE_LIP` was 0.6 while `LIP` is 0.5, so the
+                // climb could never report arriving and the cycle only ever
+                // turned over on the 2.5-second give-up timer. A pump driven
+                // by a timeout rather than by getting there is why the rider
+                // goes straight: he is not working the face, he is waiting.
+                const AT_THE_LIP: f32 = 0.48;
+                const AT_THE_BOTTOM: f32 = 0.27;
                 const GIVE_UP: f32 = 2.5;
                 let share = (surfer.at.y / lip.y.max(0.1)).clamp(-0.5, 1.5);
                 let arrived = if stats.climbing {
@@ -3621,12 +3627,19 @@ fn ride(
         // which is where the recordings' thin middle comes from.
         const STICK_RATE: f32 = 10.0;
         const STICK_STEADY: f32 = 0.08;
+        // **And it lets go.** Resting at 0.15 rather than zero meant the
+        // stick was never centred, and `FUN_004cd180`'s bucket is zero only
+        // at exactly zero -- so the rider was in a turn state 64.5% of the
+        // time where the recordings' turn and carve states cover about 45%
+        // and standing covers 6%. The carve thrust runs only in those
+        // states, so holding the stick permanently over fed him thrust on
+        // half again as many frames as a real rider gets, and his median
+        // speed came out at 13.47 against the recording's 10.39.
         const COMMIT: f32 = 0.12;
-        const REST: f32 = 0.15;
         let demand = if error.abs() > COMMIT {
             error.signum()
         } else {
-            error.signum() * REST
+            0.0
         };
         if (demand - stats.stick).abs() > STICK_STEADY {
             let step = STICK_RATE * SCRIPTED_STEP;
