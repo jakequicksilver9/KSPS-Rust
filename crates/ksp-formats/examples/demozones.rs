@@ -67,6 +67,13 @@ fn main() {
         let mut seen = [0usize; 32];
         let mut off = 0usize;
         let mut short = 0usize;
+        // Speed split by whether the rider is on the water or clear of it.
+        // Our rebuild peaks at 18.3 where these reach 30, and it is almost
+        // never airborne, so the question is whether their fast frames are
+        // the airborne ones.
+        let mut v_air: Vec<f32> = Vec::new();
+        let mut v_water: Vec<f32> = Vec::new();
+        let step = replay::SAMPLE_EVERY as f32 / 60.0;
         let mut above = 0usize;
         for (i, s) in demo.samples.iter().enumerate() {
             let frame = i * replay::SAMPLE_EVERY as usize;
@@ -98,6 +105,22 @@ fn main() {
             let r = 0.5 * (a + b);
             // Well clear of the water is an air, and the engine does no
             // surface solve there, so it is not in any zone.
+            // Speed from the step between consecutive samples.
+            if let Some(prev) = demo.samples.get(i.wrapping_sub(1)) {
+                let [px, py, pz] = prev.position_b;
+                let d = ((x - if mirrored { (extent.0 + extent.1) - px } else { px }).powi(2)
+                    + (y - py).powi(2)
+                    + (z - pz).powi(2))
+                .sqrt();
+                let v = d / step;
+                if v < 60.0 {
+                    if y - profile.at(r).0 > 1.0 {
+                        v_air.push(v);
+                    } else {
+                        v_water.push(v);
+                    }
+                }
+            }
             if y - profile.at(r).0 > 1.0 {
                 above += 1;
                 continue;
@@ -131,6 +154,19 @@ fn main() {
         println!(
             "  the viewer's off-the-face test would call {short} of them off the wave ({:.1}%)",
             100.0 * short as f32 / total.max(1) as f32
+        );
+        let pct = |v: &mut Vec<f32>, p: f32| -> f32 {
+            if v.is_empty() { return 0.0; }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[(((v.len() - 1) as f32) * p).round() as usize]
+        };
+        println!(
+            "  speed on the water  n={:<5} p50 {:6.2}  p90 {:6.2}  max {:6.2}",
+            v_water.len(), pct(&mut v_water, 0.5), pct(&mut v_water, 0.9), pct(&mut v_water, 1.0)
+        );
+        println!(
+            "  speed clear of it   n={:<5} p50 {:6.2}  p90 {:6.2}  max {:6.2}",
+            v_air.len(), pct(&mut v_air, 0.5), pct(&mut v_air, 0.9), pct(&mut v_air, 1.0)
         );
         let mut rank: Vec<(usize, usize)> = seen
             .iter()
