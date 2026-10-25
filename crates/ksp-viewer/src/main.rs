@@ -1111,7 +1111,18 @@ const CAM_DIR_RATE: f32 = 4.0;
 const CAM_FOV_SHARE: f32 = 0.8;
 
 /// How bright the ambient is, before the beach's own colour tints it.
-const AMBIENT_BRIGHTNESS: f32 = 220.0;
+///
+/// **Invented**, like the sun's illuminance below -- the beach data gives the
+/// light's direction and colour but no intensity, so both are chosen here.
+/// They were 220 and 9,000 lux, which is a heavily overcast sky, and against
+/// a capture of the real game at Sebastian the rider came out a silhouette
+/// where the original is bright daylight. Raised to something nearer a sunny
+/// beach: Bevy's own `AMBIENT_DAYLIGHT` is 20,000 lux and full sun is
+/// 100,000.
+const AMBIENT_BRIGHTNESS: f32 = 900.0;
+
+/// The sun's illuminance, in lux. **Invented**; see [`AMBIENT_BRIGHTNESS`].
+const SUN_ILLUMINANCE: f32 = 32_000.0;
 
 /// The model's bounding sphere, used to frame the camera and set orbit scale.
 #[derive(Resource)]
@@ -2256,7 +2267,7 @@ fn spawn_viewpoint(
     });
     commands.spawn((
         DirectionalLight {
-            illuminance: 9_000.0,
+            illuminance: SUN_ILLUMINANCE,
             shadow_maps_enabled: false,
             color: sun,
             ..default()

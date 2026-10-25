@@ -1430,9 +1430,13 @@ pub fn spawn_warped(
         normal_map_texture: water.normal.first().cloned(),
         unlit: false,
         // Water is smooth, and the roughness is what decides whether the
-        // normal map reads at all.
-        perceptual_roughness: 0.22,
-        reflectance: 0.35,
+        // normal map reads at all -- but at 0.22 with the sun raised to
+        // daylight the highlights blow out into chrome. The real game's
+        // water is a softer, more diffuse surface: the ripple shows as
+        // texture rather than as mirror glare. Against the Sebastian capture
+        // this reads much closer.
+        perceptual_roughness: 0.42,
+        reflectance: 0.22,
         double_sided: true,
         cull_mode: None,
         ..default()
