@@ -1300,7 +1300,7 @@ pub fn drive(
     // world units a second: SpeedX and SpeedZ from `WAVEDATA.DAT`, with
     // SpeedX's sign set by whether the wave is mirrored.
     wave_along: f32,
-    _wave_across: f32,
+    wave_across: f32,
     dt: f32,
     paddling: bool,
     steering: bool,
@@ -1498,9 +1498,26 @@ pub fn drive(
         // direction with the wrong magnitude is worse here than none: it is
         // multiplied by the fin's 4.0 and fights everything else.
         //
-        // What is kept is the along-crest part, which needed no spline: it is
-        // `0.5 * SpeedX`, and this had been using `0.5 * |(SpeedX, SpeedZ)|`.
-        let water = Vec2::new(wave_along * 0.5, 0.0);
+        // **The spline is now fitted, so the flow is back.**
+        //
+        // `s(u)` is the resting cross-section, which this project does have --
+        // the profile with both oscillators neutral -- so `s'(u)` is a
+        // difference of two rest points and the scale is available after all.
+        // `WaveSample::across_flow` does it.
+        //
+        // The three failed attempts above are also no longer evidence against
+        // it. Every one of them was measured while `Surface::zone` was being
+        // handed a world x where it wanted a column index, so the rider was
+        // in the wrong zone and therefore the wrong force regime for the
+        // whole of each run. Those numbers say nothing about this term.
+        //
+        // The along-crest part is `0.5 * SpeedX`: the engine forms
+        // `vrel = p - current` and then adds `0.5 * current.x` back on x
+        // (`DAT_0062e3b4`), which halves the current on that axis alone.
+        let water = Vec2::new(
+            wave_along * 0.5,
+            sample.across_flow(surfer.x, surfer.row, -wave_across),
+        );
         let vrel = surfer.vel - water;
 
         let mut force = Vec2::ZERO;

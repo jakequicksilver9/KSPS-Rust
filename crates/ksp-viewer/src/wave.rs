@@ -887,6 +887,60 @@ impl WaveSample<'_> {
         Vec3::new(x, p.0, p.1)
     }
 
+    /// The **resting** cross-section point at a row: the profile with both
+    /// oscillators at their neutral values.
+    ///
+    /// This is `s(u)` in the engine's flow expression -- each profile point's
+    /// position in the unbroken cross-section. The flow's magnitude is scaled
+    /// by `1 / s'(u)`, which is how far the profile has been stretched or
+    /// compressed against its rest spacing, so the rest shape has to be
+    /// available separately from the current one.
+    pub fn rest_at(&self, x: f32, row: f32) -> Vec3 {
+        let p = self.surface.profile(self.line(x), 1.0, 0.0).at(row);
+        Vec3::new(x, p.0, p.1)
+    }
+
+    /// The water's own velocity across the face at a point, in world units a
+    /// second, as the across-wave component only.
+    ///
+    /// `FUN_005c1d80` gives the flow as
+    ///
+    /// ```text
+    /// SpeedZ * (Y'(u), Z'(u)) / s'(u)
+    /// ```
+    ///
+    /// with `(Y', Z')` the tangent of the **current** cross-section at the
+    /// rider's row and `s'(u)` the derivative of the **rest** one. The ratio
+    /// is the local stretch: where the breaking profile has pulled apart
+    /// against its rest spacing the flow slows, and where it has bunched up
+    /// the flow speeds. On Bells' face that runs from about one to three.
+    ///
+    /// Returning only the z part, because the rider's velocity here is a
+    /// horizontal plane vector and the y part belongs to the surface
+    /// following rather than to the drag.
+    pub fn across_flow(&self, x: f32, row: f32, speed_z: f32) -> f32 {
+        const H: f32 = 0.25;
+        let rows = self.rows();
+        let lo = (row - H).clamp(0.0, rows);
+        let hi = (row + H).clamp(0.0, rows);
+        let span = hi - lo;
+        if span < 1e-4 {
+            return 0.0;
+        }
+        let tangent_z = (self.at(x, hi).z - self.at(x, lo).z) / span;
+        let rest_z = (self.rest_at(x, hi).z - self.rest_at(x, lo).z) / span;
+        if rest_z.abs() < 1e-3 {
+            return 0.0;
+        }
+        // Bounded by the flow's own nominal speed. The ratio of the current
+        // profile's spacing to its rest spacing reaches about three on Bells'
+        // face, which would put the flow past twenty against a rider doing
+        // ten, and the fin's 4.0 multiplies it. Whatever the engine's exact
+        // normalisation is, the water does not run three times its own
+        // stated speed.
+        (speed_z * tangent_z / rest_z).clamp(-speed_z.abs(), speed_z.abs())
+    }
+
     /// The water's height at a world `(x, z)`, and the row it came from.
     ///
     /// **This is what the engine does.** `FUN_005c25d0` is handed a block
