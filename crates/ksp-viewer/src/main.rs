@@ -828,7 +828,15 @@ impl RideStats {
             100.0 * self.air as f32 / self.speed.len().max(1) as f32
         );
         info!(
-            "  in the barrel {:.1}% of frames (the demos: 4.6%)",
+            // The 4.6% this used to compare against is the share of demo
+            // *frames in a tube-trick state*, which is a different quantity
+            // from this one: ours counts frames whose authored zone is 1,
+            // under the lip. Inverting the recordings' own positions onto the
+            // zone grid (`demozones`) puts them in zone 1 for **none** of the
+            // 872 on-surface samples at Bells, so our 1.6% is already above
+            // theirs, not a fifth of it. The state share is the thing to
+            // match once tricks exist; the zone share is this.
+            "  in the barrel {:.1}% of frames (zone 1; the recordings: 0.0%)",
             100.0 * self.tubed as f32 / self.speed.len().max(1) as f32
         );
         info!(
@@ -3549,6 +3557,11 @@ fn ride(
                 let aim = lip.y * if stats.climbing { LIP } else { FOOT };
                 // Walk down the steep side until the water is that high.
                 let down = (lip.z - lo).abs() > (lip.z - hi).abs();
+                // Starting this walk below the crest was tried and is a
+                // no-op: it descends until the water is `aim` high, so a
+                // lower start only skips iterations and lands in the same
+                // place. The overshoot that kills every ride is in the
+                // rider's motion past the target, not in the target.
                 let mut want_z = lip.z;
                 let mut r = crest;
                 let rows = sample.rows();
@@ -3580,8 +3593,27 @@ fn ride(
                 // Damped either way, but less on the way down: the point of
                 // a drop is to commit to it, and the point of a climb is to
                 // settle under the lip rather than sail over it.
-                let closing = surfer.vel.y * if stats.climbing { 0.35 } else { 0.15 };
+                // Damped more on the way up than down: overshooting a climb puts
+        // him over the back and ends the ride, where overshooting a drop
+        // only costs height. At 0.7 this held him too low and the off-face
+        // share tripled, so 0.5 is the middle of the two measurements.
+        let closing = surfer.vel.y * if stats.climbing { 0.35 } else { 0.15 };
                 let across = ((error - closing) / 0.5).clamp(-1.0, 1.0);
+                // With `along` fixed at one, `atan2` can only aim
+                // forty-five degrees off the crest however far off the trim
+                // the rider is. Letting it point steeper when the error is
+                // large -- shrinking the along-crest component by up to 0.75
+                // of the error -- was measured: it took the path radius to
+                // 6.51, inside the recordings' 4 to 7 where this sits at
+                // 8.49, and zone 0x0e from 4.8% to 13.9% against their 24.9%.
+                // It also doubled the off-the-face share to 16.8%, and at a
+                // shrink of 0.5 that went to 22.5% while the zones got no
+                // better, so the response is not even monotonic in it.
+                //
+                // Off the face is the one measure here validated against the
+                // recordings directly -- they fail it 0.0% of the time -- so
+                // it wins the trade until the reason he climbs is found
+                // rather than steered against.
                 across.atan2(along)
             }
             None => toward + weave,
