@@ -74,6 +74,22 @@ travels through the geometry but the grid does not translate. `SpeedX` is
 12 at Bells, and a rider carried at even half of that would account for
 most of the gap at both the median and the top end.
 
+Measured, and it matters more than expected. Taking `SpeedX` off the x
+component of the recordings' world velocity gives
+
+```text
+speed on the water   p50 10.51  p90 18.45  max 32.25
+speed vs the wave    p50 16.50  p90 25.10  max 34.95
+```
+
+so the frame changes the median by sixty percent -- and it changes the
+*direction* of our error. Against the world figure ours is too fast at
+13.2; against the wave-relative one it is too slow. The sign of the
+correction is not settled either: subtracting the wave's travel raises the
+figure rather than lowering it, which means the recorded riders are moving
+against `+x` on this beach, and the crest mirroring makes that easy to get
+backwards.
+
 Before tuning any force constant to close this, that has to be settled:
 either measure the recordings' speed *relative to the wave*, or establish
 whether the engine's grid translates. Tuning against a number that

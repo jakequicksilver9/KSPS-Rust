@@ -73,6 +73,10 @@ fn main() {
         // the airborne ones.
         let mut v_air: Vec<f32> = Vec::new();
         let mut v_water: Vec<f32> = Vec::new();
+        let mut v_rel: Vec<f32> = Vec::new();
+        let speed_x = wavedata::find(&table, &row.wavedata)
+            .and_then(|r| r.float(wavedata::SPEED_X_SLOT))
+            .unwrap_or(0.0);
         let step = replay::SAMPLE_EVERY as f32 / 60.0;
         let mut above = 0usize;
         for (i, s) in demo.samples.iter().enumerate() {
@@ -113,6 +117,20 @@ fn main() {
                     + (z - pz).powi(2))
                 .sqrt();
                 let v = d / step;
+                // And the same speed measured **relative to the wave**. The
+                // recordings are world positions, so they carry whatever
+                // motion the wave gives the rider; our own figure is a
+                // velocity across a wave this project holds still. SpeedX is
+                // what the wave travels at, so taking it off the x component
+                // puts both in the same frame.
+                let dx = x - if mirrored { (extent.0 + extent.1) - px } else { px };
+                let rel = ((dx / step - speed_x).powi(2)
+                    + ((y - py) / step).powi(2)
+                    + ((z - pz) / step).powi(2))
+                .sqrt();
+                if rel < 60.0 {
+                    v_rel.push(rel);
+                }
                 if v < 60.0 {
                     if y - profile.at(r).0 > 1.0 {
                         v_air.push(v);
@@ -163,6 +181,10 @@ fn main() {
         println!(
             "  speed on the water  n={:<5} p50 {:6.2}  p90 {:6.2}  max {:6.2}",
             v_water.len(), pct(&mut v_water, 0.5), pct(&mut v_water, 0.9), pct(&mut v_water, 1.0)
+        );
+        println!(
+            "  speed vs the wave   n={:<5} p50 {:6.2}  p90 {:6.2}  max {:6.2}   (SpeedX {speed_x})",
+            v_rel.len(), pct(&mut v_rel, 0.5), pct(&mut v_rel, 0.9), pct(&mut v_rel, 1.0)
         );
         println!(
             "  speed clear of it   n={:<5} p50 {:6.2}  p90 {:6.2}  max {:6.2}",
