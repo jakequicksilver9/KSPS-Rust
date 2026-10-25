@@ -3386,6 +3386,14 @@ fn ride(
         // nearest first. The wave's own authoring picks the line, rather than a
         // distance chosen here.
         const RIDDEN_ZONES: [u8; 4] = [3, 6, 0x0b, 0x0e];
+        // Tried and reverted: keeping the pilot on its current patch when
+        // that patch is already a ridden zone, searching only thirty units
+        // either way. The reasoning was that the recordings cover 78 units of
+        // crest against our 167. It measured worse on nearly everything --
+        // path 1443 against 1117, off the face 29.3% against 9.1%, zone 9 up
+        // to 30.3% from 18.2% -- because a rider who stops looking is carried
+        // into the pocket by the water rather than staying put. The roaming
+        // is a symptom of being carried, not of the search.
         let mut best_x = surfer.x;
         let mut best_gap = f32::MAX;
         let mut probe = surfer.x - 90.0;
