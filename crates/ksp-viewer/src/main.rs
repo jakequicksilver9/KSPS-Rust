@@ -3303,7 +3303,13 @@ fn ride(
     let wave_along = oscillators
         .as_ref()
         .and_then(|o| o.1)
-        .map_or(0.0, |v| if view.cam_breaks_right { v.speed_x } else { -v.speed_x });
+        // **Negated.** The engine's water velocity is `W = (-SpeedX, 0,
+        // -SpeedZ)` (`FUN_005c1d80`, `DAT_00948cc8` / `DAT_00948cac`), so the
+        // along-crest current is minus SpeedX, not plus it. Taken the other
+        // way the drag carries the rider down the line instead of holding him
+        // against the break, which is the most likely reason he covers 167
+        // units of crest where the recordings cover 78.
+        .map_or(0.0, |v| if view.cam_breaks_right { -v.speed_x } else { v.speed_x });
     // Negated: the solver's scale is `f = (-1.0 / s'(u)) * 948cac` with
     // `948cac = SpeedZ`, so a SpeedZ of -7 gives a flow of **+7** along the
     // profile's tangent. Taking it unnegated drove the rider down into the
