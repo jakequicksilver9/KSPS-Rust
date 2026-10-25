@@ -3513,6 +3513,16 @@ fn ride(
                     stats.climbing = !stats.climbing;
                     stats.turned_at = stats.elapsed;
                 }
+                // Every wipeout in a forty-five second run is the same
+                // shape: out at x of 31 to 43, where the wave has tapered
+                // down the line and its crest sits at row 9, the rider climbs
+                // to row 9.5 to 9.8 and zone 0 -- over the back -- catches
+                // him. Clamping the aim and damping the climb harder (0.7
+                // instead of 0.35) was tried: it cut zone 9 from 18.2% to
+                // 10.6% and raised 0x0e from 3.7% to 8.6%, but put him off
+                // the face 24.6% of the time against 9.1% and took the median
+                // speed to 12.83 against the recording's 10.39. Holding a
+                // rider down is not the same as keeping him on the wave.
                 let aim = lip.y * if stats.climbing { LIP } else { FOOT };
                 // Walk down the steep side until the water is that high.
                 let down = (lip.z - lo).abs() > (lip.z - hi).abs();
@@ -3747,7 +3757,16 @@ fn ride(
             *rider_state = surf::Rider::default();
         }
     } else if let Some(why) = ended {
-        info!("wipeout: {why:?} after {:.1} s", surfer.ridden);
+        info!(
+            "wipeout: {why:?} after {:.1} s  at row {:.2} (crest {:.1}) x {:.1} zone {:#04x} height {:.2} speed {:.1}",
+            surfer.ridden,
+            surfer.row,
+            surf::crest_row(&sample, surfer.x),
+            surfer.x,
+            sample.zone(surfer.x, surfer.row),
+            surfer.at.y,
+            surfer.speed,
+        );
         if let Some(stats) = stats.as_mut() {
             stats.wipeouts.push((why, surfer.ridden));
         }
