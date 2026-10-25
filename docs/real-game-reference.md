@@ -51,3 +51,32 @@ two-pole smoothing from `FUN_004df3e0`) puts the view in the same place.
 
 The rider and board models and their animation, which come from the game's own
 data.
+
+
+## The speed comparison may not be comparing the same thing
+
+Our rider's speed on the water runs p50 13.2, p90 14.5, max 18.3. The
+Bells recording runs p50 10.5, p90 18.5, max 32.3, and splitting it by
+whether the rider is clear of the surface shows the fast frames are **on
+the water**, not airborne -- so tricks do not explain it.
+
+Several candidates have been ruled out by measurement: there is no speed
+clamp binding (`top_speed` is 30 and we peak at 18.3); in-plane gravity is
+applied in full; the grab rail is not what real riders use, because states
+0x30 and 0x31 never appear in the demo state census; and the on-water
+height range matches, so they are not taking deeper drops.
+
+What is left is a frame of reference. The recordings' speed is computed
+from **world position deltas** between samples, so it includes any motion
+the wave itself gives the rider. Our figure is the length of `surfer.vel`,
+which is his velocity across a wave this project holds still -- the break
+travels through the geometry but the grid does not translate. `SpeedX` is
+12 at Bells, and a rider carried at even half of that would account for
+most of the gap at both the median and the top end.
+
+Before tuning any force constant to close this, that has to be settled:
+either measure the recordings' speed *relative to the wave*, or establish
+whether the engine's grid translates. Tuning against a number that
+includes a carry we do not model would push every constant the wrong way,
+which is the same mistake as the four metrics that have already had to be
+corrected.
