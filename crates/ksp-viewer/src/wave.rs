@@ -1244,7 +1244,18 @@ fn warped_mesh(
     scale: f32,
     flow: Vec2,
 ) -> Mesh {
-    let nz = grid.z_samples;
+    // **Subdivided across the face.** This used one vertex per authored row
+    // -- fifteen on Bells -- and the whole ridable face spans only about four
+    // units of z across rows 3 to 11, so the crest came out as two or three
+    // big flat quads: side-on the wave read as a folded slab with a sharp top
+    // edge rather than a swell with a rounded crest. The profile is a spline
+    // and `Profile::at` takes a fractional row, so the shape is there to be
+    // sampled; nothing but the step size was missing. The engine surface
+    // alongside this one has subdivided by four since it was written, which
+    // is why *that* mesh looked right in the same frame.
+    const ROW_SUBDIV: usize = 4;
+    let nz = (grid.z_samples - 1) * ROW_SUBDIV + 1;
+    let row_step = 1.0 / ROW_SUBDIV as f32;
     let (b4, b8) = (
         grid.point(0, 0).expect("in range").pos[0],
         grid.point(grid.x_samples - 1, 0).expect("in range").pos[0],
@@ -1291,14 +1302,17 @@ fn warped_mesh(
             _ => 0.0,
         };
         for iz in 0..nz {
-            let row = iz as f32;
+            let row = iz as f32 * row_step;
             let (y, z) = profile.at(row);
             positions.push([x, y, z]);
+            // The authored point this subdivided vertex sits nearest, for
+            // its tint. `iz` now steps in fractions of a row, so it is not an
+            // index into the grid any more.
             let p = grid
                 .point(
                     ((f * (grid.x_samples - 1) as f32).round() as usize)
                         .min(grid.x_samples - 1),
-                    iz,
+                    (row.round() as usize).min(grid.z_samples - 1),
                 )
                 .expect("in range");
             // Foam rides the top of the water, so weight it by height too.
