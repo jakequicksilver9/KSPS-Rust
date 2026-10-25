@@ -3655,7 +3655,25 @@ fn ride(
         // degrees instead of fifty-two, and -- the part that was missing --
         // cuts the fin's lateral coefficient to 0.22 while leaving the drag
         // alone. See the grip chain in `surf::drive`.
-        // Not held by the pilot yet, though, and the reason is not the rail:
+        // Held on a committed turn. The rail cuts the fin's lateral
+        // coefficient to 0.22 and leaves the drag alone, which is how a real
+        // rider turns hard without scrubbing: at a fin of 4.0 every turn
+        // costs speed, and ours turns constantly, which is why the median sat
+        // at 13.2 while the maximum never passed 18.3 against recordings that
+        // reach 30.
+        // **`Move::GrabTurn` is mapped to the wrong states**, which is why
+        // holding the rail cannot work yet. The rail is maneuver codes 4 and
+        // 5, which the engine sets from states 0x30 and 0x31 -- states this
+        // model does not have. Our state machine sends `GrabTurn` to 0x14 and
+        // 0x35, the *snaps*, which take a full-strength turn and carry no
+        // thrust at all. So holding it collapsed the carve thrust from 34.6%
+        // of frames to 2.3% and the rider coasted.
+        //
+        // It still produced the best path radius yet, 5.16 against their 4 to
+        // 7, and the lowest off-the-face at 3.8% -- because a fin at 0.22
+        // really is how a rider turns tightly without scrubbing. The rail is
+        // worth having; it needs 0x30 and 0x31 modelled first, so that
+        // holding it reaches the codes rather than the snaps.
         // with the slip in place and the rail held on every committed turn the
         // ride measured *worse* again -- speed 6.6, swing median 41, off the
         // face 27% -- because a fin at 0.22 for the whole ride cannot hold any
