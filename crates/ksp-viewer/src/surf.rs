@@ -1514,10 +1514,24 @@ pub fn drive(
         // The along-crest part is `0.5 * SpeedX`: the engine forms
         // `vrel = p - current` and then adds `0.5 * current.x` back on x
         // (`DAT_0062e3b4`), which halves the current on that axis alone.
-        let water = Vec2::new(
-            wave_along * 0.5,
-            sample.across_flow(surfer.x, surfer.row, -wave_across),
-        );
+        // **And it is still not applied**, on a measurement that is now
+        // known to be sound. `demozones` runs the viewer's own off-the-face
+        // test over the recordings: the tallest water anywhere in the
+        // cross-section at the rider's x, against the same 0.6 threshold.
+        // Real riders fail it **0.0% of the time**. Ours, with this flow in,
+        // fail it 44.4% -- against 9.1% without. It carries him down the line
+        // past where the wave is tall enough to ride, and the zone
+        // distribution looking closer with it in is the right zone numbers at
+        // the wrong end of them: those zones span columns 9 to 14, the
+        // recordings sit at the tall end and we end up at the short one.
+        //
+        // So the shape is recovered, the spline is fitted, and the sign and
+        // bound are settled -- but something still carries him too far along
+        // the crest, and until that is found this makes it worse. The term is
+        // `sample.across_flow(surfer.x, surfer.row, -wave_across)` when it is
+        // wanted.
+        let _ = wave_across;
+        let water = Vec2::new(wave_along * 0.5, 0.0);
         let vrel = surfer.vel - water;
 
         let mut force = Vec2::ZERO;

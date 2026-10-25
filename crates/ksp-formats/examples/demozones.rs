@@ -66,6 +66,7 @@ fn main() {
         for mirrored in [!demo.level.eq_ignore_ascii_case("Pipeline 2"), demo.level.eq_ignore_ascii_case("Pipeline 2")] {
         let mut seen = [0usize; 32];
         let mut off = 0usize;
+        let mut short = 0usize;
         let mut above = 0usize;
         for (i, s) in demo.samples.iter().enumerate() {
             let frame = i * replay::SAMPLE_EVERY as usize;
@@ -102,6 +103,19 @@ fn main() {
                 continue;
             }
             seen[surface.zone(surface.column_of(x), r).min(31) as usize] += 1;
+            // The viewer's "off the face" test, applied to the recordings:
+            // the tallest water anywhere in the cross-section at the rider's
+            // x, against the same 0.6 threshold. If real riders fail it too,
+            // it measures "the wave is short here" and not "he has left it".
+            let mut top = f32::MIN;
+            let mut rr = 0.0;
+            while rr <= rows {
+                top = top.max(profile.at(rr).0);
+                rr += 1.0;
+            }
+            if top < 0.6 {
+                short += 1;
+            }
         }
 
         let total: usize = seen.iter().sum();
@@ -113,6 +127,10 @@ fn main() {
         );
         println!(
             "  {total} samples on the surface, {above} clear of it, {off} off the cross-section"
+        );
+        println!(
+            "  the viewer's off-the-face test would call {short} of them off the wave ({:.1}%)",
+            100.0 * short as f32 / total.max(1) as f32
         );
         let mut rank: Vec<(usize, usize)> = seen
             .iter()
