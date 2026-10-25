@@ -2124,8 +2124,16 @@ pub fn drive(
         // 2701, which read as a board that had stopped turning (swing median
         // 0.59) and a rider running along the crest at 21 units a second.
         surfer.prelaunch = PRELAUNCH_ZONES.contains(&here);
-        if let Some(w) = watch.as_deref_mut() {
-            w.zone_seen[here.min(31) as usize] += 1;
+        // Riding frames only. A fall throws the rider out the back and the
+        // sequence runs about four seconds, so three wipeouts in a
+        // forty-five second run is a quarter of it spent in zone 0 -- which
+        // is what this reported, and it is the fall, not the ride. The
+        // recordings this is compared against are expert play that rarely
+        // falls, so counting ours would compare different things.
+        if surfer.fall.is_none() {
+            if let Some(w) = watch.as_deref_mut() {
+                w.zone_seen[here.min(31) as usize] += 1;
+            }
         }
         if surfer.prelaunch {
             if let Some(w) = watch.as_deref_mut() {
@@ -2325,7 +2333,18 @@ pub fn drive(
     // the rider is wiped out at the one moment the engine is about to throw
     // him into the air -- and the board physics skips `FUN_004b0dd0`, the
     // zone falls, for the whole of `0x57`.
-    if !paddling && !surfer.airborne && !surfer.prelaunch && surfer.landing <= 0.0 {
+    // **`prone`, not `paddling`.** `paddling` here is `can_thrust()`, which is
+    // true for prone *and* surfing -- so gating on `!paddling` skipped every
+    // one of these checks for the whole of a ride. The zone falls, the
+    // backwards slide, the burial and the off-wave timer were all dead while
+    // riding, which is why a rider could sit in zone 0 -- off the back of the
+    // authored grid -- for a quarter of a ride without the ride ending.
+    //
+    // The engine does the opposite: `FUN_004b0dd0` accumulates the zone falls
+    // while riding and is skipped only in state 0x57. Lying down is board mode
+    // 4, which has its own fall types (0xA when the board is not upright, 0xB
+    // in regions 5 and 0xc) rather than these.
+    if !prone && !surfer.airborne && !surfer.prelaunch && surfer.landing <= 0.0 {
         // Where the wave says he is.
         // Upside down: the board's own up against the world's, which is what
         // the preamble tests alongside the surface normal.
