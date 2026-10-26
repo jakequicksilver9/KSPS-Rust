@@ -232,6 +232,16 @@ pub const LANDING_KICK: f32 = -4.5;
 /// tenth of the evidence.
 #[derive(Debug, Default)]
 pub struct Watch {
+    /// Rows the wave moved the rider through while he was barely moving
+    /// across it, and frames counted. If the break's warp sweeps the
+    /// cross-section past a stationary rider, this is where it shows.
+    pub drift_rows: f32,
+    pub drift_frames: u32,
+    /// The same for a rider who *is* moving across, for scale.
+    pub own_rows: f32,
+    /// Last frame's row, kept here because the surfer's own `was` is
+    /// refreshed before this point.
+    pub prev_row: Option<f32>,
     /// Frames the carve thrust actually drove the board on.
     pub carving: u32,
     /// Frames the carve state was on but the clip-pick gate withheld it.
@@ -2181,6 +2191,16 @@ pub fn drive(
         if surfer.fall.is_none() {
             if let Some(w) = watch.as_deref_mut() {
                 w.zone_seen[here.min(31) as usize] += 1;
+                let moved_rows = w.prev_row.map_or(0.0, |p| (surfer.row - p).abs());
+                w.prev_row = Some(surfer.row);
+                // Barely moving across the wave: anything his row does now is
+                // the wave doing it, not him.
+                if surfer.vel.y.abs() < 1.0 {
+                    w.drift_rows += moved_rows;
+                    w.drift_frames += 1;
+                } else {
+                    w.own_rows += moved_rows;
+                }
             }
         }
         if surfer.prelaunch {

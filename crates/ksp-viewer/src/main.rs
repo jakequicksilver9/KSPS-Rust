@@ -4079,6 +4079,13 @@ fn ride(
                 watch.0.best_tip,
                 surf::LAUNCH_TIP
             );
+            info!(
+                "  rows the wave moved him through while he was still: {:.1} over {} frames ({:.4}/frame); rows he moved himself: {:.1}",
+                watch.0.drift_rows,
+                watch.0.drift_frames,
+                watch.0.drift_rows / watch.0.drift_frames.max(1) as f32,
+                watch.0.own_rows,
+            );
             let d = watch.0.riding.max(1) as f32;
             info!(
                 "  of {} riding frames: carve drove {} ({:.1}%), gate withheld {} ({:.1}%), no control {} ({:.1}%)",
