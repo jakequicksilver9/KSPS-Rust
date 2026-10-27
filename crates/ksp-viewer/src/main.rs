@@ -964,7 +964,19 @@ impl RideStats {
                 spans[spans.len() - 1]
             );
         }
-        info!("    the demos: path turn p50 26-72, p90 251-435; radius p50 4-7");
+        // **Recomputed, because "26-72" was not this quantity either.**
+        // That was a hardcoded string from another example. `takeoff` now
+        // runs the harness's own formula over the recordings: on Bells the
+        // path turns at p50 94.5 on water and 85.6 over every frame, with a
+        // radius of 6.89 and 6.55. Mundaka and Pipeline turn harder still,
+        // p50 124.8 and 161.8 on water.
+        //
+        // So the path's turn was never out of band -- ours is 83 against
+        // their 85.6 on the same basis -- and what is off is the radius,
+        // which is tighter than theirs rather than looser.
+        info!(
+            "    the Bells demo: path turn p50 94.5 on water, 85.6 over every frame, p90 245.8; radius p50 6.89"
+        );
         line("break travels /s", &self.peak_rate);
         line("distance from break", &self.gap);
         line("where the rider is (x)", &self.rider_x);

@@ -309,6 +309,67 @@ fn main() {
                 dwell[dwell.len() - 1]
             );
         }
+        // **The path's own turning, both ways round.** The harness compares
+        // itself against "the demos give p50 26-72 deg/s and a radius of
+        // 4-7", and that figure is a hardcoded string whose provenance is a
+        // different example. Three other references in this project turned
+        // out to be measuring something else, so this recomputes it here with
+        // the harness's own formula: the rate the direction of travel in the
+        // (x, z) plane changes, and the radius it implies. Reported over
+        // on-water frames and over every frame, because the harness counts
+        // every frame and an air travels in a straight line.
+        for on_water_only in [true, false] {
+            let mut turn: Vec<f32> = Vec::new();
+            let mut radius: Vec<f32> = Vec::new();
+            let mut prev_ang: Option<f32> = None;
+            for i in 1..frames.len() {
+                let (Some(a), Some(b)) = (&frames[i - 1], &frames[i]) else {
+                    prev_ang = None;
+                    continue;
+                };
+                if on_water_only && (!a.on_water || !b.on_water) {
+                    prev_ang = None;
+                    continue;
+                }
+                let (dx, dz) = (b.pos[0] - a.pos[0], b.pos[2] - a.pos[2]);
+                let len = (dx * dx + dz * dz).sqrt();
+                if len <= 1e-3 {
+                    continue;
+                }
+                let ang = dz.atan2(dx);
+                if let Some(was) = prev_ang {
+                    let mut d = ang - was;
+                    while d > std::f32::consts::PI {
+                        d -= std::f32::consts::TAU;
+                    }
+                    while d < -std::f32::consts::PI {
+                        d += std::f32::consts::TAU;
+                    }
+                    let rate = d.abs().to_degrees() / step;
+                    if rate < 2000.0 {
+                        turn.push(rate);
+                        if d.abs() > 1e-4 {
+                            radius.push(len / d.abs());
+                        }
+                    }
+                }
+                prev_ang = Some(ang);
+            }
+            if turn.is_empty() {
+                continue;
+            }
+            turn.sort_by(f32::total_cmp);
+            radius.sort_by(f32::total_cmp);
+            let q = |v: &Vec<f32>, p: f32| v[((v.len() - 1) as f32 * p) as usize];
+            println!(
+                "      path turn ({}) p10 {:.1}  p50 {:.1}  p90 {:.1}   radius p50 {:.2}",
+                if on_water_only { "on water" } else { "every frame" },
+                q(&turn, 0.1),
+                q(&turn, 0.5),
+                q(&turn, 0.9),
+                if radius.is_empty() { 0.0 } else { q(&radius, 0.5) }
+            );
+        }
         println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
         let (sx, mx, hx) = pct(&mut dx);
         println!("      crossing rate /s       p10 {sz:.2}  p50 {mz:.2}  p90 {hz:.2}");
