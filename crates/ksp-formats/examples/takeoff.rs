@@ -262,6 +262,51 @@ fn main() {
                 100.0 * ratio[ratio.len() - 1],
             );
         }
+        // **How often a real rider reverses across the face.** Our pilot's
+        // across-face term is bang-bang -- it saturates on any error over
+        // half a unit -- so the rider zig-zags, and the path's turn has a
+        // median of 115 degrees a second against these recordings' 26 to 72
+        // while matching them at p90. That is the signature of turning
+        // constantly rather than turning hard occasionally. This measures the
+        // thing to match: the time between sign changes of the across-face
+        // velocity, on the water.
+        let mut dwell: Vec<f32> = Vec::new();
+        let mut sign = 0i32;
+        let mut since = 0.0f32;
+        for i in 1..frames.len() {
+            let (Some(a), Some(b)) = (&frames[i - 1], &frames[i]) else {
+                continue;
+            };
+            if !a.on_water || !b.on_water {
+                continue;
+            }
+            let dz = b.pos[2] - a.pos[2];
+            let now = if dz > 0.05 {
+                1
+            } else if dz < -0.05 {
+                -1
+            } else {
+                sign
+            };
+            since += step;
+            if now != 0 && sign != 0 && now != sign {
+                dwell.push(since);
+                since = 0.0;
+            }
+            sign = now;
+        }
+        if !dwell.is_empty() {
+            dwell.sort_by(f32::total_cmp);
+            let q = |p: f32| dwell[((dwell.len() - 1) as f32 * p) as usize];
+            println!(
+                "      {} reversals across the face: held p10 {:.2}s  p50 {:.2}s  p90 {:.2}s  max {:.2}s",
+                dwell.len(),
+                q(0.1),
+                q(0.5),
+                q(0.9),
+                dwell[dwell.len() - 1]
+            );
+        }
         println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
         println!("      crossing rate /s       p10 {sz:.2}  p50 {mz:.2}  p90 {hz:.2}");
         println!("      across the face /s     p10 {sa:.2}  p50 {ma:.2}  p90 {ha:.2}   dy/dz {:.2}",

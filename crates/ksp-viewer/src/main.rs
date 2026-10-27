@@ -631,6 +631,10 @@ struct RideStats {
     heading: Vec<f32>,
     /// Last frame's row, for the rate above.
     prev_row_for_rate: Option<f32>,
+    /// Frames where there is no wave at his x: the tallest water in the
+    /// cross-section there is under `ON_THE_WAVE`. This is the test
+    /// `demozones` applies to the recordings, which fail it 0.0% of the time.
+    off_face: usize,
     /// Frames spent off the water.
     air: usize,
     /// Frames with a break in effect, rather than flat water.
@@ -740,6 +744,7 @@ impl RideStats {
             rows: Vec::new(),
             off: Vec::new(),
             heading: Vec::new(),
+            off_face: 0,
             air: 0,
             breaking: 0,
             tubed: 0,
@@ -825,12 +830,23 @@ impl RideStats {
         if !self.on_rows.is_empty() {
             let (lo, hi) = span(&self.on_rows);
             let (clo, chi) = span(&self.on_crest);
-            // "Behind" is not a side of the crest -- which side is the face
-            // depends on the wave -- so it is counted where it can be seen:
-            // water with no slope under him is not a face.
+            // **This is a slope test, and it was labelled as two different
+            // things.** `slope < 0.15` was printed both as "off the face" and
+            // as "on flat water beside the wave", and the recordings' 0.0%
+            // that it was compared against is neither: that figure comes from
+            // `demozones` applying the real test -- the tallest water
+            // anywhere in the cross-section at the rider's x, against
+            // `ON_THE_WAVE` -- so it asks whether there is a wave where he is,
+            // not whether the patch under him is tilted.
+            //
+            // The two differ most exactly where this project has been trying
+            // to put the rider. The zone the recordings' rider spends 30.9%
+            // of his frames in is 0x0e, the trough, and a trough is flat, so
+            // a rider who is correctly down there fails the slope test and
+            // passes the real one. The real share is printed below.
             let behind = self.slope.iter().filter(|s| **s < 0.15).count();
             info!(
-                "  on a standing wave: row {lo:.2}..{hi:.2}, crest {clo:.1}..{chi:.1},                  off the face {:.1}% of the time",
+                "  on a standing wave: row {lo:.2}..{hi:.2}, crest {clo:.1}..{chi:.1},                  no slope under him {:.1}% of the time",
                 100.0 * behind as f32 / self.slope.len().max(1) as f32
             );
             line("height up the face", &self.up_face);
@@ -858,9 +874,13 @@ impl RideStats {
                 "  the Bells demo:  |change in height| /s  p10 0.07  p50 1.44  p90 5.54   (crossing /s p10 1.14  p50 6.48  p90 13.19)"
             );
             line("slope under him", &self.slope);
+            info!(
+                "  off the face {:.1}% of the time -- no wave at his x at all (the demos: 0.0%)",
+                100.0 * self.off_face as f32 / self.slope.len().max(1) as f32
+            );
             let flat = self.slope.iter().filter(|s| **s < 0.15).count();
             info!(
-                "  on flat water beside the wave {:.1}% of the time",
+                "  and on water with no slope under him {:.1}% of the time",
                 100.0 * flat as f32 / self.slope.len().max(1) as f32
             );
         }
@@ -3718,7 +3738,21 @@ fn ride(
                 }
                 // Along the crest towards the break, with a push across the
                 // face sized by how far off that line he is.
-                let along = if toward == 0.0 { 1.0 } else { -1.0 };
+                // **Proportional, not flat out.** This was `+-1` whatever
+                // the distance, so the pilot drove at the pocket at full tilt
+                // and sailed past it: his x has a p90 of 97 and a max of 135
+                // against a target of 63 and the Bells recording's own 82 and
+                // 96. There was also no hold-station case at all -- `toward`
+                // is 0 both when the target is to the right and when he is
+                // already on it, so standing on the pocket drove him off it
+                // to the right until he was far enough away to turn round.
+                //
+                // Easing it off over the last `SETTLE` units gives him
+                // somewhere to stop. At the target the along-crest component
+                // goes to zero and the heading points straight across the
+                // face, which is a surfer pumping on the spot.
+                const SETTLE: f32 = 24.0;
+                let along = ((best_x - surfer.x) / SETTLE).clamp(-1.0, 1.0);
                 // Damped on how fast he is already crossing, not just on
                 // where he is. With the whole of gravity driving him down the
                 // face the dynamics are quick, and a pilot that only reacts
@@ -4110,6 +4144,9 @@ fn ride(
             stats.gap.push((best_x - surfer.x).abs());
             stats.pocket.push(best_x);
             stats.rider_x.push(surfer.x);
+            if surf::wave_height_at(&sample, surfer.x) < surf::ON_THE_WAVE {
+                stats.off_face += 1;
+            }
             stats.pocket_y.push(best_y);
             // A distribution cannot tell a break that drifts from one that
             // jitters, and the two want different answers: a drift is the
