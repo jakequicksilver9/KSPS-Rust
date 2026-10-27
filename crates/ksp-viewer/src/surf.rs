@@ -188,15 +188,12 @@ pub const PRELAUNCH_ZONES: [u8; 3] = [0x0b, 3, 6];
 /// the recordings -- speed, path turn and path radius -- at the cost of the
 /// air share.
 ///
-/// **More airs make the rider slower**, which is backwards: the recordings
-/// have both 39.2% airborne and a median speed of 8.7 to 10.4. The reason is
-/// the landing. `0x11` zeroes his momentum on entry -- which is recovered,
-/// `FUN_004aefb0` does it -- and gives back only `LANDING_KICK` along `-Z`
-/// when it ends, so fifteen landings in forty-five seconds is fifteen restarts
-/// from a standstill. Whatever lets a real rider keep his speed through a
-/// landing is not recovered, and that, not the launch, is what stands between
-/// this and their air share.
-pub const CLIMB_TO_LAUNCH: f32 = 3.0;
+/// That sweep was run while a landing still zeroed the rider's momentum,
+/// which made more airs cost speed. It does not any more -- see the landing
+/// -- and the trade reversed: at 2.0 the speed is 9.55, the middle of their
+/// 8.7 to 10.4, with 30.4% of frames airborne and sixteen launches against
+/// their thirteen and a half. So 2.0 is what is kept.
+pub const CLIMB_TO_LAUNCH: f32 = 2.0;
 
 /// How far the board has to be tipped past the surface to launch from
 /// `0x57`: `-(Z . n) > 0.65`, `DAT_00633020`, tested at `0x4d0c7a`.
@@ -2476,10 +2473,15 @@ pub fn drive(
     if surfer.landing > 0.0 {
         surfer.landing -= dt;
         if surfer.landing <= 0.0 {
-            // What `0x11` gives back on its way out, and the only speed a
-            // rider has when it ends.
-            surfer.vel.y += LANDING_KICK;
-            surfer.speed = surfer.vel.length();
+            // **No shove.** `p.z -= 4.5` on the way out of `0x11` is the
+            // other half of the same state's `p = mass * (0,0,0)` on the way
+            // in: it is what gives a rider his motion back when the landing
+            // has taken all of it. The zeroing is gone, because the
+            // recordings keep 97% to 129% of their speed through a touchdown,
+            // and the shove cannot stay without it -- applied on top of a
+            // velocity that was never cleared it is not a restart but a
+            // sideways kick, and it put the path's turn at 90 to 115 degrees
+            // a second against the recordings' 26 to 72.
         }
     }
 
@@ -2510,8 +2512,29 @@ pub fn drive(
             // hops keeps his speed through the landing and hops again, and
             // forty-five seconds walked 2626 units of path against the
             // recordings' 669.
-            surfer.vel = Vec2::ZERO;
-            surfer.speed = 0.0;
+            // **Measured, and it does not.** `takeoff` times the speed over
+            // the four frames before touchdown against the four after. On
+            // Bells, across nineteen landings, the rider keeps a median of
+            // 129% of his speed and **never less than 97%**; on Pipeline
+            // 127%. He comes out of a landing faster than he went in, because
+            // he lands lower down the face than he left it and the
+            // height-for-speed trade pays him for the drop. (Mundaka reads
+            // 51%, and Mundaka is the replay with 1.55 keys a frame, whose
+            // speeds are already documented here as unusable.)
+            //
+            // So `0x11`'s `p = mass * (0,0,0)` at `0x4d546f` is real but is
+            // not what ends an ordinary air. The census has the airborne
+            // frames going to the trick states -- `0x12` is 1.1% of frames
+            // and `0x25` is 0.4% of a third of the ride spent in the air --
+            // so `0x11` is one particular landing and not the common one.
+            // Which states the other landings pass through is not recovered.
+            //
+            // The brake was also justified by a path of 2626 units against
+            // the recordings' 669, and that was measured with a pilot that
+            // rode the whitewater at the steepest water on the wave. What the
+            // engine does at `0x4b2dde` is re-project the horizontal momentum
+            // onto the surface **keeping its magnitude**, which is what this
+            // does by leaving the velocity alone.
             surfer.landing = LANDING_SECONDS;
         }
     } else {

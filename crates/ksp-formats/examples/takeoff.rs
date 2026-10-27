@@ -208,6 +208,60 @@ fn main() {
                 if mean(&xs[..n / 8]) < mean(&xs[n - n / 8..]) { "rising x" } else { "falling x" },
             );
         }
+        // **What a landing does to speed.** Our model zeroes the rider's
+        // momentum when he touches down, on the reading that `0x11` does, and
+        // the consequence is that more airs make him slower -- which cannot
+        // be right when the recordings are 39.2% airborne at a median speed
+        // of 8.7 to 10.4. So measure it: the speed over the four frames
+        // before touchdown against the four after.
+        let speed_at = |i: usize| -> Option<f32> {
+            let (a, b) = (frames.get(i)?.as_ref()?, frames.get(i + 1)?.as_ref()?);
+            Some(
+                ((b.pos[0] - a.pos[0]).powi(2)
+                    + (b.pos[1] - a.pos[1]).powi(2)
+                    + (b.pos[2] - a.pos[2]).powi(2))
+                .sqrt()
+                    / step,
+            )
+        };
+        let mut before: Vec<f32> = Vec::new();
+        let mut after: Vec<f32> = Vec::new();
+        let mut ratio: Vec<f32> = Vec::new();
+        for i in 2..frames.len().saturating_sub(3) {
+            let (Some(p), Some(n)) = (&frames[i], &frames[i + 1]) else {
+                continue;
+            };
+            // Touchdown: clear of the water, then on it.
+            if p.on_water || !n.on_water {
+                continue;
+            }
+            let (Some(b), Some(a)) = (speed_at(i - 2), speed_at(i + 1)) else {
+                continue;
+            };
+            if b > 60.0 || a > 60.0 {
+                continue;
+            }
+            before.push(b);
+            after.push(a);
+            if b > 1.0 {
+                ratio.push(a / b);
+            }
+        }
+        if !ratio.is_empty() {
+            let m = |v: &mut Vec<f32>| {
+                v.sort_by(f32::total_cmp);
+                v[v.len() / 2]
+            };
+            println!(
+                "      {} landings: speed p50 {:.2} before -> {:.2} after, kept p50 {:.0}%  (min {:.0}%, max {:.0}%)",
+                ratio.len(),
+                m(&mut before),
+                m(&mut after),
+                100.0 * m(&mut ratio),
+                100.0 * ratio[0],
+                100.0 * ratio[ratio.len() - 1],
+            );
+        }
         println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
         println!("      crossing rate /s       p10 {sz:.2}  p50 {mz:.2}  p90 {hz:.2}");
         println!("      across the face /s     p10 {sa:.2}  p50 {ma:.2}  p90 {ha:.2}   dy/dz {:.2}",
