@@ -173,6 +173,33 @@ fn main() {
             "  the viewer's off-the-face test would call {short} of them off the wave ({:.1}%)",
             100.0 * short as f32 / total.max(1) as f32
         );
+        // How fast the wave's own accumulator advances. The replay saves it
+        // once per frame (`FUN_004eba40`), and it is the integral of the
+        // eased `SpeedX` in world units -- the quantity that moves the
+        // oscillator phase and the breaking-line warp through a grid that
+        // does not itself move. So this is the rate at which the wave's shape
+        // travels past a stationary rider, which is the thing that decides
+        // how fast his row changes when he is not steering.
+        let mut rates: Vec<f32> = Vec::new();
+        for w in demo.track.windows(2) {
+            let d = (w[1].value - w[0].value) / (1.0 / 60.0);
+            if d.is_finite() && d.abs() < 500.0 {
+                rates.push(d.abs());
+            }
+        }
+        {
+            let mut r = rates.clone();
+            r.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if !r.is_empty() {
+                println!(
+                    "  wave accumulator advances at p10 {:.2}  p50 {:.2}  p90 {:.2}  max {:.2} units/s  (SpeedX {speed_x})",
+                    r[r.len() / 10],
+                    r[r.len() / 2],
+                    r[r.len() * 9 / 10],
+                    r[r.len() - 1],
+                );
+            }
+        }
         let pct = |v: &mut Vec<f32>, p: f32| -> f32 {
             if v.is_empty() { return 0.0; }
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
