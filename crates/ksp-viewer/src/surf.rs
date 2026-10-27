@@ -205,6 +205,32 @@ pub const HOP_ACROSS: f32 = -2.5;
 pub const HOP_UP_FLOOR: f32 = 0.9;
 pub const HOP_UP_CEILING: f32 = 5.0;
 
+/// What entering the first airborne state `0x12` adds to the rider's rise,
+/// and what it then keeps of it.
+///
+/// `VERTICAL_MODEL`'s table: the `0x12` branch does `y += 20.0` and then
+/// `y = FUN_004c8d20(0) * y * 0.59`, with the unrecovered factor taken as 1.
+/// There is a second form that adds 25.0 instead, gated on a dot product
+/// against 0.93 and a test this project has not recovered; the 20.0 form is
+/// the one used here because it is the branch the table marks as the
+/// ordinary one.
+///
+/// 0.59 is `DECAYS[1]`.
+pub const AIR_RISE: f32 = 20.0;
+pub const AIR_RISE_DECAY: f32 = 0.59;
+
+/// What `0x12`'s entry keeps of the along-crest velocity: `x *= 0.85`.
+pub const AIR_ALONG_KEEP: f32 = 0.85;
+
+/// The highest row a take-off happens from.
+///
+/// `takeoff` measures where the recordings leave the water: row min 1.23,
+/// p10 2.98, p50 4.46, p90 6.08, max 9.01 of fourteen. They go up to leave,
+/// but from the face -- not from the crest, which on Bells is row 9. Launching
+/// near the crest threw the rider above a wave that then rose under him and
+/// ended three rides over the back in forty-five seconds.
+pub const LAUNCH_ROW_CEILING: f32 = 6.5;
+
 /// What the hop keeps of the along-crest velocity, `DAT_0062e478`.
 pub const HOP_ALONG_KEEP: f32 = 0.6;
 
@@ -2327,7 +2353,8 @@ pub fn drive(
         // these three zones are most of a ride, so testing them on their own
         // would leave a rider permanently in a state with no steering, which
         // is the latch this was already once broken by.
-        let climbing_hard = surfer.vertical >= CLIMB_TO_LAUNCH;
+        let climbing_hard = surfer.vertical >= CLIMB_TO_LAUNCH
+            && surfer.row <= LAUNCH_ROW_CEILING;
         surfer.prelaunch = climbing_hard && PRELAUNCH_ZONES.contains(&here);
         // Riding frames only. A fall throws the rider out the back and the
         // sequence runs about four seconds, so three wipeouts in a
@@ -2382,13 +2409,26 @@ pub fn drive(
             // two in the recordings, not a state a rider waits in.
             if -normal.z > LAUNCH_TIP || climbing_hard {
                 // Twice, because `0x57` and then `0x12`'s entry both apply it.
-                for _ in 0..2 {
-                    surfer.vel.y =
-                        (HOP_ACROSS_KEEP * surfer.vel.y + HOP_ACROSS).min(0.0);
-                    surfer.vertical =
-                        surfer.vertical.clamp(HOP_UP_FLOOR, HOP_UP_CEILING);
-                    surfer.vel.x *= HOP_ALONG_KEEP;
-                }
+                // **One branch, not two.** `VERTICAL_MODEL`'s table is a
+                // state-gated dispatch and its rows are alternatives, so a
+                // launch applies exactly one of them. This applied the hop
+                // row twice, and then the hop row followed by the `0x12` row,
+                // and neither is what the table says. The state a rider
+                // enters out of `0x57` is `0x12` -- the census has it as the
+                // first airborne state, playing `IDLE_ON_AIR` and going on to
+                // `0xb` and `0x1` -- so the `0x12` row is the one that runs:
+                //
+                //     x -= 0.28 * this[0x9e8],  z = 0,
+                //     y += 20.0,  y = FUN_004c8d20(0) * y * 0.59,  x *= 0.85
+                //
+                // `0x9e8` is not identified so that term is left out, and
+                // `FUN_004c8d20(0)` is taken as 1 as everywhere else here.
+                // The hop row -- the one with the [0.9, 5.0] clamp, which is
+                // gated on `this[0xf5] != 0` -- belongs to a different
+                // transition and is not this one.
+                surfer.vertical = (surfer.vertical + AIR_RISE) * AIR_RISE_DECAY;
+                surfer.vel.y = 0.0;
+                surfer.vel.x *= AIR_ALONG_KEEP;
                 surfer.speed = surfer.vel.length();
                 surfer.airborne = true;
                 surfer.prelaunch = false;
