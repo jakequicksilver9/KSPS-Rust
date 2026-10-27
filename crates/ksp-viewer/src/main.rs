@@ -615,10 +615,22 @@ struct RideStats {
     turn: Vec<f32>,
     row: Vec<f32>,
     along: Vec<f32>,
+    /// The velocity's own two components, and the rate his grid row changes.
+    ///
+    /// The crossing rate above is `|dz|/dt` of where the board is, and on the
+    /// upper face that is nearly nothing however hard he is climbing: rows 6
+    /// to 10 of Bells all sit at z -23 to -22, so the face is near vertical
+    /// there and the cross-section projection absorbs the across-wave push.
+    /// These say what the velocity actually is before the surface answers.
+    vel_along: Vec<f32>,
+    vel_across: Vec<f32>,
+    row_rate: Vec<f32>,
     height: Vec<f32>,
     rows: Vec<f32>,
     off: Vec<f32>,
     heading: Vec<f32>,
+    /// Last frame's row, for the rate above.
+    prev_row_for_rate: Option<f32>,
     /// Frames spent off the water.
     air: usize,
     /// Frames with a break in effect, rather than flat water.
@@ -709,6 +721,10 @@ impl RideStats {
             turn: Vec::new(),
             row: Vec::new(),
             along: Vec::new(),
+            vel_along: Vec::new(),
+            vel_across: Vec::new(),
+            row_rate: Vec::new(),
+            prev_row_for_rate: None,
             height: Vec::new(),
             rows: Vec::new(),
             off: Vec::new(),
@@ -779,6 +795,9 @@ impl RideStats {
         line("steer yaw rate, deg/s", &self.turn);
         line("crossing rate /s", &self.row);
         line("along-crest rate /s", &self.along);
+        line("|v| along the crest", &self.vel_along);
+        line("|v| across the face", &self.vel_across);
+        line("rows crossed /s", &self.row_rate);
         let span = |v: &[f32]| {
             (
                 v.iter().cloned().fold(f32::MAX, f32::min),
@@ -3569,21 +3588,14 @@ fn ride(
                 // the face 24.6% of the time against 9.1% and took the median
                 // speed to 12.83 against the recording's 10.39. Holding a
                 // rider down is not the same as keeping him on the wave.
-                // **Go for the lip now and then.** A real ride is a third
-                // airs -- 15.3% of demo frames are the grab states alone --
-                // and ours is at 0.0%, because the launch only fires from
-                // zones 7, 8, 0xf, 0x10 and 2, and a pilot trimming at 0.55
-                // of the lip's height never reaches them. Real riders climb
-                // to the lip deliberately and get thrown; that is where airs
-                // come from, and without it the whole air cycle -- 0x57, the
-                // hop, 0x12, 0xb, 0x11 -- is dead code.
-                //
-                // So every third climb reaches for the lip instead of
-                // trimming under it.
-                const REACH_EVERY: u32 = 3;
-                let going_for_it = stats.climbs % REACH_EVERY == REACH_EVERY - 1;
-                let top = if going_for_it { 0.98 } else { LIP };
-                let aim = lip.y * if stats.climbing { top } else { FOOT };
+                // Reaching for the lip on every third climb was tried, to
+                // get the air cycle to fire at all. It was the wrong fix for
+                // the right problem: the launch was gated on zones the
+                // recordings never visit, so no aim could have reached it,
+                // and `takeoff` shows real riders leaving the water from the
+                // upper face -- zones 0x0b, 0x03 and 0x06 -- rather than off
+                // the lip. The pump cycle already goes there.
+                let aim = lip.y * if stats.climbing { LIP } else { FOOT };
                 // Walk down the steep side until the water is that high.
                 let down = (lip.z - lo).abs() > (lip.z - hi).abs();
                 // Starting this walk below the crest was tried and is a
@@ -4090,6 +4102,12 @@ fn ride(
         }
         stats.off.push(surfer.off_line);
         stats.heading.push(surfer.heading.sin().abs());
+        stats.vel_along.push(surfer.vel.x.abs());
+        stats.vel_across.push(surfer.vel.y.abs());
+        if let Some(prev) = stats.prev_row_for_rate {
+            stats.row_rate.push((surfer.row - prev).abs() / dt.max(1e-4));
+        }
+        stats.prev_row_for_rate = Some(surfer.row);
         // Rates, as `ridestats` measures them: world units a second across
         // the face and along the crest, from where the board actually is
         // rather than from the query.
@@ -4101,6 +4119,16 @@ fn ride(
         }
         stats.last = Some(surfer.at);
         if stats.elapsed >= stats.seconds {
+            info!(
+                "  across the face he asked for {:.1} units and the water gave him {:.1} ({:.0}% kept)",
+                watch.0.want_across,
+                watch.0.kept_across,
+                100.0 * watch.0.kept_across / watch.0.want_across.max(1e-4),
+            );
+            info!(
+                "    of which {:.1} was height and {:.1} was z; his own height moved {:.1}",
+                watch.0.kept_y, watch.0.kept_z, watch.0.moved_y,
+            );
             info!(
                 "  pre-launch {} frames, {} launches, best tip {:.3} (needs > {})",
                 watch.0.saw_prelaunch,

@@ -154,10 +154,45 @@ fn main() {
             }
         }
         println!(
-            "{name:14} {:<14} {here_airs:>3} take-offs in {} resolved frames",
+            "{name:14} {:<14} wave {} scale {:.2}  {here_airs:>3} take-offs in {} resolved frames",
             demo.level,
+            row.wave,
+            row.scale,
             frames.iter().filter(|f| f.is_some()).count()
         );
+        // Per replay, the two rates our harness prints for the rebuild, so
+        // Bells can be compared against Bells rather than against a range
+        // pooled over three different waves.
+        let mut dy: Vec<f32> = Vec::new();
+        let mut dz: Vec<f32> = Vec::new();
+        let mut arc: Vec<f32> = Vec::new();
+        for i in 1..frames.len() {
+            let (Some(a), Some(b)) = (&frames[i - 1], &frames[i]) else {
+                continue;
+            };
+            if !a.on_water || !b.on_water {
+                continue;
+            }
+            let (ey, ez) = ((b.pos[1] - a.pos[1]).abs(), (b.pos[2] - a.pos[2]).abs());
+            dy.push(ey / step);
+            dz.push(ez / step);
+            arc.push((ey * ey + ez * ez).sqrt() / step);
+        }
+        let pct = |v: &mut Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            if v.is_empty() {
+                return (0.0, 0.0, 0.0);
+            }
+            let q = |p: f32| v[((v.len() - 1) as f32 * p) as usize];
+            (q(0.1), q(0.5), q(0.9))
+        };
+        let (sy, my, hy) = pct(&mut dy);
+        let (sz, mz, hz) = pct(&mut dz);
+        let (sa, ma, ha) = pct(&mut arc);
+        println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
+        println!("      crossing rate /s       p10 {sz:.2}  p50 {mz:.2}  p90 {hz:.2}");
+        println!("      across the face /s     p10 {sa:.2}  p50 {ma:.2}  p90 {ha:.2}   dy/dz {:.2}",
+            if mz > 1e-4 { my / mz } else { 0.0 });
     }
 
     println!(

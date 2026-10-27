@@ -141,19 +141,39 @@ pub const BACKWARDS_SECONDS: f32 = 1.3;
 /// ending rides that were still going.
 pub const BURIED_SECONDS: f32 = 0.4;
 
-/// The zones that put the rider in the engine's pre-launch state `0x57`.
+/// The zones a rider takes off from, measured rather than read.
 ///
 /// `FUN_004cdc80`, called from the mode-2 handler at `0x4cfd39` and the
 /// mode-5 one at `0x4ce93f`, forces state `0x57` whenever the board is not
-/// airborne (`R+0x454 == 0`) and the wave zone is one of these. It is a test
-/// on the zone alone, so **leaving the water is a state transition and not a
-/// physics test**: outside the air states the board's own airborne flag is
-/// forced back to zero however far the water has fallen away.
-pub const PRELAUNCH_ZONES: [u8; 5] = [7, 8, 0x0f, 0x10, 2];
+/// airborne (`R+0x454 == 0`) and `R+0xdb4` is 7, 8, 16, 2 or 15. That field
+/// was read as the wave zone, and it cannot be: an authored zone id runs 0 to
+/// 14, so two of those five are out of range, and the recordings never sit in
+/// any of them. Gating on it gave a state our rider could not enter.
+///
+/// These are the three zones `takeoff` finds the recordings leaving the water
+/// from -- 0x0b, 0x03 and 0x06, which take 44.6%, 25.0% and 23.2% of 56
+/// take-offs. Zone 0x0e is excluded deliberately: it holds 30.9% of their
+/// on-water frames and yields one take-off in 56, because it is the trough.
+pub const PRELAUNCH_ZONES: [u8; 3] = [0x0b, 3, 6];
 
-/// The zones that launch from `0x57` on arrival, without waiting for the
-/// board to tip.
-pub const LAUNCH_ZONES: [u8; 3] = [2, 0x0f, 0x10];
+/// How fast the board has to be rising for the pre-launch state to be
+/// entered, in units a second.
+///
+/// `FUN_004cdc80` enters `0x57` when `R+0xdb4` is 7, 8, 15, 16 or 2, and that
+/// field is not the authored zone: an authored zone id runs 0 to 14, and the
+/// recordings never visit any of those values' worth of zones. Reading the
+/// set as wave zones put our rider in a state he could never enter, so the
+/// air cycle never ran once in a forty-five second ride.
+///
+/// So the gate is the take-off the recordings actually show. `takeoff`
+/// measures the frame a rider stops being on the water: 56 of them across the
+/// three demos, 39.2% of frames airborne. They come from zone 0x0b at 3.47
+/// times its share of on-water frames, 0x03 at 1.50 and 0x06 at 0.84, and
+/// from zone 0x0e -- the trough, where they spend the most time -- at 0.06.
+/// In the frame he leaves he is rising at p50 10.21 units a second, p10 1.36,
+/// and travelling at p50 20.81 against a cruising 10.5. He is climbing hard
+/// off the upper face, which is what the engine's own bank test describes.
+pub const CLIMB_TO_LAUNCH: f32 = 6.0;
 
 /// How far the board has to be tipped past the surface to launch from
 /// `0x57`: `-(Z . n) > 0.65`, `DAT_00633020`, tested at `0x4d0c7a`.
@@ -272,6 +292,20 @@ pub struct Watch {
     pub saw_launch: u32,
     /// The most the board was ever tipped while waiting to launch.
     pub best_tip: f32,
+    /// How much of the across-face motion the rider intends each frame, and
+    /// how much of it the cross-section projection lets him keep, summed
+    /// over the frames he is riding.
+    ///
+    /// The across-wave velocity runs at the recordings' own figure while the
+    /// height it produces is a third of theirs, so something between the
+    /// velocity and the position is eating it. These two say how much.
+    pub want_across: f32,
+    pub kept_across: f32,
+    /// The kept motion split into its two axes, and the height the rider's
+    /// own position actually took on, so a lag between the two is visible.
+    pub kept_y: f32,
+    pub kept_z: f32,
+    pub moved_y: f32,
     /// Frames spent in each zone.
     pub zone_seen: [u32; 32],
 }
@@ -2093,7 +2127,19 @@ pub fn drive(
         surfer.at = sample.at(surfer.x, rows * 0.5);
         surfer.placed = true;
     }
-    let moved = surfer.at + Vec3::new(surfer.vel.x, 0.0, surfer.vel.y) * dt;
+    // Along the crest with x, and **along the water** with the across-wave
+    // part. Pushing it straight through in z and letting the projection sort
+    // it out loses most of the climb on a steep face: see
+    // `WaveSample::across_tangent`. In the air there is no surface to run
+    // along, so the velocity is taken as it is.
+    let moved = if surfer.airborne {
+        surfer.at + Vec3::new(surfer.vel.x, 0.0, surfer.vel.y) * dt
+    } else {
+        let across = sample.across_tangent(surfer.x, surfer.row);
+        surfer.at
+            + Vec3::new(surfer.vel.x * dt, 0.0, 0.0)
+            + Vec3::new(0.0, across.y, across.x) * (surfer.vel.y * dt)
+    };
 
     // Held to the stretch of crest the wave occupies. The sheet it sits on is
     // far wider, and sailing off the wave onto flat water is not a ride.
@@ -2161,6 +2207,21 @@ pub fn drive(
     } else {
         sample.project(Vec3::new(x, moved.y, moved.z))
     };
+    if !surfer.airborne && surfer.fall.is_none() {
+        if let Some(w) = watch.as_deref_mut() {
+            // Across-face only: what he asked the water for against what it
+            // gave him, both in the (y, z) plane so the along-crest part is
+            // not counted.
+            w.want_across += ((moved.y - surfer.at.y).powi(2)
+                + (moved.z - surfer.at.z).powi(2))
+            .sqrt();
+            w.kept_across += ((point.y - surfer.at.y).powi(2)
+                + (point.z - surfer.at.z).powi(2))
+            .sqrt();
+            w.kept_y += (point.y - surfer.at.y).abs();
+            w.kept_z += (point.z - surfer.at.z).abs();
+        }
+    }
     surfer.x = x;
     surfer.row = row;
     surfer.up = normal;
@@ -2262,7 +2323,12 @@ pub fn drive(
         // no steering and his across-wave velocity clamped, 2156 frames of
         // 2701, which read as a board that had stopped turning (swing median
         // 0.59) and a rider running along the crest at 21 units a second.
-        surfer.prelaunch = PRELAUNCH_ZONES.contains(&here);
+        // Climbing hard, off the upper face. The zone alone is not enough:
+        // these three zones are most of a ride, so testing them on their own
+        // would leave a rider permanently in a state with no steering, which
+        // is the latch this was already once broken by.
+        let climbing_hard = surfer.vertical >= CLIMB_TO_LAUNCH;
+        surfer.prelaunch = climbing_hard && PRELAUNCH_ZONES.contains(&here);
         // Riding frames only. A fall throws the rider out the back and the
         // sequence runs about four seconds, so three wipeouts in a
         // forty-five second run is a quarter of it spent in zone 0 -- which
@@ -2310,7 +2376,11 @@ pub fn drive(
             // forty-five seconds, so it certainly fires more. It also put the
             // rider off the face 37.8% of the time against 27.7%, and dropped
             // his median height from 1.32 to 0.86, so it is not kept.
-            if -normal.z > LAUNCH_TIP || LAUNCH_ZONES.contains(&here) {
+            // The engine's own bank test still gets first refusal, because
+            // it is recovered and this is not. Failing it, the climb that
+            // opened the state is itself the take-off: `0x57` is a frame or
+            // two in the recordings, not a state a rider waits in.
+            if -normal.z > LAUNCH_TIP || climbing_hard {
                 // Twice, because `0x57` and then `0x12`'s entry both apply it.
                 for _ in 0..2 {
                     surfer.vel.y =
@@ -2425,7 +2495,13 @@ pub fn drive(
             // flattened by assignment.
             let step = RISE_LIMIT * dt;
             let gap = target.y - surfer.at.y;
+            let before = surfer.at.y;
             surfer.at.y += gap.clamp(-step, step);
+            if surfer.fall.is_none() {
+                if let Some(w) = watch.as_deref_mut() {
+                    w.moved_y += (surfer.at.y - before).abs();
+                }
+            }
         }
     }
 

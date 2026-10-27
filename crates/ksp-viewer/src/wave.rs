@@ -920,6 +920,38 @@ impl WaveSample<'_> {
     /// Returning only the z part, because the rider's velocity here is a
     /// horizontal plane vector and the y part belongs to the surface
     /// following rather than to the drag.
+    /// The unit tangent of the cross-section across the face, as
+    /// `(dz, dy)` for an increasing row.
+    ///
+    /// The across-wave velocity has to be carried along this rather than
+    /// straight through the water. The rider's position is advanced and then
+    /// projected to the nearest point on the cross-section, and on a steep
+    /// face a horizontal push projects back to very nearly the point it
+    /// started from -- rows 6 to 10 of Bells all sit between z -23 and -22,
+    /// so the face is near vertical there and pushing in z alone slides along
+    /// a wall instead of climbing it. Measured, the velocity's across-face
+    /// component ran p50 3.12 against the recordings' 2.1 to 3.9, and the
+    /// height it actually produced was p50 0.92 against their 2.1 to 3.6:
+    /// about sixty per cent of the climb was being absorbed by the
+    /// projection.
+    ///
+    /// The engine does not have the problem because its rider carries a real
+    /// three-dimensional momentum and climbs with it. This model derives the
+    /// vertical from the surface instead, so the climb has to come from the
+    /// across-wave push, and that push has to run along the water.
+    pub fn across_tangent(&self, x: f32, row: f32) -> Vec2 {
+        const H: f32 = 0.25;
+        let rows = self.rows();
+        let lo = (row - H).clamp(0.0, rows);
+        let hi = (row + H).clamp(0.0, rows);
+        if hi - lo < 1e-4 {
+            return Vec2::new(1.0, 0.0);
+        }
+        let a = self.at(x, lo);
+        let b = self.at(x, hi);
+        Vec2::new(b.z - a.z, b.y - a.y).normalize_or(Vec2::new(1.0, 0.0))
+    }
+
     pub fn across_flow(&self, x: f32, row: f32, speed_z: f32) -> f32 {
         const H: f32 = 0.25;
         let rows = self.rows();
