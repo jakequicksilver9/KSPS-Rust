@@ -631,6 +631,9 @@ struct RideStats {
     heading: Vec<f32>,
     /// Last frame's row, for the rate above.
     prev_row_for_rate: Option<f32>,
+    /// Whether he was airborne last frame, so a rate spanning a take-off or
+    /// a landing is not counted as either.
+    was_airborne: bool,
     /// How fast the rider's own position moves, in three dimensions: the
     /// same quantity `takeoff` measures on the recordings.
     travelled: Vec<f32>,
@@ -747,6 +750,7 @@ impl RideStats {
             vel_across: Vec::new(),
             row_rate: Vec::new(),
             prev_row_for_rate: None,
+            was_airborne: false,
             travelled: Vec::new(),
             ride_spans: Vec::new(),
             ride_lo: f32::MAX,
@@ -4264,7 +4268,7 @@ fn ride(
         }
         if let Some(was) = stats.prev_y {
             let rate = (surfer.at.y - was).abs() / SCRIPTED_STEP;
-            if rate < 60.0 {
+            if rate < 60.0 && !surfer.airborne {
                 stats.rise.push(rate);
             }
         }
@@ -4312,13 +4316,23 @@ fn ride(
             // Both sides now reject the same thing.
             const TELEPORT: f32 = 60.0;
             let step = (surfer.at - last).length() / dt.max(1e-4);
-            if step < TELEPORT {
+            // **On the water only, because that is what they measure.**
+            // `takeoff` skips any pair of frames where either one is clear of
+            // the water, so the recordings' 7.12 along and 6.48 across are
+            // on-water figures. Ours counted the airborne frames too, and
+            // `0x12`'s entry sets the across-wave velocity to zero -- so with
+            // a quarter of the ride in the air, a quarter of the samples were
+            // zero across-face motion by construction. That is most of the
+            // gap this project has been reading as a rider who will not cross
+            // the face.
+            if step < TELEPORT && !surfer.airborne && !stats.was_airborne {
                 stats.travelled.push(step);
                 stats.row
                     .push((surfer.at.z - last.z).abs() / dt.max(1e-4));
                 stats.along
                     .push((surfer.at.x - last.x).abs() / dt.max(1e-4));
             }
+            stats.was_airborne = surfer.airborne;
         }
         stats.last = Some(surfer.at);
         if stats.elapsed >= stats.seconds {
