@@ -645,6 +645,13 @@ struct RideStats {
     path: f32,
     /// Where the wave is standing up, and how fast that travels.
     peak_x: Option<f32>,
+    /// Where the tallest water is, frame by frame. If the pilot sits 9 units
+    /// from the break and still spends a third of the ride on flat water,
+    /// the break is sweeping out past the part of the wave that is tall.
+    pocket: Vec<f32>,
+    /// How tall the water is there, so a sweep into the flats is told apart
+    /// from a wave that has gone flat everywhere between breaks.
+    pocket_y: Vec<f32>,
     peak_rate: Vec<f32>,
     path_turn: Vec<f32>,
     path_radius: Vec<f32>,
@@ -737,6 +744,8 @@ impl RideStats {
             box_hi: Vec3::splat(f32::MIN),
             path: 0.0,
             peak_x: None,
+            pocket: Vec::new(),
+            pocket_y: Vec::new(),
             peak_rate: Vec::new(),
             path_turn: Vec::new(),
             path_radius: Vec::new(),
@@ -890,6 +899,8 @@ impl RideStats {
         info!("    the demos: path turn p50 26-72, p90 251-435; radius p50 4-7");
         line("break travels /s", &self.peak_rate);
         line("distance from break", &self.gap);
+        line("where the tallest water is (x)", &self.pocket);
+        line("how tall it is there", &self.pocket_y);
         // How often the ride ended. A ride that keeps ending is unplayable
         // however good its numbers look.
         let mut why: std::collections::BTreeMap<String, usize> =
@@ -3501,6 +3512,21 @@ fn ride(
             }
             probe += 4.0;
         }
+        // **Inside the break, not on it.** Tracing the break once a second
+        // shows it standing still at x 91 to 104 -- a jitter of six units,
+        // not a drift -- while the rider swings from 86 to 135 around it. So
+        // the 168 units of crest he covers against the recordings' 78 is his
+        // own overshoot, and the two rides that ended off the lip at x 116
+        // and 135 are him crossing the breaking section into the whitewater.
+        //
+        // The Bells recording says where he should be instead. Its rider runs
+        // x 21.9 to 96.1 with a median of 63.1, and our break sits at 95.6:
+        // his upper limit *is* the break, because a surfer cannot ride past
+        // the part that is breaking. He works the open face down the line
+        // from it, a median of 32 units inside.
+        const INSIDE: f32 = 32.0;
+        let break_x = best_x;
+        let best_x = (break_x - INSIDE).max(scan_lo);
         // Along-crest component towards the break, plus a weave across the
         // face so the ride works the wave instead of sitting on one line.
         let toward = if (best_x - surfer.x).abs() < 2.0 {
@@ -4049,6 +4075,18 @@ fn ride(
             }
             stats.peak_x = Some(line_now);
             stats.gap.push((best_x - surfer.x).abs());
+            stats.pocket.push(best_x);
+            stats.pocket_y.push(best_y);
+            // A distribution cannot tell a break that drifts from one that
+            // jitters, and the two want different answers: a drift is the
+            // wave model, a jitter the pilot chasing a ripple it should
+            // ignore. So print the series once a second.
+            if stats.pocket.len() % 60 == 1 {
+                info!(
+                    "    t {:>5.1}s  break at x {:>7.1}  tall {:.2}  rider at x {:>7.1}",
+                    stats.elapsed, best_x, best_y, surfer.x
+                );
+            }
         }
         {
             // The path's own turning, measured the way the demos were: the

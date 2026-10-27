@@ -189,6 +189,25 @@ fn main() {
         let (sy, my, hy) = pct(&mut dy);
         let (sz, mz, hz) = pct(&mut dz);
         let (sa, ma, ha) = pct(&mut arc);
+        // Which way along the crest the ride goes. Our break sweeps from
+        // x 91 outward to 140 while this rider's whole range is below that,
+        // so the direction matters: a rider follows the break.
+        let xs: Vec<f32> = frames
+            .iter()
+            .filter_map(|f| f.as_ref().map(|f| f.pos[0]))
+            .collect();
+        if xs.len() > 8 {
+            let n = xs.len();
+            let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len() as f32;
+            println!(
+                "      x over the ride: first eighth {:.1}  middle {:.1}  last eighth {:.1}   ({} -> {})",
+                mean(&xs[..n / 8]),
+                mean(&xs[n * 3 / 8..n * 5 / 8]),
+                mean(&xs[n - n / 8..]),
+                if mean(&xs[..n / 8]) < mean(&xs[n - n / 8..]) { "outward" } else { "inward" },
+                if mean(&xs[..n / 8]) < mean(&xs[n - n / 8..]) { "rising x" } else { "falling x" },
+            );
+        }
         println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
         println!("      crossing rate /s       p10 {sz:.2}  p50 {mz:.2}  p90 {hz:.2}");
         println!("      across the face /s     p10 {sa:.2}  p50 {ma:.2}  p90 {ha:.2}   dy/dz {:.2}",
