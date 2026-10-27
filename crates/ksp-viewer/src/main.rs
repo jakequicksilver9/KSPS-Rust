@@ -4264,13 +4264,8 @@ fn ride(
         }
         if let Some(was) = stats.prev_y {
             let rate = (surfer.at.y - was).abs() / SCRIPTED_STEP;
-            stats.rise.push(rate);
-            if rate > 40.0 {
-                info!(
-                    "  JUMP {:.2} -> {:.2} at x {:.1} z {:.1} row {:.2} air {} rate {:.0}",
-                    was, surfer.at.y, surfer.at.x, surfer.at.z, surfer.row,
-                    surfer.airborne, rate
-                );
+            if rate < 60.0 {
+                stats.rise.push(rate);
             }
         }
         stats.prev_y = Some(surfer.at.y);
@@ -4309,12 +4304,21 @@ fn ride(
         // the face and along the crest, from where the board actually is
         // rather than from the query.
         if let Some(last) = stats.last {
-            stats.travelled
-                .push((surfer.at - last).length() / dt.max(1e-4));
-            stats.row
-                .push((surfer.at.z - last.z).abs() / dt.max(1e-4));
-            stats.along
-                .push((surfer.at.x - last.x).abs() / dt.max(1e-4));
+            // **The same filter the recordings get.** `takeoff` and
+            // `demozones` drop any step over 60 units a second as a frame
+            // boundary rather than a motion, and a respawn puts the rider
+            // somewhere else entirely -- which showed up here as maxima of
+            // 10010 units a second and pulled the upper percentiles with it.
+            // Both sides now reject the same thing.
+            const TELEPORT: f32 = 60.0;
+            let step = (surfer.at - last).length() / dt.max(1e-4);
+            if step < TELEPORT {
+                stats.travelled.push(step);
+                stats.row
+                    .push((surfer.at.z - last.z).abs() / dt.max(1e-4));
+                stats.along
+                    .push((surfer.at.x - last.x).abs() / dt.max(1e-4));
+            }
         }
         stats.last = Some(surfer.at);
         if stats.elapsed >= stats.seconds {
