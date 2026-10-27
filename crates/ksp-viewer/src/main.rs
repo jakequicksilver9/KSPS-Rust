@@ -3531,16 +3531,16 @@ fn ride(
                 // so a rider in the wrong zones is running different physics
                 // and every speed and turn number is measured against the
                 // wrong thing.
-                const LIP: f32 = 0.78;
-                const FOOT: f32 = 0.12;
+                const LIP: f32 = 0.55;
+                const FOOT: f32 = 0.22;
                 // **These have to sit inside the targets, not outside
                 // them.** `AT_THE_LIP` was 0.6 while `LIP` is 0.5, so the
                 // climb could never report arriving and the cycle only ever
                 // turned over on the 2.5-second give-up timer. A pump driven
                 // by a timeout rather than by getting there is why the rider
                 // goes straight: he is not working the face, he is waiting.
-                const AT_THE_LIP: f32 = 0.68;
-                const AT_THE_BOTTOM: f32 = 0.18;
+                const AT_THE_LIP: f32 = 0.48;
+                const AT_THE_BOTTOM: f32 = 0.27;
                 const GIVE_UP: f32 = 2.5;
                 let share = (surfer.at.y / lip.y.max(0.1)).clamp(-0.5, 1.5);
                 let arrived = if stats.climbing {
@@ -3686,7 +3686,7 @@ fn ride(
         // states, so holding the stick permanently over fed him thrust on
         // half again as many frames as a real rider gets, and his median
         // speed came out at 13.47 against the recording's 10.39.
-        const COMMIT: f32 = 0.05;
+        const COMMIT: f32 = 0.12;
         let demand = if error.abs() > COMMIT {
             error.signum()
         } else {
@@ -4093,6 +4093,13 @@ fn ride(
                 watch.0.drift_frames,
                 watch.0.drift_rows / watch.0.drift_frames.max(1) as f32,
                 watch.0.own_rows,
+            );
+            info!(
+                "  drag coefficient: mean {:.2} over {} frames, above 1.1 on {} of them ({:.1}%)",
+                watch.0.drag_sum / watch.0.drag_frames.max(1) as f32,
+                watch.0.drag_frames,
+                watch.0.drag_engaged,
+                100.0 * watch.0.drag_engaged as f32 / watch.0.drag_frames.max(1) as f32,
             );
             let d = watch.0.riding.max(1) as f32;
             info!(

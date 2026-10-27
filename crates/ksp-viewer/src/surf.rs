@@ -242,6 +242,13 @@ pub struct Watch {
     /// Last frame's row, kept here because the surfer's own `was` is
     /// refreshed before this point.
     pub prev_row: Option<f32>,
+    /// The drag coefficient actually applied, summed, and how often the
+    /// positional term lifts it above one. The engine's `cLin` is
+    /// `1 + 15 * s`, so it can reach sixteen; if ours sits at one the rider
+    /// has no brake at all.
+    pub drag_sum: f32,
+    pub drag_frames: u32,
+    pub drag_engaged: u32,
     /// Frames the carve thrust actually drove the board on.
     pub carving: u32,
     /// Frames the carve state was on but the clip-pick gate withheld it.
@@ -1746,6 +1753,13 @@ pub fn drive(
         } else {
             grip * brake
         };
+        if let Some(w) = watch.as_deref_mut() {
+            w.drag_sum += slow;
+            w.drag_frames += 1;
+            if slow > 1.1 {
+                w.drag_engaged += 1;
+            }
+        }
         force -= against * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
 
         // The up/down axis as a brake and a push along the board.
@@ -1983,8 +1997,28 @@ pub fn drive(
         _climb = surfer.vel.dot(Vec2::new(dzdx, dzdz));
     }
 
-    // The board turns the velocity it has. Grip rises with speed, as before:
-    // a board moving slowly skates and a board with speed bites.
+    // The board turns the velocity it has. Grip rises with speed: a board
+    // moving slowly skates and a board with speed bites.
+    //
+    // This rotation stands in for what the engine does to move a rider at
+    // all -- turning aims a wave query and the board springs to where it
+    // lands, so steering is the only thing that moves him -- and two attempts
+    // to make it cost energy both measured worse:
+    //
+    // - Removing it entirely, leaving only the recovered fin force, collapses
+    //   the ride. He holds a straight line and covers nine units across the
+    //   face against the recordings' twenty-nine, because the fin does not
+    //   aim him anywhere.
+    // - Keeping only the **projection** of the old velocity onto the new
+    //   direction -- the same quantity the fin's `-4.0 * (vrel - (vrel.h)h)`
+    //   removes -- restores the across-face range to twenty-nine but takes
+    //   the path turn's median to 7.70 against their 26 to 72, and barely
+    //   moves the speed: 12.94 against 13.21.
+    //
+    // So the 26% overspeed is not this handing back what the fin takes,
+    // which was the hypothesis. The drag is not the cause either: measured,
+    // its coefficient averages 5.55 and the positional term lifts it above
+    // one on 52% of frames, which is the engine's `1 + 15 * s` working.
     {
         let speed = surfer.vel.length();
         if speed > 0.01 {
@@ -1993,7 +2027,7 @@ pub fn drive(
             let turned = surfer
                 .vel
                 .lerp(pointing * speed, (dt * grip).min(1.0));
-            // What the board scrubs off sliding sideways, as before.
+            // What the board scrubs off sliding sideways.
             let drift = (turned.normalize_or_zero().dot(pointing)).clamp(-1.0, 1.0);
             let slip = (1.0 - drift.abs()).clamp(0.0, 1.0);
             let kept = (1.0 - slip * SCRUB * dt).clamp(0.0, 1.0);
