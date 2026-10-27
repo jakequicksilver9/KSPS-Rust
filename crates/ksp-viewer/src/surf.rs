@@ -193,7 +193,7 @@ pub const PRELAUNCH_ZONES: [u8; 3] = [0x0b, 3, 6];
 /// -- and the trade reversed: at 2.0 the speed is 9.55, the middle of their
 /// 8.7 to 10.4, with 30.4% of frames airborne and sixteen launches against
 /// their thirteen and a half. So 2.0 is what is kept.
-pub const CLIMB_TO_LAUNCH: f32 = 2.0;
+pub const CLIMB_TO_LAUNCH: f32 = 3.5;
 
 /// How far the board has to be tipped past the surface to launch from
 /// `0x57`: `-(Z . n) > 0.65`, `DAT_00633020`, tested at `0x4d0c7a`.
@@ -2501,14 +2501,23 @@ pub fn drive(
     if surfer.airborne {
         surfer.vertical -= g * dt;
         surfer.at.y += surfer.vertical * dt;
-        if surfer.at.y <= target.y {
+        // **The water's height, not his own.** While he is airborne the
+        // surface query is skipped -- the engine skips it too -- so `point`,
+        // and therefore `target`, is set to the rider's own position, and the
+        // move that produced it carries no vertical. Testing `at.y` against
+        // `target.y` was therefore testing this frame's height against last
+        // frame's, which is true the moment `vertical` goes negative: every
+        // air ended at its apex. Ours lasted 0.74 seconds where the launch is
+        // worth a 1.76-second parabola and the recordings' airs last 1.3.
+        let water = sample.height_at(surfer.at.x, surfer.at.z).0;
+        if surfer.at.y <= water {
             // Back on the water, and the landing costs him most of what he
             // was falling at. The engine does `p.y *= 0.25` at 0x4b2fdf
             // (`DAT_0062e40c` = 0.25) when a rider lands out of the air
             // states 0xc, 0xb, 0x59 and 1 without a trick predicate firing.
             // A penalty was looked for before and recorded as not found; it
             // is on the vertical, which is why.
-            surfer.at.y = target.y;
+            surfer.at.y = water;
             surfer.vertical *= LANDING_KEEP;
             surfer.airborne = false;
             // **And then the landing state takes everything else.** The
