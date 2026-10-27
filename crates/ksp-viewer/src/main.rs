@@ -631,6 +631,9 @@ struct RideStats {
     heading: Vec<f32>,
     /// Last frame's row, for the rate above.
     prev_row_for_rate: Option<f32>,
+    /// How fast the rider's own position moves, in three dimensions: the
+    /// same quantity `takeoff` measures on the recordings.
+    travelled: Vec<f32>,
     /// The x span of each ride, and the current ride's extremes.
     ride_spans: Vec<f32>,
     ride_lo: f32,
@@ -744,6 +747,7 @@ impl RideStats {
             vel_across: Vec::new(),
             row_rate: Vec::new(),
             prev_row_for_rate: None,
+            travelled: Vec::new(),
             ride_spans: Vec::new(),
             ride_lo: f32::MAX,
             ride_hi: f32::MIN,
@@ -816,7 +820,17 @@ impl RideStats {
             self.elapsed,
             self.speed.len()
         );
-        line("speed", &self.speed);
+        line("speed (the state variable |v|)", &self.speed);
+        // **And measured the way the recordings are.** Theirs is a
+        // displacement rate: the distance between two recorded positions over
+        // the time between them. Ours has always been `surfer.vel.length()`,
+        // the state variable, and the two are not the same number if the
+        // surface projection does not let him travel as fast as his velocity
+        // says. Their dx, dy and dz on Bells are 7.12, 1.44 and 6.48, which
+        // compose to 9.73 against their reported 10.51, so theirs is
+        // self-consistent; ours compose to about 6.4 against a reported
+        // 10.22, which is not.
+        line("speed (how fast he actually moves)", &self.travelled);
         line("board swing, deg/s", &self.swing);
         line("steer yaw rate, deg/s", &self.turn);
         line("crossing rate /s", &self.row);
@@ -4295,6 +4309,8 @@ fn ride(
         // the face and along the crest, from where the board actually is
         // rather than from the query.
         if let Some(last) = stats.last {
+            stats.travelled
+                .push((surfer.at - last).length() / dt.max(1e-4));
             stats.row
                 .push((surfer.at.z - last.z).abs() / dt.max(1e-4));
             stats.along
