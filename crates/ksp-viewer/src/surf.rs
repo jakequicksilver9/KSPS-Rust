@@ -173,7 +173,30 @@ pub const PRELAUNCH_ZONES: [u8; 3] = [0x0b, 3, 6];
 /// In the frame he leaves he is rising at p50 10.21 units a second, p10 1.36,
 /// and travelling at p50 20.81 against a cruising 10.5. He is climbing hard
 /// off the upper face, which is what the engine's own bank test describes.
-pub const CLIMB_TO_LAUNCH: f32 = 6.0;
+///
+/// Swept, because it trades the air share against the ride:
+///
+/// |  this | airborne | launches | speed p50 | path turn p50 |
+/// | --- | --- | --- | --- | --- |
+/// |   6.0 |  9.4% |  4 | 12.98 |  91.5 |
+/// |   3.0 | 16.5% |  8 |  9.01 |  49.6 |
+/// |   2.0 | 21.6% | 11 |  7.79 |  95.2 |
+/// |   1.4 | 29.1% | 15 |  6.64 | 100.5 |
+/// | demos | 39.2% | 13.5 | 8.7-10.4 | 26-72 |
+///
+/// 3.0 is kept because it holds the three bands that are validated against
+/// the recordings -- speed, path turn and path radius -- at the cost of the
+/// air share.
+///
+/// **More airs make the rider slower**, which is backwards: the recordings
+/// have both 39.2% airborne and a median speed of 8.7 to 10.4. The reason is
+/// the landing. `0x11` zeroes his momentum on entry -- which is recovered,
+/// `FUN_004aefb0` does it -- and gives back only `LANDING_KICK` along `-Z`
+/// when it ends, so fifteen landings in forty-five seconds is fifteen restarts
+/// from a standstill. Whatever lets a real rider keep his speed through a
+/// landing is not recovered, and that, not the launch, is what stands between
+/// this and their air share.
+pub const CLIMB_TO_LAUNCH: f32 = 3.0;
 
 /// How far the board has to be tipped past the surface to launch from
 /// `0x57`: `-(Z . n) > 0.65`, `DAT_00633020`, tested at `0x4d0c7a`.
@@ -2353,6 +2376,16 @@ pub fn drive(
         // these three zones are most of a ride, so testing them on their own
         // would leave a rider permanently in a state with no steering, which
         // is the latch this was already once broken by.
+        // **The climb has to gate the state, not just the launch.** Dropping
+        // it and letting the engine's bank test alone fire the launch --
+        // which is the faithful division, the zone window measured and the
+        // trigger recovered -- deadlocks: `0x57` clamps the across-wave
+        // velocity and takes the steering away, so a rider in it cannot bank,
+        // and the bank test needs a banked board. It gave 1960 pre-launch
+        // frames, 72.5% of the ride with no control, a best tip of 0.548
+        // against the 0.65 it needs, and no launches at all.
+        //
+        // So the climb stays, and it is what keeps `0x57` to a frame or two.
         let climbing_hard = surfer.vertical >= CLIMB_TO_LAUNCH
             && surfer.row <= LAUNCH_ROW_CEILING;
         surfer.prelaunch = climbing_hard && PRELAUNCH_ZONES.contains(&here);
