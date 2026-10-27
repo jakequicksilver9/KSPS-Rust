@@ -251,6 +251,16 @@ pub const AIR_ALONG_KEEP: f32 = 0.85;
 /// ended three rides over the back in forty-five seconds.
 pub const LAUNCH_ROW_CEILING: f32 = 6.5;
 
+/// The lowest row a take-off happens from.
+///
+/// The same measurement gives the other end: their take-off rows run p10
+/// 2.98, p50 4.46, p90 6.08, so a take-off is a thing that happens on the
+/// face. Without a floor our rider hopped straight out of the trough, and his
+/// water intervals became a second and a half of landing and re-launching
+/// with the across-wave velocity zeroed by `0x12` every time -- so the
+/// on-water crossing rate fell from 6.22, which matched their 6.48, to 2.21.
+pub const LAUNCH_ROW_FLOOR: f32 = 3.0;
+
 /// What the hop keeps of the along-crest velocity, `DAT_0062e478`.
 pub const HOP_ALONG_KEEP: f32 = 0.6;
 
@@ -2397,7 +2407,7 @@ pub fn drive(
         //
         // So the climb stays, and it is what keeps `0x57` to a frame or two.
         let climbing_hard = surfer.vertical >= CLIMB_TO_LAUNCH
-            && surfer.row <= LAUNCH_ROW_CEILING;
+            && (LAUNCH_ROW_FLOOR..=LAUNCH_ROW_CEILING).contains(&surfer.row);
         surfer.prelaunch = climbing_hard && PRELAUNCH_ZONES.contains(&here);
         // Riding frames only. A fall throws the rider out the back and the
         // sequence runs about four seconds, so three wipeouts in a
