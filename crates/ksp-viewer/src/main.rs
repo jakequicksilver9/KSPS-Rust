@@ -834,7 +834,14 @@ impl RideStats {
                 "  the demos:           height  p10 -1.6..-0.5  p50  0.1..2.1  p90  5.3..7.8  max 10.9..11.6"
             );
             info!(
-                "  the demos:   |change in height| /s  p10 0.2..0.3  p50  2.1..3.6  p90  7.6..14.9  max 15.2..35.4"
+                // **Bells, on-water frames only, the same formula.** The
+                // range this used to print -- p50 2.1..3.6 -- was pooled over
+                // Mundaka, Pipeline and Bells and counted airborne frames,
+                // so it was never ours to match and it sent this project
+                // hunting for a climb that was not missing. `takeoff` reports
+                // each replay on its own; these are REPLAY8's, the wave this
+                // harness rides.
+                "  the Bells demo:  |change in height| /s  p10 0.07  p50 1.44  p90 5.54   (crossing /s p10 1.14  p50 6.48  p90 13.19)"
             );
             line("slope under him", &self.slope);
             let flat = self.slope.iter().filter(|s| **s < 0.15).count();
@@ -847,7 +854,7 @@ impl RideStats {
         info!("  off_line {lo:.2} to {hi:.2}");
         line("|sin heading|", &self.heading);
         info!(
-            "  airborne {:.1}% of frames (the demos: 32%)",
+            "  airborne {:.1}% of frames (the demos: 39.2%, and 21 take-offs in the Bells one)",
             100.0 * self.air as f32 / self.speed.len().max(1) as f32
         );
         info!(
@@ -3450,32 +3457,49 @@ fn ride(
         // to 30.3% from 18.2% -- because a rider who stops looking is carried
         // into the pocket by the water rather than staying put. The roaming
         // is a symptom of being carried, not of the search.
+        // **Station on the pocket, not on the nearest ridden zone.** The
+        // nearest-ridden-zone search did not keep station at all: on Bells
+        // those four zones span columns 9 to 14, which is x 12 to 140, so the
+        // nearest one is wherever he already is and nothing ever pulled him
+        // back. He covered 167 units of crest against the recordings' 78, and
+        // the wave itself is only 98 wide -- x -20 to 78 -- so he spent 15.7%
+        // of the ride out on flat water beside it, and sat a median of 43.5
+        // units from the tallest water.
+        //
+        // The pocket is a single well-defined place: the x where the
+        // cross-section is tallest. A surfer stays with it, which is why the
+        // recordings cover 78 units in seventy seconds while riding 669 units
+        // of path. The ridden zones still decide the line *across* the face
+        // further down; this only decides where along the crest to be.
+        // Over the **whole wave**, not a window around him. Scanning ninety
+        // units either side of the rider makes the target follow the rider:
+        // once he had drifted out to x 116 the tallest water within reach was
+        // still out there with him, so nothing pulled him home and two rides
+        // ended off the lip at x 116 and 135, well outside the wave's own
+        // x -20 to 78. The pocket does not move because he does.
+        let rows_here = sample.rows();
+        let (scan_lo, scan_hi) = (
+            sample.surface.index_to_x.eval(0.0),
+            sample
+                .surface
+                .index_to_x
+                .eval((sample.surface.x_samples - 1) as f32),
+        );
         let mut best_x = surfer.x;
-        let mut best_gap = f32::MAX;
-        let mut probe = surfer.x - 90.0;
-        while probe <= surfer.x + 90.0 {
-            if RIDDEN_ZONES.contains(&sample.zone(probe, surfer.row)) {
-                let gap = (probe - surfer.x).abs();
-                if gap < best_gap {
-                    best_gap = gap;
-                    best_x = probe;
-                }
+        let mut best_y = f32::MIN;
+        let mut probe = scan_lo;
+        while probe <= scan_hi {
+            let mut top = f32::MIN;
+            let mut r = 0.0;
+            while r <= rows_here {
+                top = top.max(sample.at(probe, r).y);
+                r += 2.0;
+            }
+            if top > best_y {
+                best_y = top;
+                best_x = probe;
             }
             probe += 4.0;
-        }
-        // Nothing of the kind within reach: fall back on the tallest water,
-        // which at least is wave rather than flat.
-        if best_gap == f32::MAX {
-            let mut best_y = f32::MIN;
-            let mut probe = surfer.x - 60.0;
-            while probe <= surfer.x + 60.0 {
-                let y = sample.at(probe, surfer.row).y;
-                if y > best_y {
-                    best_y = y;
-                    best_x = probe;
-                }
-                probe += 4.0;
-            }
         }
         // Along-crest component towards the break, plus a weave across the
         // face so the ride works the wave instead of sitting on one line.
@@ -3555,7 +3579,22 @@ fn ride(
                 // and every speed and turn number is measured against the
                 // wrong thing.
                 const LIP: f32 = 0.55;
-                const FOOT: f32 = 0.22;
+                // **Down into the trough, not to a fifth of the face.** On
+                // Bells the zone the recordings' rider spends most of his
+                // time in is 0x0e, 30.9% of his on-water frames, and that is
+                // rows 1 and 2 -- y of -0.3 to -0.9, below the still water.
+                // A bottom target of 0.22 of the lip's height puts the
+                // bottom of the pump at y 1.0, row 3.7, which is zone 3, so
+                // he could never reach the trough at all: we had 2.0% of
+                // frames in 0x0e against his 30.9%, and 42.3% in 0x0b
+                // against his 12.9%.
+                //
+                // The top of the cycle stays where it is. 0x0b is rows 5 to
+                // 7, y 2.5 to 4.0, which 0.55 of the lip reaches -- and 0x0b
+                // is where 44.6% of his take-offs come from on 12.9% of his
+                // frames. He rides low and goes up to leave, which is what
+                // this cycle now does.
+                const FOOT: f32 = -0.15;
                 // **These have to sit inside the targets, not outside
                 // them.** `AT_THE_LIP` was 0.6 while `LIP` is 0.5, so the
                 // climb could never report arriving and the cycle only ever
@@ -3563,7 +3602,7 @@ fn ride(
                 // by a timeout rather than by getting there is why the rider
                 // goes straight: he is not working the face, he is waiting.
                 const AT_THE_LIP: f32 = 0.48;
-                const AT_THE_BOTTOM: f32 = 0.27;
+                const AT_THE_BOTTOM: f32 = -0.05;
                 const GIVE_UP: f32 = 2.5;
                 let share = (surfer.at.y / lip.y.max(0.1)).clamp(-0.5, 1.5);
                 let arrived = if stats.climbing {
