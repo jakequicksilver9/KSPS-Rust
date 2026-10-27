@@ -631,6 +631,8 @@ struct RideStats {
     heading: Vec<f32>,
     /// Last frame's row, for the rate above.
     prev_row_for_rate: Option<f32>,
+    /// The crossing rate over the frames he actually has control on.
+    row_steering: Vec<f32>,
     /// Whether he was airborne last frame, so a rate spanning a take-off or
     /// a landing is not counted as either.
     was_airborne: bool,
@@ -750,6 +752,7 @@ impl RideStats {
             vel_across: Vec::new(),
             row_rate: Vec::new(),
             prev_row_for_rate: None,
+            row_steering: Vec::new(),
             was_airborne: false,
             travelled: Vec::new(),
             ride_spans: Vec::new(),
@@ -838,6 +841,7 @@ impl RideStats {
         line("board swing, deg/s", &self.swing);
         line("steer yaw rate, deg/s", &self.turn);
         line("crossing rate /s", &self.row);
+        line("crossing, steering only", &self.row_steering);
         line("along-crest rate /s", &self.along);
         line("|v| along the crest", &self.vel_along);
         line("|v| across the face", &self.vel_across);
@@ -4339,10 +4343,18 @@ fn ride(
             // the face.
             if step < TELEPORT && !surfer.airborne && !stats.was_airborne {
                 stats.travelled.push(step);
-                stats.row
-                    .push((surfer.at.z - last.z).abs() / dt.max(1e-4));
+                let cross = (surfer.at.z - last.z).abs() / dt.max(1e-4);
+                stats.row.push(cross);
                 stats.along
                     .push((surfer.at.x - last.x).abs() / dt.max(1e-4));
+                // Split out the frames he has control on. The landing state
+                // takes it away for a third of a second, and a rider who is
+                // airborne half the time spends a fifth of his water time in
+                // it -- so if that is what holds the crossing rate down, this
+                // says so.
+                if surfer.landing <= 0.0 {
+                    stats.row_steering.push(cross);
+                }
             }
             stats.was_airborne = surfer.airborne;
         }
