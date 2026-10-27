@@ -652,6 +652,10 @@ struct RideStats {
     /// How tall the water is there, so a sweep into the flats is told apart
     /// from a wave that has gone flat everywhere between breaks.
     pocket_y: Vec<f32>,
+    /// Where the rider himself is along the crest. The bounding box says he
+    /// covers 167 units of a 98-unit wave, but a box is set by its extremes;
+    /// this says whether he lives out there or only visits.
+    rider_x: Vec<f32>,
     peak_rate: Vec<f32>,
     path_turn: Vec<f32>,
     path_radius: Vec<f32>,
@@ -746,6 +750,7 @@ impl RideStats {
             peak_x: None,
             pocket: Vec::new(),
             pocket_y: Vec::new(),
+            rider_x: Vec::new(),
             peak_rate: Vec::new(),
             path_turn: Vec::new(),
             path_radius: Vec::new(),
@@ -899,6 +904,7 @@ impl RideStats {
         info!("    the demos: path turn p50 26-72, p90 251-435; radius p50 4-7");
         line("break travels /s", &self.peak_rate);
         line("distance from break", &self.gap);
+        line("where the rider is (x)", &self.rider_x);
         line("where the tallest water is (x)", &self.pocket);
         line("how tall it is there", &self.pocket_y);
         // How often the ride ended. A ride that keeps ending is unplayable
@@ -3506,11 +3512,38 @@ fn ride(
                 top = top.max(sample.at(probe, r).y);
                 r += 2.0;
             }
-            if top > best_y {
+            // Tall enough to be a wave. See `surf::RIDABLE_HEIGHT`: while a
+            // wave builds, its break is out at x 139 over water a fifth of
+            // the crest's height, and following it put the rider in the flats
+            // for a quarter of every run.
+            if top > best_y && top >= surf::RIDABLE_HEIGHT {
                 best_y = top;
                 best_x = probe;
             }
             probe += 4.0;
+        }
+        // Nothing tall anywhere -- the wave is between breaks -- so fall
+        // back on the tallest water there is. Holding station instead was
+        // tried and is worse: the target then flips between held and found
+        // from frame to frame and the path's turn went to 116 degrees a
+        // second against the recordings' 26 to 72, with the speed down to
+        // 6.77 from 8.06.
+        if best_y < surf::RIDABLE_HEIGHT {
+            best_y = f32::MIN;
+            let mut probe = scan_lo;
+            while probe <= scan_hi {
+                let mut top = f32::MIN;
+                let mut r = 0.0;
+                while r <= rows_here {
+                    top = top.max(sample.at(probe, r).y);
+                    r += 2.0;
+                }
+                if top > best_y {
+                    best_y = top;
+                    best_x = probe;
+                }
+                probe += 4.0;
+            }
         }
         // **Inside the break, not on it.** Tracing the break once a second
         // shows it standing still at x 91 to 104 -- a jitter of six units,
@@ -4076,6 +4109,7 @@ fn ride(
             stats.peak_x = Some(line_now);
             stats.gap.push((best_x - surfer.x).abs());
             stats.pocket.push(best_x);
+            stats.rider_x.push(surfer.x);
             stats.pocket_y.push(best_y);
             // A distribution cannot tell a break that drifts from one that
             // jitters, and the two want different answers: a drift is the

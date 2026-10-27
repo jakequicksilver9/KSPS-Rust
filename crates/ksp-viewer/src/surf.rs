@@ -932,6 +932,19 @@ pub fn standing_section(sample: &WaveSample) -> (f32, f32) {
 /// crest at any moment -- at Bells, about 98 units of a 176-unit sheet -- so
 /// a rider dropped at a fixed fraction of it is as likely as not to be put on
 /// flat water, which is exactly what was happening.
+/// How tall the water has to be before it is worth stationing on.
+///
+/// The break's own position runs out to x 139 while a wave is building, with
+/// the water only 1.0 to 3.6 tall against a crest of about 5, and both the
+/// respawn and the pilot's station search took it: the rider was put out in
+/// the flats at the start of every wave and rode there. His x reached a p90
+/// of 105 and a max of 135 where the Bells recording's rider reaches 82 and
+/// 96, and he was on flat water 27.1% of the time against their 0.0%.
+///
+/// Half the crest. Below that there is no wave to be on and holding station
+/// is better than chasing one.
+pub const RIDABLE_HEIGHT: f32 = 2.0;
+
 pub fn breaking_x(sample: &WaveSample) -> f32 {
     let (b4, b8) = (
         sample.surface.index_to_x.eval(0.0),
@@ -950,7 +963,7 @@ pub fn breaking_x(sample: &WaveSample) -> f32 {
             top = top.max(sample.at(x, r).y);
             r += 1.0;
         }
-        if top > best_y {
+        if top > best_y && top >= RIDABLE_HEIGHT {
             best_y = top;
             best_x = x;
         }
