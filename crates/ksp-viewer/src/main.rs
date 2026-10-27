@@ -3336,7 +3336,15 @@ fn ride(
     let wave_across = oscillators
         .as_ref()
         .and_then(|o| o.1)
-        .map_or(0.0, |v| -v.speed_z);
+        // **Eased, not raw.** `FUN_005beac0` writes the wave's current
+        // velocity from its phase -- ramping in over the build, holding, then
+        // ramping out -- and `0x948cac` is that eased value converted back
+        // into world units. We were taking the table's figure straight, so
+        // the flow ran at full strength through stages where the engine has
+        // it at a fraction. `WaveVelocity::at` is that easing, already
+        // recovered and checked against the demos' recorded phase to within
+        // 0.02.
+        .map_or(0.0, |v| -v.at(wave::wave_phase(clock, warp.life)).1);
     let wave_speed = oscillators
         .as_ref()
         .and_then(|o| o.1)
@@ -3523,16 +3531,16 @@ fn ride(
                 // so a rider in the wrong zones is running different physics
                 // and every speed and turn number is measured against the
                 // wrong thing.
-                const LIP: f32 = 0.55;
-                const FOOT: f32 = 0.22;
+                const LIP: f32 = 0.78;
+                const FOOT: f32 = 0.12;
                 // **These have to sit inside the targets, not outside
                 // them.** `AT_THE_LIP` was 0.6 while `LIP` is 0.5, so the
                 // climb could never report arriving and the cycle only ever
                 // turned over on the 2.5-second give-up timer. A pump driven
                 // by a timeout rather than by getting there is why the rider
                 // goes straight: he is not working the face, he is waiting.
-                const AT_THE_LIP: f32 = 0.48;
-                const AT_THE_BOTTOM: f32 = 0.27;
+                const AT_THE_LIP: f32 = 0.68;
+                const AT_THE_BOTTOM: f32 = 0.18;
                 const GIVE_UP: f32 = 2.5;
                 let share = (surfer.at.y / lip.y.max(0.1)).clamp(-0.5, 1.5);
                 let arrived = if stats.climbing {
@@ -3678,7 +3686,7 @@ fn ride(
         // states, so holding the stick permanently over fed him thrust on
         // half again as many frames as a real rider gets, and his median
         // speed came out at 13.47 against the recording's 10.39.
-        const COMMIT: f32 = 0.12;
+        const COMMIT: f32 = 0.05;
         let demand = if error.abs() > COMMIT {
             error.signum()
         } else {

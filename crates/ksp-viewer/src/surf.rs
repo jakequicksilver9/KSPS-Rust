@@ -1540,23 +1540,33 @@ pub fn drive(
         // the crest, and until that is found this makes it worse. The term is
         // `sample.across_flow(surfer.x, surfer.row, -wave_across)` when it is
         // wanted.
-        // **The across-axis current, measured four ways and still out.**
+        // The water the rider is dragged toward. `FUN_005c0cd0` with bit 5
+        // set gives it as `x = -0x948cc8` with the across part `0x948cac`
+        // carried along the cross-section tangent, and the engine then forms
+        // `vrel = p - W` with `+0.5 * W.x` added back on x -- so the x half
+        // is halved and the across part is not.
+        // **Correctly formed at last, and still out.** The surface query
+        // gives the across part as `0x948cac` -- the eased `SpeedZ` in world
+        // units -- carried along the cross-section tangent, with no
+        // `1 / s'(u)`: that divisor belongs to `FUN_005c1db0`, which moves a
+        // *floating object* in grid coordinates and needs `dz/ds` to turn a
+        // world velocity into a rate in rows. `WaveSample::across_flow` now
+        // does exactly that, and `wave_across` is eased by phase rather than
+        // taken raw from the table.
         //
-        // The engine forms `vrel = p - W` with `+0.5 * W.x` added back on x,
-        // so the effective current is `(0.5 * W.x, W.z)` = `(-6, +7)` at
-        // Bells. Taken literally that is `wave_across` unnegated, and it
-        // measured badly: the path walked 1872 units against the recordings'
-        // 669 and the path turn's median fell to 0.07. Negated it gives by
-        // far the best zone match this project has had -- 0x03 24.1% against
-        // their 25.1, 0x06 23.5% against 24.0, 0x09 0.5% against 1.9 -- but
-        // takes the median speed to 17.57 and the path radius to 16.27
-        // against their 4 to 7. The stretch-scaled form fails both ways too.
+        // It halves the off-the-face share -- 8.4% without it, 4.2% with,
+        // against the recordings' 0.0% -- and at half magnitude reaches 1.9%,
+        // the best this project has measured. It also flattens the ride: the
+        // path turn's median falls from 45.6, inside the recordings' 26 to
+        // 72, to 18.4, and the path radius goes from 8.49 to 15.69 against
+        // their 4 to 7. Lowering the pilot's commit threshold does not
+        // recover it, so it is the flow dominating his velocity rather than
+        // the pilot steering less.
         //
-        // The sign flip that makes the zones work is probably the crest
-        // mirroring, since Bells is a mirrored wave, and the speed and radius
-        // it inflates are the two quantities the frame-of-reference question
-        // already makes untrustworthy. So this waits on that being settled
-        // rather than being chosen by whichever measure is looked at.
+        // Something about how this interacts with the fin is still wrong: a
+        // current the engine applies does not flatten the engine's riders.
+        // Left out while the turning is the better-evidenced measure, with
+        // the term one call away.
         let _ = wave_across;
         let water = Vec2::new(wave_along * 0.5, 0.0);
         let vrel = surfer.vel - water;

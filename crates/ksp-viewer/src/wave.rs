@@ -900,20 +900,22 @@ impl WaveSample<'_> {
         Vec3::new(x, p.0, p.1)
     }
 
-    /// The water's own velocity across the face at a point, in world units a
-    /// second, as the across-wave component only.
+    /// The water's own velocity across the face at a point, as the
+    /// across-wave component only.
     ///
-    /// `FUN_005c1d80` gives the flow as
+    /// The surface query `FUN_005c0cd0`, with bit 5 of its flags set, returns
+    /// the water velocity as `x = -0x948cc8` and the across part as
+    /// `0x948cac` **carried along the cross-section tangent**. Both globals
+    /// are the eased `SpeedX` and `SpeedZ` converted back into world units a
+    /// second at `0x5bec7e` and `0x5bec90`.
     ///
-    /// ```text
-    /// SpeedZ * (Y'(u), Z'(u)) / s'(u)
-    /// ```
-    ///
-    /// with `(Y', Z')` the tangent of the **current** cross-section at the
-    /// rider's row and `s'(u)` the derivative of the **rest** one. The ratio
-    /// is the local stretch: where the breaking profile has pulled apart
-    /// against its rest spacing the flow slows, and where it has bunched up
-    /// the flow speeds. On Bells' face that runs from about one to three.
+    /// So the magnitude is simply `SpeedZ` and the direction is the unit
+    /// tangent of the profile. An earlier reading had this scaled by
+    /// `1 / s'(u)`, the derivative of the resting cross-section; that factor
+    /// is real but belongs to `FUN_005c1db0`, which moves a *floating object*
+    /// in grid coordinates and needs `(dz/ds)` to turn a world z velocity
+    /// into a rate in rows. It is not part of the flow itself. With it in,
+    /// the magnitude reached three times the water's own stated speed.
     ///
     /// Returning only the z part, because the rider's velocity here is a
     /// horizontal plane vector and the y part belongs to the surface
@@ -923,22 +925,17 @@ impl WaveSample<'_> {
         let rows = self.rows();
         let lo = (row - H).clamp(0.0, rows);
         let hi = (row + H).clamp(0.0, rows);
-        let span = hi - lo;
-        if span < 1e-4 {
+        if hi - lo < 1e-4 {
             return 0.0;
         }
-        let tangent_z = (self.at(x, hi).z - self.at(x, lo).z) / span;
-        let rest_z = (self.rest_at(x, hi).z - self.rest_at(x, lo).z) / span;
-        if rest_z.abs() < 1e-3 {
+        let a = self.at(x, lo);
+        let b = self.at(x, hi);
+        let tangent = Vec2::new(b.z - a.z, b.y - a.y);
+        let len = tangent.length();
+        if len < 1e-4 {
             return 0.0;
         }
-        // Bounded by the flow's own nominal speed. The ratio of the current
-        // profile's spacing to its rest spacing reaches about three on Bells'
-        // face, which would put the flow past twenty against a rider doing
-        // ten, and the fin's 4.0 multiplies it. Whatever the engine's exact
-        // normalisation is, the water does not run three times its own
-        // stated speed.
-        (speed_z * tangent_z / rest_z).clamp(-speed_z.abs(), speed_z.abs())
+        speed_z * (tangent.x / len)
     }
 
     /// The water's height at a world `(x, z)`, and the row it came from.
