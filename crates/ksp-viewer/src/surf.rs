@@ -249,6 +249,15 @@ pub struct Watch {
     pub drag_sum: f32,
     pub drag_frames: u32,
     pub drag_engaged: u32,
+    /// The work each force term does along the rider's own direction of
+    /// travel, summed. Positive means it speeds him up. This is the budget
+    /// that decides his speed, and nothing else needs to be guessed at once
+    /// it is known.
+    pub w_gravity: f32,
+    pub w_thrust: f32,
+    pub w_drag: f32,
+    pub w_fin: f32,
+    pub w_other: f32,
     /// Frames the carve thrust actually drove the board on.
     pub carving: u32,
     /// Frames the carve state was on but the clip-pick gate withheld it.
@@ -1608,6 +1617,13 @@ pub fn drive(
         if n.y > 0.0 {
             spatial += board_up * (board_up.y * -g).abs();
         }
+        {
+            let dir = surfer.vel.normalize_or_zero();
+            let term = Vec2::new(spatial.x, spatial.z);
+            if let Some(w) = watch.as_deref_mut() {
+                w.w_gravity += term.dot(dir) * dt;
+            }
+        }
         force += Vec2::new(spatial.x, spatial.z);
 
         // Pushed shoreward off the flats. `F += 5*Z` when the zone is 4 or
@@ -1720,6 +1736,13 @@ pub fn drive(
         }
         let lateral = against - pointing * against.dot(pointing);
         let bite = if on_the_lip { 1.0 } else { grip };
+        {
+            let dir = surfer.vel.normalize_or_zero();
+            let term = -(lateral * FIN * bite.min(0.95 / (FIN * dt.max(1e-4))));
+            if let Some(w) = watch.as_deref_mut() {
+                w.w_fin += term.dot(dir) * dt;
+            }
+        }
         force -= lateral * FIN * bite.min(0.95 / (FIN * dt.max(1e-4)));
 
         // Linear drag on all of it, with the same style of clamp -- and the
@@ -1758,6 +1781,13 @@ pub fn drive(
             w.drag_frames += 1;
             if slow > 1.1 {
                 w.drag_engaged += 1;
+            }
+        }
+        {
+            let dir = surfer.vel.normalize_or_zero();
+            let term = -(against * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4))));
+            if let Some(w) = watch.as_deref_mut() {
+                w.w_drag += term.dot(dir) * dt;
             }
         }
         force -= against * DRAG * slow.min(0.95 / (DRAG * dt.max(1e-4)));
@@ -1867,6 +1897,13 @@ pub fn drive(
             // rider spends a ride, so a carve there drives three times as
             // hard. This had been applying the bare 8.5 everywhere.
             let k = if skates(zone) { THRUST_LOOSE } else { 1.0 };
+        {
+            let dir = surfer.vel.normalize_or_zero();
+            let term = pointing * (CARVE_THRUST * k);
+            if let Some(w) = watch.as_deref_mut() {
+                w.w_thrust += term.dot(dir) * dt;
+            }
+        }
             force += pointing * (CARVE_THRUST * k);
         }
         // The paddle out, which is its own regime rather than a thrust.

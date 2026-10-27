@@ -4101,6 +4101,10 @@ fn ride(
                 watch.0.drag_engaged,
                 100.0 * watch.0.drag_engaged as f32 / watch.0.drag_frames.max(1) as f32,
             );
+            info!(
+                "  speed budget along travel, units/s over the run:  gravity {:+.0}  thrust {:+.0}  drag {:+.0}  fin {:+.0}",
+                watch.0.w_gravity, watch.0.w_thrust, watch.0.w_drag, watch.0.w_fin,
+            );
             let d = watch.0.riding.max(1) as f32;
             info!(
                 "  of {} riding frames: carve drove {} ({:.1}%), gate withheld {} ({:.1}%), no control {} ({:.1}%)",
