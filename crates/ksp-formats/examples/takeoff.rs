@@ -1,0 +1,319 @@
+//! Where the recordings' riders actually take off.
+//!
+//! The air cycle is a third of a real ride and ours never fires once. It is
+//! gated on `PRELAUNCH_ZONES = [7, 8, 0x0f, 0x10, 2]`, taken from the set
+//! `FUN_004cdc80` compares `R+0xdb4` against -- and that cannot be the
+//! authored zone, because an authored zone id runs 0 to 14 while two of those
+//! five are 15 and 16. The recordings never visit any of them.
+//!
+//! So ask the recordings instead. A take-off is observable without knowing
+//! what the field is: it is the frame a rider stops being on the water and
+//! starts being clear of it. This finds those transitions and reports where
+//! he was in the frame before -- which zone, which row, how fast, and how
+//! steeply he was already climbing.
+//!
+//! Usage: `cargo run --example takeoff -- <data root>`
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ksp_formats::wavemode::{Oscillators, Surface};
+use ksp_formats::{replay, st2, wave, wavedata};
+
+/// How far clear of the water counts as airborne, the same threshold
+/// `demozones` uses, so the two agree on what an air is.
+const CLEAR: f32 = 1.0;
+
+/// One resolved frame of a recording.
+struct Frame {
+    on_water: bool,
+    zone: u8,
+    row: f32,
+    y: f32,
+    pos: [f32; 3],
+}
+
+fn main() {
+    let root = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "Kelly Slater's Pro Surfer/Game/Data".to_string());
+    let root = Path::new(&root);
+    let career = career_names(root);
+    let table = find_wavedata(root).expect("WAVEDATA.DAT");
+    let dir = root.join("DEMOS");
+    let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("DEMOS")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpl")))
+        .collect();
+    paths.sort();
+
+    let mut zone_takeoff = [0usize; 32];
+    let mut zone_all = [0usize; 32];
+    let mut rows_takeoff: Vec<f32> = Vec::new();
+    let mut rows_all: Vec<f32> = Vec::new();
+    let mut climb: Vec<f32> = Vec::new();
+    let mut speed: Vec<f32> = Vec::new();
+    let mut airs = 0usize;
+    let mut air_frames = 0usize;
+    let mut water_frames = 0usize;
+
+    for path in paths {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let bytes = fs::read(&path).expect("read replay");
+        let demo = replay::parse(&bytes).expect(&name);
+        let Some(id) = career
+            .iter()
+            .find(|(display, _)| display.eq_ignore_ascii_case(&demo.level))
+            .map(|(_, id)| id.to_ascii_uppercase().replace(' ', ""))
+        else {
+            continue;
+        };
+        let Some(candidates) = find_wave(root, &id) else {
+            continue;
+        };
+        let Some((grid, row)) = candidates.first() else {
+            continue;
+        };
+        let surface = Surface::build(grid, row.scale).expect("surface");
+        let osc = wavedata::find(&table, &row.wavedata).and_then(Oscillators::from_record);
+        let rows = (surface.z_samples - 1) as f32;
+        let step = replay::SAMPLE_EVERY as f32 / 60.0;
+
+        // Resolve every frame first, then look at the transitions, because a
+        // take-off is a property of two consecutive frames and not of one.
+        let mut frames: Vec<Option<Frame>> = Vec::new();
+        for (i, s) in demo.samples.iter().enumerate() {
+            let frame = i * replay::SAMPLE_EVERY as usize;
+            let Some(key) = demo.track.get(frame) else {
+                frames.push(None);
+                continue;
+            };
+            let (scale, offset) =
+                osc.map_or((1.0, 0.0), |o| (o.scale(key.value), o.offset(key.value)));
+            let [x, y, z] = s.position_b;
+            let profile = surface.profile(x, scale, offset);
+            let (z0, z1) = (profile.at(0.0).1, profile.at(rows).1);
+            let (lo, hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
+            if z < lo || z > hi {
+                frames.push(None);
+                continue;
+            }
+            let rising = z1 > z0;
+            let (mut a, mut b) = (0.0f32, rows);
+            for _ in 0..24 {
+                let mid = 0.5 * (a + b);
+                if (profile.at(mid).1 < z) == rising {
+                    a = mid;
+                } else {
+                    b = mid;
+                }
+            }
+            let r = 0.5 * (a + b);
+            let above = y - profile.at(r).0;
+            frames.push(Some(Frame {
+                on_water: above <= CLEAR,
+                zone: surface.zone(surface.column_of(x), r),
+                row: r,
+                y,
+                pos: [x, y, z],
+            }));
+        }
+
+        let mut here_airs = 0usize;
+        for i in 1..frames.len() {
+            let (Some(prev), Some(now)) = (&frames[i - 1], &frames[i]) else {
+                continue;
+            };
+            if prev.on_water {
+                water_frames += 1;
+                zone_all[prev.zone.min(31) as usize] += 1;
+                rows_all.push(prev.row);
+            } else {
+                air_frames += 1;
+            }
+            // The take-off frame is the last one on the water.
+            if prev.on_water && !now.on_water {
+                here_airs += 1;
+                airs += 1;
+                zone_takeoff[prev.zone.min(31) as usize] += 1;
+                rows_takeoff.push(prev.row);
+                // How steeply he was already going up, and how fast, in the
+                // frame he left. If the engine launches a rider who is
+                // already climbing hard, that is what a bank test looks like
+                // from the outside.
+                if let Some(before) = frames.get(i - 2).and_then(|f| f.as_ref()) {
+                    climb.push((prev.y - before.y) / step);
+                    let d = ((prev.pos[0] - before.pos[0]).powi(2)
+                        + (prev.pos[1] - before.pos[1]).powi(2)
+                        + (prev.pos[2] - before.pos[2]).powi(2))
+                    .sqrt();
+                    speed.push(d / step);
+                }
+            }
+        }
+        println!(
+            "{name:14} {:<14} {here_airs:>3} take-offs in {} resolved frames",
+            demo.level,
+            frames.iter().filter(|f| f.is_some()).count()
+        );
+    }
+
+    println!(
+        "\n{airs} take-offs; {air_frames} frames clear of the water, {water_frames} on it ({:.1}% airborne)",
+        100.0 * air_frames as f32 / (air_frames + water_frames).max(1) as f32
+    );
+
+    println!("\nthe zone a rider is in the frame he leaves the water,");
+    println!("against the zone he is in on any on-water frame:");
+    let t: usize = zone_takeoff.iter().sum();
+    let a: usize = zone_all.iter().sum();
+    let mut order: Vec<usize> = (0..32)
+        .filter(|z| zone_takeoff[*z] + zone_all[*z] > 0)
+        .collect();
+    order.sort_by_key(|z| std::cmp::Reverse(zone_takeoff[*z]));
+    println!("    zone   take-offs       all on-water    ratio");
+    for z in order {
+        let ts = 100.0 * zone_takeoff[z] as f32 / t.max(1) as f32;
+        let all = 100.0 * zone_all[z] as f32 / a.max(1) as f32;
+        println!(
+            "    {z:#04x}   {:>4} {:>5.1}%      {:>5} {:>5.1}%    {:>5.2}",
+            zone_takeoff[z],
+            ts,
+            zone_all[z],
+            all,
+            if all > 0.0 { ts / all } else { 0.0 }
+        );
+    }
+    show("the row he takes off from", &mut rows_takeoff);
+    show("the row on any on-water frame", &mut rows_all);
+    show("his vertical speed as he leaves, units/s", &mut climb);
+    show("his speed as he leaves, units/s", &mut speed);
+}
+
+fn show(what: &str, v: &mut Vec<f32>) {
+    if v.is_empty() {
+        println!("\n{what}: nothing");
+        return;
+    }
+    v.sort_by(f32::total_cmp);
+    let q = |p: f32| v[((v.len() - 1) as f32 * p) as usize];
+    println!(
+        "\n{what}:\n    n={} min {:.2}  p10 {:.2}  p50 {:.2}  p90 {:.2}  max {:.2}",
+        v.len(),
+        v[0],
+        q(0.1),
+        q(0.5),
+        q(0.9),
+        v[v.len() - 1]
+    );
+}
+
+fn find_wavedata(root: &Path) -> Option<Vec<wavedata::Record>> {
+    for path in stashes(root) {
+        let bytes = fs::read(&path).ok()?;
+        let Ok(stash) = st2::Stash::parse(&bytes) else {
+            continue;
+        };
+        for e in &stash.entries {
+            if e.name()
+                .is_ok_and(|n| n.to_ascii_uppercase().ends_with("WAVEDATA.DAT"))
+            {
+                return wavedata::parse(stash.payload(e).ok()?).ok();
+            }
+        }
+    }
+    None
+}
+
+/// Every one of the beach's waves with its `.BEACH` row.
+fn find_wave(root: &Path, id: &str) -> Option<Vec<(wave::Wave, wave::BeachWave)>> {
+    for path in stashes(root) {
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(stash) = st2::Stash::parse(&bytes) else {
+            continue;
+        };
+        for e in &stash.entries {
+            let Ok(n) = e.name() else { continue };
+            let upper = n.to_ascii_uppercase();
+            if !upper.ends_with(".BEACH") {
+                continue;
+            }
+            let stem = upper
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap()
+                .trim_end_matches(".BEACH")
+                .replace(' ', "");
+            if stem != id {
+                continue;
+            }
+            let rows = wave::parse_beach(stash.payload(e).ok()?).ok()?;
+            let mut out = Vec::new();
+            for row in rows {
+                let wanted = format!("{}.WAVE", row.wave.to_ascii_uppercase());
+                let Some(entry) = stash.find(&wanted) else {
+                    continue;
+                };
+                let Ok(payload) = stash.payload(entry) else {
+                    continue;
+                };
+                let Ok(grid) = wave::Wave::parse(payload) else {
+                    continue;
+                };
+                out.push((grid, row));
+            }
+            return Some(out);
+        }
+    }
+    None
+}
+
+fn career_names(root: &Path) -> Vec<(String, String)> {
+    for path in stashes(root) {
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(stash) = st2::Stash::parse(&bytes) else {
+            continue;
+        };
+        for e in &stash.entries {
+            if !e
+                .name()
+                .is_ok_and(|n| n.to_ascii_uppercase().ends_with("CAREERDATA.DAT"))
+            {
+                continue;
+            }
+            let Ok(text) = stash.payload(e) else { continue };
+            let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+            let mut out = Vec::new();
+            for line in String::from_utf8_lossy(&text[..end]).lines() {
+                let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+                if cells.len() > 2 && !cells[0].is_empty() {
+                    out.push((cells[1].to_string(), cells[0].to_string()));
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+fn stashes(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
