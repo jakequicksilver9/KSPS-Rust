@@ -3748,6 +3748,19 @@ fn ride(
                 } else {
                     share <= AT_THE_BOTTOM
                 };
+                // **A landing starts a bottom turn.** The pump cycle used
+                // to carry straight through an air: he lands still in the
+                // climbing half, climbs, and launches again, so his water
+                // time became a chain of take-offs with no descent in it --
+                // airborne 47.8% against their 39.2%, with the on-water
+                // crossing rate at 2.23 and the height rate at 0.58 against
+                // their 6.48 and 1.44. A real rider lands and goes to the
+                // bottom. So a landing puts the cycle back to the bottom half
+                // whatever it was doing.
+                if surfer.landing > 0.0 && stats.climbing {
+                    stats.climbing = false;
+                    stats.turned_at = stats.elapsed;
+                }
                 if arrived || stats.elapsed - stats.turned_at > GIVE_UP {
                     stats.climbing = !stats.climbing;
                     stats.turned_at = stats.elapsed;
