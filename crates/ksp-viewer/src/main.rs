@@ -691,6 +691,9 @@ struct RideStats {
     swing: Vec<f32>,
     /// Frames since the last orientation was kept.
     frames_since_rot: u32,
+    /// How many climbs the pilot has started, so it can reach for the lip
+    /// on some of them rather than every one.
+    climbs: u32,
     /// Where the pilot is holding the stick, which it moves at a thumb's pace
     /// rather than recomputing from scratch every frame.
     stick: f32,
@@ -740,6 +743,7 @@ impl RideStats {
             slope: Vec::new(),
             gap: Vec::new(),
             last: None,
+            climbs: 0,
             prev_rot: None,
             swing: Vec::new(),
             frames_since_rot: 0,
@@ -3551,6 +3555,9 @@ fn ride(
                 if arrived || stats.elapsed - stats.turned_at > GIVE_UP {
                     stats.climbing = !stats.climbing;
                     stats.turned_at = stats.elapsed;
+                    if stats.climbing {
+                        stats.climbs = stats.climbs.wrapping_add(1);
+                    }
                 }
                 // Every wipeout in a forty-five second run is the same
                 // shape: out at x of 31 to 43, where the wave has tapered
@@ -3562,7 +3569,21 @@ fn ride(
                 // the face 24.6% of the time against 9.1% and took the median
                 // speed to 12.83 against the recording's 10.39. Holding a
                 // rider down is not the same as keeping him on the wave.
-                let aim = lip.y * if stats.climbing { LIP } else { FOOT };
+                // **Go for the lip now and then.** A real ride is a third
+                // airs -- 15.3% of demo frames are the grab states alone --
+                // and ours is at 0.0%, because the launch only fires from
+                // zones 7, 8, 0xf, 0x10 and 2, and a pilot trimming at 0.55
+                // of the lip's height never reaches them. Real riders climb
+                // to the lip deliberately and get thrown; that is where airs
+                // come from, and without it the whole air cycle -- 0x57, the
+                // hop, 0x12, 0xb, 0x11 -- is dead code.
+                //
+                // So every third climb reaches for the lip instead of
+                // trimming under it.
+                const REACH_EVERY: u32 = 3;
+                let going_for_it = stats.climbs % REACH_EVERY == REACH_EVERY - 1;
+                let top = if going_for_it { 0.98 } else { LIP };
+                let aim = lip.y * if stats.climbing { top } else { FOOT };
                 // Walk down the steep side until the water is that high.
                 let down = (lip.z - lo).abs() > (lip.z - hi).abs();
                 // Starting this walk below the crest was tried and is a
