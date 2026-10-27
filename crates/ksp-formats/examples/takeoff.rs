@@ -166,6 +166,7 @@ fn main() {
         let mut dy: Vec<f32> = Vec::new();
         let mut dz: Vec<f32> = Vec::new();
         let mut arc: Vec<f32> = Vec::new();
+        let mut dx: Vec<f32> = Vec::new();
         for i in 1..frames.len() {
             let (Some(a), Some(b)) = (&frames[i - 1], &frames[i]) else {
                 continue;
@@ -176,6 +177,7 @@ fn main() {
             let (ey, ez) = ((b.pos[1] - a.pos[1]).abs(), (b.pos[2] - a.pos[2]).abs());
             dy.push(ey / step);
             dz.push(ez / step);
+            dx.push((b.pos[0] - a.pos[0]).abs() / step);
             arc.push((ey * ey + ez * ez).sqrt() / step);
         }
         let pct = |v: &mut Vec<f32>| {
@@ -308,7 +310,10 @@ fn main() {
             );
         }
         println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
+        let (sx, mx, hx) = pct(&mut dx);
         println!("      crossing rate /s       p10 {sz:.2}  p50 {mz:.2}  p90 {hz:.2}");
+        println!("      along-crest rate /s    p10 {sx:.2}  p50 {mx:.2}  p90 {hx:.2}   across/along {:.2}",
+            if mx > 1e-4 { mz / mx } else { 0.0 });
         println!("      across the face /s     p10 {sa:.2}  p50 {ma:.2}  p90 {ha:.2}   dy/dz {:.2}",
             if mz > 1e-4 { my / mz } else { 0.0 });
     }

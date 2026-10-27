@@ -631,6 +631,10 @@ struct RideStats {
     heading: Vec<f32>,
     /// Last frame's row, for the rate above.
     prev_row_for_rate: Option<f32>,
+    /// The x span of each ride, and the current ride's extremes.
+    ride_spans: Vec<f32>,
+    ride_lo: f32,
+    ride_hi: f32,
     /// Frames where there is no wave at his x: the tallest water in the
     /// cross-section there is under `ON_THE_WAVE`. This is the test
     /// `demozones` applies to the recordings, which fail it 0.0% of the time.
@@ -740,6 +744,9 @@ impl RideStats {
             vel_across: Vec::new(),
             row_rate: Vec::new(),
             prev_row_for_rate: None,
+            ride_spans: Vec::new(),
+            ride_lo: f32::MAX,
+            ride_hi: f32::MIN,
             height: Vec::new(),
             rows: Vec::new(),
             off: Vec::new(),
@@ -916,11 +923,29 @@ impl RideStats {
         // turns on the spot covers no box at all.
         let size = self.box_hi - self.box_lo;
         info!(
-            "  covered {:.0} x {:.0} units, path {:.0}  (the demos: 78 x 29, path 669)",
+            // **Per ride, not per run.** This box spans the whole run, and a
+            // 180-second run holds four or five rides with a respawn between
+            // each, so it grew with the run length while the recordings' 78
+            // is one continuous ride of about seventy seconds. The per-ride
+            // figure below is the comparable one.
+            "  covered {:.0} x {:.0} units over the whole run, path {:.0}  (the demos: 78 x 29, path 669, in one ride)",
             size.x, size.z, self.path
         );
         line("path turn, deg/s", &self.path_turn);
         line("path radius", &self.path_radius);
+        if !self.ride_spans.is_empty() {
+            let mut spans = self.ride_spans.clone();
+            spans.sort_by(f32::total_cmp);
+            let q = |p: f32| spans[((spans.len() - 1) as f32 * p) as usize];
+            info!(
+                "  covered per ride: {} rides, x span p10 {:.0}  p50 {:.0}  p90 {:.0}  max {:.0}  (the demos: 78)",
+                spans.len(),
+                q(0.1),
+                q(0.5),
+                q(0.9),
+                spans[spans.len() - 1]
+            );
+        }
         info!("    the demos: path turn p50 26-72, p90 251-435; radius p50 4-7");
         line("break travels /s", &self.peak_rate);
         line("distance from break", &self.gap);
@@ -4022,6 +4047,14 @@ fn ride(
         );
         if let Some(stats) = stats.as_mut() {
             stats.wipeouts.push((why, surfer.ridden));
+            // Close this ride's x span. The whole-run box is not comparable
+            // with the recordings', which are one ride each.
+            if stats.ride_hi > stats.ride_lo {
+                let span = stats.ride_hi - stats.ride_lo;
+                stats.ride_spans.push(span);
+            }
+            stats.ride_lo = f32::MAX;
+            stats.ride_hi = f32::MIN;
         }
         // Table row 0, the forward fall: flags 0x11, `(0, 6, -5)`.
         let normal = sample.normal_at(surfer.at.x, surfer.at.z);
@@ -4144,6 +4177,8 @@ fn ride(
             stats.gap.push((best_x - surfer.x).abs());
             stats.pocket.push(best_x);
             stats.rider_x.push(surfer.x);
+            stats.ride_lo = stats.ride_lo.min(surfer.x);
+            stats.ride_hi = stats.ride_hi.max(surfer.x);
             if surf::wave_height_at(&sample, surfer.x) < surf::ON_THE_WAVE {
                 stats.off_face += 1;
             }
