@@ -673,10 +673,25 @@ pub enum Wipeout {
 /// Two entries matter most here. **The flat trough in front (0xE) and the
 /// strip off the grid's front edge (4) are not falls**, so a rider who runs
 /// out the front is left to paddle. And **the back of the wave is**.
-pub fn zone_ends_a_ride(zone: u8, upside_down: bool) -> Option<Wipeout> {
+/// How long the rider has to be behind the wave before it ends his ride.
+///
+/// Zone 0 ended a ride on the frame it was read, and that is what ended every
+/// one of ours. The recordings say it is nearly right and not quite: on
+/// Mundaka and Pipeline their rider is **never** in zone 0, and on Bells he
+/// is there for 2.0% of his on-water frames in exactly two visits, of 0.13
+/// and 0.73 seconds, neither of which ends his ride. So the back of the wave
+/// is genuinely not ridden, but touching it is not a wipeout either.
+///
+/// 0.8 seconds, just past the longest visit any recording makes.
+pub const BEHIND_SECONDS: f32 = 0.8;
+
+pub fn zone_ends_a_ride(zone: u8, upside_down: bool, behind: f32) -> Option<Wipeout> {
     match zone {
-        // The back of the wave and the lip's tip, outright.
-        0 => Some(Wipeout::OverTheBack),
+        // The back of the wave, once he has been there long enough for it to
+        // be a wipeout rather than a clip of the crest.
+        0 if behind > BEHIND_SECONDS => Some(Wipeout::OverTheBack),
+        0 => None,
+        // The lip's tip, outright.
         2 => Some(Wipeout::OffTheLip),
         z if z > 16 => Some(Wipeout::OffTheLip),
         // Under the lip, in the pocket, and in the tube: only upside down.
@@ -954,6 +969,20 @@ pub fn standing_section(sample: &WaveSample) -> (f32, f32) {
 /// Half the crest. Below that there is no wave to be on and holding station
 /// is better than chasing one.
 pub const RIDABLE_HEIGHT: f32 = 2.0;
+
+/// How far inside the break a rider sits, in world units along the crest.
+///
+/// The Bells recording's rider runs x 21.9 to 96.1 with a median of 63.1
+/// while the break stands at 95.6: his upper limit *is* the break, because
+/// nobody rides past the part that is breaking, and he works the open face a
+/// median of 32 units inside it.
+///
+/// Used by the pilot to station itself and by the respawn to place him. The
+/// respawn used to put him on the break itself, and the break's own position
+/// runs out to x 139 -- so two of four rides in a three-minute run ended over
+/// the back within 1.2 seconds of respawning, out at x 131 to 135 where the
+/// recordings never go at all.
+pub const INSIDE_THE_BREAK: f32 = 32.0;
 
 pub fn breaking_x(sample: &WaveSample) -> f32 {
     let (b4, b8) = (
@@ -1250,6 +1279,9 @@ pub struct Surfer {
     pub landing: f32,
     /// How long he has been sliding backwards, in seconds.
     pub sliding: f32,
+    /// How long he has been behind the wave, in seconds. See
+    /// [`BEHIND_SECONDS`]: a clip of the crest is not a wipeout.
+    pub behind: f32,
     /// How long he has been under the water, in seconds.
     ///
     /// A single frame of it is not a wipeout. The height he is placed at is
@@ -1321,6 +1353,7 @@ impl Surfer {
             prelaunch: false,
             landing: 0.0,
             under: 0.0,
+            behind: 0.0,
             sliding: 0.0,
             vel: Vec2::ZERO,
             vertical: 0.0,
@@ -2702,7 +2735,12 @@ pub fn drive(
         // Upside down: the board's own up against the world's, which is what
         // the preamble tests alongside the surface normal.
         let upside_down = surfer.up.y < 0.0;
-        if let Some(why) = zone_ends_a_ride(zone, upside_down) {
+        if zone == 0 {
+            surfer.behind += dt;
+        } else {
+            surfer.behind = 0.0;
+        }
+        if let Some(why) = zone_ends_a_ride(zone, upside_down, surfer.behind) {
             return Some(why);
         }
         // Sliding backwards. `FUN_004b0dd0` accumulates while

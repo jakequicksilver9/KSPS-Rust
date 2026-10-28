@@ -434,6 +434,49 @@ fn main() {
                 yaw[yaw.len() - 1]
             );
         }
+        // **How long a real rider spends behind the wave.** Our model ends a
+        // ride the instant the zone under him reads 0, which is the back of
+        // the wave, and that is what ends every single one of our rides. The
+        // recordings sit in zone 0 for a few per cent of their frames and
+        // keep going, so the test needs something more than the zone. This
+        // reports how long each visit lasts, which says whether a dwell would
+        // do it.
+        {
+            let mut runs: Vec<f32> = Vec::new();
+            let mut current = 0.0f32;
+            let mut frames_in = 0usize;
+            let mut total = 0usize;
+            for f in frames.iter().flatten() {
+                if !f.on_water {
+                    continue;
+                }
+                total += 1;
+                if f.zone == 0 {
+                    current += step;
+                    frames_in += 1;
+                } else if current > 0.0 {
+                    runs.push(current);
+                    current = 0.0;
+                }
+            }
+            if current > 0.0 {
+                runs.push(current);
+            }
+            if runs.is_empty() {
+                println!("      never behind the wave (zone 0)");
+            } else {
+                runs.sort_by(f32::total_cmp);
+                let q = |p: f32| runs[((runs.len() - 1) as f32 * p) as usize];
+                println!(
+                    "      behind the wave (zone 0) on {:.1}% of on-water frames, in {} visits: p50 {:.2}s  p90 {:.2}s  max {:.2}s",
+                    100.0 * frames_in as f32 / total.max(1) as f32,
+                    runs.len(),
+                    q(0.5),
+                    q(0.9),
+                    runs[runs.len() - 1]
+                );
+            }
+        }
         println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
         let (sx, mx, hx) = pct(&mut dx);
         println!("      crossing rate /s       p10 {sz:.2}  p50 {mz:.2}  p90 {hz:.2}");

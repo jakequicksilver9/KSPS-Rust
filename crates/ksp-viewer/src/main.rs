@@ -3646,9 +3646,8 @@ fn ride(
         // his upper limit *is* the break, because a surfer cannot ride past
         // the part that is breaking. He works the open face down the line
         // from it, a median of 32 units inside.
-        const INSIDE: f32 = 32.0;
         let break_x = best_x;
-        let best_x = (break_x - INSIDE).max(scan_lo);
+        let best_x = (break_x - surf::INSIDE_THE_BREAK).max(scan_lo);
         // Along-crest component towards the break, plus a weave across the
         // face so the ride works the wave instead of sitting on one line.
         let toward = if (best_x - surfer.x).abs() < 2.0 {
@@ -4088,16 +4087,26 @@ fn ride(
             surfer.fall = Some(fall);
         } else {
             let rows = sample.rows();
-            *surfer = surf::Surfer::new(surf::breaking_x(&sample), rows);
+            // Inside the break, where the pilot wants to be, not on it.
+            *surfer = surf::Surfer::new(
+                surf::breaking_x(&sample) - surf::INSIDE_THE_BREAK,
+                rows,
+            );
             *rider_state = surf::Rider::default();
         }
     } else if let Some(why) = ended {
         info!(
-            "wipeout: {why:?} after {:.1} s  at row {:.2} (crest {:.1}) x {:.1} zone {:#04x} height {:.2} speed {:.1}",
+            "wipeout: {why:?} after {:.1} s  at row {:.2} (crest {:.1}) x {:.1} -> column {:.2} zone {:#04x} height {:.2} speed {:.1}",
             surfer.ridden,
             surfer.row,
             surf::crest_row(&sample, surfer.x),
             surfer.x,
+            // The warped column his x lands on. Every ride ends over the back
+            // at about row 9.5, and on the authored Bells grid zone 0 starts
+            // at row 11 for the columns he rides -- so either the warp is
+            // putting him on the grid's edge, where everything reads zone 0,
+            // or the row solve is.
+            sample.surface.column_of(sample.line(surfer.x)),
             sample.zone(surfer.x, surfer.row),
             surfer.at.y,
             surfer.speed,
