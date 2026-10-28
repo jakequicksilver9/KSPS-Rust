@@ -1019,11 +1019,21 @@ impl RideStats {
                 format!("{:?}", ksp_formats::state::activity(*state)),
                 );
         }
-        info!("the demos, for comparison (ridestats):");
+        // **Pooled over three waves, and not measured the way the harness
+        // measures itself.** These are kept for scale only. The figures this
+        // run should be read against are the Bells ones printed above, which
+        // `takeoff` produces from REPLAY8 with the harness's own formulas
+        // over on-water frames.
+        info!("the demos, pooled over all three waves (ridestats, for scale only):");
         info!("  speed                  p10    1.9-4.1  p50   8.7-10.4  p90  16.8-19.3  max  23.9-30.0");
-        info!("  turn rate, deg/s       p10    4.9-18.5  p50  172-293   p90  298-489    max  829-968");
         info!("  crossing rate /s       p10    0.2-0.4  p50    2.1-3.9  p90  11.6-21.8  max  21.4-45.3");
         info!("  along-crest rate /s    p10    0.7-1.5  p50    4.9-6.1  p90  15.4-23.3  max  31.7-52.5");
+        // The board's own yaw, measured from the recorded rotations rather
+        // than quoted. The string here used to read "p50 172-293, p90
+        // 298-489, max 829-968", pooled; Bells alone turns at p50 124 to 150
+        // and p90 217 to 235, by the two candidate readings of the
+        // quaternion's component order.
+        info!("  the Bells demo: board yaw p50 124-150, p90 217-235, max 494-500 deg/s");
     }
 }
 
@@ -3843,7 +3853,7 @@ fn ride(
         // only costs height. At 0.7 this held him too low and the off-face
         // share tripled, so 0.5 is the middle of the two measurements.
         let closing = surfer.vel.y * if stats.climbing { 0.35 } else { 0.15 };
-                let across = ((error - closing) / 0.5).clamp(-1.0, 1.0);
+                let across = ((error - closing) / 1.5).clamp(-1.0, 1.0);
                 // With `along` fixed at one, `atan2` can only aim
                 // forty-five degrees off the crest however far off the trim
                 // the rider is. Letting it point steeper when the error is

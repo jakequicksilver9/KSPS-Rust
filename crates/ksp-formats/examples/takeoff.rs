@@ -31,6 +31,29 @@ struct Frame {
     row: f32,
     y: f32,
     pos: [f32; 3],
+    /// The board's own rotation, so its yaw rate can be measured rather than
+    /// quoted. The harness compares itself against "turn rate, deg/s p50
+    /// 172-293", another hardcoded string, and five such references in this
+    /// project have now turned out to measure something other than what they
+    /// were compared against.
+    rot: [f32; 4],
+}
+
+/// Rotate a vector by a quaternion read as `[x, y, z, w]`.
+fn spin(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let u = [x, y, z];
+    let t = cross(u, v);
+    let t = [t[0] + w * v[0], t[1] + w * v[1], t[2] + w * v[2]];
+    let t = cross(u, t);
+    [v[0] + 2.0 * t[0], v[1] + 2.0 * t[1], v[2] + 2.0 * t[2]]
 }
 
 fn main() {
@@ -113,6 +136,7 @@ fn main() {
             let r = 0.5 * (a + b);
             let above = y - profile.at(r).0;
             frames.push(Some(Frame {
+                rot: s.rotation,
                 on_water: above <= CLEAR,
                 zone: surface.zone(surface.column_of(x), r),
                 row: r,
@@ -368,6 +392,46 @@ fn main() {
                 q(&turn, 0.5),
                 q(&turn, 0.9),
                 if radius.is_empty() { 0.0 } else { q(&radius, 0.5) }
+            );
+        }
+        // The board's own yaw rate, from the recorded rotation. Both
+        // candidate body axes are reported, because the quaternion's
+        // component order is a reading rather than a certainty, and whichever
+        // axis lies in the water plane is the one that gives a yaw.
+        for (name, axis) in [("x axis", [1.0, 0.0, 0.0]), ("z axis", [0.0, 0.0, 1.0])] {
+            let mut yaw: Vec<f32> = Vec::new();
+            for i in 1..frames.len() {
+                let (Some(a), Some(b)) = (&frames[i - 1], &frames[i]) else {
+                    continue;
+                };
+                if !a.on_water || !b.on_water {
+                    continue;
+                }
+                let (pa, pb) = (spin(a.rot, axis), spin(b.rot, axis));
+                let (aa, ab) = (pa[2].atan2(pa[0]), pb[2].atan2(pb[0]));
+                let mut d = ab - aa;
+                while d > std::f32::consts::PI {
+                    d -= std::f32::consts::TAU;
+                }
+                while d < -std::f32::consts::PI {
+                    d += std::f32::consts::TAU;
+                }
+                let rate = d.abs().to_degrees() / step;
+                if rate < 2000.0 {
+                    yaw.push(rate);
+                }
+            }
+            if yaw.is_empty() {
+                continue;
+            }
+            yaw.sort_by(f32::total_cmp);
+            let q = |p: f32| yaw[((yaw.len() - 1) as f32 * p) as usize];
+            println!(
+                "      board yaw rate ({name}) p10 {:.1}  p50 {:.1}  p90 {:.1}  max {:.1} deg/s",
+                q(0.1),
+                q(0.5),
+                q(0.9),
+                yaw[yaw.len() - 1]
             );
         }
         println!("      |change in height| /s  p10 {sy:.2}  p50 {my:.2}  p90 {hy:.2}");
