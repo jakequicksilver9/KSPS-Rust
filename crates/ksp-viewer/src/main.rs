@@ -3726,6 +3726,33 @@ fn ride(
                 // so a rider in the wrong zones is running different physics
                 // and every speed and turn number is measured against the
                 // wrong thing.
+                // **A short pump was tried and is not it.** `takeoff`
+                // measures how often a real rider reverses across the face:
+                // every 0.60 seconds on Bells, with a height rate of 1.44, so
+                // about 0.86 units of face per half cycle. This band spans
+                // 3.15 units and takes about three seconds, so our rider
+                // makes one slow traverse where theirs makes five short
+                // pumps -- and since each climb yields at most one take-off,
+                // that is why the air share stops near 30% however low the
+                // launch gate goes.
+                //
+                // Narrowing it to 0.86 units does what it should to two
+                // numbers and wrecks three. At 0.02..0.26 of the lip the
+                // speed comes to 10.25 against their 10.51 and the air share
+                // to 33.7%, the best either has been; but the crossing rate
+                // falls from 5.88 to 4.65, the radius from 5.88 to 4.90, the
+                // height rate from 1.19 to 0.27 against their 1.44, and the
+                // zones collapse downward -- 0x0e 56.1% against their 31%,
+                // with 0x03 at 2.6% against their 17% and 0x0b at 4.8%
+                // against their 13%. A middle band, 0.00..0.42, is worse
+                // again: speed 7.77, crossing 3.73.
+                //
+                // So the recordings' rider is not pumping in a narrow band
+                // low on the face. He reverses every 0.6 seconds *and* covers
+                // the zones up to 0x0b, which means his reversals are not
+                // what his traverses are -- something inside the ride turns
+                // his across-wave velocity over much faster than a pump
+                // cycle, and this pilot has nothing that does that.
                 const LIP: f32 = 0.55;
                 // **Down into the trough, not to a fifth of the face.** On
                 // Bells the zone the recordings' rider spends most of his
