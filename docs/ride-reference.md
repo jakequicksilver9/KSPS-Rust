@@ -86,3 +86,49 @@ height is the test that does not assume it.
 
 So the riders really are out on the shoulder, at columns 10.2 to 12.4 of
 fifteen, and the authored lip zones are not where they ride.
+
+## Where the rebuild stands
+
+A 180-second `KSP_RIDESTATS` run on Bells, against the REPLAY8 column above.
+Updated when it moves; the commits carry the detail.
+
+| | ours | the demo | |
+| --- | --- | --- | --- |
+| crossing rate (steering frames) | 5.88 | 6.48 | 9% low |
+| path radius | 5.88 | 6.55 | 10% low |
+| along-crest rate | 6.71 | 7.12 | 6% low |
+| off the face | 1.7% | 0.0% | ok |
+| path turn | 75.9 | 85.6 | 11% low |
+| board yaw | 184.8 | 124–150 | 25% high |
+| speed (displacement) | 12.04 | 10.51 | 15% high |
+| reverses across the face | 0.93s | 0.60s | 55% slow |
+| airborne | 29.8% | 39.2% | 24% low |
+| zone 0x06 | 33.5% | 28% | ok |
+| zone 0x0e | 45.8% | 31% | high |
+| zone 0x03 | 2.3% | 17% | low |
+| zone 0x0b | 5.1% | 13% | low |
+| change in height | 0.36 | 1.44 | 75% low |
+| covered per ride | 133 | 78 | 70% wide |
+
+Two rides in three minutes, both over fifty seconds.
+
+### What the remaining gaps are known to be
+
+**The air share is the tail of the launch.** Launches match (60 in three
+minutes against 54) and the median air duration matches (0.99s against 1.00s),
+but every air of ours is the same parabola, because the launch rise is the
+constant 7.125 of the row Bells picks out. Theirs reach 2.27s at p90, and
+54 x 1.31 mean is their 39.2%. The tail is the other arm of the same
+`VERTICAL_MODEL` row -- the one Mundaka and Pipeline take, wanting 12.1 to
+13.0 -- and which arm fires is gated on a dot product against 0.93 and a test
+not yet recovered.
+
+**The height rate and the upper zones trade against the turn shape.** Fitting
+`GRIP` to their crossing rate and radius (1.8 rather than 3.0) costs the
+height rate, 1.19 down to 0.36, and the time spent in zones 0x03 and 0x0b. The
+rider works a lower, flatter band than theirs while turning the right shape.
+
+**The crest coverage is partly the pilot.** It is the pilot's station-keeping
+tail, not the physics: the median distance from the break is 38.6 units
+against an intended 32, and the p90 is 73.7, because an air carries him for a
+second with no steering.
