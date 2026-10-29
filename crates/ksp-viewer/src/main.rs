@@ -3617,22 +3617,23 @@ fn ride(
         // from frame to frame and the path's turn went to 116 degrees a
         // second against the recordings' 26 to 72, with the speed down to
         // 6.77 from 8.06.
+        // **No wave anywhere: wait where he is.** Tracing the break once a
+        // second over three minutes shows it standing at x 91 to 104 for the
+        // whole of each wave -- and then, every sixty seconds, the wave goes
+        // completely flat for a few seconds between breaks. The fallback was
+        // "the tallest water there is", and on a flat sheet that is whatever
+        // the scan probes first, which is the grid's left edge at x -36. So
+        // three times in a run the rider was sent charging from x 60 to x -31
+        // and back, which is the whole of the 164 units of crest he covered
+        // against the recordings' 78.
+        //
+        // A surfer between waves waits. Holding his own x was tried once
+        // before and measured worse, but that was with the target flipping
+        // between held and found every frame; the test is now on the water's
+        // height rather than on whether a search succeeded, so it holds for
+        // the whole flat spell instead of chattering.
         if best_y < surf::RIDABLE_HEIGHT {
-            best_y = f32::MIN;
-            let mut probe = scan_lo;
-            while probe <= scan_hi {
-                let mut top = f32::MIN;
-                let mut r = 0.0;
-                while r <= rows_here {
-                    top = top.max(sample.at(probe, r).y);
-                    r += 2.0;
-                }
-                if top > best_y {
-                    best_y = top;
-                    best_x = probe;
-                }
-                probe += 4.0;
-            }
+            best_x = surfer.x;
         }
         // **Inside the break, not on it.** Tracing the break once a second
         // shows it standing still at x 91 to 104 -- a jitter of six units,
@@ -3833,7 +3834,15 @@ fn ride(
                 // goes to zero and the heading points straight across the
                 // face, which is a surfer pumping on the spot.
                 const SETTLE: f32 = 24.0;
-                let along = ((best_x - surfer.x) / SETTLE).clamp(-1.0, 1.0);
+                // Anticipated, the way the across-face term is. Without it
+                // the pilot holds station well at the median -- 38.6 units
+                // from the break against an intended 32 -- and badly in the
+                // tail, p90 73.7, because an air carries him for a second
+                // with no steering and he only starts correcting once he has
+                // landed. A second and a half of lead is about one air.
+                const LEAD: f32 = 1.5;
+                let along = (((best_x - surfer.x) - LEAD * surfer.vel.x) / SETTLE)
+                    .clamp(-1.0, 1.0);
                 // Damped on how fast he is already crossing, not just on
                 // where he is. With the whole of gravity driving him down the
                 // face the dynamics are quick, and a pilot that only reacts
@@ -4255,8 +4264,15 @@ fn ride(
             // ignore. So print the series once a second.
             if stats.pocket.len() % 60 == 1 {
                 info!(
-                    "    t {:>5.1}s  break at x {:>7.1}  tall {:.2}  rider at x {:>7.1}",
-                    stats.elapsed, best_x, best_y, surfer.x
+                    "    t {:>5.1}s  break at x {:>7.1}  tall {:.2}  rider at x {:>7.1}  v ({:>6.2}, {:>6.2})  heading {:>6.0} deg  air {}",
+                    stats.elapsed,
+                    best_x,
+                    best_y,
+                    surfer.x,
+                    surfer.vel.x,
+                    surfer.vel.y,
+                    surfer.heading.to_degrees(),
+                    surfer.airborne,
                 );
             }
         }
