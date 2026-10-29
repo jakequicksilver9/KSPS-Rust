@@ -193,7 +193,7 @@ pub const PRELAUNCH_ZONES: [u8; 3] = [0x0b, 3, 6];
 /// -- and the trade reversed: at 2.0 the speed is 9.55, the middle of their
 /// 8.7 to 10.4, with 30.4% of frames airborne and sixteen launches against
 /// their thirteen and a half. So 2.0 is what is kept.
-pub const CLIMB_TO_LAUNCH: f32 = 3.5;
+pub const CLIMB_TO_LAUNCH: f32 = 2.0;
 
 /// How far the board has to be tipped past the surface to launch from
 /// `0x57`: `-(Z . n) > 0.65`, `DAT_00633020`, tested at `0x4d0c7a`.
@@ -238,6 +238,37 @@ pub const HOP_UP_CEILING: f32 = 5.0;
 /// 0.59 is `DECAYS[1]`.
 pub const AIR_RISE: f32 = 20.0;
 pub const AIR_RISE_DECAY: f32 = 0.59;
+
+/// What a launch actually leaves with, from the row of `VERTICAL_MODEL` the
+/// recordings pick out:
+///
+/// ```text
+/// y = 9.5, z = -1.4; then z = min(z, 0), y *= 0.75
+/// ```
+///
+/// so a **fixed** rise of 7.125 and 1.4 of across-wave velocity away from the
+/// face, rather than anything built on the rise he arrived with.
+///
+/// `takeoff` measures each air two independent ways and asks what a parabola
+/// at the airborne gravity of 14.4 would need to produce each. On Bells they
+/// agree: an apex of 2.17 above the take-off needs a rise of **7.90**, and a
+/// flight of 1.00 seconds needs **7.20**. Two measurements of the same thing
+/// landing within ten per cent of each other, and of 7.125, is the row.
+///
+/// The `0x12` row -- `y += 20.0; y *= 0.59` -- was tried first and gives 13.6
+/// from a rise of 3, which is a 1.89-second air. That is nearly twice the
+/// Bells flight, and it is why our rider was airborne 48.8% of the time
+/// against their 39.2% and covered 149 units of crest against their 78: the
+/// airs carried him down the line with no steering for twice as long as they
+/// should.
+///
+/// Mundaka and Pipeline want 12.1 to 13.0 by both readings, so they are a
+/// different branch of the same row -- the "add a rotated (0, 7.5, 0)" arm,
+/// most likely, which this does not implement because the test selecting it
+/// is not recovered.
+pub const AIR_LAUNCH_RISE: f32 = 9.5;
+pub const AIR_LAUNCH_RISE_KEEP: f32 = 0.75;
+pub const AIR_LAUNCH_ACROSS: f32 = -1.4;
 
 /// What `0x12`'s entry keeps of the along-crest velocity: `x *= 0.85`.
 pub const AIR_ALONG_KEEP: f32 = 0.85;
@@ -1279,6 +1310,17 @@ pub struct Surfer {
     pub landing: f32,
     /// How long he has been sliding backwards, in seconds.
     pub sliding: f32,
+    /// How fast he actually rose last frame, in units a second.
+    ///
+    /// Not the same as [`Surfer::vertical`], which on the water is the
+    /// *smoothed* rate the surface is carrying him at, clamped to his speed.
+    /// The launch gate read that, and the warped surface is rebuilt every
+    /// frame from a sweeping break so it wobbles: `vertical` crossed the gate
+    /// 46 times in three minutes while the rider's realized rise has a p90 of
+    /// only 3.23, so most launches were a wobble rather than a climb. The
+    /// recordings' take-off rise -- p10 1.36, p50 10.21 -- is a realized
+    /// rise, so this is the quantity to compare against it.
+    pub rose: f32,
     /// How long he has been behind the wave, in seconds. See
     /// [`BEHIND_SECONDS`]: a clip of the crest is not a wipeout.
     pub behind: f32,
@@ -1354,6 +1396,7 @@ impl Surfer {
             landing: 0.0,
             under: 0.0,
             behind: 0.0,
+            rose: 0.0,
             sliding: 0.0,
             vel: Vec2::ZERO,
             vertical: 0.0,
@@ -2106,7 +2149,7 @@ pub fn drive(
 
     // Where he was, before the move: the exchange below is paid on what he
     // actually gained or lost in height.
-    let _was_y = surfer.at.y;
+    let was_y = surfer.at.y;
     // Kept, and unused: the only reader was the surface-jump launch, which
     // the engine does not have. The slope dot itself is right and is what a
     // relaunched version of the lip would want.
@@ -2439,7 +2482,7 @@ pub fn drive(
         // against the 0.65 it needs, and no launches at all.
         //
         // So the climb stays, and it is what keeps `0x57` to a frame or two.
-        let climbing_hard = surfer.vertical >= CLIMB_TO_LAUNCH
+        let climbing_hard = surfer.rose >= CLIMB_TO_LAUNCH
             && (LAUNCH_ROW_FLOOR..=LAUNCH_ROW_CEILING).contains(&surfer.row);
         surfer.prelaunch = climbing_hard && PRELAUNCH_ZONES.contains(&here);
         // Riding frames only. A fall throws the rider out the back and the
@@ -2512,9 +2555,8 @@ pub fn drive(
                 // The hop row -- the one with the [0.9, 5.0] clamp, which is
                 // gated on `this[0xf5] != 0` -- belongs to a different
                 // transition and is not this one.
-                surfer.vertical = (surfer.vertical + AIR_RISE) * AIR_RISE_DECAY;
-                surfer.vel.y = 0.0;
-                surfer.vel.x *= AIR_ALONG_KEEP;
+                surfer.vertical = AIR_LAUNCH_RISE * AIR_LAUNCH_RISE_KEEP;
+                surfer.vel.y = AIR_LAUNCH_ACROSS.min(0.0);
                 surfer.speed = surfer.vel.length();
                 surfer.airborne = true;
                 surfer.prelaunch = false;
@@ -2768,6 +2810,9 @@ pub fn drive(
             return Some(Wipeout::LostIt);
         }
     }
+    // How fast he actually rose this frame, for the launch gate to read next
+    // frame. See [`Surfer::rose`].
+    surfer.rose = (surfer.at.y - was_y) / dt.max(1e-4);
     None
 }
 

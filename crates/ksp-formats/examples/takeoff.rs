@@ -434,6 +434,72 @@ fn main() {
                 yaw[yaw.len() - 1]
             );
         }
+        // **How high each air actually goes, and how long it lasts.** Two
+        // readings of the launch disagree and this settles which. Their airs
+        // last 1.23 seconds, which at the airborne gravity of 20 * 0.72 =
+        // 14.4 is a launch rise of 8.9; but their recorded height reaches
+        // 10.9 to 11.6 on a wave whose crest is about 5, and rising six units
+        // above the water needs 13.1. A parabola cannot do both, so one of
+        // them is not a parabola: either the rise is 8.9 and the height comes
+        // from somewhere else, or the rise is 13 and the air is cut short by
+        // landing on water that has come up to meet him.
+        {
+            let mut apex: Vec<f32> = Vec::new();
+            let mut flight: Vec<f32> = Vec::new();
+            let mut i = 1;
+            while i < frames.len() {
+                let (Some(prev), Some(now)) = (&frames[i - 1], &frames[i]) else {
+                    i += 1;
+                    continue;
+                };
+                if !prev.on_water || now.on_water {
+                    i += 1;
+                    continue;
+                }
+                // A take-off: follow it to the touchdown.
+                let left_at = prev.y;
+                let mut high = now.y;
+                let mut j = i + 1;
+                let mut held = step;
+                while j < frames.len() {
+                    match &frames[j] {
+                        Some(f) if !f.on_water => {
+                            high = high.max(f.y);
+                            held += step;
+                            j += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                apex.push(high - left_at);
+                flight.push(held);
+                i = j.max(i + 1);
+            }
+            if !apex.is_empty() {
+                apex.sort_by(f32::total_cmp);
+                flight.sort_by(f32::total_cmp);
+                let q = |v: &Vec<f32>, p: f32| v[((v.len() - 1) as f32 * p) as usize];
+                // What a parabola with the engine's airborne gravity would
+                // need to reach that apex, and what it would need to last
+                // that long. If the two agree, the air is a parabola.
+                let g = 14.4f32;
+                let h = q(&apex, 0.5);
+                let tm = q(&flight, 0.5);
+                println!(
+                    "      {} airs: apex above take-off p50 {:.2}  p90 {:.2}; flight p50 {:.2}s  p90 {:.2}s",
+                    apex.len(),
+                    h,
+                    q(&apex, 0.9),
+                    tm,
+                    q(&flight, 0.9)
+                );
+                println!(
+                    "        a parabola at g {g} needs a rise of {:.2} for that apex and {:.2} for that flight",
+                    (2.0 * g * h.max(0.0)).sqrt(),
+                    g * tm / 2.0
+                );
+            }
+        }
         // **How long a real rider spends behind the wave.** Our model ends a
         // ride the instant the zone under him reads 0, which is the back of
         // the wave, and that is what ends every single one of our rides. The
