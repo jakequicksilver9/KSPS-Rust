@@ -633,6 +633,12 @@ struct RideStats {
     prev_row_for_rate: Option<f32>,
     /// The crossing rate over the frames he actually has control on.
     row_steering: Vec<f32>,
+    /// How long he holds a direction across the face before reversing it,
+    /// which is the one measure of feel the recordings pin down directly:
+    /// theirs reverse every 0.60 seconds at the median, 1.34 at the mean.
+    reversals: Vec<f32>,
+    cross_sign: i32,
+    held_since: f32,
     /// Whether he was airborne last frame, so a rate spanning a take-off or
     /// a landing is not counted as either.
     was_airborne: bool,
@@ -753,6 +759,9 @@ impl RideStats {
             row_rate: Vec::new(),
             prev_row_for_rate: None,
             row_steering: Vec::new(),
+            reversals: Vec::new(),
+            cross_sign: 0,
+            held_since: 0.0,
             was_airborne: false,
             travelled: Vec::new(),
             ride_spans: Vec::new(),
@@ -842,6 +851,20 @@ impl RideStats {
         line("steer yaw rate, deg/s", &self.turn);
         line("crossing rate /s", &self.row);
         line("crossing, steering only", &self.row_steering);
+        if !self.reversals.is_empty() {
+            let mut v = self.reversals.clone();
+            v.sort_by(f32::total_cmp);
+            let q = |p: f32| v[((v.len() - 1) as f32 * p) as usize];
+            info!(
+                "  reverses across the face every  p10 {:.2}s  p50 {:.2}s  p90 {:.2}s  max {:.2}s  ({} of them)",
+                q(0.1),
+                q(0.5),
+                q(0.9),
+                v[v.len() - 1],
+                v.len()
+            );
+            info!("    the Bells demo: p10 0.33  p50 0.60  p90 1.27  max 5.13  (52 of them in 70s)");
+        }
         line("along-crest rate /s", &self.along);
         line("|v| along the crest", &self.vel_along);
         line("|v| across the face", &self.vel_across);
@@ -4430,6 +4453,24 @@ fn ride(
                 if surfer.landing <= 0.0 {
                     stats.row_steering.push(cross);
                 }
+                // The same reversal test `takeoff` runs on the recordings:
+                // the sign of the across-face step, with a dead band so a
+                // stationary rider does not count as reversing.
+                let dz = surfer.at.z - last.z;
+                let now = if dz > 0.05 {
+                    1
+                } else if dz < -0.05 {
+                    -1
+                } else {
+                    stats.cross_sign
+                };
+                stats.held_since += dt;
+                if now != 0 && stats.cross_sign != 0 && now != stats.cross_sign {
+                    let held = stats.held_since;
+                    stats.reversals.push(held);
+                    stats.held_since = 0.0;
+                }
+                stats.cross_sign = now;
             }
             stats.was_airborne = surfer.airborne;
         }
