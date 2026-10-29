@@ -643,10 +643,27 @@ pub const LAUNCH_RISE: f32 = 1.8;
 ///
 /// This is what decides the shape of a turn. It is **not** recovered -- the
 /// engine's momentum is a vector and its direction comes from a field whose
-/// meaning is still open -- so it is set from the recordings' own paths,
-/// which turn at a median of 26 to 72 degrees a second with a radius of 4 to
-/// 7 units.
-pub const GRIP: f32 = 3.0;
+/// meaning is still open -- so it is fitted to the recordings' own paths. The
+/// figures it used to be fitted against, "26 to 72 degrees a second with a
+/// radius of 4 to 7", were a hardcoded string from another example;
+/// `docs/ride-reference.md` has the real ones, and on Bells the path turns at
+/// p50 85.6 over every frame with a radius of 6.55.
+///
+/// Swept at 180 seconds against those:
+///
+/// | this | crossing (steering) | path radius | path turn | speed |
+/// | --- | --- | --- | --- | --- |
+/// | 1.3 | 1.31 | 5.23 | 56.6 |  5.65 |
+/// | 1.8 | 5.88 | 5.88 | 75.9 | 12.04 |
+/// | 2.2 | 5.06 | 5.29 | 76.4 | 12.00 |
+/// | 3.0 | 4.45 | 4.86 | 87.2 | 12.00 |
+/// | demo | 6.48 | 6.55 | 85.6 | 10.51 |
+///
+/// 1.8 is kept. It is much the closest on the two measures a turn's shape
+/// actually is -- how fast he crosses the face and how wide the arc is -- and
+/// it gives up ten degrees a second of path turn to get them. Below it the
+/// board stops holding at all: at 1.3 the median speed falls to 5.65.
+pub const GRIP: f32 = 1.8;
 
 /// How long taking off lasts, in seconds.
 ///
