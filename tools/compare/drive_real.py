@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+"""Key injector and menu driver for the real ksps.exe under Wine (WSLg).
+
+Runs *inside WSL* as root. Python 3 standard library + ctypes against libX11
+and libXtst (both present in the distro because Wine pulls them in).
+
+    python3 drive_real.py probe                 # windows, focus, XTest version
+    python3 drive_real.py snap OUT.png          # one frame of the game window
+    python3 drive_real.py key RETURN [--hold 0.15] [--times N] [--gap 0.4]
+    python3 drive_real.py seq "RETURN RETURN DOWN*2 RETURN" [--gap 0.6]
+    python3 drive_real.py --to-freesurf         # title screen -> free surf at Bells
+
+Key names are X keysym names (Return, Up, KP_0, w, ...), case-insensitive for
+the common ones; see KEYSYMS. Keys are sent with XTEST (XTestFakeKeyEvent),
+which the X server delivers as real device input; `--method sendevent` uses
+XSendEvent to the game window instead. Which one actually reaches the game's
+DirectInput keyboard is recorded in REAL_TAP.md ("Input injection").
+
+The game's bindings (Wine registry, HKCU\\Software\\Aspyr Media\\Kelly Slaters
+Pro Surfer\\Settings, k0_N primary / k1_N alternate, DirectInput scan codes)
+are read by `bindings` and printed with their X key names.
+
+Read-only with respect to the game: it only sends key events and reads
+/proc/<pid>/mem (for the waits in --to-freesurf).
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import os
+import re
+import struct
+import sys
+import time
+import zlib
+
+X = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+try:
+    XT = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
+except OSError:
+    XT = None
+
+vp, ul, ci, cu = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+X.XOpenDisplay.restype = vp
+X.XOpenDisplay.argtypes = [ctypes.c_char_p]
+X.XDefaultRootWindow.restype = ul
+X.XDefaultRootWindow.argtypes = [vp]
+X.XQueryTree.argtypes = [vp, ul, ctypes.POINTER(ul), ctypes.POINTER(ul),
+                         ctypes.POINTER(ctypes.POINTER(ul)), ctypes.POINTER(cu)]
+X.XFetchName.argtypes = [vp, ul, ctypes.POINTER(ctypes.c_char_p)]
+X.XGetImage.restype = vp
+X.XGetImage.argtypes = [vp, ul, ci, ci, cu, cu, ul, ci]
+X.XFree.argtypes = [vp]
+X.XGetGeometry.argtypes = [vp, ul, ctypes.POINTER(ul)] + [ctypes.POINTER(ci)] * 2 + \
+    [ctypes.POINTER(cu)] * 4
+X.XStringToKeysym.restype = ul
+X.XStringToKeysym.argtypes = [ctypes.c_char_p]
+X.XKeysymToKeycode.restype = ctypes.c_ubyte
+X.XKeysymToKeycode.argtypes = [vp, ul]
+X.XFlush.argtypes = [vp]
+X.XSync.argtypes = [vp, ci]
+X.XGetInputFocus.argtypes = [vp, ctypes.POINTER(ul), ctypes.POINTER(ci)]
+X.XSetInputFocus.argtypes = [vp, ul, ci, ul]
+X.XRaiseWindow.argtypes = [vp, ul]
+X.XSendEvent.argtypes = [vp, ul, ci, ctypes.c_long, vp]
+X.XTranslateCoordinates.argtypes = [vp, ul, ul, ci, ci, ctypes.POINTER(ci), ctypes.POINTER(ci),
+                                    ctypes.POINTER(ul)]
+if XT is not None:
+    XT.XTestFakeKeyEvent.argtypes = [vp, cu, ci, ul]
+    XT.XTestQueryExtension.argtypes = [vp] + [ctypes.POINTER(ci)] * 4
+ZPIXMAP = 2
+KEYPRESS, KEYRELEASE = 2, 3
+DESKTOP = "ksp - Wine Desktop"
+
+
+class XImage(ctypes.Structure):
+    _fields_ = [("width", ci), ("height", ci), ("xoffset", ci), ("format", ci),
+                ("data", vp), ("byte_order", ci), ("bitmap_unit", ci),
+                ("bitmap_bit_order", ci), ("bitmap_pad", ci), ("depth", ci),
+                ("bytes_per_line", ci), ("bits_per_pixel", ci)]
+
+
+class XKeyEvent(ctypes.Structure):
+    _fields_ = [("type", ci), ("serial", ul), ("send_event", ci), ("display", vp),
+                ("window", ul), ("root", ul), ("subwindow", ul), ("time", ul),
+                ("x", ci), ("y", ci), ("x_root", ci), ("y_root", ci),
+                ("state", cu), ("keycode", cu), ("same_screen", ci)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("xkey", XKeyEvent), ("pad", ctypes.c_long * 24)]
+
+
+# DirectInput scan code (DIK_*) -> X keysym name, for the codes the game's
+# registry bindings use plus the menu keys.
+DIK_TO_KEYSYM = {
+    0x01: "Escape", 0x10: "q", 0x11: "w", 0x12: "e", 0x16: "u", 0x17: "i", 0x18: "o",
+    0x19: "p", 0x1C: "Return", 0x1E: "a", 0x1F: "s", 0x20: "d", 0x21: "f", 0x22: "g",
+    0x24: "j", 0x25: "k", 0x26: "l", 0x29: "grave", 0x2E: "c", 0x31: "n", 0x32: "m",
+    0x39: "space", 0x47: "KP_Home", 0x48: "KP_Up", 0x49: "KP_Prior", 0x4B: "KP_Left",
+    0x4C: "KP_Begin", 0x4D: "KP_Right", 0x4F: "KP_End", 0x50: "KP_Down",
+    0x51: "KP_Next", 0x52: "KP_Insert", 0x53: "KP_Delete", 0x9C: "KP_Enter",
+    0xC8: "Up", 0xCB: "Left", 0xCD: "Right", 0xD0: "Down",
+}
+
+REG = "/root/kspwine/user.reg"
+REG_KEY = r"[Software\\Aspyr Media\\Kelly Slaters Pro Surfer\\Settings]"
+
+
+def read_bindings(path=REG):
+    """{(set, slot): dik} from the Wine prefix's user.reg (k0_N, k1_N)."""
+    out = {}
+    inside = False
+    for line in open(path, encoding="latin-1"):
+        if line.startswith("["):
+            inside = line.startswith(REG_KEY)
+            continue
+        if inside:
+            m = re.match(r'"k(\d)_(\d+)"=dword:([0-9a-f]+)', line)
+            if m:
+                out[(int(m.group(1)), int(m.group(2)))] = int(m.group(3), 16)
+    return out
+
+
+# --- X plumbing ---------------------------------------------------------------
+
+class Display:
+    def __init__(self, name=None):
+        name = name or os.environ.get("DISPLAY", ":0")
+        self.d = X.XOpenDisplay(name.encode())
+        if not self.d:
+            sys.exit("cannot open X display %s" % name)
+        self.root = X.XDefaultRootWindow(self.d)
+
+    def windows(self):
+        out = []
+
+        def walk(w, depth):
+            name = ctypes.c_char_p()
+            n = None
+            if X.XFetchName(self.d, w, ctypes.byref(name)) and name.value:
+                n = name.value.decode("latin-1")
+            out.append((w, n, depth))
+            r, p, cnt = ul(), ul(), cu()
+            ch = ctypes.POINTER(ul)()
+            if X.XQueryTree(self.d, w, ctypes.byref(r), ctypes.byref(p), ctypes.byref(ch),
+                            ctypes.byref(cnt)):
+                kids = [ch[i] for i in range(cnt.value)]
+                if ch:
+                    X.XFree(ch)
+                for k in kids:
+                    walk(k, depth + 1)
+
+        walk(self.root, 0)
+        return out
+
+    def find(self, name):
+        ws = [(w, n) for w, n, _ in self.windows() if n]
+        for w, n in ws:
+            if n == name:
+                return w
+        for w, n in ws:
+            if name.lower() in n.lower():
+                return w
+        return None
+
+    def geometry(self, w):
+        root = ul()
+        x, y = ci(), ci()
+        ww, hh, bw, depth = cu(), cu(), cu(), cu()
+        X.XGetGeometry(self.d, w, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
+                       ctypes.byref(ww), ctypes.byref(hh), ctypes.byref(bw), ctypes.byref(depth))
+        return ww.value, hh.value
+
+    def focus(self):
+        w, rev = ul(), ci()
+        X.XGetInputFocus(self.d, ctypes.byref(w), ctypes.byref(rev))
+        return w.value
+
+    def keycode(self, keysym_name):
+        ks = X.XStringToKeysym(keysym_name.encode())
+        if not ks:
+            raise ValueError("unknown keysym %r" % keysym_name)
+        kc = X.XKeysymToKeycode(self.d, ks)
+        if not kc:
+            raise ValueError("keysym %r has no keycode in this keymap" % keysym_name)
+        return kc
+
+    def grab_rgb(self, w):
+        gw, gh = self.geometry(w)
+        p = X.XGetImage(self.d, w, 0, 0, gw, gh, 0xFFFFFFFF, ZPIXMAP)
+        if not p:
+            return None, gw, gh
+        im = XImage.from_address(p)
+        bpl = im.bytes_per_line
+        raw = ctypes.string_at(im.data, bpl * gh)
+        X.XFree(ctypes.c_void_p(im.data))
+        X.XFree(ctypes.c_void_p(p))
+        if bpl != gw * 4:
+            raw = b"".join(raw[y * bpl:y * bpl + gw * 4] for y in range(gh))
+        rgb = bytearray(gw * gh * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = raw[2::4], raw[1::4], raw[0::4]
+        return bytes(rgb), gw, gh
+
+
+def write_png(path, rgb, w, h):
+    stride = w * 3
+    raw = b"".join(b"\x00" + rgb[i * stride:(i + 1) * stride] for i in range(h))
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + \
+            struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
+
+
+class Injector:
+    """Presses keys into the Wine desktop. method: 'xtest' or 'sendevent'."""
+
+    def __init__(self, disp, method="sendevent", window=DESKTOP):
+        self.x = disp
+        self.method = method
+        self.win = disp.find(window)
+        self.game = disp.find("Kelly Slater's Pro Surfer")
+        if method == "xtest" and XT is None:
+            sys.exit("libXtst not found; use --method sendevent or apt install libxtst6")
+        self.ensure_focus()
+
+    def ensure_focus(self):
+        """XTEST input goes to the X input focus. Under WSLg nothing holds it
+        unless the Windows-side window is active, so give it to the Wine
+        desktop window when the focus is elsewhere."""
+        if self.method != "xtest" or not self.win:
+            return
+        f = self.x.focus()
+        if f not in (self.win, self.game):
+            X.XRaiseWindow(self.x.d, self.win)
+            X.XSetInputFocus(self.x.d, self.win, 2, 0)  # RevertToParent, CurrentTime
+            X.XSync(self.x.d, 0)
+            time.sleep(0.05)
+
+    def _send(self, kc, down):
+        if self.method == "xtest":
+            XT.XTestFakeKeyEvent(self.x.d, kc, 1 if down else 0, 0)
+        else:
+            target = self.game or self.win
+            ev = XEvent()
+            k = ev.xkey
+            k.type = KEYPRESS if down else KEYRELEASE
+            k.display = self.x.d
+            k.window = target
+            k.root = self.x.root
+            k.time = 0
+            k.x = k.y = k.x_root = k.y_root = 1
+            k.keycode = kc
+            k.same_screen = 1
+            X.XSendEvent(self.x.d, target, 1, 3, ctypes.byref(ev))  # Key{Press,Release}Mask
+        X.XFlush(self.x.d)
+
+    def down(self, name):
+        self._send(self.x.keycode(name), True)
+
+    def up(self, name):
+        self._send(self.x.keycode(name), False)
+
+    def tap(self, name, hold=0.15):
+        self.down(name)
+        time.sleep(hold)
+        self.up(name)
+
+
+# --- game memory (read-only), for waits -------------------------------------
+
+G_SESSION = 0x71BFF4
+G_GAME = 0x6EE5D0
+G_CLOCK = 0x71C074
+G_FRAME = 0xB7CF88
+REPLAY_MODE = 0x6E3078 + 0x14
+
+
+def find_pid():
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open("/proc/%s/comm" % d) as f:
+                    if f.read().strip().lower() == "ksps.exe":
+                        return int(d)
+            except OSError:
+                pass
+    return None
+
+
+class Mem:
+    def __init__(self, pid):
+        self.f = open("/proc/%d/mem" % pid, "rb", 0)
+
+    def u32(self, a):
+        self.f.seek(a)
+        return struct.unpack("<I", self.f.read(4))[0]
+
+    def f32(self, a):
+        self.f.seek(a)
+        return struct.unpack("<f", self.f.read(4))[0]
+
+    def read_u8(self, a):
+        self.f.seek(a)
+        return self.f.read(1)[0]
+
+
+# --- CLI ------------------------------------------------------------------------
+
+def parse_seq(s):
+    """'Return Down*2 Return wait:1.5' -> [('key','Return'),('key','Down'),...]"""
+    out = []
+    for tok in s.split():
+        if tok.startswith("wait:"):
+            out.append(("wait", float(tok[5:])))
+            continue
+        n = 1
+        if "*" in tok:
+            tok, n = tok.split("*")
+            n = int(n)
+        out += [("key", tok)] * n
+    return out
+
+
+def snap_to(disp, path):
+    rgb, gw, gh = disp.grab_rgb(disp.find(DESKTOP))
+    if rgb:
+        write_png(path, rgb, gw, gh)
+
+
+def run_seq(inj, s, gap, hold, snapdir=None):
+    for i, (kind, v) in enumerate(parse_seq(s)):
+        if kind == "wait":
+            time.sleep(v)
+        else:
+            inj.tap(v, hold)
+            time.sleep(gap)
+        if snapdir:
+            snap_to(inj.x, os.path.join(snapdir, "step%02d_%s.png" % (i, v)))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("cmd", nargs="?", default="probe")
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--method", choices=["xtest", "sendevent"], default="sendevent")
+    ap.add_argument("--hold", type=float, default=0.15)
+    ap.add_argument("--gap", type=float, default=0.5)
+    ap.add_argument("--times", type=int, default=1)
+    ap.add_argument("--to-freesurf", action="store_true")
+    ap.add_argument("--snapdir", default=None, help="save a frame after each step")
+    ap.add_argument("--seconds", type=float, default=60, help="ride: how long")
+    ap.add_argument("--seed", type=int, default=1, help="ride: steering schedule seed")
+    ap.add_argument("--log", default=None, help="ride: key-event log (CSV)")
+    a = ap.parse_args()
+
+    disp = Display()
+    if a.to_freesurf:
+        sys.exit(to_freesurf(disp, a))
+    if a.cmd == "ride":
+        sys.exit(ride(disp, a))
+    if a.cmd == "probe":
+        for w, n, dep in disp.windows():
+            if n:
+                print("  " * dep + hex(w), repr(n), disp.geometry(w))
+        print("focus", hex(disp.focus()))
+    elif a.cmd == "focus":
+        Injector(disp, a.method)
+        print("focus now", hex(disp.focus()))
+        if XT is not None:
+            ev, er, mj, mn = ci(), ci(), ci(), ci()
+            ok = XT.XTestQueryExtension(disp.d, ctypes.byref(ev), ctypes.byref(er),
+                                        ctypes.byref(mj), ctypes.byref(mn))
+            print("XTEST", "yes %d.%d" % (mj.value, mn.value) if ok else "no")
+        else:
+            print("XTEST library missing")
+    elif a.cmd == "bindings":
+        b = read_bindings()
+        for (s, slot), dik in sorted(b.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+            print("slot %2d set %d: DIK %#04x  %s" % (slot, s, dik,
+                                                       DIK_TO_KEYSYM.get(dik, "?")))
+    elif a.cmd == "snap":
+        w = disp.find(DESKTOP)
+        rgb, gw, gh = disp.grab_rgb(w)
+        write_png(a.args[0], rgb, gw, gh)
+    elif a.cmd == "key":
+        inj = Injector(disp, a.method)
+        for i in range(a.times):
+            for k in a.args:
+                inj.tap(k, a.hold)
+            time.sleep(a.gap)
+    elif a.cmd == "down":
+        inj = Injector(disp, a.method)
+        for k in a.args:
+            inj.down(k)
+    elif a.cmd == "up":
+        inj = Injector(disp, a.method)
+        for k in a.args:
+            inj.up(k)
+    elif a.cmd == "seq":
+        inj = Injector(disp, a.method)
+        if a.snapdir:
+            os.makedirs(a.snapdir, exist_ok=True)
+        run_seq(inj, " ".join(a.args), a.gap, a.hold, a.snapdir)
+    else:
+        sys.exit("unknown command %s" % a.cmd)
+
+
+PRONE = {0x04, 0x05, 0x06}     # lying / paddling, before the take-off
+
+
+def ride(disp, a):
+    """Ride for --seconds with a simple policy, logging every key event.
+
+    Prone: hold Up (paddle) and tap F (the key the game prompts as @T, "PRESS
+    @T TO STAND") every 0.4 s. Standing: alternate Left and Right holds of
+    random length (seeded), so steering is not locked to the wave's period.
+    Wiped out or in the air: let go of everything. Each key event is written
+    to --log as `wall_time,frame,event,key`, the injector's own ground truth.
+    """
+    import random
+    rng = random.Random(a.seed)
+    inj = Injector(disp, a.method)
+    pid = find_pid()
+    if not pid:
+        return "ksps.exe is not running"
+    m = Mem(pid)
+    log = open(a.log, "w", buffering=1) if a.log else None
+    held = set()
+
+    def player():
+        game = m.u32(G_GAME)
+        return m.u32(game + 0x140) if game else 0
+
+    def ev(kind, k):
+        (inj.down if kind == "down" else inj.up)(k)
+        if kind == "down":
+            held.add(k)
+        else:
+            held.discard(k)
+        if log:
+            log.write("%.4f,%d,%s,%s\n" % (time.time(), m.u32(G_FRAME), kind, k))
+
+    def hold_only(keys):
+        for k in list(held):
+            if k not in keys:
+                ev("up", k)
+        for k in keys:
+            if k not in held:
+                ev("down", k)
+
+    if log:
+        log.write("wall,frame,event,key\n")
+    t_end = time.time() + a.seconds
+    next_f = 0.0
+    steer, steer_until = "Left", 0.0
+    last_clock, clock_since = None, time.time()
+    try:
+        while time.time() < t_end:
+            now = time.time()
+            # The game pauses itself (pause menu, CONTINUE highlighted) when
+            # its window is deactivated: frames keep coming, the clock stops.
+            clock = m.f32(G_CLOCK)
+            if clock != last_clock:
+                last_clock, clock_since = clock, now
+            elif now - clock_since > 1.5:
+                hold_only(set())
+                if log:
+                    log.write("%.4f,%d,paused,\n" % (now, m.u32(G_FRAME)))
+                ev("down", "j")
+                time.sleep(0.4)
+                ev("up", "j")
+                clock_since = time.time()
+                continue
+            pl = player()
+            st = m.u32(pl + 0x2C) if pl else None
+            air = (m.read_u8(pl + 0x454) if pl else 0)
+            if st in PRONE:
+                hold_only({"Up"})
+                if now >= next_f:
+                    ev("down", "f")
+                    time.sleep(0.08)
+                    ev("up", "f")
+                    next_f = now + 0.4
+            elif st is None or air or st in (0x54, 0x0B, 0x57):
+                hold_only(set())
+            else:
+                if now >= steer_until:
+                    steer = "Right" if steer == "Left" else "Left"
+                    steer_until = now + rng.uniform(0.5, 1.6)
+                    if rng.random() < 0.2:      # sometimes a straight stretch
+                        steer = None
+                hold_only({steer} if steer else set())
+            time.sleep(0.02)
+    finally:
+        hold_only(set())
+        if log:
+            log.close()
+    return None
+
+
+def wait_until(pred, timeout, poll=0.25):
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        try:
+            if pred():
+                return True
+        except OSError:
+            pass
+        time.sleep(poll)
+    return False
+
+
+def screen(disp):
+    """Classify the front-end screen from one grab: 'surfer', 'beach',
+    'menu' (a boat menu or board select: same hint bar, no map), or None
+    (title, demo, loading, the ride itself).
+
+    The cue is the purple 'J SELECT' key glyph in the hint bar, which every
+    front-end screen on the way to a ride draws and the title, demos,
+    loading screens and the ride do not. Surfer select draws it at x ~328,
+    the others at ~202. The beach map is told apart by the ocean blue of the
+    map's right-hand side (x 560..620, y 40..360)."""
+    rgb, w, h = disp.grab_rgb(disp.find(DESKTOP))
+    if not rgb or w < 640 or h < 440:
+        return None
+    xs = []
+    for y in range(395, 440, 2):
+        row = y * w * 3
+        for x in range(0, 640, 2):
+            r, g, b = rgb[row + 3 * x:row + 3 * x + 3]
+            if b > 120 and r > 60 and g < 70 and b > r + 30:
+                xs.append(x)
+    if len(xs) < 20:
+        return None
+    xs.sort()
+    gx = xs[len(xs) // 2]
+    if 300 <= gx <= 360:
+        return "surfer"
+    if not 180 <= gx <= 225:
+        return None
+    tot = [0, 0, 0]
+    n = 0
+    for y in range(40, 360, 8):
+        for x in range(560, 620, 4):
+            o = (y * w + x) * 3
+            for c in range(3):
+                tot[c] += rgb[o + c]
+            n += 1
+    r, g, b = (v / n for v in tot)
+    return "beach" if (b > r + 30 and r < 70) else "menu"
+
+
+def to_freesurf(disp, a):
+    """Title screen, attract demo, or any screen up to board select -> a
+    free-surf (infinite time) session at the highlighted beach.
+
+    Menu layout (seen on this install, new profile): Return leaves the title
+    for the boat, which opens on CAREER; the boat's menus cycle with Right as
+    CAREER, MULTIPLAYER, EXTRAS, OPTIONS, FREESURF, so FREESURF is one Left.
+    Its first item, INFINITE TIME, is highlighted. Then J on surfer select,
+    on the beach map (the cursor starts on the first unlocked beach), and on
+    board select. Each step waits for the screen the next one draws (see
+    `screen`) or for the game's memory, and repeats the key if the screen
+    did not change: the menus drop key presses during their transitions.
+    """
+    # A game launched a moment ago has no window yet.
+    if not wait_until(lambda: find_pid() and disp.find("Kelly Slater's Pro Surfer"), 120, 1.0):
+        return "ksps.exe or its window is not there (start it with launch_real.sh)"
+    inj = Injector(disp, a.method)
+    m = Mem(find_pid())
+    hold = max(a.hold, 0.3)          # menus miss shorter taps at ~20 fps
+    t0 = time.time()
+
+    def say(msg):
+        print("%7.1fs %s" % (time.time() - t0, msg), flush=True)
+
+    def riding():
+        game = m.u32(G_GAME)
+        pl = m.u32(game + 0x140) if game else 0
+        if not pl or m.u32(pl + 0x2C) not in PRONE or m.u32(REPLAY_MODE) == 2:
+            return False
+        c = m.f32(G_CLOCK)
+        time.sleep(0.3)
+        return m.f32(G_CLOCK) != c
+
+    def step(key, want, timeout=8.0, tries=4):
+        """Press key until screen() == want (a name, or a callable)."""
+        ok = want if callable(want) else (lambda: screen(disp) == want)
+        for _ in range(tries):
+            inj.tap(key, hold)
+            if wait_until(ok, timeout, poll=0.3):
+                time.sleep(1.5)       # let the new screen take input
+                return True
+        return False
+
+    def done():
+        sess = m.u32(G_SESSION)
+        row = m.u32(sess + 0x268)
+        say("in session: beach row %d (%s)" % (row, BEACH_ROWS[row] if row < len(BEACH_ROWS)
+                                               else "?"))
+        return None
+
+    if riding():
+        say("already in a session")
+        return done()
+    where = screen(disp)
+    if where not in ("surfer", "beach"):
+        # 1. To the boat: Return until a hint bar shows and no demo plays.
+        def at_boat():
+            return m.u32(REPLAY_MODE) != 2 and screen(disp) == "menu"
+        for _ in range(12):
+            if wait_until(at_boat, 2.5, poll=0.5):
+                break
+            say("Return (title / demo)")
+            inj.tap("Return", hold)
+            time.sleep(2.0)
+        else:
+            return "never reached the boat menu"
+        time.sleep(2.0)               # the camera is still flying in
+        say("boat menu (CAREER); Left to FREESURF")
+        inj.tap("Left", hold)
+        time.sleep(2.0)
+        say("FREESURF: J on INFINITE TIME")
+        if not step("j", "surfer"):
+            return "surfer select did not appear (was the boat on CAREER?)"
+        where = "surfer"
+    if where == "surfer":
+        say("surfer select: J")
+        if not step("j", "beach"):
+            return "beach select did not appear"
+    say("beach select: J on the highlighted beach")
+    if not step("j", "menu"):
+        return "board select did not appear"
+    say("board select: J")
+    if not step("j", riding, timeout=90, tries=2):
+        return "no rider after loading"
+    return done()
+
+
+BEACH_ROWS = [
+    "ANTARCTICA", "BELLS", "CORTESBANK", "GLAND", "JAWS", "JEFFERSONBAY",
+    "MAVERICKS", "MUNDAKA", "PIPELINE", "SEBASTIAN", "TEAHUPOO", "TRESTLES",
+    "INDOOR", "COSMOS", "CURRENSPOINT", "BELLSNIGHT", "GLAND2", "JAWSBIG",
+    "KIRRA", "KIRRA2", "MAVBIG", "MUNDAKA2", "TEANIGHT", "TEAEVE", "OPENSEA",
+]
+
+
+if __name__ == "__main__":
+    main()
