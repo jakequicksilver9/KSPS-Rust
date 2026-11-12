@@ -23,6 +23,25 @@ use crate::wave::WaveSample;
 /// A board is about 2 units long against a wave 210 units wide, which is the
 /// true ratio and nearly invisible. Drawn oversized until the camera work
 /// makes true scale readable.
+/// Which way `BOARD.XBMESH` points, and where its origin sits.
+///
+/// Measured from the shipped mesh: `x -1.39..0.58`, `y -0.14..0.10`,
+/// `z -0.25..0.25`. So the board's **length is its local X** (1.97 units), its
+/// width is Z (0.49) and its thickness Y (0.25) -- and the origin is a long
+/// way off the middle, 1.39 towards one end and 0.58 towards the other.
+///
+/// Both facts were wrong in the transform. It mapped the direction of travel
+/// to the model's **+Z**, which is the width, so the board rode rail-first;
+/// and it seated the model at the rider's point, which with an origin that
+/// far off centre put his feet off the middle of the deck.
+///
+/// The nose is taken to be -X, the longer side of the origin, since the rider
+/// stands behind the middle of a surfboard.
+pub const BOARD_NOSE_IS_MINUS_X: bool = true;
+
+/// Half the model's length along X, for seating it on its middle.
+pub const BOARD_CENTRE_X: f32 = (-1.39 + 0.58) * 0.5;
+
 /// The scale the board is drawn at.
 ///
 /// 1.0, because the board is now the game's own `BOARD.XBMESH` and the rider
@@ -2499,7 +2518,18 @@ pub fn drive(
         // against the 0.65 it needs, and no launches at all.
         //
         // So the climb stays, and it is what keeps `0x57` to a frame or two.
+        // **And the rider has to be driving it.** The rise this tests is the
+        // water's own, which is what makes the air share come out right -- but
+        // on its own it means the wave lifting a passive rider throws him into
+        // the air with no input at all, which is what playing it feels like
+        // and is not what the engine does. There, `0x57` is entered from the
+        // zone alone but the launch out of it needs `-(Z . n) > 0.65`: a
+        // *banked* board, which only a rider who is turning has. Requiring a
+        // deflected stick stands in for the bank until that test works, and
+        // keeps the take-off something the player does rather than something
+        // that happens to him.
         let climbing_hard = surfer.rose >= CLIMB_TO_LAUNCH
+            && steer.abs() > 0.0
             && (LAUNCH_ROW_FLOOR..=LAUNCH_ROW_CEILING).contains(&surfer.row);
         surfer.prelaunch = climbing_hard && PRELAUNCH_ZONES.contains(&here);
         // Riding frames only. A fall throws the rider out the back and the
@@ -2992,9 +3022,18 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
         let right = Vec3::Y.cross(along).normalize_or(Vec3::Z);
         let up = along.cross(right).normalize_or(Vec3::Y);
         let bank = Quat::from_axis_angle(along, bank(surfer));
+        // The model's length is X and its nose is -X, so travel goes in the
+        // X column. See `BOARD_NOSE_IS_MINUS_X`.
+        let fwd = if BOARD_NOSE_IS_MINUS_X { -along } else { along };
+        let rot = Quat::from_mat3(&Mat3::from_cols(
+            bank * fwd,
+            bank * up,
+            (bank * fwd).cross(bank * up),
+        ));
         return Transform {
-            translation: surfer.at + (bank * up) * CONTACT_HEIGHT,
-            rotation: Quat::from_mat3(&Mat3::from_cols(bank * right, bank * up, along)),
+            translation: surfer.at + (bank * up) * CONTACT_HEIGHT
+                - rot * Vec3::new(BOARD_CENTRE_X, 0.0, 0.0),
+            rotation: rot,
             scale: Vec3::splat(BOARD_SCALE),
         };
     }
@@ -3094,9 +3133,14 @@ pub fn transform(surfer: &Surfer, sample: &WaveSample) -> Transform {
     } else {
         (nose + tail + mid) / 3.0
     };
+    let fwd = if BOARD_NOSE_IS_MINUS_X { -along } else { along };
+    let rot = Quat::from_mat3(&Mat3::from_cols(fwd, up, fwd.cross(up)));
     Transform {
-        translation: seat + up * (CONTACT_HEIGHT + clear),
-        rotation: Quat::from_mat3(&Mat3::from_cols(right, up, along)),
+        // Seated on the model's middle, not on its origin, which sits 0.4
+        // units off it.
+        translation: seat + up * (CONTACT_HEIGHT + clear)
+            - rot * Vec3::new(BOARD_CENTRE_X, 0.0, 0.0),
+        rotation: rot,
         scale: Vec3::splat(BOARD_SCALE),
     }
 }

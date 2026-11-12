@@ -233,6 +233,39 @@ fn spawn_board_mesh(
     let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
     let mut spawned = 0usize;
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
+    // Which way the model's nose points. The board is drawn by mapping its
+    // local +Z to the direction of travel, and a rider reports the rail
+    // leading instead of the nose, so the model's long axis is worth knowing
+    // rather than assuming.
+    {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for section in &mesh.sections {
+            if let Some(m) = section_mesh(&file, mesh, section) {
+                if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(ps)) =
+                    m.attribute(Mesh::ATTRIBUTE_POSITION)
+                {
+                    for v in ps {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(v[k]);
+                            hi[k] = hi[k].max(v[k]);
+                        }
+                    }
+                }
+            }
+        }
+        let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        let long = if span[0] >= span[1] && span[0] >= span[2] {
+            "X"
+        } else if span[2] >= span[1] {
+            "Z"
+        } else {
+            "Y"
+        };
+        info!(
+            "BOARD.XBMESH extents: x {:.2}..{:.2} y {:.2}..{:.2} z {:.2}..{:.2}  spans {:.2},{:.2},{:.2}  long axis {long}",
+            lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], span[0], span[1], span[2]
+        );
+    }
     for section in &mesh.sections {
         let Some(converted) = section_mesh(&file, mesh, section) else {
             continue;
