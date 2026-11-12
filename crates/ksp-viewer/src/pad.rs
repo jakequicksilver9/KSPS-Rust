@@ -157,6 +157,9 @@ pub struct Controls {
     pub toggle_demo: bool,
     /// Whether any of this came from a pad rather than the keyboard.
     pub from_pad: bool,
+    /// Whether the speed button, Cross, is down. `thrust` already folds it
+    /// in; telemetry records it as its own bit.
+    pub cross: bool,
 }
 
 /// A held turn modifier, in the game's own order of tightness.
@@ -275,6 +278,7 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
         c.turn = turn;
         c.from_pad = true;
     }
+    c.cross = speed > 0.0;
     let thrust = up.max(speed);
     if thrust != 0.0 {
         c.thrust = thrust;
@@ -316,6 +320,39 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
     }
     c.reset |= pad.just_pressed(GamepadButton::Start);
     c.toggle_demo |= pad.just_pressed(GamepadButton::Select);
+    c
+}
+
+/// Controls from recorded inputs: a turn and a thrust already through the
+/// dead zone, the speed button, and a held modifier.
+///
+/// The thrust axis is taken as it is -- this viewer's telemetry records the
+/// thrust the model was actually given, which already has the speed button
+/// folded in -- and the button raises it to full when it is down, as
+/// [`read`] does. The modifier picks the maneuver's preset pair the same way
+/// `read` does.
+pub fn from_recorded(turn: f32, up: f32, cross: bool, held: Option<Move>) -> Controls {
+    let mut c = Controls {
+        turn_gain: STEER_GAIN,
+        lean_max: STEER_LEAN,
+        ..default()
+    };
+    c.turn = turn;
+    c.thrust = if cross { up.max(1.0) } else { up };
+    c.cross = cross;
+    c.direction = direction_token(turn, up);
+    match held {
+        Some(Move::TailSlide) | Some(Move::GrabTurn) => {
+            c.turn_gain = GRAB_GAIN;
+            c.lean_max = GRAB_LEAN;
+        }
+        Some(Move::Carve) => {
+            c.turn_gain = MODIFIER_GAIN;
+            c.lean_max = MODIFIER_LEAN;
+        }
+        None => {}
+    }
+    c.move_held = held;
     c
 }
 

@@ -22,6 +22,7 @@ mod level;
 mod pad;
 mod spray;
 mod surf;
+mod telemetry;
 mod textures;
 mod wave;
 
@@ -775,12 +776,28 @@ struct RideStats {
     /// Where the pilot is holding the stick, which it moves at a thumb's pace
     /// rather than recomputing from scratch every frame.
     stick: f32,
+    /// Recorded inputs driving the rider in place of the pilot, from
+    /// `KSP_INPUT_REPLAY`. See [`telemetry::InputReplay`].
+    inputs: Option<telemetry::InputReplay>,
 }
 
 impl RideStats {
     fn from_env() -> Option<RideStats> {
-        let seconds: f32 = std::env::var("KSP_RIDESTATS").ok()?.parse().ok()?;
+        // `KSP_INPUT_REPLAY` runs the same harness, on the same fixed step,
+        // with the file's inputs in the pilot's place and for as long as the
+        // file lasts unless `KSP_RIDESTATS` asks for less. The half step
+        // keeps the accumulated clock from landing a frame either side of the
+        // file's last row.
+        let inputs = telemetry::InputReplay::from_env();
+        let asked: Option<f32> = std::env::var("KSP_RIDESTATS").ok().and_then(|s| s.parse().ok());
+        let seconds = match (&inputs, asked) {
+            (Some(r), Some(s)) => s.min(r.seconds(SCRIPTED_STEP) - 0.5 * SCRIPTED_STEP),
+            (Some(r), None) => r.seconds(SCRIPTED_STEP) - 0.5 * SCRIPTED_STEP,
+            (None, Some(s)) => s,
+            (None, None) => return None,
+        };
         Some(RideStats {
+            inputs,
             seconds,
             elapsed: 0.0,
             speed: Vec::new(),
@@ -1493,6 +1510,9 @@ fn main() -> AppExit {
         return AppExit::error();
     }
 
+    let beach = stash
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().to_ascii_uppercase());
     let mut app = App::new();
     app.add_plugins(DefaultPlugins
         .set(AssetPlugin {
@@ -1553,7 +1573,20 @@ fn main() -> AppExit {
                 .chain()
                 .run_if(resource_exists::<anim::Rig>),
         );
-    if let Some(stats) = RideStats::from_env() {
+    let stats = RideStats::from_env();
+    // Telemetry, when asked for. Opened after the harness so the header can
+    // say what drove the ride and on what step.
+    if let Some(t) = telemetry::Telemetry::from_env(
+        &beach,
+        stats.is_some(),
+        stats
+            .as_ref()
+            .and_then(|s| s.inputs.as_ref())
+            .map(|r| r.path.as_path()),
+    ) {
+        app.insert_resource(t);
+    }
+    if let Some(stats) = stats {
         app.insert_resource(stats);
     }
     if let Some(dir) = std::env::var_os("KSP_CAPTURE") {
@@ -3446,6 +3479,7 @@ fn ride(
     mut rider_state: ResMut<surf::Rider>,
     mut stats: Option<ResMut<RideStats>>,
     mut watch: ResMut<Watch>,
+    mut telemetry: Option<ResMut<telemetry::Telemetry>>,
     mut exit: MessageWriter<AppExit>,
     mut board: Query<(&mut Transform, &mut Visibility), With<surf::Board>>,
 ) {
@@ -3555,11 +3589,44 @@ fn ride(
     // depending on the rider state; this viewer has no state machine, so it
     // splits them across two axes. See `pad` for where the mapping comes from.
     let mut controls = pad::read(&pads, &keys);
+    // Recorded inputs in place of the pilot and the controller, when
+    // `KSP_INPUT_REPLAY` asks for them. The first frame only seeds the rider
+    // from the file's first row; see `telemetry::InputReplay` for why.
+    if let Some(stats) = stats.as_mut()
+        && let Some(inputs) = stats.inputs.as_mut()
+    {
+        match inputs.next() {
+            Some(telemetry::Step::Seed(seed, input)) => {
+                telemetry::seed(&mut surfer, &mut rider_state, &sample, &seed);
+                stats.elapsed += SCRIPTED_STEP;
+                if let Some(t) = telemetry.as_mut() {
+                    let c = telemetry::controls_from(input);
+                    t.write(
+                        SCRIPTED_STEP,
+                        &telemetry::row(&surfer, &rider_state, &sample, &c, c.turn, c.thrust),
+                    );
+                }
+                return;
+            }
+            Some(telemetry::Step::Drive(input)) => {
+                controls = telemetry::controls_from(input);
+                stats.elapsed += SCRIPTED_STEP;
+            }
+            None => {
+                if let Some(t) = telemetry.as_mut() {
+                    t.flush();
+                }
+                stats.report();
+                exit.write(AppExit::Success);
+                return;
+            }
+        }
+    }
     // A scripted ride, when one is asked for: paddle until the wave has him,
     // then pump the face the way a surfer does. The period is about what the
     // recordings show -- they reverse often enough to cover sixteen to
     // twenty-two times more path than progress.
-    if let Some(stats) = stats.as_mut() {
+    if let Some(stats) = stats.as_mut().filter(|s| s.inputs.is_none()) {
         // A fixed step while measuring. Two runs of the same build came back
         // 71.3% and 95.9% off the face, because every number here depends on
         // how long a frame took and a scripted ride is 35 seconds of them.
@@ -4035,6 +4102,8 @@ fn ride(
             stats.stick += (demand - stats.stick).clamp(-step, step);
         }
         controls.turn = stats.stick;
+        // Nothing the pilot does is a button, whatever the real pad says.
+        controls.cross = false;
         // **And it holds the grab rail while it carves.**
         //
         // The top clip of state 0x1c across the three demos is
@@ -4236,6 +4305,12 @@ fn ride(
         surfer.vertical > 0.0,
         surfer.on_the_lip,
     );
+    if let Some(t) = telemetry.as_mut() {
+        t.write(
+            dt,
+            &telemetry::row(&surfer, &rider_state, &sample, &controls, steer, thrust),
+        );
+    }
 
     if let Some(stats) = stats.as_mut() {
         stats.speed.push(surfer.speed.abs());
@@ -4570,6 +4645,9 @@ fn ride(
                     "    zone {z:#04x}  {n:>5}  {:>5.1}%",
                     100.0 * n as f32 / total.max(1) as f32
                 );
+            }
+            if let Some(t) = telemetry.as_mut() {
+                t.flush();
             }
             stats.report();
             exit.write(AppExit::Success);

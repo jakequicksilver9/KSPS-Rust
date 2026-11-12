@@ -1,0 +1,99 @@
+# Side-by-side capture: real game vs rebuild
+
+Puts the real `ksps.exe` (under Wine in WSL) and `ksp-viewer` next to each
+other, grabs both on one clock, and builds a page for flipping between them.
+Python 3 standard library plus ctypes on both sides. Nothing to install.
+
+Everything a run produces goes under `captures/compare/<run>/`, which is
+gitignored. Game imagery must never be committed, so don't move it anywhere else.
+
+## Run it
+
+From the repo root, in PowerShell:
+
+```powershell
+# 1. Start whatever isn't running yet and place the windows side by side.
+python tools/compare/launch.py --demo            # --release for the faster build
+
+# 2. Grab both, 10 times a second for 10 seconds.
+python tools/compare/capture.py --run bells-1 --interval 0.1 --duration 10
+
+# 3. Make pairs/*.png and index.html.
+python tools/compare/compose.py bells-1
+start captures/compare/bells-1/index.html
+```
+
+The real game boots to its menus. Getting it onto Bells is still something you
+do by hand. Its attract-mode demo plays if you leave it on the title screen.
+
+## What each piece does
+
+| file | job |
+| --- | --- |
+| `launch.py` | Starts the real game through `launch_real.sh` only if `pgrep` finds no `ksps.exe` in WSL. It never kills anything. Starts the viewer on `--beach` (default BELLS) only if no "KSP viewer" window is open. `--demo` sets `KSP_DEMO=1`. Then it moves the real window so its 640x480 picture sits at (16,64) and sizes the viewer's client area to match beside it. `--arrange-only` just re-places the windows. |
+| `launch_real.sh` | `play.sh` without the `pkill`: if the game is already running it exits. |
+| `capture.py` | Writes `real/NNNNN.png` and `ours/NNNNN.png` for each tick (same index means same tick), plus `frames.csv` (grab times in seconds from tick 0, real-vs-ours skew, lateness) and `meta.json`. |
+| `xgrab.py` | Runs inside WSL. Reads the game's window straight out of the X server. `capture.py` drives it. `python3 xgrab.py --probe` lists X windows. |
+| `compose.py` | Builds `pairs/NNNNN.png` (real on the left, ours on the right) and `index.html`. |
+| `wincap.py` | Shared Win32 code: finding windows, placing them, grabbing, and PNG read/write. |
+
+### Where the real game's pixels come from
+
+`capture.py --real-source x11` is the default. On the Windows desktop the game is
+a WSLg RAIL window, titled `[WARN:COPY MODE] ksp - Wine Desktop (Ubuntu)`, and
+how often it repaints is erratic. Measured a few minutes apart, it ran anywhere
+from about 1 to 28 updates/s, while reading the same window from the X server
+inside WSL gave 30-34 changes/s every time. So `xgrab.py` reads it there and
+ticks on wall-clock time. `capture.py` waits for xgrab to report it is ready,
+measures the WSL-to-Windows clock offset over a pipe (it has been 0.0 ms, with a
+0.5 ms round trip), and records the offset in `meta.json`. In tests the real and
+ours grabs landed within 8–30 ms of each other at worst. Per-tick skew is in
+`frames.csv`.
+
+`--real-source window` grabs the WSLg window on Windows instead. With the
+default `--method screen`, one screen copy covers both pictures, so the two
+sides are exactly the same instant. The catch is that the real side may repeat
+frames. `capture.py` reports how many ticks were unchanged on each side, so you
+can see when that happens.
+
+### How the rebuild is grabbed
+
+`--method screen` (default) copies the screen region. Both windows are pinned
+topmost for the run, but don't drag anything over them or move them during a
+run. `--method print` uses PrintWindow, which works even when the window is
+covered, but it takes about 90 ms per grab of the Bevy window, so keep the
+interval at 0.2 s or more.
+
+The debug viewer draws only about 9 fps, so at 10 ticks/s some "ours" frames
+repeat. `launch.py --release` uses the release build and builds it if it's missing.
+
+## The page
+
+`index.html` has a scrubber, Play/Pause, and five modes: side by side,
+difference (`|real − ours|` via CSS `mix-blend-mode`, so it works from
+`file://`), blink (adjustable period), real alone, and ours alone. Keys:
+←/→ step, Shift+←/→ step by 10, Space plays, 1–5 switch modes. Add
+`#i=40&m=diff` to the URL to open on a given frame and mode.
+
+The page loads frames by relative path, so keep it in the run folder.
+`compose.py --embed` inlines everything into one movable file, but at
+roughly 1 MB per pair.
+
+## Sizes
+
+PNGs are written with fast compression and run about 0.5 MB per frame per side.
+A 20 s run at 10/s comes to roughly 440 MB including the pairs (skip them
+with `--no-pairs`). Delete old runs.
+
+## Known failure modes
+
+- **Capturing a WSLg window through its window DC** returns black or stale
+  pixels. That's why grabs are screen copies, PrintWindow, or X-side reads.
+- **The real window's frame.** The RAIL window has a transparent shadow
+  margin plus Wine's grey title bar. `wincap.find_framed_content` finds
+  the 640x480 picture inside by looking for the grey (191,191,191) frame. If
+  WSLg changes its decorations, that detection will fail with a clear error.
+- **Windows 11 rounded corners** clip the viewer's bottom corners. Both scripts
+  switch rounding off for that window (`DWMWA_WINDOW_CORNER_PREFERENCE`).
+- **Window titles** are what the scripts look for: `Wine desktop` and
+  `KSP viewer`. Another window with those words in its title would confuse them.
