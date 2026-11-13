@@ -442,10 +442,161 @@ So, confirmed for this rider:
   the frame's handedness, which is not established here (0x32 shows up under
   both keys, so it is not a turn-direction state): with y up, +x→+z is
   counter-clockwise seen from above in a left-handed frame (a left turn) and
-  clockwise in a right-handed one (a right turn).
+  clockwise in a right-handed one (a right turn). **Settled since**: the game
+  projects left-handed, and on its screen Left turns the rider to the
+  player's left (see "Is the picture mirrored?" below).
 - **Stance (regular/goofy) was not tested**: every run used the surfer select
   screen's default surfer. A goofy rider might differ; that needs another
   surfer chosen in `--to-freesurf`.
+
+## Is the picture mirrored? Yes: the real game draws the grid left-handed
+
+Evidence files are under `captures/compare/mirror/` (gitignored). Tools:
+`view_scan.py`, `mirror_live.py`, `demo_snaps.py`, `cam_scan.py`.
+
+**The camera, read from memory (confirmed).** `view_scan.py` scans the
+writable mappings for a D3D view matrix (orthonormal upper 3x3, column 3 =
+0,0,0,1) whose implied eye `E = -t R^T` is near the rider, and for perspective
+matrices. In a free surf at Sebastian it found one view matrix at static
+`0x954030` (copies at `0x9544c0` and on the heap): eye 5.56 units from the
+rider, 0.11 up (`main.rs`'s reading of the camera code predicts 5.63), and the
+projection right before it at `0x953ff0`: m00 1.376, m11 1.835 (4:3), m22
+1.000, **m23 = +1**, m32 −0.2, m33 0. m23 = +1 is the
+`D3DXMatrixPerspectiveLH` form: view-space **+z goes into the screen**; m00 > 0,
+so view-space +x is screen right. (The engine's matrices are row-vector, `v' =
+v . M`, as `demo.rs` established.)
+
+**They are the matrices that drew the picture (confirmed).**
+`mirror_live.py` grabbed the window 40 times during 8 live turns and projected
+the rider's position and a point 2 units along his board's nose through
+those two matrices (`*_marked.png`: white cross = rider, red = nose point).
+The rider lands at the screen centre (320, 240) in 33 of 40 grabs and within
+22 px in the rest (the camera looks at him), on the rider in every picture
+looked at, and the red cross lies along the drawn board's nose direction
+(e.g. `live/0034094_r0_Left_d+1_0pre_marked.png`,
+`0034121_..._h0.45_marked.png`, `0034128_..._h0.60_marked.png`).
+
+**What that means.** In all 40 grabs the camera's world-space screen-right
+axis (the view's column 0) equals `Y x L` = `(L.z, 0, -L.x)`, with `L` the look
+direction (column 2), to within 0.03 (`live/marks.csv`, `cam_right_*`,
+`cam_look_*`). A right-handed renderer such as Bevy, given the same eye,
+target and up, puts screen-right along `L x Y` = `(-L.z, 0, L.x)`: the
+**opposite** direction. Everything else (vertical, depth) agrees. So **for the
+same grid coordinates and the same camera, the rebuild's picture is the real
+game's mirrored left-to-right** (a reflection about the screen's vertical
+centre line). This is a property of the projection, so it holds for every
+camera, the demos' replay cameras included, not just the in-ride one.
+
+**What the player sees at Sebastian (confirmed from the frames).** The in-ride
+camera stays on the shore side of the rider looking up the face: the look
+direction's z component was +0.49..+0.92 in 35 of 40 grabs (the last trial's
+five looked along +x, z −0.08..+0.06). With
+L near +z, screen right is +x: travelling +x the rider goes right across the
+screen (the wake trails left), travelling −x he goes left, with the pier at
+the −x end on the left (`live/0034240_r0_Left_d-1_0pre_marked.png`). Left,
+which raises yaw = atan2(z, x):
+
+- going +x (rightward), turns the nose toward +z, **up the face, away from
+  the camera**: `live/0034094..0034128_r0_Left_d+1_*` show the board going
+  from pointing down-right to right to up-right;
+- going −x (leftward), turns it toward −z, **down the face, toward the
+  camera**: `live/0034240..0034268_r0_Left_d-1_*`, board from left to
+  down-left.
+
+Both are counter-clockwise on screen: **Left turns the rider to the player's
+left**, whichever way he is going. (Measured as the projected nose
+direction's screen angle over a 0.6 s hold, the turn was counter-clockwise in
+4/4 Left trials, +38..+146°, and clockwise in 3/4 Right trials; the fourth
+Right trial had the camera looking along +x with the nose pointing almost at
+it, where the projected angle is meaningless.)
+
+**Implication for the rebuild (inference, from the above).** A rebuild that
+matches the real yaw in grid coordinates and draws the grid as-is in Bevy will
+show the mirror image: the wave breaking the other way on screen, and Left
+turning the rider to the player's *right*. To match the picture the viewer has
+to mirror the world on one horizontal axis before rendering (e.g. draw grid z
+as −z, or x as −x, with the camera built in the same mirrored space), or
+equivalently flip the projection's x (and then the triangle winding /
+culling). Which of x or z to negate is a free choice; the picture comes out
+the same up to the camera's own placement, which then has to be mirrored with
+it.
+
+**The camera's bearing flips (observed, not explained).** The look direction
+was (−0.67..−0.83, 0.50..0.81) in the first four trials and
+(+0.33..+1.00, −0.08..+0.92) in the last four, i.e. the camera swung from the
+rider's +x side to his −x side between rounds (`live/marks.csv`). `main.rs`'s
+`BEACH_CAM` yaw of ±35° with a sign flipped by the break direction would fit a
+change of the wave's break direction between rides; that was not checked.
+
+**Rights and lefts: one global mirror, the per-beach flag is separate and
+agrees.** The user reports the real game's waves are rights and the
+rebuild's (Bells and Sebastian alike) lefts. What was measured:
+
+- *The break-direction flag per beach (confirmed, runtime).* `0x952a20` read
+  1 at Sebastian (with `rw_rate` −5.5 / −4.3) and 1 throughout REPLAY8
+  (Bells), 0 throughout REPLAY0 (Mundaka Cloudy) (`real_demo2/index.csv`,
+  `break_flag`). The per-beach table it is loaded from (`0x6e9910 + 532*row`,
+  `beachdata.rs`) read, by `BEACHDATA` row: **0 (left) for GLAND, MUNDAKA,
+  PIPELINE, TEAHUPOO, GLAND2, MUNDAKA2, TEANIGHT, TEAEVE, OPENSEA; 1 (right)
+  for every other row** (ANTARCTICA, BELLS, CORTESBANK, JAWS, JEFFERSONBAY,
+  MAVERICKS, SEBASTIAN, TRESTLES, INDOOR, COSMOS, CURRENSPOINT, BELLSNIGHT,
+  JAWSBIG, KIRRA, KIRRA2, MAVBIG). That is the rebuild's `BEACHDATA` column 7
+  (`breaks_right`) on every beach its corpus test names. So the real game does
+  have genuine lefts, and the rebuild already knows which they are.
+- *Where the break is along grid x, real game (confirmed, through the game's
+  own matrices).* `demo_snaps.py` now projects points along grid x through
+  each demo frame's rider (`real_demo2/*_marked.png`; red = x−12 … blue =
+  x+12, white = rider). Bells, flag 1, `REPLAY8_t0015.98_c0955_marked.png`:
+  rider in the tube travelling −x, the blue (+x) marks sit in the curl behind
+  him: **the break is on his +x side, it travels −x**. Mundaka, flag 0,
+  `REPLAY0_t0031.60_c1160_marked.png`: rider leaving the barrel travelling +x,
+  the red/purple (−x) marks sit at the curl behind him: **break on his −x
+  side, travelling +x**. So the flag reverses the break's direction along grid
+  x, as `FUN_005be2b0`'s `(b4 + b8) − x` reflection would. Live at Sebastian
+  (flag 1) `grid/seb_*_marked.png` show the same projection (+x to the right
+  on screen).
+- *The rebuild (inferred from its code and frames, not measured through its
+  matrices).* The viewer applies the same flag to the same grid
+  (`WarpState::mirrored = breaks_right`), and in its Bells demo frames at the
+  same replay time (`ours_bells_13/frame_02.png`, `frame_03.png`, t 15–16 s,
+  rider tube-riding −x) the broken water is on screen-left. Its chase camera
+  at Bells (`main.rs`, yaw −35°, eye at (+0.57, ·, −0.82)·5.6 from the rider)
+  looks along (−0.57, 0, +0.82), and Bevy's screen-right for that is
+  (−0.82, 0, −0.57): +x is screen-**left**. So the broken water is on the
+  rider's +x side there too — the same grid geometry as the real game — and
+  it lands on the opposite side of the screen.
+
+Conclusion: **what is mirrored is the rendering, globally, not the wave
+geometry and not the break direction.** The real game draws the grid through
+a left-handed projection; the viewer draws the same grid right-handed. Both
+cameras sit on the shore side looking toward +z, where the real game shows +x
+to the right and the viewer shows +x to the left, so every wave changes hand
+on screen: Sebastian and Bells (flag 1, rights in the game) come out as lefts
+in the viewer, and the flag-0 beaches (Pipeline, Mundaka, Teahupoo, G-Land,
+Open Sea) would come out as rights. One global mirror of the viewer accounts
+for both beaches; the per-beach flag must stay as it is.
+
+What the viewer has to change (inference): render the world through a
+reflection, e.g. a root transform with scale (1, 1, −1) (or (−1, 1, 1)) over
+the wave, terrain, scenery, rider, spray and camera target — keeping the
+simulation, telemetry and `.RPL` positions in grid coordinates — or the
+equivalent flip of the projection's x. A negative-determinant transform
+reverses triangle winding, so face culling and normals have to be checked
+(or the culling mode flipped); a projection flip mirrors any text drawn in
+the 3D pass but not the 2D overlay. The camera's ±35° bearing must then be
+applied in the mirrored space, so that it keeps the shore-side view. Not
+tested here: nothing in `crates/` was changed.
+
+**The demos are not a clean pairing.** `demo_snaps.py` grabbed the real
+attract-mode demos by replay time (`mirror/real_demo/`, 120 frames, index with
+position and state) and the viewer was captured on REPLAY8 from 13.5 s
+(`mirror/ours_bells_13/`). The real demos use replay cameras (tube cams,
+fly-bys) that do not match the viewer's chase camera, so a frame-by-frame
+side/direction comparison cannot be judged from them; e.g. at 15.35–16.75 s
+(REPLAY8, rider in the tube going −x) the real curl is on the right of the
+picture and the viewer's broken water on the left, which fits the mirror but
+is not proof with different cameras. The matrix test above does not depend on
+the camera.
 
 ## A ride that lasts: `drive_real.py ride` (feedback)
 

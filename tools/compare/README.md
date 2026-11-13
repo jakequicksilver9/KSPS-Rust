@@ -36,6 +36,9 @@ do by hand. Its attract-mode demo plays if you leave it on the title screen.
 | `xgrab.py` | Runs inside WSL. Reads the game's window straight out of the X server. `capture.py` drives it. `python3 xgrab.py --probe` lists X windows. |
 | `compose.py` | Builds `pairs/NNNNN.png` (real on the left, ours on the right) and `index.html`. |
 | `wincap.py` | Shared Win32 code: finding windows, placing them, grabbing, and PNG read/write. |
+| `demo_snaps.py` | Runs inside WSL. While the real game's attract mode plays a demo, grabs its window every N s, named by replay time and cursor, with an index of the rider's position (pair with the viewer's `KSP_DEMO_START`). |
+| `view_scan.py`, `mirror_live.py`, `cam_scan.py` | Run inside WSL. Find the real game's view and projection matrices in memory, and project the rider into live grabs through them; the "Is the picture mirrored?" evidence in `REAL_TAP.md`. |
+| `probe_real.py`, `record_probe.sh`, `probe_summary.py` | Scripted probes of the real rider (coast, held turns, launches, limits) with the tap running, and their summaries: `PROBES.md`. |
 
 ### Where the real game's pixels come from
 
