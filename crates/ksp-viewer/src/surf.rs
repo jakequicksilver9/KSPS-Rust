@@ -998,6 +998,37 @@ pub fn skates(zone: u8) -> bool {
 /// is what keeps the ride playable -- a rider who steers wide meets the end
 /// of the wave and is turned along it, instead of sailing on to flat water
 /// and dying there.
+/// `KSP_TURN_SIGN=-1` turns the board the other way for the same stick, for
+/// measurement only; 1 otherwise. Read once.
+///
+/// Replaying the real game's inputs at Sebastian, the real path curves from
+/// +x towards +z (counter-clockwise in the grid's x-z plane) under stick -1
+/// and the other way under +1, in both directions of travel; this model does
+/// the opposite. The engine has two sign terms this model leaves out -- the
+/// break-direction flag negates the stick (`0x4aeff6`), and the beach's turn
+/// factor is negative (-0.93 at Sebastian, used here as a magnitude) -- and
+/// which way the board then turns in this viewer's right-handed world also
+/// depends on how the real game draws the same grid, which is not settled.
+/// So the default is unchanged and this switch lets a replay measure the
+/// other sign.
+pub fn turn_sign() -> f32 {
+    static SIGN: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SIGN.get_or_init(|| {
+        if std::env::var("KSP_TURN_SIGN").is_ok_and(|v| v.trim() == "-1") {
+            -1.0
+        } else {
+            1.0
+        }
+    })
+}
+
+/// Whether `KSP_NO_SECTION_CLAMP=1` asks for the standing-section hold in
+/// [`drive`] to be lifted. Read once.
+pub fn no_section_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KSP_NO_SECTION_CLAMP").is_ok_and(|v| v.trim() == "1"))
+}
+
 pub fn standing_section(sample: &WaveSample) -> (f32, f32) {
     let (b4, b8) = (
         sample.surface.index_to_x.eval(0.0),
@@ -1240,8 +1271,21 @@ impl Rider {
                     // left falls back to the plain turn rather than invent
                     // one.
                     (Some(crate::pad::Move::Carve), true, _) => 0x32,
-                    (_, true, _) => 0x1c,
-                    (_, _, true) => 0x3d,
+                    // **Stick left is 0x1c and stick right is 0x3d**, the
+                    // other way round from the side `ksp_formats::state`
+                    // names them by (their clips are `TRN_*_R` and
+                    // `TRN_*_L`). Measured in the live game at Sebastian
+                    // (`real_sebastian_live1.csv`, keys injected): standing
+                    // with stick_x = -1 (Left) the rider was in 0x1c on 871
+                    // rows and 0x3d on 21; with +1 (Right), 0x3d on 673 and
+                    // 0x1c on 21. The stick's sign here is the same as the
+                    // real tap's (-1 is the Left key on both sides), so the
+                    // id follows it the way the game's does. The clip's
+                    // side is the animation's naming, not the stick's.
+                    // The modifier arms above have no live measurement yet
+                    // and keep their earlier sides.
+                    (_, _, true) => 0x1c,
+                    (_, true, _) => 0x3d,
                     _ => 0x4a,
                 }
             }
@@ -1611,7 +1655,7 @@ pub fn drive(
         // 0x12's spin, which ramps far harder and clamps far higher. Being
         // unable to steer at all in the air is not what the recordings do:
         // their fastest turns happen there.
-        surfer.turn.spin(rider::TURN_GAIN_FIELD, steer, dt)
+        surfer.turn.spin(rider::TURN_GAIN_FIELD, steer * turn_sign(), dt)
     } else {
         // The 1.3x bonus is gated on the zone, which can now be asked for:
         // the engine applies it on the crest and the upper shoulder, zones 5,
@@ -1637,7 +1681,7 @@ pub fn drive(
         // accumulated turn passed 8.2 radians -- which it did within a few
         // seconds, because `dir` never changing also meant the accumulation
         // never reset.
-        let amount = if steering { steer } else { 0.0 };
+        let amount = if steering { steer * turn_sign() } else { 0.0 };
         let dir = if amount < 0.0 { 4 } else { 5 };
         surfer.turn.step(
             gain_field,
@@ -2324,7 +2368,16 @@ pub fn drive(
 
     // Held to the stretch of crest the wave occupies. The sheet it sits on is
     // far wider, and sailing off the wave onto flat water is not a ride.
-    let (b4, b8) = standing_section(sample);
+    // `KSP_NO_SECTION_CLAMP=1` lifts this hold, for measurement only: the
+    // section is this viewer's own rule (see `standing_section`), and while
+    // the wave is building it excludes the stretch of crest the real game's
+    // riders take off on, so a replay seeded there is moved along the crest
+    // by 16 units on its first step and nothing after it can be compared.
+    let (b4, b8) = if no_section_clamp() {
+        (f32::MIN, f32::MAX)
+    } else {
+        standing_section(sample)
+    };
     let x = moved.x.clamp(b4, b8);
     // And held inside the wave's own box, five units short of its edge. The
     // rider update clamps its solved position to `FUN_005c2760`'s box with a
@@ -3201,13 +3254,16 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
+        // The live game: stick right (+1) holds 0x3d, stick left (-1) 0x1c.
+        // `state.rs` names those by their clips' sides, which are the other
+        // way round from the stick.
         r.step(10.0, TURN_STATE_RATE + 1.0, 1.0, DT, None, false, false, false, false);
-        assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
-        assert_eq!(r.state, 0x1c);
-
-        r.step(10.0, -TURN_STATE_RATE - 1.0, -1.0, DT, None, false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
         assert_eq!(r.state, 0x3d);
+
+        r.step(10.0, -TURN_STATE_RATE - 1.0, -1.0, DT, None, false, false, false, false);
+        assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
+        assert_eq!(r.state, 0x1c);
 
         // And letting go returns him to standing.
         r.step(10.0, 0.0, 0.0, DT, None, false, false, false, false);
@@ -3275,7 +3331,7 @@ mod tests {
         r.step(10.0, hard, 1.0, DT, Some(Move::Carve), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Carving(Side::Right)));
         r.step(10.0, -hard, -1.0, DT, Some(Move::Carve), false, false, false, false);
-        assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
+        assert_eq!(r.state, 0x1c, "stick left with no left carve id is the plain left turn");
 
         // And none of them does anything while the turn is gentle.
         r.step(10.0, 0.0, 0.0, DT, Some(Move::TailSlide), false, false, false, false);

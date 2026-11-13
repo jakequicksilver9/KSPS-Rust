@@ -65,7 +65,14 @@ pub enum Activity {
     TubeTrick,
 }
 
-/// Which way a turning state goes.
+/// Which way a turning state goes, **as its clips are named** (`_R`, `_L`).
+///
+/// This is the animation's side, not the stick's. In the live game at
+/// Sebastian the Left key (stick -1) holds `0x1c`, named `Right` here, and the
+/// Right key holds `0x3d`, named `Left` (871:21 and 673:20 rows in
+/// `captures/compare/real_sebastian_live1.csv`). The rebuild's state machine
+/// picks the id from the stick the game's way; these names are left as the
+/// clips give them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Left,

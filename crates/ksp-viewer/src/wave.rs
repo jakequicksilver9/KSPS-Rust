@@ -169,6 +169,13 @@ impl Timeline {
         self.phase += rate * dt;
     }
 
+    /// Put the clock at `clock` with the phase accumulator where advancing a
+    /// fresh wave to it would have left it. See [`phase_at`].
+    pub fn seek(&mut self, clock: f32, life: f32, velocity: Option<WaveVelocity>) {
+        self.clock = clock;
+        self.phase = phase_at(clock, life, velocity);
+    }
+
     /// The mode currently installed.
     ///
     /// `FUN_005bddf0` rolls the whole timeline at wave start and immediately
@@ -1567,6 +1574,33 @@ pub struct WaveOscillators(pub Option<Oscillators>, pub Option<WaveVelocity>);
 /// because the durations were unknown; the other looped the wave at
 /// `MIN_WAVE_LIFE`, which is the floor for unusually short waves rather than a
 /// typical length, and made every wave live 1.25 seconds.
+/// The phase accumulator a fresh wave reaches at `clock`.
+///
+/// [`Timeline::advance`] adds `rate(clock) * dt` every frame, where the rate
+/// is the wave's eased velocity for wherever it is in its life. The
+/// accumulator is therefore a pure function of the clock for a wave that
+/// started at zero and was never restarted, and this integrates it at the
+/// fixed 1/60 step the harness uses. A replay that seeds the wave from a
+/// fitted clock (`KSP_REPLAY_WAVE`) needs it, because the real game's file
+/// records no accumulator.
+pub fn phase_at(clock: f32, life: f32, velocity: Option<WaveVelocity>) -> f32 {
+    let Some(v) = velocity else {
+        return clock;
+    };
+    const STEP: f32 = 1.0 / 60.0;
+    let mut c = 0.0f32;
+    let mut phase = 0.0f32;
+    while c + STEP <= clock {
+        c += STEP;
+        phase += v.at(wave_phase(c, life)).0 * STEP;
+    }
+    let rest = clock - c;
+    if rest > 0.0 {
+        phase += v.at(wave_phase(clock, life)).0 * rest;
+    }
+    phase
+}
+
 pub fn wave_phase(clock: f32, life: f32) -> WavePhase {
     // The shipped life is 1000 seconds -- a sentinel meaning the wave never
     // expires -- so in game a wave builds over its first five seconds and

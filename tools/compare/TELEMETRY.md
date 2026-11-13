@@ -55,6 +55,8 @@ as the real game's, works exactly as before.
 | `wave_phase` | `wave::Timeline::phase`, the phase accumulator (`DAT_00938758`) that drives the oscillators and the ripple |
 | `m_*` (36 of them) | the rider model's whole carried state after the step: every `surf::Surfer` field the next step reads (`m_x`, `m_row`, `m_off_line`, `m_speed`, `m_heading`, `m_travel`, `m_vel_x/y`, `m_lean`, `m_lean_step`, `m_bucket`, `m_prelaunch`, `m_landing`, `m_sliding`, `m_rose`, `m_behind`, `m_under`, `m_turn_dir/rate/turned/abs`, `m_at_x/y/z`, `m_vertical`, `m_was_x/row`, `m_ridden`, `m_off_wave`, `m_facing`, `m_up_x/y/z`, `m_tubed`, `m_on_the_lip`) and `surf::Rider::frames` as `m_state_frames`. Empty during a fall. |
 
+| `yaw` | last, `SCHEMA.md`'s optional column: the board's heading in the x-z plane, `atan2(nose_z, nose_x)`, from the model's heading through the cross-section tangent (`telemetry::yaw_of`). Empty during a fall. |
+
 All are written in shortest round-trip form, so they read back bit for bit.
 The `m_*` columns are this rebuild's internals and only this side can write
 them; they exist so a replay of the rebuild's own file starts from exactly
@@ -168,6 +170,59 @@ the start of a ride it is at rest in the recording too, so the seed's "from
 rest" was right by coincidence. A seed taken mid-ride, or from a real-game
 file whose rider is already turning, will start those from rest when they
 are not, and how much that costs is still unmeasured.
+
+### Replaying the real game's files
+
+A file whose first comment says `# source: real` is replayed differently,
+automatically:
+
+- **On its own clock.** One input per row, each stepped with the row's `dt`
+  column, or the difference of `t` from the row before (the live step is
+  0.017-0.057 s). The wave timeline advances by the same dt. The copy written
+  out carries the source's `t` and `frame`, so the two files line up row for
+  row. A rebuild file is still placed by frame at a fixed 1/60, unless it has
+  a `dt` column or says it was stepped on the real frame time.
+- **stick_y negated**: the tap's is -1 for up, this model's thrust +1.
+- **Buttons**: only bit0 (`triangle`, the PC's F, the game's `@T`) is named;
+  J, G, C, N, M, KP7, KP9 are dropped. While the rider is down or taking off
+  F is the stand-up press, which this model has no input for (its take-off
+  is speed-gated; a replay re-seeds the state instead), so the modifier it
+  would otherwise be read as is suppressed until the rider can turn.
+- **Velocity** at a seed is the central difference of the recorded positions,
+  not the tap's momentum (which is 5-6% larger; REAL_TAP.md).
+- **State**: `0x04`, which the live game holds while the respawned rider
+  paddles in prone, is seeded as `0x06` (`telemetry::real_state`); every
+  other id as it is. Internal model state (turn ramp, lean, timers) starts
+  from rest: a fresh `Surfer`.
+- **Heading** from `yaw` when the file has it, else from the velocity, both
+  converted into the model's own (x, across-tangent) plane.
+
+Options, all needing `KSP_INPUT_REPLAY`:
+
+| variable | does |
+| --- | --- |
+| `KSP_REPLAY_RESEED=02` | re-seed the rider from the file on every row whose state becomes 0x02 (each take-off); `02>4a` on the first standing frame; comma-separated |
+| `KSP_REPLAY_WAVE=<offset>` | at each seed, wave clock = the row's `t` + offset |
+| `KSP_REPLAY_WAVE=restart:<c>` | at each seed, wave clock = c. The live game starts a new wave at every respawn (`rw_clock` goes to 0 on each 0x54 -> 0x04 in `real_sebastian_live2.csv`) and the take-off comes ~2.5 s later, so `restart:2.5` with `KSP_REPLAY_RESEED=02` is the real clock for a file without `rw_clock` |
+| (none, file has `rw_clock`) | the seed's wave clock is the real wave's own |
+| `KSP_REPLAY_DATUM=0.8734` | lower real rows by this before seeding (see the wave fit below) |
+| `KSP_NO_SECTION_CLAMP=1` | measurement only: lift `surf::drive`'s hold to `standing_section`, which while the rebuild's wave is building excludes the crest the real riders take off on |
+| `KSP_TURN_SIGN=-1` | measurement only: turn the board the other way for the same stick |
+
+The phase accumulator is integrated up to the seeded clock (`wave::phase_at`).
+
+Then `diff.py REBUILD.csv REAL.csv --stride 1 --segments 02` reports the
+divergence ride by ride (horizontal x-z distance, height separately), and
+`response.py REAL.csv REBUILD.csv --segments 02` compares the responses term
+by term over the same frames.
+
+### Fitting the wave: `KSP_WAVE_FIT`
+
+`KSP_WAVE_FIT=<real csv>` with a beach loads it, fits this rebuild's wave
+clock to the real rider's on-water positions (every 4th row, states 04 05 06
+02 4a 1c 3d 32 24), writes `<name>_wavefit.csv` (per-sample residuals) and
+`<name>_wavefit_curves.csv` beside the input, prints its findings, and exits.
+See `crates/ksp-viewer/src/wavefit.rs`.
 
 ## 3. A shipped demo as telemetry: `rpl2csv`
 

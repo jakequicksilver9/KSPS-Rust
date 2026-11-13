@@ -25,6 +25,7 @@ mod surf;
 mod telemetry;
 mod textures;
 mod wave;
+mod wavefit;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::TAU;
@@ -795,7 +796,39 @@ impl RideStats {
         // file lasts unless `KSP_RIDESTATS` asks for less. The half step
         // keeps the accumulated clock from landing a frame either side of the
         // file's last row.
-        let inputs = telemetry::InputReplay::from_env();
+        let mut inputs = telemetry::InputReplay::from_env();
+        // `KSP_REPLAY_RESEED=02` (or `02>4a`, comma-separated): put the rider
+        // back where the file has him at the start of every ride, so each
+        // ride of a many-ride recording is measured from the same start.
+        // `KSP_REPLAY_WAVE=<offset>` or `restart:<clock>`: the wave clock to
+        // seed with, for a file that does not record the wave (the real
+        // game's). Neither does anything without `KSP_INPUT_REPLAY`.
+        if let Some(r) = inputs.as_mut() {
+            if let Ok(spec) = std::env::var("KSP_REPLAY_RESEED") {
+                let n = r.set_reseed(&spec);
+                let at: Vec<String> = r
+                    .reseed_rows()
+                    .iter()
+                    .map(|(i, t)| format!("row {i} (t {t:.2})"))
+                    .collect();
+                info!("input replay: re-seeding on {spec}: {n} rows: {}", at.join(", "));
+            }
+            if let Some(d) = std::env::var("KSP_REPLAY_DATUM").ok().and_then(|s| s.parse().ok()) {
+                r.datum = d;
+                info!("input replay: real rows lowered by {d} before seeding");
+            }
+            if let Ok(spec) = std::env::var("KSP_REPLAY_WAVE") {
+                r.wave_seed = telemetry::WaveSeed::parse(&spec);
+                info!("input replay: wave seeded as {:?}", r.wave_seed);
+            }
+            if r.variable {
+                info!(
+                    "input replay: stepping on the file's own clock ({}), {:.2} s",
+                    if r.real { "a real-game file" } else { "a variable-step file" },
+                    r.seconds(SCRIPTED_STEP)
+                );
+            }
+        }
         let asked: Option<f32> = std::env::var("KSP_RIDESTATS").ok().and_then(|s| s.parse().ok());
         let seconds = match (&inputs, asked) {
             (Some(r), Some(s)) => s.min(r.seconds(SCRIPTED_STEP) - 0.5 * SCRIPTED_STEP),
@@ -1674,6 +1707,15 @@ fn main() -> AppExit {
     }
     if let Some(stats) = stats {
         app.insert_resource(stats);
+    }
+    // `KSP_WAVE_FIT=<real csv>`: fit the wave clock to a real recording and
+    // exit. See `wavefit`.
+    if let Some(fit) = wavefit::WaveFit::from_env() {
+        app.insert_resource(fit);
+        app.add_systems(
+            Update,
+            wavefit::run_wave_fit.run_if(resource_exists::<wavefit::WaveFit>),
+        );
     }
     if let Some(dir) = std::env::var_os("KSP_CAPTURE") {
         let every = std::env::var("KSP_CAPTURE_EVERY")
@@ -2947,10 +2989,15 @@ fn run_timeline(
         // frame time rides a differently posed wave every run, which is why
         // two runs of the same build still disagreed by fifteen points after
         // the rider's own step was fixed.
-        let step = if stats.is_some() {
-            SCRIPTED_STEP
-        } else {
-            time.delta_secs()
+        // A replay on a file's own clock steps the wave by the same dt the
+        // rider is about to take.
+        let step = match stats.as_ref() {
+            Some(s) => s
+                .inputs
+                .as_ref()
+                .and_then(|r| r.peek_dt())
+                .unwrap_or(SCRIPTED_STEP),
+            None => time.delta_secs(),
         };
         // Not while someone is riding it.
         let riding = surfer.as_ref().is_some_and(|s| s.placed && s.ridden > 0.0);
@@ -2958,13 +3005,23 @@ fn run_timeline(
         // the rider is seeded, the timeline is held at the seed row's clock
         // and phase instead of advancing, so the seed frame rides the surface
         // the recorded one did. See `telemetry::InputReplay::pending_wave`.
-        if let Some((clock, phase)) = stats
+        if let Some(pending) = stats
             .as_ref()
             .and_then(|s| s.inputs.as_ref())
             .and_then(|r| r.pending_wave())
         {
-            timeline.clock = clock;
-            timeline.phase = phase;
+            match pending {
+                telemetry::PendingWave::Exact(clock, phase) => {
+                    timeline.clock = clock;
+                    timeline.phase = phase;
+                }
+                // Only a clock: integrate the phase accumulator up to it the
+                // way `advance` would have, from a fresh wave.
+                telemetry::PendingWave::Clock(clock) => {
+                    timeline.clock = clock;
+                    timeline.phase = wave::phase_at(clock, life, velocity);
+                }
+            }
         } else {
             timeline.advance(
                 step * wave::CLOCK_RATE * view.time_scale,
@@ -3703,14 +3760,29 @@ fn ride(
     if let Some(stats) = stats.as_mut()
         && let Some(inputs) = stats.inputs.as_mut()
     {
-        match inputs.next() {
+        let step = inputs.next();
+        // On a file's own clock, each row is stepped with its own dt, and the
+        // copy written out carries the source's `t` and `frame` so the two
+        // files line up row for row.
+        let replay_dt = if inputs.variable {
+            inputs.last_dt()
+        } else {
+            SCRIPTED_STEP
+        };
+        if inputs.variable
+            && let (Some(t), Some((frame, at))) = (telemetry.as_mut(), inputs.last_clock())
+        {
+            t.align(at, frame.unwrap_or(0).max(0) as u64);
+        }
+        let real = inputs.real;
+        match step {
             Some(telemetry::Step::Seed(seed, input)) => {
                 telemetry::seed(&mut surfer, &mut rider_state, &sample, &seed);
-                stats.elapsed += SCRIPTED_STEP;
+                stats.elapsed += replay_dt;
                 if let Some(t) = telemetry.as_mut() {
                     let c = telemetry::controls_from(input);
                     t.write(
-                        SCRIPTED_STEP,
+                        replay_dt,
                         &telemetry::row(&surfer, &rider_state, &sample, &c, c.turn, c.thrust, wave_now),
                     );
                 }
@@ -3718,7 +3790,18 @@ fn ride(
             }
             Some(telemetry::Step::Drive(input)) => {
                 controls = telemetry::controls_from(input);
-                stats.elapsed += SCRIPTED_STEP;
+                // The real game's `@T` key (F) is the stand-up press while
+                // the rider is down, which this model has no input for: its
+                // take-off comes from speed, and a replay re-seeds the state
+                // instead. Taken as the tail-slide modifier there, it would
+                // put the grab rail's loose fin on a rider taking off. It
+                // keeps its modifier meaning once he is standing.
+                if real && !rider_state.can_turn() {
+                    controls.move_held = None;
+                    controls.turn_gain = pad::STEER_GAIN;
+                    controls.lean_max = pad::STEER_LEAN;
+                }
+                stats.elapsed += replay_dt;
             }
             None => {
                 if let Some(t) = telemetry.as_mut() {
@@ -4281,10 +4364,13 @@ fn ride(
     let steer = controls.turn;
     let thrust = controls.thrust;
 
-    let dt = if stats.is_some() {
-        SCRIPTED_STEP
-    } else {
-        time.delta_secs().min(0.05)
+    let dt = match stats.as_ref() {
+        // A replay on a file's own clock takes that row's step.
+        Some(s) => match s.inputs.as_ref() {
+            Some(r) if r.variable => r.last_dt(),
+            _ => SCRIPTED_STEP,
+        },
+        None => time.delta_secs().min(0.05),
     };
     // The first ride starts on the wave as well, not wherever the level
     // loader happened to put him before any wave existed.

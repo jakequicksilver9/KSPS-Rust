@@ -67,6 +67,17 @@ class Track:
                 self.rows.append(self._typed(row))
         if columns is None:
             raise SystemExit(f"{path}: no header line")
+        # The schema does not fix stick_y's sign, and the two sides differ:
+        # the real game's tap writes the engine's control 3, -1 for up
+        # (paddle), and the rebuild writes its thrust, +1 for up. Every
+        # track is read with +1 meaning up, by what its header says.
+        self.up_is_minus = any("-1 for up" in c for c in self.comments)
+        if self.up_is_minus:
+            for r in self.rows:
+                if r["stick_y"] is not None:
+                    r["stick_y"] = -r["stick_y"]
+        self.buttons_spec = next((c.split(":", 1)[1].split("--")[0].strip()
+                                  for c in self.comments if c.startswith("buttons:")), None)
         first = self.comments[0] if self.comments else ""
         self.source = "?"
         self.beach = "?"
@@ -425,6 +436,10 @@ def shared_inputs(ta, tb):
         return {r["frame"] - f0: r for r in rows}
 
     ia, ib = by_offset(ta), by_offset(tb)
+    # The real game's buttons are PC keys and the rebuild's are pad buttons;
+    # when the two headers name their bits differently, only the sticks can
+    # be compared.
+    same_bits = ta.buttons_spec == tb.buttons_spec
     same = total = 0
     for k, ra in ia.items():
         rb = ib.get(k)
@@ -436,7 +451,7 @@ def shared_inputs(ta, tb):
         if (
             abs(ra["stick_x"] - rb["stick_x"]) < 1e-3
             and abs(ra["stick_y"] - rb["stick_y"]) < 1e-3
-            and (ra["buttons"] or 0) == (rb["buttons"] or 0)
+            and (not same_bits or (ra["buttons"] or 0) == (rb["buttons"] or 0))
         ):
             same += 1
     return total >= 60 and same >= 0.99 * total, total
@@ -459,6 +474,161 @@ def divergence(ta, tb):
         t = (ra["t"] - t0) if (ra["t"] is not None and t0 is not None) else k / ta.fps
         out.append((t, dist(ra["pos"], rb["pos"])))
     return out
+
+
+# ---------------------------------------------------------------------------
+# Per-ride divergence
+
+
+WIPED_OUT = (0x54, 0x53)  # the real game's wipe-out states, seen live at Sebastian
+
+
+def parse_transitions(spec):
+    """`02` or `02>4a`, comma separated, into [(from or None, to)]."""
+    out = []
+    for item in spec.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if ">" in item:
+            a, b = item.split(">", 1)
+            out.append((int(a, 16), int(b, 16)))
+        else:
+            out.append((None, int(item, 16)))
+    return out
+
+
+def ride_segments(track, spec, end_states=WIPED_OUT):
+    """Rides in `track`: from each row whose state transition matches `spec`
+    to the row before the next wipe-out state or the next ride start.
+
+    Returns [(start_index, end_index)] into track.rows, end inclusive. This is
+    the same rule KSP_INPUT_REPLAY's KSP_REPLAY_RESEED marks rows by, so the
+    replay's seeds and these segments start on the same rows.
+    """
+    wants = parse_transitions(spec)
+    rows = track.rows
+    starts = []
+    for i in range(1, len(rows)):
+        p, h = rows[i - 1]["state"], rows[i]["state"]
+        if p is None or h is None or p == h or rows[i]["pos"] is None or rows[i - 1]["pos"] is None:
+            continue
+        if any(to == h and (fr is None or fr == p) for fr, to in wants):
+            starts.append(i)
+    segs = []
+    for k, s0 in enumerate(starts):
+        nxt = starts[k + 1] if k + 1 < len(starts) else len(rows)
+        e = s0
+        while e + 1 < nxt and rows[e + 1]["state"] not in end_states:
+            e += 1
+        segs.append((s0, e))
+    return segs
+
+
+def matched_rows(ref, other):
+    """`other`'s rows keyed by `ref`'s frame numbers.
+
+    By frame number when the two files share them (a replay on a real file's
+    clock writes the source's), else by frame offset from each first row.
+    """
+    by_frame = {r["frame"]: r for r in other.rows if r["frame"] is not None and r["pos"] is not None}
+    shared_frames = sum(1 for r in ref.rows if r["frame"] in by_frame)
+    if shared_frames < 0.5 * len(ref.rows):
+        f0r = next((r["frame"] for r in ref.rows if r["frame"] is not None), 0)
+        f0o = next((r["frame"] for r in other.rows if r["frame"] is not None), 0)
+        by_frame = {r["frame"] - f0o + f0r: r for r in other.rows if r["frame"] is not None and r["pos"] is not None}
+    return by_frame
+
+
+def segment_divergence(ta, tb, spec):
+    """Divergence per ride, re-seeded at each ride's start.
+
+    The ride segments are found in the track whose source is real (else B).
+    The distance that counts is horizontal, in the (x, z) plane: the real
+    rider sits a constant height above the rebuild's water (0.87 at Sebastian;
+    see KSP_WAVE_FIT), so a 3-D distance would start at that offset. Height is
+    reported beside it, as a difference of the two y's.
+    """
+    ref, other = (ta, tb) if ta.source == "real" and tb.source != "real" else (tb, ta)
+    by_frame = matched_rows(ref, other)
+    out = []
+    for s0, e in ride_segments(ref, spec):
+        start = ref.rows[s0]
+        t0 = start["t"]
+        series = []
+        for r in ref.rows[s0:e + 1]:
+            o = by_frame.get(r["frame"])
+            if o is None or r["pos"] is None:
+                continue
+            dxz = math.hypot(r["pos"][0] - o["pos"][0], r["pos"][2] - o["pos"][2])
+            dy = o["pos"][1] - r["pos"][1]
+            series.append((r["t"] - t0, dxz, dy, r, o))
+        if not series:
+            continue
+
+        def first_past(limit):
+            return next((t for t, d, *_ in series if d > limit), None)
+
+        def at(tt):
+            near = [x for x in series if x[0] >= tt]
+            return near[0] if near else None
+
+        out.append({
+            "start_t": t0,
+            "start_state": start["state"],
+            "length": series[-1][0],
+            "end_state": ref.rows[e + 1]["state"] if e + 1 < len(ref.rows) else None,
+            "past1": first_past(1.0),
+            "past5": first_past(5.0),
+            "at": {tt: at(tt) for tt in (0.5, 1.0, 2.0, 4.0)},
+            "series": series,
+        })
+    return ref, other, out
+
+
+def segment_report(ref, other, segs):
+    lines = [f"Per ride ({len(segs)} rides in {ref.label}, re-seeded at each start); horizontal distance in x-z,"
+             f" dy = {other.label} y - {ref.label} y:"]
+    head = ("ride", "t0", "state", "length", "past 1", "past 5", "d@0.5s", "d@1s", "d@2s", "d@4s", "dy@1s", "end")
+    rows = []
+    for k, sgm in enumerate(segs):
+        def d(tt):
+            x = sgm["at"][tt]
+            return f"{x[1]:.2f}" if x else "-"
+        x1 = sgm["at"][1.0]
+        rows.append((
+            str(k), f"{sgm['start_t']:.2f}", f"{sgm['start_state']:#04x}", f"{sgm['length']:.2f}s",
+            f"{sgm['past1']:.2f}s" if sgm["past1"] is not None else "never",
+            f"{sgm['past5']:.2f}s" if sgm["past5"] is not None else "never",
+            d(0.5), d(1.0), d(2.0), d(4.0),
+            f"{x1[2]:+.2f}" if x1 else "-",
+            f"{sgm['end_state']:#04x}" if sgm["end_state"] is not None else "end",
+        ))
+    lines.append(render(rows, head))
+    p1 = sorted(s["past1"] for s in segs if s["past1"] is not None)
+    p5 = sorted(s["past5"] for s in segs if s["past5"] is not None)
+    if p1:
+        lines.append(f"past 1 unit: median {p1[len(p1) // 2]:.2f}s over the {len(p1)} of {len(segs)} rides that part by 1"
+                     " before the ride ends")
+    if p5:
+        lines.append(f"past 5 units: median {p5[len(p5) // 2]:.2f}s over the {len(p5)} of {len(segs)} rides that part by 5")
+    return "\n".join(lines)
+
+
+def segment_html(ta, ref, segs):
+    cells = []
+    cr = COLORS[0] if ref is ta else COLORS[1]
+    co = COLORS[1] if ref is ta else COLORS[0]
+    for k, sgm in enumerate(segs):
+        ser = sgm["series"]
+        path_r = [(x[3]["pos"][0], x[3]["pos"][2]) for x in ser]
+        path_o = [(x[4]["pos"][0], x[4]["pos"][2]) for x in ser]
+        plot = svg_plot([(cr, [path_r]), (co, [path_o])], 440, 300, "x", "z", equal=True)
+        dist_plot = svg_plot([(co, [[(x[0], x[1]) for x in ser]])], 440, 160, "seconds since the seed", "x-z distance")
+        cells.append(f'<div class="cell"><h3>ride {k}: t {sgm["start_t"]:.2f}, {sgm["length"]:.2f}s</h3>{plot}{dist_plot}</div>')
+    return ("<h2>Per ride</h2><p>Each ride re-seeded from the real row at its start: top down, and the "
+            "horizontal distance between the two riders.</p><div class=\"grid2\">" + "".join(cells) + "</div>")
+
 
 
 # ---------------------------------------------------------------------------
@@ -577,7 +747,7 @@ def state_strip(track, colors, width, t_max):
     return "".join(parts)
 
 
-def write_html(path, ta, tb, ma, mb, text, div, shared):
+def write_html(path, ta, tb, ma, mb, text, div, shared, seg_out=None):
     la, lb = ta.label, tb.label
     top = svg_plot(
         [(COLORS[0], segments(ta, lambda r, t: (r["pos"][0], r["pos"][2]))),
@@ -612,6 +782,8 @@ def write_html(path, ta, tb, ma, mb, text, div, shared):
         div_html = f"<h2>Divergence</h2><p>{note}</p>{div_svg}"
     else:
         div_html = ""
+    if seg_out:
+        div_html += segment_html(ta, seg_out[0], seg_out[2])
     doc = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -629,6 +801,8 @@ pre {{ background:var(--panel); border:1px solid var(--line); padding:12px; over
 .frame {{ fill:none; stroke:var(--line); }} .grid {{ stroke:var(--line); stroke-width:0.5; }}
 .tick {{ fill:var(--muted); font-size:11px; }} .axis {{ fill:var(--muted); font-size:12px; }}
 .who i, .key i {{ display:inline-block; width:12px; height:12px; margin-right:5px; vertical-align:-1px; border-radius:2px; }}
+.grid2 {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }}
+.cell h3 {{ font-size:14px; margin:6px 0; }}
 .who {{ margin-right:18px; }} .key {{ display:inline-block; margin:2px 14px 2px 0; font-size:12.5px; }}
 </style></head><body><main>
 <h1>Ride comparison</h1>
@@ -664,6 +838,11 @@ def main(argv=None):
     )
     ap.add_argument("--html", help="report path (default captures/compare/<A>_vs_<B>.html)")
     ap.add_argument("--no-html", action="store_true")
+    ap.add_argument(
+        "--segments",
+        help="per-ride divergence: rides start at these state transitions in the real file "
+        "(e.g. 02, or 02>4a), the same spec as KSP_REPLAY_RESEED, and end at a wipe-out",
+    )
     args = ap.parse_args(argv)
 
     global CLOCK
@@ -715,6 +894,11 @@ def main(argv=None):
                 lines.append(f"  at {at:4.0f}s: {near[0]:.3f} units")
     else:
         lines.append(f"Inputs: not shared ({compared} frames had inputs on both sides).")
+    seg_out = None
+    if args.segments:
+        seg_out = segment_divergence(ta, tb, args.segments)
+        lines.append("")
+        lines.append(segment_report(*seg_out))
     text = "\n".join(lines)
     print(text)
 
@@ -723,7 +907,7 @@ def main(argv=None):
         if not out:
             root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
             out = os.path.join(root, "captures", "compare", f"{ta.label}_vs_{tb.label}.html")
-        write_html(out, ta, tb, ma, mb, text, div if div else None, shared)
+        write_html(out, ta, tb, ma, mb, text, div if div else None, shared, seg_out)
         print(f"\nreport: {out}")
     return 0
 

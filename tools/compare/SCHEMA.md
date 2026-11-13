@@ -16,7 +16,7 @@ t,frame,x,y,z,vx,vy,vz,state,zone,airborne,stick_x,stick_y,buttons
 | `state` | the engine's rider state id, hex without prefix (`4a`, `12`, `57`) |
 | `zone` | wave zone under the rider, hex without prefix; empty if unknown |
 | `airborne` | `1` clear of the water, `0` on it |
-| `stick_x,stick_y` | steering input after the engine's own dead-zone, -1..1 |
+| `stick_x,stick_y` | steering input after the engine's own dead-zone, -1..1. `stick_x` is -1 for left on both sides. **`stick_y`'s sign differs**: the real tap writes the engine's control 3, -1 for up (paddle, gain speed); the rebuild writes its thrust, +1 for up. Each file's header says which (`-1 for up`); `diff.py` and `KSP_INPUT_REPLAY` read it from there |
 | `buttons` | bitmask of held action inputs, hex; bit meanings listed in the file's header comment |
 
 Lines starting with `#` are comments. The first comment line names the source
