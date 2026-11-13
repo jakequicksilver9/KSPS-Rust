@@ -18,12 +18,20 @@ To get a live ride without a human (inside WSL, as root):
 ```sh
 cd /mnt/c/Projs/KSP/tools/compare
 python3 drive_real.py --to-freesurf        # title/attract/any pre-ride menu -> free surf
-python3 tap_real.py -o /mnt/c/Projs/KSP/captures/compare/live.csv --duration 155 &
-python3 drive_real.py ride --seconds 150 --seed 11 --log /mnt/c/Projs/KSP/captures/compare/live_keys.csv
+python3 tap_real.py -o /mnt/c/Projs/KSP/captures/compare/live.csv --duration 330 &
+python3 drive_real.py ride --seconds 320 --log /mnt/c/Projs/KSP/captures/compare/live_keys.csv
 ```
 
-`drive_real.py` also has `probe`, `bindings` (the registry's key slots),
-`snap OUT.png`, `key K`, `down K`, `up K`, `seq "Return wait:2 Left j"`.
+`bash record_live.sh NAME [SECONDS] [ride options]` does those two together
+and writes `captures/compare/NAME.csv`, `NAME.err` and `NAME_keys.csv`.
+`ride` steers on the live telemetry by default (`--policy feedback`, see
+"A ride that lasts" below); `--policy random --seed N` is the old seeded
+alternation. `drive_real.py` also has `probe`, `bindings` (the registry's key
+slots), `snap OUT.png`, `key K`, `down K`, `up K`, `seq "Return wait:2 Left j"`.
+
+Besides the schema's fourteen columns the tap writes the optional trailing
+columns `yaw`, `dt` and the real wave's `rw_*` (below); `--no-extra` leaves
+them out.
 
 ## Which build
 
@@ -241,8 +249,8 @@ them empty during demo playback.
 - **The rider acts on them.** While standing, `stick_x = −1` (Left) gave state
   0x1c on 871 rows against 0x3d on 20; `+1` (Right) gave 0x3d on 673 against
   0x1c on 21; 0 gave 0x4a. (The rebuild's `state.rs` labels 0x1c "turning
-  right" and 0x3d "turning left"; the arrow keys say the opposite. Not
-  resolved here: it may be a facing/frame convention.) `stick_y = −1` (Up)
+  right" and 0x3d "turning left"; what each does in the grid's coordinates
+  is measured in "Left and Right" below.) `stick_y = −1` (Up)
   turns lying (0x05) into paddling (0x06), see WASD above. Button bit0 (F)
   is what starts the take-off.
 - **Button names: inferred.** Only bit0 is tied to a PlayStation name, through
@@ -297,6 +305,185 @@ beach; selecting Bells would first need it unlocked.
 - Still unknown: which logical ids beyond F the rider reads in which state
   (J, G, C, N, M, KP7, KP9 were not exercised while riding); the meaning of
   zones 15/16; the joystick half of `FUN_004a1530` (no joystick under Wine).
+
+## Optional columns: `yaw`, `dt`, `rw_*`
+
+Static reading below was done with capstone on `kspsOLD.exe` (the analysed
+image); everything marked confirmed was then checked on the running game.
+
+### `yaw` — the board's heading
+
+`yaw = atan2(nose_z, nose_x)` with **nose = −(row 0)** of the same node
+matrix whose row 3 is the position, `*(player+8)+0xc` (row-major 4x4; rows
+0..2 are the node's local X, Y, Z axes in the grid frame). In code:
+`atan2(-m[2], -m[0])`.
+
+Which axis, and which sign:
+
+- **The two rider nodes turn together.** `*(player+8)` and `*(player+0xe18)`
+  (the replay's two transforms) have rotation rows related by a fixed
+  permutation (`b0 = a2`, `b1 = a1`, `b2 = −a0`) on every one of 6952 demo
+  rows sampled across all three demos and every state (to 0.05; 4 rows in
+  state 5 missed). So there is one orientation to choose an axis from.
+- **The long axis is node 1's local X.** While riding (states 0x1c, 0x1d,
+  0x2f, 0x32, 0x3d, 0x3e; demos, |v| > 5), −X lies within ~15° of the
+  horizontal direction of travel: per-state medians of the heading error
+  −9° to +6°, median |error| 13–17°. Node 1's ±Z (= node 2's ±X) sits ~80–90°
+  off travel, and +X ~150–160° off. Live (`real_sebastian_live2_6dp.csv`,
+  on the water, |v| ≥ 5): riding straight with no stick (0x4a, 2834 rows)
+  the heading is median +4.4° off travel, median |error| 10.5°, p90 31°;
+  turning (0x1c under Left, 0x3d under Right) the medians are −6° and −14°
+  (median |error| 14° and 19°).
+- **The sign: −X is the nose.** The shipped board mesh (`BIP_BOARD.XBMESH`
+  from `BIP_AUX.ST2`, exported with `tools/xbmesh.py`) runs x −1.36..0.58,
+  and its width across z narrows to 0.04 at the −x end (0.18 at x −1.2,
+  0.49 at x −0.3): the pointed end is −X. That a pointed end is the nose is
+  inference (surfboard shape), but it agrees with travel being along −X.
+- **Self-consistency with the demo files (`--check-replay`).** The yaw read
+  equals −X of the replay's recorded quaternion (floats 6..9; the nearest
+  of the two samples; the check now nlerps them, and was not re-run) within 10° on 4559/4936 frames of REPLAY0, 501/511 of REPLAY4 and
+  4136/4195 of REPLAY8, reading the quaternion as `(w, x, y, z)` in column
+  form (the row form gives 7%). This only shows the tap reads the transform
+  playback writes; it is not separate evidence for the axis.
+- **Prone is the exception, and that is expected.** Lying and paddling
+  (states 4, 5, 6) and the take-off (2) point the nose ~90–160° away from the
+  travel. At Sebastian the rider spawns with yaw −90° (nose toward −z, down the
+  face, i.e. shoreward) while the water carries him toward +z at ~5–7 units/s
+  with no input (`real_sebastian_live1.csv` rows 1–3: stick 0, v ≈ (4.9, 5.5)).
+  So heading and travel genuinely differ there. That the drift is the water
+  is inferred, not checked in the engine.
+
+Confidence: the axis and sign — high (three independent agreements: travel,
+mesh shape, rigid node pair). That node 1 *is* the board (rather than the
+rider's root, which turns with the board) — not established, and not needed
+for a heading.
+
+### `dt` — confirmed
+
+The game step global `0x71c078` (written by `FUN_00577840`: 1/60 when
+`0x71c088` bit 0 is set, else the argument), read with the row. On
+consecutive frames it equals the row's clock advance: `rw_clock` advanced by
+exactly `dt` (to 2e-5) on 9985 of 10086 consecutive-frame pairs in a 330 s
+live run (`real_sebastian_live2_6dp.csv`), and `t` on all but the same rows
+once the clock's float rounding (~1e-4 at t ≈ 300) is allowed for. The rest
+(~1%) advanced by **1.9–2.1 × dt** between two consecutive frame counts: two
+clock steps per rendered frame. Then `dt` is only the last of the two and
+the row's Δt is their sum; the first step's length is not recoverable. Seen
+live: 0.0175–0.064 s. During a demo it is the recording's own step. (In
+`live3`, where `rw_clock` runs 270→600, only 9487/10461 pairs match to 2e-5:
+the float32 clock's own rounding at that size is ~3e-5.)
+Written with `%.9g`, which round-trips a float32.
+
+### The real wave: `rw_*` columns
+
+The wave module is a set of plain globals. `FUN_005bae00` / `FUN_005baea0`
+save and restore exactly this set as one block (clock, phase tables,
+accumulators, velocities, phase and stage ids, life bounds), which is how the
+list was found and is the best static evidence that it is the wave's whole
+state. The per-tick update is `FUN_005bb5d0` (live) / `FUN_005bb650` (replay
+playback): `0x949840 += dt`, then `FUN_005bf230`, `FUN_005beac0` (velocity
+and the accumulators), `FUN_005bece0` (life phase and stage machine), ...
+
+| column | address | what (static) | live / demo check |
+| --- | --- | --- | --- |
+| `rw_clock` | `0x949840` f32 | wave clock. `FUN_005bdd10` (wave start) calls `FUN_005bafc0`, which sets it to 0, and sets the life bounds `0x952a34 = 0`, `0x952a38 = life` (the per-wave table at `0x90e424 + 20*i`, floored at 15) | **confirmed**: += `dt` every tick (above); resets to 0 at each respawn after a wipe-out (6 of 6 in live2_6dp, 3.7 s after state 0x54 began) |
+| `rw_life` | `0x952a38` f32 | end of this wave's life on `rw_clock` | reads **1000** in every free-surf (infinite time) and demo row seen; never reached |
+| `rw_wave` | `0x952a2c` u32 | index into the beach's per-wave table `0x90e420 + 20*i` | cycles 0, 1, 2, 0, ... one step per respawn |
+| `rw_wphase` | `0x949698` u32 | life phase 0 building / 1 standing / 2 closing; `FUN_005bdf00` lays out durations 5, life−10, 5; `FUN_005bdfb0` steps it | **confirmed**: 0 for the first 5 s after each reset, then 1 |
+| `rw_wphase_k` | `0x948ec0` f32 | `(clock − start[ph]) / dur[ph]` | **confirmed**: equals `rw_clock/5` in phase 0 (max error 6e-7, 986 rows) and `(rw_clock−5)/990` in phase 1 (5e-5, 9344 rows) |
+| `rw_stage` | `0x90e3d4` u32 | break stage machine 0..5 (`FUN_005bece0`, `FUN_005beec0`) | live2, wave 1: 0 until `rw_clock` 35.0, 1 until 45.0, 2 until 47.50, then 3 and 4 for one frame each (zero-length stages), 5 until the respawn. Wave 2 then sat in stage 0 for 270 s with `rw_stage_k` going *negative* (≈ −1 per second: −10 at clock 11.5, −232 at 238); not understood. Not checked against the `.BREAK` schedule |
+| `rw_stage_k` | `0x90e0b8` f32 | progress through the stage: `(clock − stage_start) / dur` | rises 0..1 within a stage |
+| `rw_mode` | `0x684310` u32 | installed break mode index (`0x684508` table, `FUN_005bd8d0`) | 0 and 4 seen at Sebastian |
+| `rw_phase` | `0x938758` f32 | phase accumulator, `+= dt * 0x948cc8` in `FUN_005beac0`; the rebuild's `wave_phase` | **confirmed**: Δ = `dt * rw_rate` (to 1e-3) on 9989/10086 consecutive pairs live. In demos it lies within the `.RPL` wave track's interval for that frame (playback lerps the track into it at `0x4ee03a`) on 4935/4936, 511/511, 4195/4195 frames. **Not reset when a wave starts** (only `FUN_005baf80`, session/replay start, zeroes it); live it ran −2018 → −3516 across six waves |
+| `rw_phase_z` | `0x938754` f32 | second accumulator, `+= dt * 0x948cac` | advances; consumer not traced |
+| `rw_vel` | `0x948cc0` f32 | wave velocity by life phase (`FUN_005beac0`: base `0x951bc0`, ease `0x6841d8`; negated when the break-direction flag `0x952a20` is set — it is 1 at Sebastian); + `0x92bcbc / stage_dur[5]` in stage 5 | −0.572 standing at Sebastian |
+| `rw_rate` | `0x948cc8` f32 | `rw_vel / 0x92bcbc`: what `rw_phase` advances at per second | **−5.5** standing at Sebastian (−5.6 in stage 5), ramping from 0 over the 5 s build (−1.04 at 0.68 s, −3.33 at 2.4 s, −4.79 at 4.0 s) |
+
+What this means for a replay seeded from a real row (inference, for the
+rebuild's side to check): `rw_clock` is the counterpart of `Timeline::clock`
+(both 0 at a wave start, both += dt), and `rw_phase` of `Timeline::phase` —
+but the real phase is **not** zeroed at a wave start, and its rate at
+Sebastian is negative (the break-direction flag). The ramp's shape was not
+fitted against `WaveVelocity::at` here.
+
+Not established: the `.BREAK` keyframe schedule (which break, when) beyond
+the installed mode index and stage; what `0x952a18` (a second, wrapped
+phase advanced by `0x6840dc` per tick) and `0x938764`/`0x93875c` (the
+accumulators' wrapped fractional parts, also in the saved block) feed; why
+life is 1000 (an infinite-time session would explain it, not checked).
+
+## Left and Right, in the grid's coordinates
+
+From the live recordings with `yaw`, standing on the water (not prone, not
+wiped out, not airborne), |v| ≥ 5, consecutive frames; "facing +x" means
+`cos(yaw) > 0`. Numbers from `real_sebastian_live2.csv` + `live3.csv`
+(650 s); `real_sebastian_live2_6dp.csv` and `trial1..3.csv` (the
+controller's tuning runs) give the same signs and rates within ~0.7 rad/s.
+
+| stick_x | facing | rows | yaw rate, median | path turn (velocity heading rate), median | states |
+| --- | --- | --- | --- | --- | --- |
+| −1 (Left) | +x | 2447 | **+3.14 rad/s** (89% > 0) | +2.24 rad/s (99% > 0) | 0x1c 2057, 0x32 390 |
+| −1 (Left) | −x | 2943 | **+2.36 rad/s** (92% > 0) | +2.28 rad/s (99% > 0) | 0x1c 1857, 0x32 1085 |
+| 0 | +x | 2065 | +0.02 | −0.29 | 0x4a 1658 |
+| 0 | −x | 3544 | +0.07 | +0.01 | 0x4a 2916 |
+| +1 (Right) | +x | 2317 | **−2.99 rad/s** (7% > 0) | −2.34 rad/s (5% > 0) | 0x3d 1369, 0x32 943 |
+| +1 (Right) | −x | 2734 | **−3.13 rad/s** (14% > 0) | −3.19 rad/s (5% > 0) | 0x3d 2204, 0x32 519 |
+
+So, confirmed for this rider:
+
+- **Left raises `yaw` = atan2(z, x)**: the nose turns from +x toward +z, from
+  +z toward −x, from −x toward −z. The path curves the same way. **Right
+  lowers it.** About 3 rad/s either way.
+- **It does not depend on which way along the wave he is going.** Going +x
+  Left turns him toward +z (up the face at Sebastian, where the face rises
+  with z); going −x, Left turns him toward −z (down the face). In both cases
+  Left gives state 0x1c and Right 0x3d.
+- Whether "yaw increasing" is a left or a right turn for the rider depends on
+  the frame's handedness, which is not established here (0x32 shows up under
+  both keys, so it is not a turn-direction state): with y up, +x→+z is
+  counter-clockwise seen from above in a left-handed frame (a left turn) and
+  clockwise in a right-handed one (a right turn).
+- **Stance (regular/goofy) was not tested**: every run used the surfer select
+  screen's default surfer. A goofy rider might differ; that needs another
+  surfer chosen in `--to-freesurf`.
+
+## A ride that lasts: `drive_real.py ride` (feedback)
+
+A heading controller on the tap's own fields, not a physics model:
+
+- Prone: hold Up, tap F every 0.4 s (as before).
+- Standing: a direction along the crest (±x); a desired heading tilted toward
+  +z when below `--z-target` (5.8) and toward −z above it (gain 0.5/unit, at
+  most 0.7 rad); full climb in zone 0xe below z_target−2, full drop in zone 5.
+  Hold Left if the heading error is above 0.12 rad, Right if below −0.12. The
+  direction reverses past x 20 (going +x) and x −1 (going −x), and the turn
+  is never taken through yaw = +π/2 (straight up the face, over the lip), so
+  every reversal is a cutback through −z.
+- Air, wipe-out: let go.
+
+What the geometry looked like (from the runs, at Sebastian, wave grid frame):
+the face rises with +z (zones 0xe z≈0, 6 ≈4, 3 ≈5.4, 0xb ≈6.3, 5 ≈7); the
+rideable face spans about x −9..31; past x ≈31 is zone 9 and past it zone
+0xa (z down to −8.7), where every wipe-out of the tuned controller happened.
+Two failure modes seen while tuning: overshooting the right end at speed
+(~17–21 units/s) into zone 9, and a stall: at |v| ≈ 3 in state 0x32 facing
+yaw −90° the arrows stopped rotating the board for seconds at a time
+(trial2.csv, t 9–25 s, held Left/Right alternately, yaw stayed −89..−95°).
+
+Ride lengths, take-off (state 2) to wipe-out (0x54), game seconds:
+
+| recording | z_target | rows | rides |
+| --- | --- | --- | --- |
+| `real_sebastian_live2_6dp.csv` (first take, dt/rw written to 6 decimals only) | 5.8 | 10330 | 49.5, 39.1, 79.1, 45.7, 35.6, 40.9 (last cut by the end of the run) |
+| `real_sebastian_live2.csv` | 5.8 | 6967, 325 s | 46.7, then 265.8 still riding at the end |
+| `real_sebastian_live3.csv` | 5.5 | 10497, 330 s | one ride for the whole file: it is the live2 ride continuing (live3 started ~15 s after live2 stopped, the rider coasting unsteered in between; row 0 is state 0x4a) |
+
+So the second live2 ride ran about ten minutes of game time without a
+wipe-out. The six wipe-outs in these files: five at the right end (zone 9 /
+0xa, after overshooting x ≈ 31 at speed or after a cutback there), one bogged
+in the flat (0x53, zones 9/0xe). What limits a ride is the right-hand reversal:
+`--x-max` 20 leaves ~11 units for a 180° cutback at 15–20 units/s. Each file starts with a `# yaw/dt/rw_*`
+comment block; key logs are `..._keys.csv` (`wall,frame,event,key`).
 
 ## Re-validating
 

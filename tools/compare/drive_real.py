@@ -27,6 +27,7 @@ Read-only with respect to the game: it only sends key events and reads
 import argparse
 import ctypes
 import ctypes.util
+import math
 import os
 import re
 import struct
@@ -304,6 +305,10 @@ class Mem:
         self.f.seek(a)
         return struct.unpack("<f", self.f.read(4))[0]
 
+    def floats(self, a, n):
+        self.f.seek(a)
+        return struct.unpack("<%df" % n, self.f.read(4 * n))
+
     def read_u8(self, a):
         self.f.seek(a)
         return self.f.read(1)[0]
@@ -356,6 +361,16 @@ def main():
     ap.add_argument("--seconds", type=float, default=60, help="ride: how long")
     ap.add_argument("--seed", type=int, default=1, help="ride: steering schedule seed")
     ap.add_argument("--log", default=None, help="ride: key-event log (CSV)")
+    ap.add_argument("--policy", choices=["feedback", "random"], default="feedback",
+                    help="ride: steer on telemetry (default) or the old seeded random holds")
+    ap.add_argument("--z-target", type=float, default=5.8, help="ride: z to hold on the face")
+    ap.add_argument("--gain", type=float, default=0.5, help="ride: tilt per unit of z error")
+    ap.add_argument("--max-tilt", type=float, default=0.7, help="ride: radians off the crest line")
+    ap.add_argument("--deadband", type=float, default=0.12, help="ride: heading error, radians")
+    ap.add_argument("--x-min", type=float, default=-1.0, help="ride: turn back toward +x here")
+    ap.add_argument("--x-max", type=float, default=20.0, help="ride: turn back toward -x here")
+    ap.add_argument("--left-sign", type=float, default=1.0,
+                    help="ride: +1 if Left raises yaw (measured), -1 to flip")
     a = ap.parse_args()
 
     disp = Display()
@@ -414,6 +429,12 @@ PRONE = {0x04, 0x05, 0x06}     # lying / paddling, before the take-off
 
 
 def ride(disp, a):
+    if a.policy == "random":
+        return ride_random(disp, a)
+    return ride_feedback(disp, a)
+
+
+def ride_random(disp, a):
     """Ride for --seconds with a simple policy, logging every key event.
 
     Prone: hold Up (paddle) and tap F (the key the game prompts as @T, "PRESS
@@ -500,6 +521,150 @@ def ride(disp, a):
         hold_only(set())
         if log:
             log.close()
+    return None
+
+
+def wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def ride_feedback(disp, a):
+    """Ride for --seconds steering on live telemetry, logging every key event.
+
+    Not a physics model: a heading controller on the tap's own fields.
+
+    - Prone: hold Up (paddle) and tap F every 0.4 s, as `ride_random` does.
+    - Standing on the water: pick a direction along the crest (+x or -x:
+      whichever way the rider is already heading when he stands up), and a
+      desired heading that points that way, tilted toward +z (up the face)
+      when the rider is below --z-target and toward -z when above it, by up
+      to --max-tilt radians. The face rises with +z at Sebastian (REAL_TAP.md:
+      zone 14 at z ~0, 6 at ~4, 3 at ~5.4, 11 at ~6.3, 5 at ~7). Zones 14 and
+      9 (the flat, where the rider bogs down: state 0x53, then the wipe-out)
+      force a full climb; zone 5 (the top) forces a descent. Past --x-max /
+      --x-min the direction along the crest is reversed.
+    - The heading is the board's yaw (tap_real: nose = -X of the position
+      node). Left raises yaw and Right lowers it (REAL_TAP.md, "Left and
+      Right"); `--left-sign -1` flips that if it is ever wrong. A heading
+      error beyond --deadband holds the matching arrow.
+    - In the air or wiped out: let go of everything.
+    """
+    inj = Injector(disp, a.method)
+    pid = find_pid()
+    if not pid:
+        return "ksps.exe is not running"
+    m = Mem(pid)
+    log = open(a.log, "w", buffering=1) if a.log else None
+    held = set()
+
+    def ev(kind, k, why=""):
+        (inj.down if kind == "down" else inj.up)(k)
+        if kind == "down":
+            held.add(k)
+        else:
+            held.discard(k)
+        if log:
+            log.write("%.4f,%d,%s,%s\n" % (time.time(), m.u32(G_FRAME), kind, k))
+
+    def hold_only(keys):
+        for k in list(held):
+            if k not in keys:
+                ev("up", k)
+        for k in keys:
+            if k not in held:
+                ev("down", k)
+
+    if log:
+        log.write("wall,frame,event,key\n")
+    t_end = time.time() + a.seconds
+    next_f = 0.0
+    direction = None            # +1 / -1 along x, chosen at stand-up
+    last_clock, clock_since = None, time.time()
+    rides = []                  # (start wall, end wall) of each stand-up
+    stood = None
+    try:
+        while time.time() < t_end:
+            now = time.time()
+            clock = m.f32(G_CLOCK)
+            if clock != last_clock:
+                last_clock, clock_since = clock, now
+            elif now - clock_since > 1.5:
+                hold_only(set())
+                if log:
+                    log.write("%.4f,%d,paused,\n" % (now, m.u32(G_FRAME)))
+                ev("down", "j")
+                time.sleep(0.4)
+                ev("up", "j")
+                clock_since = time.time()
+                continue
+            game = m.u32(G_GAME)
+            pl = m.u32(game + 0x140) if game else 0
+            if not pl:
+                time.sleep(0.05)
+                continue
+            st = m.u32(pl + 0x2C)
+            air = m.read_u8(pl + 0x454)
+            zone = m.u32(pl + 0xDB4)
+            mat = m.floats(m.u32(pl + 0x08) + 0x0C, 16)
+            x, y, z = mat[12:15]
+            yaw = math.atan2(-mat[2], -mat[0])
+            if st in PRONE or st == 0x54 or st is None:
+                if stood is not None:
+                    rides.append((stood, now))
+                    stood = None
+                direction = None
+            if st in PRONE:
+                hold_only({"Up"})
+                if now >= next_f:
+                    ev("down", "f")
+                    time.sleep(0.08)
+                    ev("up", "f")
+                    next_f = now + 0.4
+            elif air or st in (0x54, 0x0B, 0x57, 0x02):
+                hold_only(set())
+                if st == 0x02 and stood is None:
+                    stood = now
+            else:
+                if stood is None:
+                    stood = now
+                if direction is None:
+                    # Toward the middle of the usable face (x_min..x_max).
+                    direction = -1 if x > (a.x_min + a.x_max) / 2 else 1
+                if direction > 0 and x > a.x_max:
+                    direction = -1
+                elif direction < 0 and x < a.x_min:
+                    direction = 1
+                if zone == 0x0E and z < a.z_target - 2:
+                    tilt = a.max_tilt             # in the flat: climb
+                elif zone == 0x05:
+                    tilt = -a.max_tilt            # at the top: drop
+                else:
+                    tilt = max(-a.max_tilt, min(a.max_tilt, a.gain * (a.z_target - z)))
+                want = math.atan2(math.sin(tilt), direction * math.cos(tilt))
+                err = wrap(want - yaw)
+                # Never turn through +z (straight up the face, over the lip):
+                # if the short way round passes yaw = +pi/2, go the long way,
+                # through -z (down the face, a cutback). Decided from the
+                # whole arc, so it does not chatter at yaw = -pi/2.
+                up = wrap(math.pi / 2 - yaw)
+                if abs(up) > 0.3 and (0 < up < err or err < up < 0):
+                    err -= math.copysign(2 * math.pi, err)
+                err *= a.left_sign
+                if err > a.deadband:
+                    hold_only({"Left"})
+                elif err < -a.deadband:
+                    hold_only({"Right"})
+                else:
+                    hold_only(set())
+            time.sleep(0.02)
+    finally:
+        hold_only(set())
+        if stood is not None:
+            rides.append((stood, time.time()))
+        if log:
+            log.close()
+    lens = [round(e - s, 1) for s, e in rides]
+    print("stand-ups: %d, wall-clock lengths (s): %s" % (len(lens), lens), flush=True)
     return None
 
 

@@ -18,6 +18,7 @@ Python 3 standard library only.
 """
 
 import argparse
+import math
 import os
 import struct
 import sys
@@ -69,6 +70,29 @@ BEACH_ROWS = [
 DEMOS = {3512: "REPLAY0", 2851: "REPLAY4", 4183: "REPLAY8"}
 
 HEADER = "t,frame,x,y,z,vx,vy,vz,state,zone,airborne,stick_x,stick_y,buttons"
+
+# --- optional trailing columns (SCHEMA.md "Optional trailing columns") -------
+NODE_MATRIX = 0x0C         # node + 0xc: row-major 4x4, rows 0..2 the local axes
+# The board's nose is the node's local -X (row 0 negated): REAL_TAP.md "yaw".
+NOSE_SIGN = -1.0
+
+# The wave module (REAL_TAP.md, "The wave's clock"). All plain globals.
+# (name, address, kind, what) -- kind 'f' float, 'u' u32.
+WAVE_FIELDS = [
+    ("rw_clock", 0x949840, "f", "wave clock: 0 at each wave start (FUN_005bafc0 via FUN_005bdd10), += dt per wave tick (FUN_005bb5d0)"),
+    ("rw_life", 0x952A38, "f", "this wave's length, end of its life on rw_clock (start 0x952a34 is set to 0)"),
+    ("rw_wave", 0x952A2C, "u", "index of the current wave in the beach's wave table (0x90e420 + 20*i)"),
+    ("rw_wphase", 0x949698, "u", "wave life phase: 0 building, 1 standing, 2 closing (FUN_005bdf00 / FUN_005bdfb0)"),
+    ("rw_wphase_k", 0x948EC0, "f", "progress through rw_wphase, (clock-start[ph])/dur[ph] (FUN_005bece0)"),
+    ("rw_stage", 0x90E3D4, "u", "break stage machine stage 0..5 (FUN_005bece0 / FUN_005beec0)"),
+    ("rw_stage_k", 0x90E0B8, "f", "progress through rw_stage"),
+    ("rw_mode", 0x684310, "u", "index of the installed break mode (0x684508 table)"),
+    ("rw_phase", 0x938758, "f", "wave phase accumulator, += dt*0x948cc8 (FUN_005beac0); the rebuild's wave_phase; what .RPL's wave track holds"),
+    ("rw_phase_z", 0x938754, "f", "second accumulator, += dt*0x948cac (FUN_005beac0)"),
+    ("rw_vel", 0x948CC0, "f", "wave velocity (FUN_005beac0: from the life phase and 0x951bc0; negated when 0x952a20 is set)"),
+    ("rw_rate", 0x948CC8, "f", "rw_vel / 0x92bcbc: the rate rw_phase advances at, per second of dt"),
+]
+WAVE_NAMES = [n for n, _, _, _ in WAVE_FIELDS]
 
 # --- input: reproduces the engine's on-demand read (REAL_TAP.md, "Input") ----
 G_INPUT = 0x8CC84C         # input manager; + 0x2c + 4*k = device object for key k
@@ -281,11 +305,12 @@ def load_replay(path):
     """The .RPL layout from crates/ksp-formats/src/replay.rs."""
     b = open(path, "rb").read()
     frames, samples = struct.unpack_from("<2I", b, 0x74)
+    track = [struct.unpack_from("<f", b, 0x84 + 12 * i)[0] for i in range(frames)]
     o = 0x84 + 12 * frames
     words = [struct.unpack_from("<3I", b, o + 12 * i) for i in range(frames)]
     o += 12 * frames
     smp = [struct.unpack_from("<20f", b, o + 80 * i) for i in range(samples)]
-    return words, smp
+    return words, smp, track
 
 
 class ReplayCheck:
@@ -298,11 +323,43 @@ class ReplayCheck:
             if os.path.exists(path):
                 self.reps[frames] = (name,) + load_replay(path)
         self.stats = {}
+        self.phase = {}
+        self.yaw = {}
 
-    def add(self, frames, cursor, sub, pos, state, air, mom):
+    def add(self, frames, cursor, sub, pos, state, air, mom, phase=None, yaw=None):
         if frames not in self.reps or cursor >= frames - 1:
             return
-        name, words, smp = self.reps[frames]
+        name, words, smp, track = self.reps[frames]
+        if phase is not None:
+            # Playback lerps the wave track into 0x938758 (0x4ee03c): the value
+            # must lie between this frame's and the next frame's entries.
+            ph = self.phase.setdefault(name, [0, 0, 0.0])
+            lo, hi = sorted((track[cursor], track[cursor + 1]))
+            err = max(0.0, lo - phase, phase - hi)
+            ph[0] += 1
+            ph[1] += err <= 1e-3
+            ph[2] = max(ph[2], err)
+        if yaw is not None:
+            # The recorded quaternion (floats 6..9, w x y z) rotates local -X to
+            # the nose this column claims, if the reading is right.
+            i, f = cursor >> 2, ((cursor & 3) + sub) / 4.0
+            qa, qb = smp[i][6:10], smp[min(i + 1, len(smp) - 1)][6:10]
+            if sum(u * v for u, v in zip(qa, qb)) < 0:
+                qb = [-v for v in qb]
+            q = [u + (v - u) * f for u, v in zip(qa, qb)]     # nlerp, ~ playback's slerp
+            nq = math.sqrt(sum(v * v for v in q)) or 1.0
+            w, x, y, z = (v / nq for v in q)
+            # Local X's image under (w, x, y, z), in the two possible matrix
+            # conventions (row vectors / column vectors); the report says which.
+            yy = self.yaw.setdefault(name, [0, 0, 0.0, 0, 0.0])
+            yy[0] += 1
+            for k, sgn in ((1, 1), (3, -1)):
+                r0 = (1 - 2 * (y * y + z * z), 2 * (x * y + sgn * w * z),
+                      2 * (x * z - sgn * w * y))
+                qy = math.atan2(-r0[2], -r0[0])
+                d = abs((qy - yaw + math.pi) % (2 * math.pi) - math.pi)
+                yy[k] += d < math.radians(10)
+                yy[k + 1] = max(yy[k + 1], d)
         s = self.stats.setdefault(name, [0, 0, 0, 0.0, 0.0])
         s[0] += 1
         w0, w1 = words[cursor][0], words[cursor][1]
@@ -345,6 +402,16 @@ class ReplayCheck:
                 % (name, n, st, n, air, n, len(off), dpos, dmom))
             if off:
                 out.append("  first off-frames (cursor, error): %s" % off[:8])
+            if name in self.phase:
+                n2, ok, mx = self.phase[name]
+                out.append("  rw_phase within the wave track's frame interval (+-0.001): "
+                           "%d/%d, max excess %.5f" % (ok, n2, mx))
+            if name in self.yaw:
+                n2, ok, mx, ok2, mx2 = self.yaw[name]
+                out.append("  yaw within 10 deg of the recorded quaternion's -X (nlerp of "
+                           "the two samples): q*(w,x,y,z) row form %d/%d (max %.1f deg), column form "
+                           "%d/%d (max %.1f deg)" % (ok, n2, math.degrees(mx), ok2, n2,
+                                                     math.degrees(mx2)))
         return "\n".join(out)
 
 
@@ -363,6 +430,8 @@ def main():
                     help="no effect; kept for old command lines (zone is on by default)")
     ap.add_argument("--no-input", action="store_true",
                     help="leave stick_x, stick_y, buttons empty")
+    ap.add_argument("--no-extra", action="store_true",
+                    help="write only the schema's fourteen columns (no yaw, dt, rw_*)")
     ap.add_argument("--check-replay", metavar="DEMOS_DIR",
                     help="while a shipped demo plays, compare every row with "
                          "the .RPL and print a summary to stderr at exit")
@@ -421,16 +490,29 @@ def main():
         "player+0xdb4, the surface query's zone id: the authored per-vertex zone of the "
         ".WAVE while on the board; 0xf/0x10 seen only while wiped out (state 0x54). "
         "Empty during demo playback, which does not run the query"))
-    out.write(HEADER + "\n")
+    extra = not args.no_extra
+    if extra:
+        out.write("# yaw: atan2(nose_z, nose_x) with nose = -(row 0) of the position node's "
+                  "matrix (*(player+8)+0xc), i.e. the board's local -X; see REAL_TAP.md\n")
+        out.write("# dt: the game step global 0x%x as read with the row (the step that "
+                  "produced it)\n" % G_DT)
+        for name, addr, kind, what in WAVE_FIELDS:
+            out.write("# %s: 0x%x %s, %s\n" % (name, addr, "float" if kind == "f" else "u32", what))
+    out.write(HEADER + ("" if not extra else ",yaw,dt," +
+                        ",".join(n for n, _, _, _ in WAVE_FIELDS)) + "\n")
 
     def snapshot():
         pl = player_ptr(p, args.player)
         if not pl:
             return None
         body = p.u32(pl + P_BODY)
+        mat = struct.unpack("<16f", p.read(p.u32(pl + P_NODE) + NODE_MATRIX, 64))
+        wave = None
+        if extra:
+            wave = tuple(p.f32(a) if k == "f" else p.u32(a) for _, a, k, _ in WAVE_FIELDS)
         return (
             p.u32(G_FRAME), p.f32(G_CLOCK),
-            p.vec3(p.u32(pl + P_NODE) + NODE_TRANSLATION),
+            mat[12:15],
             p.vec3(body + BODY_MOMENTUM) if body else None,
             p.f32(body + BODY_MASS) if body else 0.0,
             p.u32(pl + P_STATE), p.u8(pl + P_AIRBORNE),
@@ -438,6 +520,7 @@ def main():
             p.u32(REPLAY + R_MODE), p.u32(REPLAY + R_CURSOR), p.u32(REPLAY + R_FRAMES),
             p.u32(REPLAY + R_SUB), p.u32(REPLAY + R_SUBS),
             inputs.read() if inputs is not None else None,
+            (mat[0], mat[2]), p.f32(G_DT), wave,
         )
 
     t = 0.0
@@ -493,7 +576,7 @@ def main():
                 time.sleep(0.01)
                 continue
             (frame, clock, pos, mom, mass, state, air, zone, mode, cursor, nfr, sub, subs,
-             inp) = snap
+             inp, axis0, dt, wave) = snap
 
             if last_clock is None:
                 t = 0.0
@@ -525,11 +608,19 @@ def main():
                 "%x" % zone if zone is not None and mode != 2 else "",
                 "1" if air else "0",
             ] + (["%g" % inp[0], "%g" % inp[1], "%x" % inp[2]]
-                 if inp is not None and mode != 2 else ["", "", ""])) + "\n")
+                 if inp is not None and mode != 2 else ["", "", ""])
+                + ([] if not extra else
+                   ["%.6f" % math.atan2(NOSE_SIGN * axis0[1], NOSE_SIGN * axis0[0]),
+                    "%.9g" % dt]
+                   + [("%.9g" % v) if k == "f" else str(v)
+                      for v, (_, _, k, _) in zip(wave, WAVE_FIELDS)])) + "\n")
             rows += 1
             if check and mode == 2:
                 check.add(nfr, cursor, sub / float(subs) if subs else 0.0,
-                          pos, state, 1 if air else 0, mom)
+                          pos, state, 1 if air else 0, mom,
+                          phase=wave[WAVE_NAMES.index("rw_phase")] if wave else None,
+                          yaw=(math.atan2(NOSE_SIGN * axis0[1], NOSE_SIGN * axis0[0])
+                               if extra else None))
     except KeyboardInterrupt:
         pass
     finally:
