@@ -59,6 +59,86 @@ pub const TRIANGLE: u8 = 1 << 3;
 /// The CSV header line, as `SCHEMA.md` gives it.
 pub const COLUMNS: &str = "t,frame,x,y,z,vx,vy,vz,state,zone,airborne,stick_x,stick_y,buttons";
 
+/// Columns this side writes after the schema's fourteen. `SCHEMA.md` fixes
+/// the first fourteen and their order; readers that do not know these ignore
+/// them, and a file without them replays as before. See `TELEMETRY.md`.
+pub const EXTRA_COLUMNS: &str = "wave_clock,wave_phase";
+
+/// The rider model's own state, after the wave columns: everything
+/// [`surf::drive`](crate::surf::drive) and [`Rider::step`] carry from one
+/// frame to the next, in round-trip form. Only this side can write them -- a
+/// real-game file leaves them out, and its replay seeds as described on
+/// [`InputReplay`] -- but with them a replay of one of this viewer's own files
+/// starts from exactly the state the recording had, so any divergence left
+/// is the model, not the seed.
+pub const MODEL_COLUMNS: [&str; 33] = [
+    "m_x", "m_row", "m_off_line", "m_speed", "m_heading", "m_travel", "m_vel_x", "m_vel_y",
+    "m_lean", "m_lean_step", "m_bucket", "m_prelaunch", "m_landing", "m_sliding", "m_rose",
+    "m_behind", "m_under", "m_turn_dir", "m_turn_rate", "m_turn_turned", "m_turn_abs",
+    "m_at_x", "m_at_y", "m_at_z", "m_vertical", "m_was_x", "m_was_row", "m_ridden",
+    "m_off_wave", "m_facing", "m_up_x", "m_up_y", "m_up_z",
+];
+
+/// Columns after those: the state machine's frame counter, and the flags.
+pub const MODEL_TAIL: [&str; 3] = ["m_state_frames", "m_tubed", "m_on_the_lip"];
+
+/// The model's state as numbers, in [`MODEL_COLUMNS`] then [`MODEL_TAIL`]
+/// order. Integers and flags are small enough to be exact as `f32`.
+pub fn model_values(s: &Surfer, r: &Rider) -> [f32; 36] {
+    let b = |v: bool| if v { 1.0 } else { 0.0 };
+    [
+        s.x, s.row, s.off_line, s.speed, s.heading, s.travel, s.vel.x, s.vel.y, s.lean,
+        s.lean_step as f32, s.bucket as f32, b(s.prelaunch), s.landing, s.sliding, s.rose,
+        s.behind, s.under, s.turn.dir as f32, s.turn.rate, s.turn.turned, s.turn.turned_abs,
+        s.at.x, s.at.y, s.at.z, s.vertical, s.was.x, s.was.y, s.ridden, s.off_wave, s.facing,
+        s.up.x, s.up.y, s.up.z, r.frames as f32, b(s.tubed), b(s.on_the_lip),
+    ]
+}
+
+/// Put [`model_values`] back.
+pub fn apply_model(s: &mut Surfer, r: &mut Rider, v: &[f32; 36]) {
+    s.x = v[0];
+    s.row = v[1];
+    s.off_line = v[2];
+    s.speed = v[3];
+    s.heading = v[4];
+    s.travel = v[5];
+    s.vel = Vec2::new(v[6], v[7]);
+    s.lean = v[8];
+    s.lean_step = v[9] as i32;
+    s.bucket = v[10] as i32;
+    s.prelaunch = v[11] != 0.0;
+    s.landing = v[12];
+    s.sliding = v[13];
+    s.rose = v[14];
+    s.behind = v[15];
+    s.under = v[16];
+    s.turn.dir = v[17] as i32;
+    s.turn.rate = v[18];
+    s.turn.turned = v[19];
+    s.turn.turned_abs = v[20];
+    s.at = Vec3::new(v[21], v[22], v[23]);
+    s.vertical = v[24];
+    s.was = Vec2::new(v[25], v[26]);
+    s.ridden = v[27];
+    s.off_wave = v[28];
+    s.facing = v[29];
+    s.up = Vec3::new(v[30], v[31], v[32]);
+    r.frames = v[33] as u32;
+    s.tubed = v[34] != 0.0;
+    s.on_the_lip = v[35] != 0.0;
+}
+
+/// The header for everything after the schema's fourteen.
+fn extra_header() -> String {
+    let mut h = EXTRA_COLUMNS.to_string();
+    for c in MODEL_COLUMNS.iter().chain(MODEL_TAIL.iter()) {
+        h.push(',');
+        h.push_str(c);
+    }
+    h
+}
+
 /// The open telemetry file and the frame clock it writes against.
 #[derive(Resource)]
 pub struct Telemetry {
@@ -81,6 +161,11 @@ pub struct Row {
     pub airborne: Option<bool>,
     pub stick: Vec2,
     pub buttons: u8,
+    /// The wave's clock and phase accumulator this frame was stepped on,
+    /// [`crate::wave::Timeline::clock`] and [`crate::wave::Timeline::phase`].
+    pub wave: Option<(f32, f32)>,
+    /// [`model_values`], while he is riding.
+    pub model: Option<[f32; 36]>,
 }
 
 impl Telemetry {
@@ -120,7 +205,9 @@ impl Telemetry {
             "# velocity: the model's state velocity (vel.x along the crest, vel.y along the face tangent on the water; (vel.x, vertical, vel.y) in the air)".to_string(),
             "# zone, airborne: empty during a fall".to_string(),
             "# stick_x: the turn the model was given, stick_y: its thrust (stick up, with cross folded in), after the 0.2 dead zone".to_string(),
-            COLUMNS.to_string(),
+            "# extra columns after the schema's fourteen (ignore them if you do not know them): wave_clock = the wave timeline's clock in seconds, wave_phase = its phase accumulator (DAT_00938758); both as the frame was stepped on them, written to round-trip".to_string(),
+            "# then m_*: this rebuild's rider-model state after the step (surf::Surfer and surf::Rider fields, round-trip), so KSP_INPUT_REPLAY can seed a replay of this file exactly; empty during a fall. See tools/compare/TELEMETRY.md".to_string(),
+            format!("{COLUMNS},{}", extra_header()),
         ];
         for line in header {
             if writeln!(out, "{line}").is_err() {
@@ -147,15 +234,30 @@ impl Telemetry {
         let (vx, vy, vz) = row
             .vel
             .map_or((String::new(), String::new(), String::new()), |v| (f(v.x), f(v.y), f(v.z)));
+        // Shortest round-trip form: these seed a replay, and a rounded clock
+        // puts the replay on a slightly different wave.
+        let (clock, phase) = row
+            .wave
+            .map_or((String::new(), String::new()), |(c, p)| (format!("{c}"), format!("{p}")));
+        let model: String = match &row.model {
+            Some(v) => v.iter().map(|x| format!(",{x}")).collect(),
+            None => ",".repeat(MODEL_COLUMNS.len() + MODEL_TAIL.len()),
+        };
+        // `t` to nine places: at five, the steps a reader differentiates
+        // position over jitter by 0.06%, which was enough to move a printed
+        // percentile in the last digit against the harness's exact 1/60.
         let line = format!(
-            "{:.5},{},{x},{y},{z},{vx},{vy},{vz},{:x},{},{},{},{},{:x}",
+            "{:.9},{},{x},{y},{z},{vx},{vy},{vz},{:x},{},{},{},{},{:x},{clock},{phase}{model}",
             self.t,
             self.frame,
             row.state,
             row.zone.map_or_else(String::new, |z| format!("{z:x}")),
             row.airborne.map_or("", |a| if a { "1" } else { "0" }),
-            format!("{:.4}", row.stick.x),
-            format!("{:.4}", row.stick.y),
+            // Round-trip, not four places: the pilot moves the stick in
+            // sixths, and 0.8333 for 0.8333333 was the first thing to part a
+            // replay of this file from the run that wrote it (frame 89).
+            format!("{}", row.stick.x),
+            format!("{}", row.stick.y),
             row.buttons,
         );
         if writeln!(self.out, "{line}").is_err() {
@@ -185,6 +287,7 @@ pub fn row(
     controls: &pad::Controls,
     steer: f32,
     thrust: f32,
+    wave: Option<(f32, f32)>,
 ) -> Row {
     // During a fall the board is not being ridden: the model has no zone or
     // airborne flag that means anything, and the fall's own velocity is not
@@ -198,6 +301,8 @@ pub fn row(
         airborne: riding.then_some(surfer.airborne),
         stick: Vec2::new(steer, thrust),
         buttons: buttons_of(controls),
+        wave,
+        model: riding.then(|| model_values(surfer, rider)),
     }
 }
 
@@ -237,6 +342,13 @@ pub struct Seed {
     pub vel: Option<Vec3>,
     pub state: Option<u8>,
     pub airborne: Option<bool>,
+    /// `wave_clock, wave_phase`, when the file has them: the wave is put
+    /// where it was, not wherever this run's clock happens to be.
+    pub wave: Option<(f32, f32)>,
+    /// The `m_*` columns, when the row has every one of them: this
+    /// rebuild's own model state, which then replaces what the position and
+    /// velocity alone would give.
+    pub model: Option<[f32; 36]>,
 }
 
 /// One recorded row's inputs.
@@ -287,11 +399,20 @@ pub enum Step {
 ///   row's flag. A state this model's machine has no arm for is held until
 ///   something it does handle moves it on.
 ///
-/// # What it cannot
+/// - **The wave**, when the row has `wave_clock` and `wave_phase`: see
+///   [`InputReplay::pending_wave`].
+/// - **Everything**, when the row has every `m_*` column ([`MODEL_COLUMNS`]):
+///   a replay of this viewer's own file is then byte-identical to the run
+///   that wrote it.
 ///
-/// - the wave's phase and break stage, which are not columns. A rebuild file
-///   replayed into a fresh run shares the wave clock only because both runs
-///   start at clock 0; a real-game file does not.
+/// # What it cannot, from the schema's columns alone
+///
+/// - the wave's phase and break stage, without the wave columns.
+/// - the board's own yaw. Inferring it from the velocity is right in
+///   direction but can be wrong in representation: the pilot starts at
+///   heading pi, this gives -pi, and the nose gate in `surf::drive` reads
+///   the sign of sin(heading) when the board points exactly along the crest.
+///   That alone parts a replay from its recording at frame 5.
 /// - everything internal to the model: the turn's ramp state, the lean and
 ///   its clip step, the landing and pre-launch timers, how long the ride has
 ///   lasted, the smoothed surface normal. All start from rest.
@@ -382,6 +503,18 @@ impl InputReplay {
                     vel,
                     state: get("state").and_then(|s| u8::from_str_radix(s, 16).ok()),
                     airborne: get("airborne").map(|s| s == "1"),
+                    wave: num("wave_clock").zip(num("wave_phase")),
+                    model: {
+                        let mut v = [0.0f32; 36];
+                        let mut all = true;
+                        for (i, name) in MODEL_COLUMNS.iter().chain(MODEL_TAIL.iter()).enumerate() {
+                            match num(name) {
+                                Some(x) => v[i] = x,
+                                None => all = false,
+                            }
+                        }
+                        all.then_some(v)
+                    },
                 });
                 first_frame = frame;
             }
@@ -425,6 +558,16 @@ impl InputReplay {
     /// Seconds the file's inputs cover at the fixed step.
     pub fn seconds(&self, step: f32) -> f32 {
         self.inputs.len() as f32 * step
+    }
+
+    /// The wave clock and phase to hold the timeline at, while the seed
+    /// frame has not been taken yet and the file carries them.
+    ///
+    /// The timeline runs before the rider in the frame, so it sets the wave
+    /// from this rather than advancing it; the warped surface the seed frame
+    /// rides is then the recorded one.
+    pub fn pending_wave(&self) -> Option<(f32, f32)> {
+        if self.cursor == 0 { self.seed.wave } else { None }
     }
 
     /// What this frame should do, or `None` once the file is used up.
@@ -522,6 +665,10 @@ pub fn seed(surfer: &mut Surfer, rider: &mut Rider, sample: &WaveSample, seed: &
         rider.state = state;
         rider.frames = 0;
     }
+    // One of this rebuild's own files: its full model state, exactly.
+    if let Some(model) = &seed.model {
+        apply_model(surfer, rider, model);
+    }
 }
 
 #[cfg(test)]
@@ -578,6 +725,46 @@ mod tests {
         let r = InputReplay::parse(text).expect("parse");
         let xs: Vec<f32> = r.inputs.iter().map(|i| i.stick.x).collect();
         assert_eq!(xs, vec![0.5, -0.5, -0.5, -0.5, 1.0]);
+    }
+
+    #[test]
+    fn the_wave_and_the_model_state_round_trip() {
+        let mut s = Surfer::new(52.0181, 15.0);
+        s.heading = -3.0123457;
+        s.vel = Vec2::new(-3.6714, 0.123_456_79);
+        s.lean = 17.25;
+        s.lean_step = -7;
+        s.turn.dir = 4;
+        s.turn.rate = 133.33333;
+        s.at = Vec3::new(51.785_82, 0.002_970_1, -19.026_15);
+        s.landing = 0.1;
+        s.prelaunch = true;
+        let r = Rider { state: 0x1c, frames: 41 };
+        let values = model_values(&s, &r);
+        let model: String = values.iter().map(|x| format!(",{x}")).collect();
+        let text = format!(
+            "{COLUMNS},{}\n0.016666668,0,1,2,3,,,,1c,,0,0,0,0,{},{}{model}\n",
+            extra_header(),
+            0.016_666_668f32,
+            0.000_998_888_9f32,
+        );
+        let replay = InputReplay::parse(&text).expect("parse");
+        assert_eq!(replay.seed.wave, Some((0.016_666_668, 0.000_998_888_9)));
+        let back = replay.seed.model.expect("all m_ columns present");
+        assert_eq!(back, values, "every value comes back bit for bit");
+        let (mut s2, mut r2) = (Surfer::new(0.0, 15.0), Rider::default());
+        apply_model(&mut s2, &mut r2, &back);
+        assert_eq!(model_values(&s2, &r2), values);
+        assert_eq!(r2.frames, 41);
+        assert!(s2.prelaunch);
+    }
+
+    #[test]
+    fn a_file_without_the_extra_columns_seeds_as_before() {
+        let r = InputReplay::parse(FILE).expect("parse");
+        assert_eq!(r.seed.wave, None);
+        assert!(r.seed.model.is_none());
+        assert_eq!(r.pending_wave(), None);
     }
 
     #[test]

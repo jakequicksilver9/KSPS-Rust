@@ -673,9 +673,16 @@ struct RideStats {
     reversals: Vec<f32>,
     cross_sign: i32,
     held_since: f32,
-    /// Whether he was airborne last frame, so a rate spanning a take-off or
-    /// a landing is not counted as either.
-    was_airborne: bool,
+    /// Whether he was riding on the water last frame -- placed, not falling,
+    /// not airborne -- so a rate spanning a take-off, a landing or a fall is
+    /// not counted as on-water motion. This was `was_airborne` alone, and a
+    /// fall leaves `Surfer::airborne` false: the thrown rider's flight was
+    /// counted as riding, which put this harness's speed at 11.98 where
+    /// `diff.py` over the same run's telemetry gave 12.12.
+    was_on_water: bool,
+    /// Frames he was riding (on the water or in the air), the airborne
+    /// share's denominator. Falls are neither.
+    riding_frames: usize,
     /// How fast the rider's own position moves, in three dimensions: the
     /// same quantity `takeoff` measures on the recordings.
     travelled: Vec<f32>,
@@ -812,7 +819,8 @@ impl RideStats {
             reversals: Vec::new(),
             cross_sign: 0,
             held_since: 0.0,
-            was_airborne: false,
+            was_on_water: false,
+            riding_frames: 0,
             travelled: Vec::new(),
             ride_spans: Vec::new(),
             ride_lo: f32::MAX,
@@ -869,7 +877,9 @@ impl RideStats {
                 return 0.0;
             }
             v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            v[(((v.len() - 1) as f32) * p).round() as usize]
+            // `takeoff`'s and `diff.py`'s index, floor((n - 1) * p), so the
+            // same samples give the same printed figure on every side.
+            v[(((v.len() - 1) as f32) * p) as usize]
         }
         let line = |name: &str, v: &[f32]| {
             let mut v = v.to_vec();
@@ -990,8 +1000,12 @@ impl RideStats {
         info!("  off_line {lo:.2} to {hi:.2}");
         line("|sin heading|", &self.heading);
         info!(
-            "  airborne {:.1}% of frames (the demos: 39.2%, and 21 take-offs in the Bells one)",
-            100.0 * self.air as f32 / self.speed.len().max(1) as f32
+            // 37.2% is Bells alone; the 39.2% this used to print was pooled
+            // over the three replays.
+            "  airborne {:.1}% of riding frames (the Bells demo: 37.2%, and 21 take-offs)",
+            // Of the frames he is riding, as `diff.py` counts it: a fall is
+            // neither on the water nor in the air.
+            100.0 * self.air as f32 / self.riding_frames.max(1) as f32
         );
         info!(
             // The 4.6% this used to compare against is the share of demo
@@ -1219,6 +1233,81 @@ fn run_sound(
         ));
     }
     *was_airborne = airborne;
+}
+
+/// `KSP_WINDOW=WxH+X+Y` (or `WxH`): the client area's size in physical
+/// pixels, and optionally where its top-left corner goes on the screen.
+/// Either offset may be negative (`+-8`).
+fn parse_window_spec(spec: &str) -> Option<(UVec2, Option<IVec2>)> {
+    let spec = spec.trim();
+    let (size, at) = match spec.find('+') {
+        Some(i) => (&spec[..i], Some(&spec[i + 1..])),
+        None => (spec, None),
+    };
+    let (w, h) = size.split_once(['x', 'X'])?;
+    let size = UVec2::new(w.trim().parse().ok()?, h.trim().parse().ok()?);
+    if size.x == 0 || size.y == 0 {
+        return None;
+    }
+    let at = match at {
+        None => None,
+        Some(at) => {
+            let (x, y) = at.split_once('+')?;
+            Some(IVec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?))
+        }
+    };
+    Some((size, at))
+}
+
+/// The primary window, with `KSP_WINDOW` applied when it is set.
+///
+/// When it is, the scale factor is pinned to 1 so the size is physical
+/// pixels whatever the display scaling, and the window is undecorated: winit
+/// places a window by its outer frame, so only a frameless window puts the
+/// client area's corner exactly where asked. Unset, this is the window the
+/// viewer has always had.
+fn primary_window(title: String) -> Window {
+    let mut window = Window { title, ..default() };
+    let Ok(spec) = std::env::var("KSP_WINDOW") else {
+        return window;
+    };
+    match parse_window_spec(&spec) {
+        Some((size, at)) => {
+            window.resolution =
+                bevy::window::WindowResolution::new(size.x, size.y).with_scale_factor_override(1.0);
+            window.decorations = false;
+            if let Some(at) = at {
+                window.position = bevy::window::WindowPosition::At(at);
+            }
+        }
+        None => eprintln!("KSP_WINDOW: cannot read {spec:?}; expected WxH+X+Y, e.g. 640x480+16+64"),
+    }
+    window
+}
+
+#[cfg(test)]
+mod window_spec_tests {
+    use super::*;
+
+    #[test]
+    fn reads_size_and_position() {
+        assert_eq!(
+            parse_window_spec("640x480+16+64"),
+            Some((UVec2::new(640, 480), Some(IVec2::new(16, 64))))
+        );
+        assert_eq!(parse_window_spec("800X600"), Some((UVec2::new(800, 600), None)));
+        assert_eq!(
+            parse_window_spec("640x480+-8+0"),
+            Some((UVec2::new(640, 480), Some(IVec2::new(-8, 0))))
+        );
+    }
+
+    #[test]
+    fn rejects_what_it_cannot_read() {
+        for bad in ["", "640", "0x480", "640x480+16", "axb+1+2", "640x480+1+b"] {
+            assert_eq!(parse_window_spec(bad), None, "{bad:?}");
+        }
+    }
 }
 
 /// The camera's time constant for following a turn, in seconds.
@@ -1523,13 +1612,10 @@ fn main() -> AppExit {
             ..default()
         })
         .set(WindowPlugin {
-            primary_window: Some(Window {
-                title: format!(
-                    "KSP viewer — {}",
-                    stash.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                ..default()
-            }),
+            primary_window: Some(primary_window(format!(
+                "KSP viewer — {}",
+                stash.file_name().unwrap_or_default().to_string_lossy()
+            ))),
             ..default()
         }))
         .insert_resource(Request { stash, mesh, clip })
@@ -2808,6 +2894,13 @@ fn spawn_timeline_overlay(commands: &mut Commands, timeline: &wave::Timeline) {
             ..default()
         },
         wave::TimelineText,
+        // `KSP_NO_OVERLAY=1` hides it, for captures compared pixel for pixel
+        // against the real game, which has no such panel.
+        if std::env::var("KSP_NO_OVERLAY").is_ok_and(|v| v.trim() == "1") {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        },
     ));
 }
 
@@ -2861,12 +2954,25 @@ fn run_timeline(
         };
         // Not while someone is riding it.
         let riding = surfer.as_ref().is_some_and(|s| s.placed && s.ridden > 0.0);
-        timeline.advance(
-            step * wave::CLOCK_RATE * view.time_scale,
-            life,
-            velocity,
-            !riding,
-        );
+        // A replay whose file recorded the wave starts on that wave: until
+        // the rider is seeded, the timeline is held at the seed row's clock
+        // and phase instead of advancing, so the seed frame rides the surface
+        // the recorded one did. See `telemetry::InputReplay::pending_wave`.
+        if let Some((clock, phase)) = stats
+            .as_ref()
+            .and_then(|s| s.inputs.as_ref())
+            .and_then(|r| r.pending_wave())
+        {
+            timeline.clock = clock;
+            timeline.phase = phase;
+        } else {
+            timeline.advance(
+                step * wave::CLOCK_RATE * view.time_scale,
+                life,
+                velocity,
+                !riding,
+            );
+        }
     }
     let now = timeline.current();
     if now != was {
@@ -3531,6 +3637,8 @@ fn ride(
     // built from, and the board floats.
     let accum = timeline.as_ref().map_or(0.0, |t| t.phase);
     let clock = timeline.as_ref().map_or(0.0, |t| t.clock);
+    // What telemetry records of the wave, so a replay can put it back.
+    let wave_now = timeline.as_ref().map(|t| (t.clock, t.phase));
     // How fast the wave is moving, which is what carries a rider along when
     // he is not steering. From `WAVEDATA.DAT`, not chosen here; taken here
     // because the oscillators are consumed on the next line.
@@ -3603,7 +3711,7 @@ fn ride(
                     let c = telemetry::controls_from(input);
                     t.write(
                         SCRIPTED_STEP,
-                        &telemetry::row(&surfer, &rider_state, &sample, &c, c.turn, c.thrust),
+                        &telemetry::row(&surfer, &rider_state, &sample, &c, c.turn, c.thrust, wave_now),
                     );
                 }
                 return;
@@ -4308,16 +4416,24 @@ fn ride(
     if let Some(t) = telemetry.as_mut() {
         t.write(
             dt,
-            &telemetry::row(&surfer, &rider_state, &sample, &controls, steer, thrust),
+            &telemetry::row(&surfer, &rider_state, &sample, &controls, steer, thrust, wave_now),
         );
     }
 
+    // Riding, the way the telemetry row decides it: placed and not in a
+    // fall. A fall leaves `airborne` false, so without this the thrown
+    // rider's flight counted as on-water riding in every rate below.
+    let riding = surfer.fall.is_none() && surfer.placed;
+    let on_water = riding && !surfer.airborne;
     if let Some(stats) = stats.as_mut() {
         stats.speed.push(surfer.speed.abs());
         stats.turn.push(surfer.turn.rate.abs());
         stats.height.push(surfer.at.y);
-        if surfer.airborne {
-            stats.air += 1;
+        if riding {
+            stats.riding_frames += 1;
+            if surfer.airborne {
+                stats.air += 1;
+            }
         }
         // A break is in effect when the stage machine is past stage 0, not
         // merely when a mode is installed. This counted the latter and so
@@ -4488,9 +4604,13 @@ fn ride(
             }
             stats.prev_surface = Some(probe);
         }
-        if let Some(was) = stats.prev_y {
+        // Both frames on the water and the whole step under the teleport
+        // limit, as for the other rates and as `diff.py` filters it. This
+        // tested only this frame's airborne flag and the height alone.
+        if let (Some(was), Some(last)) = (stats.prev_y, stats.last) {
             let rate = (surfer.at.y - was).abs() / SCRIPTED_STEP;
-            if rate < 60.0 && !surfer.airborne {
+            let step = (surfer.at - last).length() / SCRIPTED_STEP;
+            if step < 60.0 && on_water && stats.was_on_water {
                 stats.rise.push(rate);
             }
         }
@@ -4547,7 +4667,7 @@ fn ride(
             // zero across-face motion by construction. That is most of the
             // gap this project has been reading as a rider who will not cross
             // the face.
-            if step < TELEPORT && !surfer.airborne && !stats.was_airborne {
+            if step < TELEPORT && on_water && stats.was_on_water {
                 stats.travelled.push(step);
                 let cross = (surfer.at.z - last.z).abs() / dt.max(1e-4);
                 stats.row.push(cross);
@@ -4580,8 +4700,8 @@ fn ride(
                 }
                 stats.cross_sign = now;
             }
-            stats.was_airborne = surfer.airborne;
         }
+        stats.was_on_water = on_water;
         stats.last = Some(surfer.at);
         if stats.elapsed >= stats.seconds {
             info!(

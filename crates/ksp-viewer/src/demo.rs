@@ -90,10 +90,21 @@ pub const TELEPORT: f32 = 10.0;
 
 impl Demo {
     pub fn new(name: String, replay: Replay) -> Demo {
+        // `KSP_DEMO_START=<seconds>` starts playback that far into the
+        // recording, for capturing a chosen stretch of it. Only the demo's
+        // own clock moves: the wave timeline starts at 0 as always.
+        let start = std::env::var("KSP_DEMO_START")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|s| s.is_finite())
+            .map_or(0.0, |s| s.clamp(0.0, replay.duration().max(0.0)));
+        if start > 0.0 {
+            info!("demo {name}: KSP_DEMO_START, playback starts {start:.2} s in");
+        }
         Demo {
             replay,
             name,
-            clock: 0.0,
+            clock: start,
             // Paused by default so the board is the player's on launch.
             // `KSP_DEMO=1` starts it playing, which is how a capture gets to
             // see the recording without a keypress.

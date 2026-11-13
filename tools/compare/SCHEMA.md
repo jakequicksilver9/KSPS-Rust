@@ -23,3 +23,16 @@ Lines starting with `#` are comments. The first comment line names the source
 (`# source: real` or `# source: rebuild`), the beach, and the frame rate.
 
 A field a side cannot supply is left empty, never guessed.
+
+## Optional trailing columns
+
+Columns after the fourteen above are optional, found by name, and ignored by
+readers that do not know them. The ones both sides agree on:
+
+| column | meaning |
+| --- | --- |
+| `yaw` | heading of the board's nose projected onto the x–z plane, radians, `atan2(nose_z, nose_x)`: 0 along +x, +π/2 along +z |
+| `dt` | the simulation step that produced this row, seconds, when it is not a fixed 1/60 |
+
+The rebuild's own `wave_clock`, `wave_phase` and `m_*` columns are described
+in `TELEMETRY.md`; only the rebuild writes those.

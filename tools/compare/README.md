@@ -67,6 +67,35 @@ interval at 0.2 s or more.
 The debug viewer draws only about 9 fps, so at 10 ticks/s some "ours" frames
 repeat. `launch.py --release` uses the release build and builds it if it's missing.
 
+## Viewer options
+
+Environment variables the viewer reads for captures. All are off by default:
+with none of them set, the viewer behaves as it always has.
+
+| variable | effect |
+| --- | --- |
+| `KSP_DEMO=1` | starts the beach's demo playing (what `launch.py --demo` sets) |
+| `KSP_DEMO_START=<seconds>` | starts demo playback that far into the recording, clamped to its length. Only the demo's clock moves; the wave timeline still starts at 0 |
+| `KSP_NO_OVERLAY=1` | hides the debug text panel, which the real game has no counterpart to |
+| `KSP_WINDOW=WxH+X+Y` | client area W x H physical pixels with its top-left at screen (X, Y); `WxH` alone sets the size only, and offsets may be negative (`+-8+0`). Pins the scale factor to 1 and makes the window frameless, because winit places a window by its outer frame and only a frameless one puts the client corner exactly where asked. A spec it cannot read is reported and ignored |
+
+For example, a frameless 640x480 viewer at (672, 64) with no overlay, playing
+the Bells demo from 20 s in:
+
+```powershell
+$env:KSP_WINDOW = "640x480+672+64"; $env:KSP_NO_OVERLAY = "1"
+$env:KSP_DEMO = "1"; $env:KSP_DEMO_START = "20"
+target\release\ksp-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
+```
+
+Build the release viewer with `cargo build --release -p ksp-viewer`. On a
+60-second `KSP_RIDESTATS` run on Bells (3601 frames, one simulation step per
+drawn frame, so the wall time gives the frame rate; start-up included) the
+release build took 142 s, about 25 fps, against the debug build's 312 s,
+about 11.5 fps. The release
+build roughly doubles the rate, but it still draws fewer than 30 frames a
+second.
+
 ## The page
 
 `index.html` has a scrubber, Play/Pause, and five modes: side by side,
