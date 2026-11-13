@@ -207,7 +207,6 @@ Options, all needing `KSP_INPUT_REPLAY`:
 | (none, file has `rw_clock`) | the seed's wave clock is the real wave's own |
 | `KSP_REPLAY_DATUM=0.8734` | lower real rows by this before seeding (see the wave fit below) |
 | `KSP_NO_SECTION_CLAMP=1` | measurement only: lift `surf::drive`'s hold to `standing_section`, which while the rebuild's wave is building excludes the crest the real riders take off on |
-| `KSP_TURN_SIGN=-1` | measurement only: turn the board the other way for the same stick |
 
 The phase accumulator is integrated up to the seeded clock (`wave::phase_at`).
 

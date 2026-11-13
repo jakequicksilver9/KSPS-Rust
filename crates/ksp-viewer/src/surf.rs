@@ -126,19 +126,75 @@ pub struct Handling {
     /// 30.0 is the fastest moment in any shipped demo, so the board can reach
     /// anything a recorded ride reaches and no more.
     pub top_speed: f32,
-    /// The per-beach second factor in the turn rate, column 19.
+    /// The per-beach second factor in the turn rate, column 19, **signed** as
+    /// the table holds it.
     ///
     /// The engine takes this from `BEACHDATA.DAT` through the level's record;
-    /// the shipped table holds `-0.64` on every beach but one. The magnitude
-    /// is what matters here, because the viewer's heading sign convention is
-    /// its own and the engine's sign comes from handedness.
+    /// the shipped table holds `-0.64` on every beach but Sebastian Inlet,
+    /// which holds `-0.93`. Its magnitude scales the snap branch of
+    /// [`ksp_formats::rider::Turn::step`]; its sign is half of which way the
+    /// board turns for a given stick (see [`Handling::turn_hand`]).
     pub turn_factor: f32,
+    /// `BEACHDATA.DAT` column 7, the engine's `DAT_00952a20`: the other half
+    /// of the turn's sign, since `FUN_004aefb0` negates the input when it is
+    /// clear.
+    pub breaks_right: bool,
+}
+
+impl Handling {
+    /// The beach's own row: column 19 and column 7.
+    pub fn for_beach(turn_factor: f32, breaks_right: bool) -> Self {
+        Handling {
+            turn_factor,
+            breaks_right,
+            ..Handling::default()
+        }
+    }
+
+    /// Which way this beach turns the board for a stick, as a factor on the
+    /// stick: the model's heading (and with it the grid's
+    /// `yaw = atan2(z, x)`, where the face rises with z) turns by
+    /// `stick * turn_hand()`.
+    ///
+    /// The engine's own two signs: the input is negated when the
+    /// break-direction flag is clear (`if flag == 0: amount = -amount` at
+    /// the head of `FUN_004aefb0`), and the snap branch's rate is
+    /// `2000 * e0 * factor * k * amount / 60`, with the factor negative on
+    /// every shipped beach. So the turn goes as `stick * flag_sign *
+    /// sign(factor)`. Which way that product turns the grid's yaw is the one
+    /// fact taken from measurement rather than the code: at Sebastian
+    /// (`flag` 1, factor -0.93) the Left key (stick -1) raises the yaw, at
+    /// about 180 degrees a second, whichever way along the wave the rider is
+    /// travelling (`REAL_TAP.md`, "Left and Right", and the replays). So a
+    /// positive product raises the yaw, and so does a positive heading rate
+    /// in this model.
+    ///
+    /// What each shipped beach works out to:
+    ///
+    /// - right-breaking (flag 1: Bells, Bells Night, Jaws, Kirra, Mavericks,
+    ///   Trestles, Currens Point, Jeffreys Bay, Sebastian, ...): `-1`, Left
+    ///   raises the yaw. Measured at Sebastian; Bells is the same pair of
+    ///   signs.
+    /// - left-breaking (flag 0: Pipeline, Mundaka, G-Land, Teahupoo, ...):
+    ///   `+1`, Left lowers the yaw. Inferred from the code's flag test; no
+    ///   recording of a stick on a left-breaking beach exists yet. The demos
+    ///   do show that state `0x1c` raises the yaw on Mundaka and Pipeline as
+    ///   on Bells, so the state follows this product, not the raw stick.
+    pub fn turn_hand(&self) -> f32 {
+        let flag = if self.breaks_right { 1.0 } else { -1.0 };
+        let factor = if self.turn_factor < 0.0 { -1.0 } else { 1.0 };
+        // A positive product is a rising yaw: at Sebastian stick -1 gives
+        // (-1)(+1)(-1) = +1, and the yaw rises.
+        flag * factor
+    }
 }
 
 impl Default for Handling {
+    /// Bells' row: factor -0.64, breaking right.
     fn default() -> Self {
         Handling {
-            turn_factor: 0.64,
+            turn_factor: -0.64,
+            breaks_right: true,
             top_speed: 30.0,
         }
     }
@@ -990,6 +1046,13 @@ pub fn skates(zone: u8) -> bool {
     matches!(zone, 9 | 10)
 }
 
+/// Whether `KSP_NO_SECTION_CLAMP=1` asks for the standing-section hold in
+/// [`drive`] to be lifted. Read once.
+pub fn no_section_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KSP_NO_SECTION_CLAMP").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// The stretch of crest where the wave is standing up, as `(from, to)`.
 ///
 /// The engine does not let a rider leave the wave: `FUN_004b50e0` assigns the
@@ -998,37 +1061,6 @@ pub fn skates(zone: u8) -> bool {
 /// is what keeps the ride playable -- a rider who steers wide meets the end
 /// of the wave and is turned along it, instead of sailing on to flat water
 /// and dying there.
-/// `KSP_TURN_SIGN=-1` turns the board the other way for the same stick, for
-/// measurement only; 1 otherwise. Read once.
-///
-/// Replaying the real game's inputs at Sebastian, the real path curves from
-/// +x towards +z (counter-clockwise in the grid's x-z plane) under stick -1
-/// and the other way under +1, in both directions of travel; this model does
-/// the opposite. The engine has two sign terms this model leaves out -- the
-/// break-direction flag negates the stick (`0x4aeff6`), and the beach's turn
-/// factor is negative (-0.93 at Sebastian, used here as a magnitude) -- and
-/// which way the board then turns in this viewer's right-handed world also
-/// depends on how the real game draws the same grid, which is not settled.
-/// So the default is unchanged and this switch lets a replay measure the
-/// other sign.
-pub fn turn_sign() -> f32 {
-    static SIGN: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *SIGN.get_or_init(|| {
-        if std::env::var("KSP_TURN_SIGN").is_ok_and(|v| v.trim() == "-1") {
-            -1.0
-        } else {
-            1.0
-        }
-    })
-}
-
-/// Whether `KSP_NO_SECTION_CLAMP=1` asks for the standing-section hold in
-/// [`drive`] to be lifted. Read once.
-pub fn no_section_clamp() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("KSP_NO_SECTION_CLAMP").is_ok_and(|v| v.trim() == "1"))
-}
-
 pub fn standing_section(sample: &WaveSample) -> (f32, f32) {
     let (b4, b8) = (
         sample.surface.index_to_x.eval(0.0),
@@ -1185,7 +1217,8 @@ impl Rider {
         // No longer read: the turn states come from the stick, not from how
         // fast the board has come round. See `TURN_STATE_RATE`.
         _turn_rate: f32,
-        // Where the stick is, which is what the engine picks a turn state from.
+        // Which way he is turning: the stick times `Handling::turn_hand`,
+        // positive raising the heading (and the grid's yaw).
         steer: f32,
         dt: f32,
         move_held: Option<crate::pad::Move>,
@@ -1259,7 +1292,14 @@ impl Rider {
             Some(Activity::Floater) if !on_the_lip => 0x4a,
             Some(Activity::TubeTrick) if !tubed => 0x4a,
             Some(a) if a.is_surfing() => {
-                // The stick, and only its sign. See `TURN_STATE_RATE`.
+                // The turn's sign, and only that. See `TURN_STATE_RATE`.
+                // `right` is a turn that raises the grid's yaw: the shipped
+                // demos (`real_demos_extra.csv`, the tap's playback of all
+                // three) hold 0x1c, 0x1d, 0x14, 0x29 while the yaw rises
+                // (+165, +165, +134, +297 deg/s at Bells) and 0x3d, 0x3e,
+                // 0x35, 0x2a while it falls (-158, -146, -145, -296), and
+                // the same on Mundaka and Pipeline, which break the other
+                // way. So the state follows the turn, not the raw stick.
                 let right = steer > 0.0;
                 let left = steer < 0.0;
                 match (move_held, right, left) {
@@ -1271,21 +1311,14 @@ impl Rider {
                     // left falls back to the plain turn rather than invent
                     // one.
                     (Some(crate::pad::Move::Carve), true, _) => 0x32,
-                    // **Stick left is 0x1c and stick right is 0x3d**, the
-                    // other way round from the side `ksp_formats::state`
-                    // names them by (their clips are `TRN_*_R` and
-                    // `TRN_*_L`). Measured in the live game at Sebastian
-                    // (`real_sebastian_live1.csv`, keys injected): standing
-                    // with stick_x = -1 (Left) the rider was in 0x1c on 871
-                    // rows and 0x3d on 21; with +1 (Right), 0x3d on 673 and
-                    // 0x1c on 21. The stick's sign here is the same as the
-                    // real tap's (-1 is the Left key on both sides), so the
-                    // id follows it the way the game's does. The clip's
-                    // side is the animation's naming, not the stick's.
-                    // The modifier arms above have no live measurement yet
-                    // and keep their earlier sides.
-                    (_, _, true) => 0x1c,
-                    (_, true, _) => 0x3d,
+                    // A rising yaw is 0x1c, a falling one 0x3d. At
+                    // Sebastian that puts the Left key (stick -1, which
+                    // `turn_hand` -1 makes a rising yaw) in 0x1c, as the
+                    // live game does (`real_sebastian_live1.csv`, keys
+                    // injected: Left held 0x1c on 871 rows and 0x3d on 21;
+                    // Right 0x3d on 673 and 0x1c on 21).
+                    (_, true, _) => 0x1c,
+                    (_, _, true) => 0x3d,
                     _ => 0x4a,
                 }
             }
@@ -1579,6 +1612,8 @@ pub fn drive(
     // having, but it is not where the rider sits -- at Bells it lies on the
     // gentle back of the wave.
     _ride_line: Option<&ksp_formats::spline::Spline>,
+    // The turn input **in the model's sense**: the stick times
+    // `Handling::turn_hand`, so that a positive value raises the heading.
     steer: f32,
     thrust: f32,
     // The wave's own velocity along the crest and across the profile, in
@@ -1606,6 +1641,9 @@ pub fn drive(
     // using the wider flag for it put a prone board's five-times grip on
     // every ride and took the median speed to 3.77.
     prone: bool,
+    // Whether the player is asking for an air: a held trick modifier. See
+    // the launch below for why the climb alone does not throw him.
+    asked_to_launch: bool,
 ) -> Option<Wipeout> {
     use ksp_formats::rider;
 
@@ -1655,7 +1693,7 @@ pub fn drive(
         // 0x12's spin, which ramps far harder and clamps far higher. Being
         // unable to steer at all in the air is not what the recordings do:
         // their fastest turns happen there.
-        surfer.turn.spin(rider::TURN_GAIN_FIELD, steer * turn_sign(), dt)
+        surfer.turn.spin(rider::TURN_GAIN_FIELD, steer, dt)
     } else {
         // The 1.3x bonus is gated on the zone, which can now be asked for:
         // the engine applies it on the crest and the upper shoulder, zones 5,
@@ -1681,11 +1719,13 @@ pub fn drive(
         // accumulated turn passed 8.2 radians -- which it did within a few
         // seconds, because `dir` never changing also meant the accumulation
         // never reset.
-        let amount = if steering { steer * turn_sign() } else { 0.0 };
+        let amount = if steering { steer } else { 0.0 };
         let dir = if amount < 0.0 { 4 } else { 5 };
         surfer.turn.step(
             gain_field,
-            handling.turn_factor,
+            // The magnitude: the sign is already in `steer`, which the
+            // caller has multiplied by `Handling::turn_hand`.
+            handling.turn_factor.abs(),
             surfer.speed,
             amount.abs(),
             dt,
@@ -1842,8 +1882,32 @@ pub fn drive(
         // current the engine applies does not flatten the engine's riders.
         // Left out while the turning is the better-evidenced measure, with
         // the term one call away.
-        let _ = wave_across;
-        let water = Vec2::new(wave_along * 0.5, 0.0);
+        //
+        // **In now, measured against the real game.** Every finding above
+        // was made with the board turning the wrong way for the stick and
+        // against a pilot, not against the real rider. Replaying the real
+        // game's inputs at Sebastian (six rides, `KSP_REPLAY_RESEED=02>4a`):
+        // the real rider stands up being carried up the face at 7 units a
+        // second with his nose pointing down it, and keeps that speed; with
+        // no across flow ours lost it within half a second (speed 2.3
+        // against 5.6 in the first 1.5 s of coasting), and the rides parted
+        // by 5 units at a median 1.66 s. With the flow, as the z part of
+        // `wave_across` along the cross-section's tangent (`across_flow`),
+        // the coasting speed is 5.63 against 5.62, the board slip 14.8
+        // degrees against 14.5, and the 5-unit parting comes at a median
+        // 4.55 s. Taken as the whole of `wave_across` along the arc instead
+        // it parts at 4.35 s and throws more riders over the back.
+        //
+        // The sign is the real water's: the real game's wiped-out rider
+        // floats at (5.50, 0, +5.00) in the grid at Sebastian, where SpeedZ
+        // is -5.0, and the demos' prone riders drift at +7 in z on Bells.
+        // And the along-crest part runs at +SpeedX on a right-breaking wave
+        // (see `wave_along` in `main.rs`): a rider who stands up and touches
+        // nothing drifts +x at half of it, 2.7-2.8 units a second.
+        let water = Vec2::new(
+            wave_along * 0.5,
+            sample.across_flow(surfer.x, surfer.row, wave_across),
+        );
         let vrel = surfer.vel - water;
 
         let mut force = Vec2::ZERO;
@@ -2581,7 +2645,23 @@ pub fn drive(
         // deflected stick stands in for the bank until that test works, and
         // keeps the take-off something the player does rather than something
         // that happens to him.
+        //
+        // **And the stick is not the asking.** The real game at Sebastian,
+        // ridden with the arrow keys and no trick key for about forty minutes
+        // (`real_sebastian_live1/2/3`, `_live2_6dp`, the probe and trial
+        // files), was airborne outside a wipe-out on 35 rows in all, one
+        // launch -- while on the face in zones 0xb, 3 and 6 with the stick
+        // over it was rising at 2 units a second or more on 19-26% of
+        // frames, at 6 or more on 1-3.6%, and up to 10.9. So no threshold
+        // on the rise with a deflected stick reproduces it: the stick
+        // standing in for the bank made the rebuild throw a steering rider
+        // into the air within a third of a second of standing. What does
+        // ask for an air is not recovered; a held trick modifier stands in
+        // for it (the Bells demo's airs come with its grab states, 0x01 at
+        // 15% of frames, which are trick play), and the recovered bank test
+        // below still fires on its own.
         let climbing_hard = surfer.rose >= CLIMB_TO_LAUNCH
+            && asked_to_launch
             && steer.abs() > 0.0
             && (LAUNCH_ROW_FLOOR..=LAUNCH_ROW_CEILING).contains(&surfer.row);
         surfer.prelaunch = climbing_hard && PRELAUNCH_ZONES.contains(&here);
@@ -3246,6 +3326,18 @@ mod tests {
         assert!(r.can_thrust(), "a standing rider can work for speed");
     }
 
+    /// Each beach's turn sense, from its own row.
+    #[test]
+    fn the_turn_sense_comes_from_the_beach_row() {
+        // Sebastian: factor -0.93, breaks right. The Left key raises the yaw.
+        assert_eq!(Handling::for_beach(-0.93, true).turn_hand(), -1.0);
+        // Bells: -0.64, right. The same.
+        assert_eq!(Handling::default().turn_hand(), -1.0);
+        // A left-breaking beach (Pipeline, -0.64): the flag negates the
+        // input, so the Left key lowers the yaw there.
+        assert_eq!(Handling::for_beach(-0.64, false).turn_hand(), 1.0);
+    }
+
     /// Turning hard enough puts him in the turning state for that side, and
     /// those are the ids the recordings hold while turning.
     #[test]
@@ -3254,16 +3346,15 @@ mod tests {
             state: 0x4a,
             frames: 0,
         };
-        // The live game: stick right (+1) holds 0x3d, stick left (-1) 0x1c.
-        // `state.rs` names those by their clips' sides, which are the other
-        // way round from the stick.
+        // The turn's sense, not the stick: a rising yaw is 0x1c and a
+        // falling one 0x3d on every demo beach (`real_demos_extra.csv`). At
+        // Sebastian `turn_hand` is -1, so the Left key (stick -1) arrives
+        // here as +1 and holds 0x1c, as the live game does.
         r.step(10.0, TURN_STATE_RATE + 1.0, 1.0, DT, None, false, false, false, false);
-        assert_eq!(r.activity(), Some(Activity::Turning(Side::Left)));
-        assert_eq!(r.state, 0x3d);
+        assert_eq!(r.state, 0x1c);
 
         r.step(10.0, -TURN_STATE_RATE - 1.0, -1.0, DT, None, false, false, false, false);
-        assert_eq!(r.activity(), Some(Activity::Turning(Side::Right)));
-        assert_eq!(r.state, 0x1c);
+        assert_eq!(r.state, 0x3d);
 
         // And letting go returns him to standing.
         r.step(10.0, 0.0, 0.0, DT, None, false, false, false, false);
@@ -3331,7 +3422,7 @@ mod tests {
         r.step(10.0, hard, 1.0, DT, Some(Move::Carve), false, false, false, false);
         assert_eq!(r.activity(), Some(Activity::Carving(Side::Right)));
         r.step(10.0, -hard, -1.0, DT, Some(Move::Carve), false, false, false, false);
-        assert_eq!(r.state, 0x1c, "stick left with no left carve id is the plain left turn");
+        assert_eq!(r.state, 0x3d, "a falling-yaw carve has no id of its own: the plain turn");
 
         // And none of them does anything while the turn is gentle.
         r.step(10.0, 0.0, 0.0, DT, Some(Move::TailSlide), false, false, false, false);

@@ -2147,6 +2147,14 @@ fn load_mesh(
                     &mut materials,
                     &mut images,
                 );
+                // The beach's own turn: column 19's factor, signed, and the
+                // break direction. Inserted after the level's default.
+                let handling = beach_handling(
+                    &data_root(),
+                    &request.stash.to_string_lossy(),
+                    breaks_right,
+                );
+                commands.insert_resource(handling);
                 let size = loaded.max - loaded.min;
                 let centre = (loaded.min + loaded.max) * 0.5;
                 info!(
@@ -3370,6 +3378,35 @@ fn beach_camera(root: &Path, stash_path: &str) -> Option<[f32; 4]> {
     Some(cols)
 }
 
+/// The rider's per-beach handling: `BEACHDATA.DAT` column 19 (the turn
+/// factor, kept signed) and the break direction. Bells' row if the beach is
+/// not in the table.
+fn beach_handling(root: &Path, stash_path: &str, breaks_right: bool) -> surf::Handling {
+    let stem = beach_stem(stash_path);
+    let factor = find_beachdata(root).and_then(|table| {
+        table
+            .iter()
+            .find(|b| b.stash().eq_ignore_ascii_case(&stem))
+            .or_else(|| ksp_formats::beachdata::find(&table, &stem))
+            .and_then(|b| b.turn_factor())
+    });
+    let handling = match factor {
+        Some(f) => surf::Handling::for_beach(f, breaks_right),
+        None => {
+            warn!("{stem}: no turn factor in BEACHDATA.DAT; using Bells' handling");
+            surf::Handling::default()
+        }
+    };
+    info!(
+        "turn factor {:.2}, breaks {}: a stick turns the board by stick x {:+.0} (Left {} the yaw)",
+        handling.turn_factor,
+        if handling.breaks_right { "right" } else { "left" },
+        handling.turn_hand(),
+        if handling.turn_hand() < 0.0 { "raises" } else { "lowers" }
+    );
+    handling
+}
+
 fn beach_breaks_right(root: &Path, stash_path: &str) -> bool {
     let stem = beach_stem(stash_path);
     let Some(table) = find_beachdata(root) else {
@@ -3719,7 +3756,25 @@ fn ride(
         // way the drag carries the rider down the line instead of holding him
         // against the break, which is the most likely reason he covers 167
         // units of crest where the recordings cover 78.
-        .map_or(0.0, |v| if view.cam_breaks_right { -v.speed_x } else { v.speed_x });
+        // **And negated again by the break direction**, which makes it
+        // `+SpeedX` on a right-breaking wave: `0x948cc8` is the wave rate,
+        // which `FUN_005beac0` negates when `DAT_00952a20` is set (`rw_rate`
+        // reads -5.5 standing at Sebastian, where SpeedX is 5.5), so
+        // `W.x = -0x948cc8` is +SpeedX there. This had only the first
+        // negation, so the water ran the wrong way along the crest.
+        //
+        // Measured three ways in the real game. Its wiped-out rider (0x54)
+        // floats at exactly (5.50, 0, 5.00) in the grid at Sebastian
+        // (`real_sebastian_live2.csv`, `PROBES.md`); the demos' prone riders
+        // drift +x on Bells (vx +10.4, vz +7.05 in state 6) and -x on Mundaka
+        // and Pipeline, which break the other way; and a rider who stands up
+        // and touches nothing drifts **+x at a steady 2.7-2.8 units a
+        // second** (`real_sebastian_probe_coast.csv`, ten rides) -- which is
+        // `0.5 * SpeedX`, the halved along-crest current of the rider's drag.
+        // Replaying that probe, this sign tracks the real rider to 5 units
+        // for a median 6.9 s of the ten rides; the old sign drifted him -x
+        // and parted at 1.06 s.
+        .map_or(0.0, |v| if view.cam_breaks_right { v.speed_x } else { -v.speed_x });
     // Negated: the solver's scale is `f = (-1.0 / s'(u)) * 948cac` with
     // `948cac = SpeedZ`, so a SpeedZ of -7 gives a flow of **+7** along the
     // profile's tangent. Taking it unnegated drove the rider down into the
@@ -4292,7 +4347,10 @@ fn ride(
             let step = STICK_RATE * SCRIPTED_STEP;
             stats.stick += (demand - stats.stick).clamp(-step, step);
         }
-        controls.turn = stats.stick;
+        // The pilot steers the heading; the stick that does that on this
+        // beach is the heading's demand through `turn_hand` (which is its own
+        // inverse, being +-1).
+        controls.turn = stats.stick * handling.turn_hand();
         // Nothing the pilot does is a button, whatever the real pad says.
         controls.cross = false;
         // **And it holds the grab rail while it carves.**
@@ -4361,7 +4419,11 @@ fn ride(
         // measures worse, so the pilot stays on the plain preset and the
         // finding sits here.
     }
-    let steer = controls.turn;
+    // The stick as pressed, for the telemetry row, and the turn it asks for
+    // in the model's sense: which way a stick turns the board is the beach's
+    // (its turn factor's sign and its break direction; `Handling::turn_hand`).
+    let stick = controls.turn;
+    let steer = stick * handling.turn_hand();
     let thrust = controls.thrust;
 
     let dt = match stats.as_ref() {
@@ -4420,6 +4482,7 @@ fn ride(
         rider_state
             .activity()
             .is_some_and(|a| a.is_prone()),
+        controls.move_held.is_some(),
     );
     // A ride that ended throws him, and he is out of play until the fall is
     // over: thrown clear, falling, hitting the water, tumbling, drifting.
@@ -4502,7 +4565,7 @@ fn ride(
     if let Some(t) = telemetry.as_mut() {
         t.write(
             dt,
-            &telemetry::row(&surfer, &rider_state, &sample, &controls, steer, thrust, wave_now),
+            &telemetry::row(&surfer, &rider_state, &sample, &controls, stick, thrust, wave_now),
         );
     }
 
