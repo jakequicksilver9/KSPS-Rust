@@ -1,0 +1,149 @@
+# The rider's field map
+
+`field_map.json` names the words of the snapshot regions (`SNAPSHOT.md`):
+one entry per field, `{region, offset, type, name, role, confidence, evidence}`.
+Names are the ones `engine::RiderState` uses. `confidence: confirmed` means
+observed tracking ground truth (the `.RPL` demos, the telemetry, or an exact
+measured identity over the recordings below, together with the code that
+writes it); `inferred` means read from code or from a partial measurement.
+Every word `fieldscan` saw change while riding is in the map: named if its
+meaning is established, `role: "unknown"` (name `unk_<region>_<offset>`) if
+not. An unknown changing word is a finding.
+
+`type: "mat3"` is three rows of a row-major 4x4 matrix, stride 16 bytes (rows
+at `+0x00`, `+0x10`, `+0x20`; the matrix's row 3 is the translation). `M` below
+is the motion object at `player+0x36c` (rider.rs); `M+x` is `player+0x36c+x`.
+
+## Inputs (gitignored, `captures/compare/snap/`)
+
+| file | records | contents |
+| --- | --- | --- |
+| `fm_coast.snap` / `.csv` | 7200 (120 s) | free surf, Sebastian, prone only: Up held 5 s of every 10 s, no F. 16 wipe-outs (0x54) and respawns |
+| `fm_ride.snap` / `.csv` | 18000 (300 s) | steered riding: `drive_real`'s feedback heading policy evaluated at every held frame (scratch driver around `snap_real.record(on_stop=...)`); 11 wipe-outs and respawns |
+| `fm_demo.snap`, `fm_demo2.snap`, `fm_demo3.snap` / `.csv` | 16000 + 14000 + 12000 (15,828 `DEMO` records) | the attract mode from a freshly launched game's title screen: break flag 0 plays of 1748 (fm_demo) and 2728 (start of fm_demo2; probably the same play, across the gap) and 4095 records, a flag-1 play (Bells, 2436), then the next cycle's first demo (flag 0, 4821). The header's `beach` is read once per file, so fm_demo/fm_demo2 say MUNDAKA2 for every demo in them; which flag-0 demo is Mundaka and which Pipeline is not established. ~770 and ~5000 frames between the files were not recorded |
+| `fm_maps.txt` | | `/proc/<pid>/maps` of the game, for `fieldscan --maps` |
+
+```sh
+python3 tools/compare/fieldscan.py captures/compare/snap/fm_coast.snap captures/compare/snap/fm_ride.snap \
+    --maps captures/compare/snap/fm_maps.txt --out captures/compare/snap/fm_scan.md --json captures/compare/snap/fm_scan.json
+python3 tools/compare/fieldscan.py --verify tools/compare/field_map.json captures/compare/snap/fm_ride.snap
+```
+
+`fieldscan` scans `player` over `0x0..0x1a53` only (the object is `0x1a54`
+bytes; the recorded `0x1a54..0x1fff` is heap past it, masked) and `body` over
+its `0x100` recorded bytes, of which the body itself ends before `+0xc0`
+(`+0xc0` holds a heap block header, `0x50`; `+0xd0..0xd8` is a neighbouring
+RK4 scratch array that equals the velocity).
+
+Live scan (coast + ride, 25,200 records): `player` 1685 words, 961 constant,
+724 changing, 561 of them while riding (a state other than 4, 5, 6, 0x54);
+`body` 64 words, 40 constant, 24 changing, all 24 while riding. Demo scan
+(the three demo files): `player` 1099 changing, 485 while riding; `body` 34
+changing, 24 while riding; 41 words change while riding only in the demos
+(trick and tube states the live rides never reached). The map has 53 named
+entries and 562 unknown ones (521 from the live scan, 41 demo-only).
+
+## The player's step is not `G_DT` (the 1.13–1.22x gap)
+
+The real rider's position moves 1.13–1.22x `momentum/mass * dt` per frame
+under the fixed-step recorder. Explained, measured and read from code:
+
+- **The body is a generic RK4 rigid body.** `FUN_004eff90(h)` (called at
+  `0x4cc503` from the player update `FUN_004cc3d0`, vtable `0x633880` slot 1)
+  packs the state `(position +0x20, momentum +0x6c)` (`FUN_004f0000`), calls
+  the integrator object at `body+0x78` (vtable `0x6374d0`: `+0x10` =
+  `FUN_004efee0` stores `h`, `h/2`, `h/6` at `body+0x80/0x88/0x8c`; `+0x0c` =
+  `FUN_004efbc0`, the RK4 step) with the derivative `FUN_004f00a0`, which
+  returns `(velocity, force)` = `(momentum * inv_mass, body+0x08)`, and writes
+  the result back with `FUN_004f0040`, which also stores the velocity at
+  `body+0x14`.
+- **`h` is the wall-clock frame time, not `G_DT`.** The player update's step
+  argument is the global `0x6e222c`, written only at `0x4a33a5` by
+  `FUN_004a3390`, whose caller at `0x510149` clamps the frame's elapsed time to
+  0.1 s (1/30 when `*(0x71bea8)+0x5c` is set; `0x5100ea..0x51010e`). The
+  fixed-step bit `0x71c088` governs `G_DT` only. Measured: `body+0x80` equalled
+  `0x6e222c` on 6/6 held frames, and grew from 0.018 to 0.051 when the stepper
+  was slowed between frames, with `G_DT` 1/60 throughout; the idle timer
+  `player+0x18e0` rises by `h` per update. Under the recorder (~48 steps/s wall)
+  `h / G_DT` is 1.14..1.42 (deciles; ride: 1.16..1.40).
+- **Then the body position closes exactly.** `position(t) - position(t-1)`
+  against `velocity(t) * h(t)`: ratio median 1.0000, residual median 0.00022,
+  p99 0.25 (coast, 7199 pairs; the tail is presumably the respawn teleports and wipe-outs, not separated); ride (17999
+  pairs): ratio 1.0002, residual median 0.0040, p99 0.032. Against
+  `momentum * G_DT` it is the controller's 1.21–1.26x.
+- **The telemetry position is the node, not the body.** `node+0x30` is the
+  body position plus the posed rider node's offset (|node - body| deciles
+  0.716..0.747 standing, 0.747 prone; 2.6..16.8 wiped out, mode 3, where the
+  node no longer follows the body; `fm_ride`), written by the node mirror `FUN_004b4d50` inside the board update,
+  before the body step; it is never equal to `body+0x20` (0/17999). Against
+  `velocity * h` the node moves with ratio median 0.988 and residual median
+  0.035 (ride). That extra is the pose (lean and node offset), not the
+  integrator.
+
+Consequences (inference): a frame-exact replay needs `h` per frame, and it is
+already in every snapshot (`body+0x80`, previous frame's step). The rebuild's
+rider core should integrate with that `h`, not with `dt`. Holding the game at
+fixed step does not make the rider deterministic: `h` follows the stepper's
+wall-clock pace. Making it so would need `0x6e222c` (or the caller's argument)
+forced; not attempted here.
+
+Remaining unexplained: the ride residual (median 0.004 per frame) between the
+body step and the next stop: momentum is reassigned after the RK4 step in
+places (`FUN_004b50e0` 0x4b53d3, the board update's arms 0x4b3860,
+0x4b4220...), and `FUN_004b5d40`'s 4/s approach moves the body position
+directly (rider.rs); which of those runs on a given frame was not traced.
+
+## The wave query block
+
+Each board update (`FUN_004b2480`, the general path) builds a request on the
+stack and calls `FUN_005c25d0` at `0x4b2b08` with these out-pointers
+(`0x4b26dd..0x4b270c`):
+
+| field | offset | what |
+| --- | --- | --- |
+| `surface_normal` | `M+0x9f4` = `player+0xd60` | unit, x always 0 (profile in y,z) |
+| `water_velocity` | `M+0x9e8` = `player+0xd54` | also .RPL floats 14..16; x == -`rw_rate` on 14557/14557 standing records |
+| `zone` | `M+0xa48` = `player+0xdb4` | `zone_prev` `+0xdb8` saved first (`0x4b251a`) |
+| main query record | `M+0x338` = `player+0x6a4..0x8bf` | 540 bytes; +0 = query x, +0x0c/+0x10 cell indices (`query_cell_a/b`) |
+| `query_point` | `M+0x990` = `player+0xcfc` | the request point after the solve: position + 0.2 heading (95.5%) |
+
+Then `FUN_005c22b0(…, &M+0x554 record, &point, &M+0xa88)` at `0x4b2bdf`
+writes `surface_point` (`player+0xdf4`, the target; y = surface height) using
+a third 540-byte record at `player+0x8c0..0xadb`. A second query
+(`FUN_005c25d0` at `0x4b4595`, record `M+0x11c` = `player+0x488..0x6a3`) writes
+`query2_point` (`player+0xd08`, `0x4b45e8`). In `steer_mode` 2 on the water the
+board update instead calls `FUN_004b50e0` (ride-line placement, rider.rs),
+which uses the same outputs and copies the main record to `M+0x11c`.
+Inside the three records only word 0 and the two cell indices are named; the
+rest (surface parameters, spline coefficients — not established) are listed
+unknown with their record offset.
+
+## Required entries
+
+| required | entry | confidence |
+| --- | --- | --- |
+| position | `body+0x20` `position` (state); `node+0x30` `node_position` (telemetry) | confirmed, confirmed |
+| orientation | `body+0x2c` `orientation` (mat3); `node+0x00` `node_orientation` | confirmed, confirmed |
+| momentum | `body+0x6c` `momentum` | confirmed |
+| mass | `body+0x00` `mass`, `body+0x04` `inv_mass` | confirmed, inferred |
+| state id | `player+0x2c` `state` | confirmed |
+| previous state | **not found**: no word equals the previous record's state; `player+0x30` agrees with it on 14900/17999 (83%) and with it or its own previous value on 92%, so it is something else (listed unknown) | — |
+| state timer / frame counter | **not found** in `player` or `body`: no word resets to <= 1.5 h at >50% of the 5522 state changes in `fm_ride` and otherwise rises by h (or by 1 per frame); only the idle timer `0x18e0` comes close. Timers that rise by h but do not reset on state changes: `0xfe0`, `0x15dc`, `0x1848` (unknown); `0xdb0` falls by h from 0 after a respawn | — |
+| airborne | `player+0x454` `airborne` (u8) | confirmed |
+| zone and query block | `zone`, `zone_prev`, `surface_normal`, `water_velocity`, `query_point`, `query2_point`, `surface_point`, `query_cell_a/b`, record words | zone/zone_prev confirmed; the rest inferred |
+| lean / turn accumulators | `lean` `0xd20`, `lean_rate` `0xd1c`, `steer_amount` `0xd18`, `lean_max_deg` `0x448`, `turned` `0xdc4`, `turned_abs` `0xdc0`, `turn_scale` `0x44c`, `lean_step` `0x15c4` | inferred |
+| cached steering `0x15c8` | `steer_cached` | inferred (equals stick_x 59%, the previous stick_x 53%) |
+| input device key `0x19f0` | `device_key` | confirmed |
+| angular velocity | `turn_rate` `player+0xdd8` (deg/s); the body has none (RK4 state is position and momentum only) | inferred |
+| the step | `body+0x80` `step` (h), `half_step`, `sixth_step` | confirmed |
+
+## Verify
+
+`fieldscan.py --verify field_map.json <snap> [csv]` checks every confirmed
+entry named `node_position`, `momentum` or `node_orientation` (yaw =
+`atan2(-m02, -m00)`) against the CSV recorded beside the snapshot, matched by
+frame, to 1e-5, and prints `SKIP` for confirmed position-like entries the CSV
+does not carry (`position`, the body's). On `fm_ride.snap`: 18000/18000 pass
+each, max error 5e-6 / 5e-6 / 5e-7 (the CSV's `%.5f` / `%.6f` rounding).
+Also passes on `fm_coast` (7200/7200), `fm_demo2` (6938/6938) and `fm_demo3`
+(7318/7318).
