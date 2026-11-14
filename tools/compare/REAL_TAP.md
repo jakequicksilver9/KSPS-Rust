@@ -676,6 +676,16 @@ store). ptrace works on the Wine process, so the fallback was not needed:
   sets eip to `0x5f7a10`; single-steps that thread; puts `0xCC` back. The
   game then stays held until the next `step()`. Every other signal a thread
   stops with is handed back to it on resume (Wine uses signals).
+- A trapped thread's eip is put back on `0x5f7a10` the moment the trap is
+  seen, before anything else can fail: left at `0x5f7a11` it would execute
+  the tail of `mov ecx,[G_FRAME]` as `or eax, 0xb7cf88` and leave the
+  instruction stream. Any failure inside a step other than "no frame in 5 s"
+  (including a single step that does not come back, which would leave the
+  breakpoint out) makes the helper reply `error`, detach and exit; the
+  caller raises `RuntimeError`. SIGTERM to the helper is held off until the
+  current step is finished. `GAMECTL_FAULT=after-trap` (a test hook) makes
+  every step fail right after the trap; 20 such runs in a row against the
+  live game left it running with the original byte, untraced (measured).
 - So when `step()` returns, the trapping thread has executed only `mov ecx,
   [G_FRAME]`: `G_FRAME` still holds the old value (the increment comes
   next), the previous frame's simulation is finished, and this frame's

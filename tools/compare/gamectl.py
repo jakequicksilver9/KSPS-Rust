@@ -199,6 +199,9 @@ class Tracer:
             if sig == signal.SIGTRAP:
                 eip = self.rip(tid)
                 if eip == BP_ADDR + 1 and self.peek(BP_ADDR) == 0xCC:
+                    # Back onto the instruction at once: a thread left at
+                    # BP_ADDR+1 would run the middle of `mov ecx,[G_FRAME]`.
+                    self.rip(tid, BP_ADDR)
                     return tid, "bp"
                 return tid, "step"
             self.state[tid] = sig            # a real signal: hand it on at resume
@@ -228,9 +231,7 @@ class Tracer:
                 raise GameStalled("threads did not stop: %s" %
                                   [t for t, s in self.state.items() if s is None])
             tid, kind = ev
-            if kind == "bp":
-                self.rip(tid, BP_ADDR)
-            elif kind == "step":
+            if kind == "step":
                 self.state[tid] = signal.SIGTRAP   # not ours: hand it on
 
     def step(self):
@@ -246,21 +247,24 @@ class Tracer:
                 raise GameStalled("no frame in %.0f s" % STALL_S)
             tid, kind = ev
             if kind == "bp":
-                break
+                break                        # wait() has put eip back on BP_ADDR
             if kind in ("stop", "step"):
                 if kind == "step":
                     self.state[tid] = signal.SIGTRAP   # not ours
                 self.resume(tid)
+        if os.environ.get("GAMECTL_FAULT") == "after-trap":
+            raise RuntimeError("GAMECTL_FAULT=after-trap (test hook)")
         self.stop_all(time.monotonic() + STALL_S)
         # Over the instruction with the original byte in, then the trap back.
         self.poke(BP_ADDR, BP_ORIG)
-        self.rip(tid, BP_ADDR)
         pending = 0
         ptrace(PTRACE_SINGLESTEP, tid, 0, 0)
         while True:
             ev = self.wait(time.monotonic() + STALL_S)
             if ev is None:
-                raise GameStalled("single step did not return")
+                # The breakpoint is out and the thread is somewhere in the
+                # step: not a state to carry on from. The helper detaches.
+                raise RuntimeError("single step did not return in %.0f s" % STALL_S)
             t, kind = ev
             if t != tid:
                 continue                     # every other thread is stopped already
@@ -279,6 +283,13 @@ class Tracer:
             self.stop_all(time.monotonic() + STALL_S)
         finally:
             if self.peek(BP_ADDR) == 0xCC:
+                # A stopped thread just past our int3 goes back onto it first.
+                for t, s in self.state.items():
+                    try:
+                        if s is not None and self.rip(t) == BP_ADDR + 1:
+                            self.rip(t, BP_ADDR)
+                    except OSError:
+                        pass
                 self.poke(BP_ADDR, BP_ORIG)
             for t, s in list(self.state.items()):
                 try:
@@ -303,6 +314,9 @@ def tracer_main(pid):
             cmd = line.strip()
             if cmd == "detach":
                 break
+            # SIGTERM waits until the step is done, so it never lands between
+            # a trap and the state the step leaves behind.
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
             try:
                 tr.step()
                 reply = "ok %d" % len(tr.state)
@@ -310,12 +324,17 @@ def tracer_main(pid):
                 reply = "gone %s" % e
             except GameStalled as e:
                 reply = "stalled %s" % e
+            except Exception as e:           # anything else: report, then let go
+                traceback.print_exc()
+                reply = "error %s" % e
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             try:
                 out.write(reply + "\n")
                 out.flush()
             except BrokenPipeError:
                 break                        # the caller is gone: let go
-            if reply.startswith("gone"):
+            if not reply.startswith(("ok", "stalled")):
                 break
     except Exception:
         traceback.print_exc()
