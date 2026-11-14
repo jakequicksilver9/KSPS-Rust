@@ -10,7 +10,8 @@ Every word `fieldscan` saw change while riding is in the map: named if its
 meaning is established, `role: "unknown"` (name `unk_<region>_<offset>`) if
 not. An unknown changing word is a finding.
 
-`type: "mat3"` is three rows of a row-major 4x4 matrix, stride 16 bytes (rows
+`type: "mat3"` is three rows of a row-major 4x4 matrix; such entries carry
+`"stride": 16`, the bytes between rows (rows
 at `+0x00`, `+0x10`, `+0x20`; the matrix's row 3 is the translation). `M` below
 is the motion object at `player+0x36c` (rider.rs); `M+x` is `player+0x36c+x`.
 
@@ -40,8 +41,9 @@ Live scan (coast + ride, 25,200 records): `player` 1685 words, 961 constant,
 `body` 64 words, 40 constant, 24 changing, all 24 while riding. Demo scan
 (the three demo files): `player` 1099 changing, 485 while riding; `body` 34
 changing, 24 while riding; 41 words change while riding only in the demos
-(trick and tube states the live rides never reached). The map has 53 named
-entries and 562 unknown ones (521 from the live scan, 41 demo-only).
+(trick and tube states the live rides never reached). The map has 54 named
+entries and 564 unknown ones (520 from the live scan, 41 demo-only, and the
+bytes 0x455..0x457 beside `airborne`).
 
 ## The player's step is not `G_DT` (the 1.13–1.22x gap)
 
@@ -57,19 +59,34 @@ under the fixed-step recorder. Explained, measured and read from code:
   returns `(velocity, force)` = `(momentum * inv_mass, body+0x08)`, and writes
   the result back with `FUN_004f0040`, which also stores the velocity at
   `body+0x14`.
-- **`h` is the wall-clock frame time, not `G_DT`.** The player update's step
-  argument is the global `0x6e222c`, written only at `0x4a33a5` by
-  `FUN_004a3390`, whose caller at `0x510149` clamps the frame's elapsed time to
-  0.1 s (1/30 when `*(0x71bea8)+0x5c` is set; `0x5100ea..0x51010e`). The
-  fixed-step bit `0x71c088` governs `G_DT` only. Measured: `body+0x80` equalled
+- **`h` is the wall-clock frame time, not `G_DT`.** In the function around
+  `0x510080` the step is a stack argument (`[esp+0x10]`); `0x5100e4..0x51010e`
+  loads 0.1 (`0x62e344`; 1/30, `0x62f948`, when `*(0x71bea8)+0x5c` is set),
+  compares the argument with it (`fcomp` / `and eax, 0x4100` / `jne`) and, only
+  when the argument is larger, stores the limit over it: a clamp to at most
+  0.1 s. `0x510119` puts the result in `ebx`, which is pushed to
+  `FUN_004a3390` at `0x510149` and on to the session dispatch (e.g. `push ebx`
+  at `0x51018f`, `call 0x516840`). `FUN_004a3390` stores it to `0x6e222c` at
+  `0x4a33a5` and counts calls at `0x6e2230`. **A full scan of the image**
+  (every section, raw bytes `2c 22 6e 00`, and every operand of a resyncing
+  linear disassembly of `.text` for an absolute in `0x6e2100..0x6e222c`) finds
+  exactly one reference to `0x6e222c`: that store. Nothing reads it by
+  address; the rider receives `h` as the argument, not from the global. So
+  writing `0x6e222c` would not change the rider's step: pinning it means
+  changing the argument or the clamp (e.g. the limit constant), which is the
+  next task's call. (A pointer-based access cannot be excluded statically; no
+  base address in that range appears either.) The fixed-step bit `0x71c088`
+  governs `G_DT` only. Measured: `body+0x80` equalled
   `0x6e222c` on 6/6 held frames, and grew from 0.018 to 0.051 when the stepper
   was slowed between frames, with `G_DT` 1/60 throughout; the idle timer
   `player+0x18e0` rises by `h` per update. Under the recorder (~48 steps/s wall)
   `h / G_DT` is 1.14..1.42 (deciles; ride: 1.16..1.40).
-- **Then the body position closes exactly.** `position(t) - position(t-1)`
-  against `velocity(t) * h(t)`: ratio median 1.0000, residual median 0.00022,
-  p99 0.25 (coast, 7199 pairs; the tail is presumably the respawn teleports and wipe-outs, not separated); ride (17999
-  pairs): ratio 1.0002, residual median 0.0040, p99 0.032. Against
+- **With `h`, the scale error goes away; a small residual stays.**
+  `position(t) - position(t-1)` against `velocity(t) * h(t)`: ratio median
+  1.0000, residual median 0.00022, p99 0.25 (coast, 7199 pairs; the tail is
+  presumably the respawn teleports and wipe-outs, not separated); ride (17999
+  pairs): ratio 1.0002, residual median 0.0040 (2.2% of the median per-frame
+  step, 0.181), p99 0.032, and only 2306/17999 (12.8%) close to 1e-4. Against
   `momentum * G_DT` it is the controller's 1.21–1.26x.
 - **The telemetry position is the node, not the body.** `node+0x30` is the
   body position plus the posed rider node's offset (|node - body| deciles
@@ -84,14 +101,25 @@ Consequences (inference): a frame-exact replay needs `h` per frame, and it is
 already in every snapshot (`body+0x80`, previous frame's step). The rebuild's
 rider core should integrate with that `h`, not with `dt`. Holding the game at
 fixed step does not make the rider deterministic: `h` follows the stepper's
-wall-clock pace. Making it so would need `0x6e222c` (or the caller's argument)
-forced; not attempted here.
+wall-clock pace. Making it so would need the step argument (or its clamp)
+forced, not `0x6e222c` (above); not attempted here.
 
-Remaining unexplained: the ride residual (median 0.004 per frame) between the
-body step and the next stop: momentum is reassigned after the RK4 step in
-places (`FUN_004b50e0` 0x4b53d3, the board update's arms 0x4b3860,
-0x4b4220...), and `FUN_004b5d40`'s 4/s approach moves the body position
-directly (rider.rs); which of those runs on a given frame was not traced.
+Remaining unexplained: the ride residual (median 0.004 per frame). It is not
+the integrator: `velocity(t)` equals `momentum(t-1)` on 17988/17999 ride
+records and `force` (`body+0x08`) is nonzero on 0 records, so within the step
+the RK4 reduces to `position += momentum/mass * h` with zero force; the
+residual must be a direct write to `body+0x20` elsewhere in the update. It is
+larger in y (median |r_y| 0.00275) than in x,z (0.00156). Not
+`FUN_004b5d40`'s 4/s x,z approach (`0x4b5e17..0x4b5e24`): the board update
+calls it only when airborne (`0x4b2be4..0x4b2c00`), and its gate byte
+`M+0xf0` (`player+0x45c`) reads 0 on every ride record. Not the ride-line
+placement `FUN_004b50e0` (`0x4b565e`) or `FUN_004b58f0` (`0x4b5c66`): those
+run in `steer_mode` 2 / 8; `steer_mode` 8 records (270) close exactly, the
+residual is in modes 0/4/5. Other stores to `body+0x20..0x28` found by a scan
+of `0x4a0000..0x4e0000` for a body pointer (`[x+8]` / `[x+0x374]`) plus `0x20`:
+`0x4b0146` (rider.rs: the break-direction lateral offset at `0x4b0163`) and
+`0x4b21e8` (writes a stack vector built through `0x403440`); which of them
+runs on the water each frame was not traced.
 
 ## The wave query block
 
@@ -127,9 +155,9 @@ unknown with their record offset.
 | momentum | `body+0x6c` `momentum` | confirmed |
 | mass | `body+0x00` `mass`, `body+0x04` `inv_mass` | confirmed, inferred |
 | state id | `player+0x2c` `state` | confirmed |
-| previous state | **not found**: no word equals the previous record's state; `player+0x30` agrees with it on 14900/17999 (83%) and with it or its own previous value on 92%, so it is something else (listed unknown) | — |
+| previous state | `player+0x30` `base_state`: the state latched when a state arm commits (57 sites copy +0x2c into it, mostly after an animation start; 0x4da539 saves the old state there before forcing 0x4a). Current state or the state before the last transition on 17987/17999 ride records; through 0x1c/0x3d -> 0x32 carves it holds 0x1c/0x3d. Not a one-frame-lagged copy (14900/17999). `player+0x38` `mode_copy` is the latched previous mode (0x4da529) | inferred |
 | state timer / frame counter | **not found** in `player` or `body`: no word resets to <= 1.5 h at >50% of the 5522 state changes in `fm_ride` and otherwise rises by h (or by 1 per frame); only the idle timer `0x18e0` comes close. Timers that rise by h but do not reset on state changes: `0xfe0`, `0x15dc`, `0x1848` (unknown); `0xdb0` falls by h from 0 after a respawn | — |
-| airborne | `player+0x454` `airborne` (u8) | confirmed |
+| airborne | `player+0x454` `airborne` (u8); bytes 0x455..0x457 listed unknown (0x455 changes in wipe-outs, 0x456/0x457 only in demos) | confirmed |
 | zone and query block | `zone`, `zone_prev`, `surface_normal`, `water_velocity`, `query_point`, `query2_point`, `surface_point`, `query_cell_a/b`, record words | zone/zone_prev confirmed; the rest inferred |
 | lean / turn accumulators | `lean` `0xd20`, `lean_rate` `0xd1c`, `steer_amount` `0xd18`, `lean_max_deg` `0x448`, `turned` `0xdc4`, `turned_abs` `0xdc0`, `turn_scale` `0x44c`, `lean_step` `0x15c4` | inferred |
 | cached steering `0x15c8` | `steer_cached` | inferred (equals stick_x 59%, the previous stick_x 53%) |

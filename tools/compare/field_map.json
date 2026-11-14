@@ -6,7 +6,8 @@
   "name": "node_orientation",
   "role": "output",
   "confidence": "confirmed",
-  "evidence": "Rows 0..2 of the position node's row-major 4x4 (*(player+0x08)+0x0c), stride 16 bytes. REAL_TAP.md 'yaw': nose = -row 0 (travel, board mesh, rigid node pair). Measured here: row 0 == -(body orientation row 2) to 1e-4 on 20621/25200 live records (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)); rows 1..2 carry the rider's lean/pose. Output: copied from the body by the node mirror (0x4b4d50..0x4b4e44)."
+  "evidence": "Rows 0..2 of the position node's row-major 4x4 (*(player+0x08)+0x0c), stride 16 bytes. REAL_TAP.md 'yaw': nose = -row 0 (travel, board mesh, rigid node pair). Measured here: row 0 == -(body orientation row 2) to 1e-4 on 20621/25200 live records (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)); rows 1..2 carry the rider's lean/pose. Output: copied from the body by the node mirror (0x4b4d50..0x4b4e44).",
+  "stride": 16
  },
  {
   "region": "node",
@@ -24,7 +25,8 @@
   "name": "board_node_orientation",
   "role": "output",
   "confidence": "inferred",
-  "evidence": "Rows 0..2 of *(player+0xe18)+0x0c. REAL_TAP.md: b0 = a2, b1 = a1, b2 = -a0 against node rows on 6952 demo rows. Replay playback writes this node (FUN_004eb2f0)."
+  "evidence": "Rows 0..2 of *(player+0xe18)+0x0c. REAL_TAP.md: b0 = a2, b1 = a1, b2 = -a0 against node rows on 6952 demo rows. Replay playback writes this node (FUN_004eb2f0).",
+  "stride": 16
  },
  {
   "region": "node2",
@@ -87,7 +89,8 @@
   "name": "orientation",
   "role": "state",
   "confidence": "confirmed",
-  "evidence": "Rows 0..2 of the body's 4x4 at +0x2c (stride 16: rows at +0x2c, +0x3c, +0x4c; +0x5c..+0x68 = 0,0,0,1). FUN_004aefb0 rotates it by dt*rate*pi/180 and writes all four rows back (rider.rs); FUN_004b4d50 copies it into the node. Board forward is row 2 (heading = (0,0,1) * this, 0x4b294e)."
+  "evidence": "Rows 0..2 of the body's 4x4 at +0x2c (stride 16: rows at +0x2c, +0x3c, +0x4c; +0x5c..+0x68 = 0,0,0,1). FUN_004aefb0 rotates it by dt*rate*pi/180 and writes all four rows back (rider.rs); FUN_004b4d50 copies it into the node. Board forward is row 2 (heading = (0,0,1) * this, 0x4b294e).",
+  "stride": 16
  },
  {
   "region": "body",
@@ -123,7 +126,7 @@
   "name": "step",
   "role": "input",
   "confidence": "confirmed",
-  "evidence": "The player's step h: FUN_004efee0 stores its argument here (0x4efeee) and h/2, h/6 at +0x88/+0x8c. Measured equal to the global 0x6e222c on 6/6 held frames, and equal to the idle timer's per-frame increase. h is the wall-clock frame time (FUN_004a3390 stores it to 0x6e222c at 0x4a33a5, clamped to 0.1 at 0x5100ea..0x51010e), NOT G_DT: 1.14..1.42 x 1/60 under the recorder."
+  "evidence": "The player's step h: FUN_004efee0 stores its argument here (0x4efeee) and h/2, h/6 at +0x88/+0x8c. Measured equal to the global 0x6e222c on 6/6 held frames, and equal to the idle timer's per-frame increase. h is the frame's wall-clock elapsed time, clamped to at most 0.1 s (1/30 when *(0x71bea8)+0x5c is set) at 0x5100ea..0x51010e and passed down the update as an argument (ebx, 0x510119); FUN_004a3390 (0x510149) also copies it to 0x6e222c at 0x4a33a5, the only reference to that address in the image, which nothing reads by address. NOT G_DT: 1.14..1.42 x 1/60 under the recorder. FIELD_MAP.md 'The player's step'."
  },
  {
   "region": "body",
@@ -228,10 +231,10 @@
   "region": "player",
   "offset": 48,
   "type": "u32",
-  "name": "unk_player_0030",
-  "role": "unknown",
+  "name": "base_state",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): small, 1501 changes (1396 while riding), 9 distinct, values 0x4a, 0x54, 0x1c, changes by state 4a:677 1c:477 3d:227 6:41, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "The state latched when a state arm commits: 57 sites in 0x4c0000..0x4e0000 copy +0x2c into +0x30 (the rest of its ~30 other writers store a value set alongside +0x2c), mostly right after starting an animation (FUN_004ccdf0 / FUN_004ccc70), e.g. 0x4cff97, 0x4d0b68, 0x4d4528, 0x4d6b9e; 0x4da539 saves the old state here (and the old mode in +0x38) before forcing state 0x4a / mode 2. Measured (fm_ride, review reproduced): +0x30 is the current state or the state before the last transition on 17987/17999 records; entering 0x32 from 0x1c or 0x3d leaves it at 0x1c / 0x3d (1342 and 1051 transitions), and 0x32 mostly returns to the value it holds. Equals the previous record's state on only 14900/17999, so it is not a one-frame-lagged copy."
  },
  {
   "region": "player",
@@ -249,7 +252,7 @@
   "name": "mode_copy",
   "role": "derived",
   "confidence": "inferred",
-  "evidence": "Equals mode (+0x34) on 17979/18000 ride records; the 21 others are at mode changes."
+  "evidence": "Equals mode (+0x34) on 17979/18000 ride records; the 21 others are at mode changes. 0x4da529 stores the old mode here before setting mode 2, so it is the previous mode, latched (inferred)."
  },
  {
   "region": "player",
@@ -439,6 +442,33 @@
   "role": "state",
   "confidence": "confirmed",
   "evidence": "motion object player+0x36c, +0xe8 (+0xe8). REAL_TAP.md: equals .RPL word1 bit 26 on 100% of demo frames; FUN_004cdc80 treats 0 as on the water; gates the query (0x4b2adb)."
+ },
+ {
+  "region": "player",
+  "offset": 1109,
+  "type": "u8",
+  "name": "unk_player_0455",
+  "role": "unknown",
+  "confidence": "inferred",
+  "evidence": "motion object player+0x36c, +0xe9 (+0xe9), the byte after airborne. Live: changes only during wipe-out (state 0x54: word 0x454 reads 0x66200101, 260 records of fm_coast+fm_ride). Meaning not established."
+ },
+ {
+  "region": "player",
+  "offset": 1110,
+  "type": "u8",
+  "name": "unk_player_0456",
+  "role": "unknown",
+  "confidence": "inferred",
+  "evidence": "motion object player+0x36c, +0xea (+0xea). Reads 0x20 live; changes while riding only in the demos (word 0x454 is 'mixed' with 82 riding changes in fm_scan_demo). Meaning not established."
+ },
+ {
+  "region": "player",
+  "offset": 1111,
+  "type": "u8",
+  "name": "unk_player_0457",
+  "role": "unknown",
+  "confidence": "inferred",
+  "evidence": "motion object player+0x36c, +0xeb (+0xeb). Reads 0x66 live; changes only in the demos (as 0x456). Meaning not established."
  },
  {
   "region": "player",
@@ -5387,7 +5417,7 @@
   "type": "vec3",
   "name": "surface_normal_copy",
   "role": "derived",
-  "confidence": "confirmed",
+  "confidence": "inferred",
   "evidence": "Equals surface_normal (+0xd60) on 18000/18000 ride records."
  },
  {
