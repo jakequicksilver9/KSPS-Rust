@@ -33,6 +33,7 @@ pub mod replay;
 pub mod rider;
 pub mod scene;
 pub mod scoring;
+pub mod snapshot;
 pub mod spline;
 pub mod state;
 pub mod st2;
