@@ -32,7 +32,7 @@ fn main() {
         let (header, records) = match snapshot::open(Path::new(f)) {
             Ok(x) => x,
             Err(e) => {
-                eprintln!("{f}: {e:?}");
+                eprintln!("{f}: {e}");
                 std::process::exit(1);
             }
         };
@@ -40,13 +40,17 @@ fn main() {
         let (mut scored, mut skipped) = (0usize, 0usize);
         for r in records {
             let cur = frame_from(&header, &r);
-            if let (Some(a), Some(b)) = (&prev, &cur) {
-                if consecutive(a, b) {
-                    table.add(score_pair(a, b, &step(a)));
-                    scored += 1;
-                } else {
-                    table.skipped();
-                    skipped += 1;
+            if prev.is_some() || cur.is_some() {
+                match (&prev, &cur) {
+                    (Some(a), Some(b)) if consecutive(a, b) => {
+                        table.add(score_pair(a, b, &step(a)));
+                        scored += 1;
+                    }
+                    // Not consecutive, or a no-rider frame on either side.
+                    _ => {
+                        table.skipped();
+                        skipped += 1;
+                    }
                 }
             }
             prev = cur;

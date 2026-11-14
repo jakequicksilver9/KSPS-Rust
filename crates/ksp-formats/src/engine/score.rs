@@ -70,7 +70,7 @@ pub struct Table {
     skipped: usize,
 }
 
-/// The 95th percentile by nearest rank on the sorted values.
+/// The value at index `round((n-1)*q)` of the sorted values (0 when empty).
 fn p(sorted: &[f32], q: f32) -> f32 {
     if sorted.is_empty() {
         return 0.0;
@@ -257,6 +257,32 @@ mod tests {
         assert!(render(0.021, 0).contains("| fail |"));
         assert!(render(0.019, 11).contains("| fail |"), "98.9% fails");
         assert!(render(0.019, 10).contains("| pass |"), "99.0% passes");
+    }
+
+    #[test]
+    fn speed_gate_decides_the_verdict() {
+        let render = |speed: f32| {
+            let mut t = Table::default();
+            for _ in 0..1000 {
+                t.add(ps(1, true, 0.0, speed));
+            }
+            t.render()
+        };
+        assert!(render(0.019).contains("| pass |"));
+        assert!(render(0.021).contains("| fail |"));
+    }
+
+    #[test]
+    fn percentiles_of_varying_data() {
+        // 100 distinct position errors 0.001..=0.100, added out of order.
+        let mut t = Table::default();
+        for i in (1..=100).rev() {
+            let v = i as f32 * 0.001;
+            t.add(ps(1, true, v, v));
+        }
+        let md = t.render();
+        // index round(99*0.5)=50 -> 0.051; round(99*0.95)=94 -> 0.095
+        assert!(md.contains("| 100 | 100.0 | 0.0510 | 0.0950 | 0.0950 |"), "{md}");
     }
 
     #[test]
