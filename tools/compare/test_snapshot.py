@@ -62,6 +62,16 @@ class SnapshotTest(unittest.TestCase):
         _, it = snapshot.read(self.path)
         self.assertEqual([r.frame for r in it], [0, 1])
 
+    def test_flush_makes_records_readable_before_close(self):
+        w = snapshot.Writer(self.path, HEADER)
+        try:
+            w.write(7, 0.0, 0.25, snapshot.NO_RIDER, 0.0, 0.0, 0)
+            w.flush()
+            _, it = snapshot.read(self.path)
+            self.assertEqual([r.frame for r in it], [7])
+        finally:
+            w.close()
+
 
 if __name__ == "__main__":
     unittest.main()

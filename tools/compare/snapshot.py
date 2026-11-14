@@ -39,6 +39,10 @@ class Writer:
                 raise ValueError("region size does not match header")
             self.f.write(blob)
 
+    def flush(self):
+        """Push buffered records to the file, so a reader sees them whole."""
+        self.f.flush()
+
     def close(self):
         self.f.close()
 
