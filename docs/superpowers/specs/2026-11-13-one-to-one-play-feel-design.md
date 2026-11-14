@@ -80,6 +80,13 @@ recorded like everything else.
 - The real game runs at 15–25 frames a second under Wine with a variable
   step, pauses when its window deactivates, and has exited unprompted several
   times. Anything that drives it must detect and recover.
+- **Writing to the real game** *(owner's decision, 2026-11-13)*: anything may
+  be done to the running game as long as restarting the game undoes it —
+  pausing and single-stepping it, switching it to its fixed 1/60 step, placing
+  the rider, changing values in memory. Anything a restart does not undo (the
+  save profile, the registry, files in the Wine prefix, the exe on disk) is
+  backed up first. This is what makes a gap-free, frame-by-frame oracle and
+  direct coverage of the tube, the lip and the air possible.
 - Real input so far is keyboard only: stick −1, 0 or +1. The tap does not read
   a joystick.
 - Bells is locked on the Wine profile. Sebastian, Wave House and Trestles are
