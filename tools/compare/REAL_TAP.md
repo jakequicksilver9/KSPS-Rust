@@ -636,6 +636,182 @@ in the flat (0x53, zones 9/0xe). What limits a ride is the right-hand reversal:
 `--x-max` 20 leaves ~11 units for a 180° cutback at 15–20 units/s. Each file starts with a `# yaw/dt/rw_*`
 comment block; key logs are `..._keys.csv` (`wall,frame,event,key`).
 
+## Stepping and writing: `gamectl.py`
+
+`gamectl.Game` holds the running game at every frame boundary and writes to
+its memory. Everything it changes lives in the process's memory, so a restart
+of the game undoes it. `backup_profile()` (`gamectl.py --backup`) copies what
+a restart does not undo — `/root/kspwine/*.reg` (the profile and the key
+bindings are in the registry), the game's `savegame/` and `config.cfg`, and
+the prefix's `Saved Games/` — to `/root/kspwine-backups/<YYYYMMDD-HHMMSS>/`;
+call it before any write that touches those.
+
+```sh
+python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --selftest --frames 10000
+python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --recover   # after a crash of gamectl
+python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --backup
+```
+
+```python
+g = Game().attach()          # refuses any build but 0x3f40da1b
+g.set_fixed_step(True)
+frame = g.step()             # held: every thread stopped until the next step()
+g.read(addr, n); g.write(addr, data)
+g.detach()                   # breakpoint out, fixed-step byte back as found
+```
+
+### Which mechanism: ptrace (the SIGSTOP fallback is not used)
+
+A software breakpoint, `0xCC` on the first byte of `FUN_005f7a10` (frame
+begin; `8b 0d 88 cf b7 00` = `mov ecx, [G_FRAME]`, then `inc ecx` and the
+store). ptrace works on the Wine process, so the fallback was not needed:
+
+- `ksps.exe` is a 32-bit i386 ELF (the Wine preloader) with 41 threads in a
+  free surf. A 64-bit Python tracer (Python 3.10 in WSL, kernel 5.15) `PTRACE_SEIZE`s every thread in
+  `/proc/<pid>/task` with `PTRACE_O_TRACECLONE` (threads created later are
+  attached by the kernel), and reads eip from `rip` of the 64-bit
+  `user_regs_struct`.
+- On the trap (SIGTRAP, eip = `0x5f7a11`) it `PTRACE_INTERRUPT`s every other
+  thread and waits until all have stopped; writes the original byte back;
+  sets eip to `0x5f7a10`; single-steps that thread; puts `0xCC` back. The
+  game then stays held until the next `step()`. Every other signal a thread
+  stops with is handed back to it on resume (Wine uses signals).
+- So when `step()` returns, the trapping thread has executed only `mov ecx,
+  [G_FRAME]`: `G_FRAME` still holds the old value (the increment comes
+  next), the previous frame's simulation is finished, and this frame's
+  render has not begun. `step()` returns that value; it rises by exactly 1
+  per call (below).
+- Measured speed: about 48–56 steps/s (wall), with fixed step on. Left
+  alone after a self-test, the game drew 51–63 frames/s here.
+
+**Kill safety (measured, see below).** The ptrace side runs in a helper
+process, `gamectl.py --tracer PID`, which `attach()` starts in its own
+session; reads and writes are done by the caller through `/proc/<pid>/mem`.
+A `kill -9` of the caller closes the helper's command pipe, and the helper
+then stops every thread, removes the breakpoint and detaches — the game
+carries on without `--recover`. If the helper dies, the caller sees its pipe
+close and writes the original byte back itself. `detach()` is registered with
+`atexit` and on SIGINT/SIGTERM. If both are killed at once, the kernel releases the threads with the
+breakpoint still in place, the game's next frame hits the `int3` with no
+tracer, and Wine's crash handling takes the game (measured, below: it had to
+be restarted). `--recover` re-attaches,
+restores the byte if it finds `0xCC`, clears the fixed-step bit if it was
+left set, detaches and sends SIGCONT. It refuses if something is still
+tracing the game (`TracerPid`).
+
+### The fixed-step bit: `0x71c088` bit 0 (static, then confirmed live)
+
+`FUN_00577840` (the clock step, capstone on `kspsOLD.exe`):
+
+```
+00577840  test byte ptr [0x71c088], 1
+00577847  je 0x577855
+00577849  mov dword ptr [0x71c078], 0x3c888889   ; G_DT = 1/60
+00577853  jmp 0x57785e
+00577855  mov eax, dword ptr [esp + 4]           ; else G_DT = the argument
+00577859  mov dword ptr [0x71c078], eax
+0057785e  fld [0x71c074]; fadd [0x71c078]; fstp [0x71c074]   ; clock += G_DT
+```
+
+Its only caller is `0x5174be` in the session update, followed directly by
+the wave tick `FUN_005bb5d0` (`0x5174c6`), which adds `G_DT` to the wave
+clock. The paused branch of that update (`0x5174ee`) calls `FUN_00577890`,
+which sets `G_DT = 0`. `0x71c088` appears as an absolute operand exactly once
+in the whole image (this `test`), so nothing in the code writes it by address;
+it reads 0 in live play. `set_fixed_step(True)` sets the bit; with it set, the
+self-test read `G_DT` = 1/60 on 10000 of 10000 held frames and the wave clock
+advanced by exactly that (below).
+
+### Self-test (measured)
+
+`--selftest --frames N`: attach, fixed step on, then N times: `step()`, read
+`G_DT` and the wave clock `0x949840`. It prints one line per check with
+counts and exits non-zero on any failure. Checks: the frame counter rises by
+exactly 1 per step; `G_DT` = 1/60 (±1e-6); the wave clock equals
+`float32(previous + G_DT)` exactly, or is exactly 0 (a new wave:
+`FUN_005bafc0` zeroes it at each respawn, which the prone, unsteered rider
+reaches every ~8 s); every thread of the process is in a tracing stop while
+held (sampled every 500 steps); after `detach()` the byte at `0x5f7a10` is
+the original `8b`; and the frame counter rises on its own in each 0.5 s of
+the next 2 s. Before every step it writes 0 to the rider's idle timer
+(below), so the game does not pause itself.
+
+Two passing 10000-frame runs at Sebastian, in a free surf with the rider
+prone and unsteered. The second is the committed code; the first (on a freshly
+launched game) and an earlier passing run (185.8 s) came before two small
+fixes that the runs never reached: the helper's exit on a broken pipe, and
+re-stepping when a signal arrives during the single step. The kill tests below
+also predate the second fix.
+
+```
+10000 steps in 208.8 s wall (47.9 steps/s), 41 threads
+PASS 10000/10000  frame counter +1 per step
+PASS 10000/10000  G_DT == 1/60 (+-1e-6) with fixed step on
+PASS 10000/10000  wave clock 0x949840 advanced by exactly G_DT (float32 add), or was set to 0 by a new wave (25 times)
+PASS 20/20  every thread in a tracing stop while held (sampled every 500 steps)
+PASS 1/1  byte at 0x5f7a10 after detach is 8b, original 8b
+PASS 4/4  frame counter rose unaided in each 0.5 s of 2 s after detach (14773 -> 14875)
+
+10000 steps in 202.3 s wall (49.4 steps/s), 41 threads
+PASS 10000/10000  frame counter +1 per step
+PASS 10000/10000  G_DT == 1/60 (+-1e-6) with fixed step on
+PASS 10000/10000  wave clock 0x949840 advanced by exactly G_DT (float32 add), or was set to 0 by a new wave (24 times)
+PASS 20/20  every thread in a tracing stop while held (sampled every 500 steps)
+PASS 1/1  byte at 0x5f7a10 after detach is 8b, original 8b
+PASS 4/4  frame counter rose unaided in each 0.5 s of 2 s after detach (31416 -> 31513)
+```
+
+So no rendered frame ran more than one clock step with fixed step on (the
+~1% of double steps seen in free-running play, under `dt` above, did not
+occur in 30000 held frames). After the 185.8 s run, holding Up (injected with
+`drive_real.py down Up`) read `stick_y` −1 and moved the rider from state 5 to
+6 (paddling) within 0.6 s: the game still took input.
+
+Kill safety, `--selftest --frames 100000` killed after 15 s (state read 0.5 s
+after the kill, then after `--recover`):
+
+| killed (`kill -9`) | after the kill | after `--recover` |
+| --- | --- | --- |
+| the caller | helper had detached by itself: byte `8b`, `TracerPid` 0, 47 frames/s, clock running; fixed-step bit still set | nothing to restore; fixed-step bit cleared; 63 frames/s |
+| the helper | caller restored the byte, raised `RuntimeError`, and its `atexit` detach cleared the fixed-step bit; 58 frames/s | nothing to restore |
+| both at once | byte `cc`, 0 frames/s: the frame thread hit the `int3` untraced and Wine started `winedbg --auto` | byte restored, but the game stayed frozen in Wine's crash handling; it had to be killed (`wineserver -k`) and relaunched |
+
+So `--recover` cannot save a game whose `int3` has already been hit with no
+tracer; it is for the case where the byte is found before the next frame.
+
+**The game pauses itself when `player+0x18e0` reaches 180 (measured).** Two
+earlier 10000-frame runs failed `G_DT` from step 276 and step 5225 on: the
+pause menu was up, `G_DT` = 0, the clock stopped, frames kept coming. That is
+not the stepping: with the game free-running and no stepping, a breakpoint on
+the pause routine `FUN_00510800` (it sets bit 0x10 of `*(0x71bff4)+0xf6`,
+which sends the session update to the paused branch above) was hit twice
+unattended, 154.8 s and 178.6 s of wall time after it was armed (the second
+time armed right after J closed a pause menu). Both times the call came from
+`0x483ff7` (a menu opener reached through a vtable); the second time the stack
+also held `0x4cc4bd`, the return into `FUN_004cc400`, a rider update:
+
+```
+004cc42f  mov al, [esi+0x1001] ; test al, al ; je 0x4cc445
+004cc439  mov dword ptr [esi+0x18e0], 0            ; byte set: timer = 0
+004cc445  fld [esp+0x10] ; fadd [esi+0x18e0] ; fstp [esi+0x18e0]   ; else += step
+004cc460  fld [esi+0x18e0] ; fcomp [0x669f78]      ; 180.0
+004cc475  ... *(0x71bff4)+0xa0 == 1, or beach row (+0x268) == 12 ...
+004cc48b  mov dword ptr [esi+0x18e0], 0 ; ... call [vtable+0x24](-1, 1)
+```
+
+Live, `player+0x18e0` read 0 while the pause menu was up, and afterwards rose
+1.0 per second of game clock (0.80, 1.79, 2.79 against clock 1035.84, 1036.82,
+1037.83). So the self-test writes 0 to `player+0x18e0` before every step (a
+write a restart undoes); with that, a 10000-frame run (185.8 s) that started with the
+timer at 28.5, which would otherwise have reached 180 around step 9100, passed.
+Not established: what sets `+0x1001` — holding Up for 1.2 s while prone did
+*not* stop the timer (15.19 → 17.51 over 2.3 s of clock), so it is not simply
+"any input"; and whether `+0xa0 == 1` means free surf (it read 1 in this free
+surf). A first guess, `0x6e2a68+0xc` (seconds counted by the input-idle
+object `FUN_004b68a0` updates; it read 180.02 at both hits), did not stop the
+pause when zeroed every step. `drive_real.py ride` and `probe_real.py` press J
+when the clock stops, which closes this pause menu.
+
 ## Re-validating
 
 Run with `--check-replay` while the title screen idles. Each demo prints:
