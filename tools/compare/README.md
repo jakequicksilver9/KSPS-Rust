@@ -73,13 +73,20 @@ repeat. `launch.py --release` uses the release build and builds it if it's missi
 ## Viewer options
 
 Environment variables the viewer reads for captures. All are off by default:
-with none of them set, the viewer behaves as it always has.
+with none of them set, the viewer behaves as it always has, except that its
+picture is now mirrored left to right to match the real game, which renders
+left-handed (`REAL_TAP.md`, "Is the picture mirrored?"). The flip is applied to
+the finished picture only: the 3D camera draws into an offscreen image, shown
+flipped behind the debug text, so the text reads normally and `KSP_CAPTURE`
+frames are what the window shows. The world, physics, telemetry and replays
+are unchanged.
 
 | variable | effect |
 | --- | --- |
 | `KSP_DEMO=1` | starts the beach's demo playing (what `launch.py --demo` sets) |
 | `KSP_DEMO_START=<seconds>` | starts demo playback that far into the recording, clamped to its length. Only the demo's clock moves; the wave timeline still starts at 0 |
 | `KSP_NO_OVERLAY=1` | hides the debug text panel, which the real game has no counterpart to |
+| `KSP_NO_MIRROR=1` | draws the picture unmirrored, the way the viewer did before the flip (right-handed, every wave the other way round from the real game's), for comparing against older captures |
 | `KSP_WINDOW=WxH+X+Y` | client area W x H physical pixels with its top-left at screen (X, Y); `WxH` alone sets the size only, and offsets may be negative (`+-8+0`). Pins the scale factor to 1 and makes the window frameless, because winit places a window by its outer frame and only a frameless one puts the client corner exactly where asked. A spec it cannot read is reported and ignored |
 
 For example, a frameless 640x480 viewer at (672, 64) with no overlay, playing

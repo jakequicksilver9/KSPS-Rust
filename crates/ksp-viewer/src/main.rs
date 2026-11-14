@@ -19,6 +19,7 @@ mod anim;
 mod demo;
 mod fall;
 mod level;
+mod mirror;
 mod pad;
 mod spray;
 mod surf;
@@ -1660,6 +1661,8 @@ fn main() -> AppExit {
         .init_resource::<surf::Rider>()
         .init_resource::<Watch>()
         .init_resource::<Palette>()
+        // Flip the finished picture to the real game's left-handed sense.
+        .add_plugins(mirror::MirrorPlugin)
         .add_systems(Startup, load_mesh)
         .add_systems(Update, capture_frames)
         .add_systems(
@@ -1755,6 +1758,7 @@ fn input(
     mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     mut view: ResMut<View>,
+    mirror: Res<mirror::Mirror>,
     mut framing: Option<ResMut<Framing>>,
     wave_framing: Option<Res<WaveFraming>>,
     mut timeline: Option<ResMut<wave::Timeline>>,
@@ -1765,7 +1769,9 @@ fn input(
 ) {
     if buttons.pressed(MouseButton::Left) {
         for moved in motion.read() {
-            view.yaw -= moved.delta.x * 0.01;
+            // The picture may be flipped, so a drag to screen-right is
+            // world-left; the sign keeps the orbit following the cursor.
+            view.yaw -= moved.delta.x * mirror.sign() * 0.01;
             view.pitch = (view.pitch + moved.delta.y * 0.01).clamp(-1.5, 1.5);
             view.spinning = false;
         }
