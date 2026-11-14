@@ -48,7 +48,9 @@ NOTES = ("Held at every frame by gamectl (breakpoint on FUN_005f7a10, fixed step
          "(0x71c074); dt = G_DT (0x71c078). stick_x/stick_y/buttons: tap_real.InputModel "
          "on the player's device state at the stop (0 with no rider; not what a playing "
          "demo uses). A null *(player+0xe18) or *(player+0x374) gives an all-zero node2 or "
-         "body region. The first record is WRITTEN (the fixed-step bit was set before it). "
+         "body region. The player object is 0x1a54 bytes (allocation size at both "
+         "construction sites): player bytes 0x1a54..0x1fff lie past it and must be masked "
+         "before comparing. The first record is WRITTEN (the fixed-step bit was set before it). "
          "Regions: SNAPSHOT.md.")
 
 
@@ -244,6 +246,101 @@ def record(g, path, frames, keys=None, csv=None, on_stop=None):
     return n, last
 
 
+SKIP = snapshot.NO_RIDER | snapshot.DEMO | snapshot.PAUSED | snapshot.WRITTEN
+
+
+def position(rec):
+    return struct.unpack_from("<3f", rec.regions["node"], 0x30)
+
+
+def motion_residuals(recs):
+    """For each pair of consecutive records with a rider and none of the SKIP
+    flags: |(pos[N+1] - pos[N]) - v * dt[N+1]|, with v = momentum / mass from
+    the body region of record N ("before") and of record N+1 ("after").
+    Returns (before, after, ratio), ratio = |displacement| / |v_before * dt|
+    where that speed is above 0.5 units/s."""
+    before, after, ratio = [], [], []
+    for a, b in zip(recs, recs[1:]):
+        if b.frame != a.frame + 1 or (a.flags | b.flags) & SKIP or b.dt <= 0:
+            continue
+        pa, pb = position(a), position(b)
+        d = [pb[i] - pa[i] for i in range(3)]
+        out = []
+        for r in (a, b):
+            mass = struct.unpack_from("<f", r.regions["body"], tap_real.BODY_MASS)[0]
+            if not mass > 0:
+                out = None
+                break
+            mom = struct.unpack_from("<3f", r.regions["body"], tap_real.BODY_MOMENTUM)
+            out.append([m / mass * b.dt for m in mom])
+        if out is None:
+            continue
+        before.append(math.sqrt(sum((d[i] - out[0][i]) ** 2 for i in range(3))))
+        after.append(math.sqrt(sum((d[i] - out[1][i]) ** 2 for i in range(3))))
+        step = math.sqrt(sum(v * v for v in out[0]))
+        if step > 0.5 * b.dt:
+            ratio.append(math.sqrt(sum(v * v for v in d)) / step)
+    return before, after, ratio
+
+
+def check(header, recs, tap, written=None, frames=None):
+    """The self-test's assertions on a recording, as (what, ok, of) rows.
+    tap[frame] = (position, state) read at that stop through tap_real's own
+    chain from the globals (G_GAME -> active player -> node), not from the
+    record. A record taken at the wrong stop, a stale region or another
+    player slot makes the position/state rows fail."""
+    sizes = {r["name"]: r["size"] for r in header["regions"]}
+    rider = [r for r in recs if not r.flags & snapshot.NO_RIDER]
+    consec = sum(b.frame == a.frame + 1 for a, b in zip(recs, recs[1:]))
+    whole = sum(list(r.regions) == list(sizes) and
+                all(len(r.regions[k]) == s for k, s in sizes.items()) for r in rider)
+    pos = sum(r.frame in tap and position(r) == tuple(tap[r.frame][0]) for r in rider)
+    state = sum(r.frame in tap and
+                struct.unpack_from("<I", r.regions["player"], 0x2C)[0] == tap[r.frame][1]
+                for r in rider)
+    res = [
+        ("frames strictly consecutive", consec, max(len(recs) - 1, 0)),
+        ("rider records carry all six regions at their sizes", whole, len(rider)),
+        ("node+0x30 position == tap_real's at the same stop", pos, len(rider)),
+        ("player[0x2c] == tap_real's state at the same stop", state, len(rider)),
+    ]
+    if written is not None:
+        res.append(("records read back == records written (%d)" % written, len(recs), written))
+    if frames is not None:
+        res.append(("records written == frames asked", written, frames))
+    return res
+
+
+def report(res):
+    bad = 0
+    for what, ok, of in res:
+        print("%s %d/%d  %s" % ("PASS" if ok == of and of else "FAIL", ok, of, what))
+        bad += not (ok == of and of)
+    return 1 if bad else 0
+
+
+def quantiles(xs):
+    xs = sorted(xs)
+    if not xs:
+        return "none"
+    q = lambda f: xs[min(len(xs) - 1, int(f * len(xs)))]
+    return "n %d, median %.3g, p90 %.3g, p99 %.3g, max %.3g" % (
+        len(xs), q(0.5), q(0.9), q(0.99), xs[-1])
+
+
+def motion_report(paths):
+    """Offline: the cross-frame residuals of recorded files."""
+    for path in paths:
+        header, recs = snapshot.read(path)
+        recs = list(recs)
+        before, after, ratio = motion_residuals(recs)
+        steps = sorted(set(round(r.dt, 6) for r in recs if not r.flags & SKIP))
+        print("%s (fixed_step %s, dt values %s):" % (path, header["fixed_step"], steps[:4]))
+        print("  |dpos - v_N dt|    %s" % quantiles(before))
+        print("  |dpos - v_N+1 dt|  %s" % quantiles(after))
+        print("  |dpos| / |v_N dt|  %s" % quantiles(ratio))
+
+
 def selftest(frames=600):
     """Record `frames` frames of the live session and check the file."""
     os.makedirs(SNAP_DIR, exist_ok=True)
@@ -251,7 +348,8 @@ def selftest(frames=600):
     tap = {}
 
     def on_stop(g, frame):
-        # What tap_real reads at the same stop, through its own handle.
+        # What tap_real reads at the same stop, through its own handle and its
+        # own chain from the globals (the session's active player).
         p = tap_real.Proc(g.pid) if "p" not in tap else tap["p"]
         tap["p"] = p
         pl = tap_real.player_ptr(p, None)
@@ -264,36 +362,23 @@ def selftest(frames=600):
     try:
         n, _ = record(g, path, frames, on_stop=on_stop)
     finally:
-        g.detach()
+        safe_detach(g)
     header, recs = snapshot.read(path)
     recs = list(recs)
-    sizes = {r["name"]: r["size"] for r in header["regions"]}
-    rider = [r for r in recs if not r.flags & snapshot.NO_RIDER]
-    consec = sum(b.frame == a.frame + 1 for a, b in zip(recs, recs[1:]))
-    whole = sum(list(r.regions) == list(sizes) and
-                all(len(r.regions[k]) == s for k, s in sizes.items()) for r in rider)
-    pos = sum(r.frame in tap and
-              struct.unpack_from("<3f", r.regions["node"], 0x30) == tap[r.frame][0]
-              for r in rider)
-    state = sum(r.frame in tap and
-                struct.unpack_from("<I", r.regions["player"], 0x2C)[0] == tap[r.frame][1]
-                for r in rider)
-    res = [
-        ("frames strictly consecutive", consec, max(len(recs) - 1, 0)),
-        ("rider records carry all six regions at their sizes", whole, len(rider)),
-        ("node+0x30 position == tap_real's at the same stop", pos, len(rider)),
-        ("player[0x2c] == tap_real's state at the same stop", state, len(rider)),
-        ("records read back == records written (%d)" % n, len(recs), n),
-        ("records written == frames asked", n, frames),
-    ]
     print("%s: %d records, %d with a rider, %d WRITTEN, beach %s" % (
-        path, len(recs), len(rider), sum(bool(r.flags & snapshot.WRITTEN) for r in recs),
-        header["beach"]))
-    bad = 0
-    for what, ok, of in res:
-        print("%s %d/%d  %s" % ("PASS" if ok == of and of else "FAIL", ok, of, what))
-        bad += not (ok == of and of)
-    return 1 if bad else 0
+        path, len(recs), sum(not r.flags & snapshot.NO_RIDER for r in recs),
+        sum(bool(r.flags & snapshot.WRITTEN) for r in recs), header["beach"]))
+    rc = report(check(header, recs, tap, n, frames))
+    motion_report([path])
+    return rc
+
+
+def safe_detach(g):
+    """g.detach() after the game may have died: never let it mask the cause."""
+    try:
+        g.detach()
+    except (gamectl.GameGone, OSError, IndexError) as e:
+        print("snap_real: detach after the game went: %s" % e, file=sys.stderr)
 
 
 def main():
@@ -305,7 +390,11 @@ def main():
     ap.add_argument("--keys", help="key script: lines '<frame-offset> <down|up> <key>'")
     ap.add_argument("--csv", help="also write the telemetry CSV (SCHEMA.md) from the same stops")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--motion", nargs="+", metavar="SNAP",
+                    help="offline: print the cross-frame residuals of recorded files")
     a = ap.parse_args()
+    if a.motion:
+        return motion_report(a.motion)
     if a.selftest:
         sys.exit(selftest(a.frames or 600))
     if not a.out:
@@ -318,7 +407,7 @@ def main():
     except (gamectl.GameGone, gamectl.GameStalled, OSError):
         sys.exit(1)
     finally:
-        g.detach()
+        safe_detach(g)
     print("%d records, last frame %s: %s" % (n, last, a.out))
 
 
