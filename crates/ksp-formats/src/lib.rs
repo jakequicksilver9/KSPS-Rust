@@ -28,6 +28,7 @@ pub mod anmx;
 pub mod beachdata;
 pub mod breakfile;
 pub mod chunk;
+pub mod engine;
 pub mod name;
 pub mod replay;
 pub mod rider;
