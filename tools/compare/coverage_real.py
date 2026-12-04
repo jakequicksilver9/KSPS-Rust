@@ -723,8 +723,64 @@ def random_steer(rng, st, paddle=True):
     return [k] * rng.randint(8, 70)
 
 
+class FeedbackSteer:
+    """drive_real.ride_feedback's heading controller (REAL_TAP.md, "A ride that
+    lasts"), on the held stop's regions instead of live reads: prone, hold Up
+    and tap F; standing, head along the crest (+-x) tilted toward z_target
+    (climb in the flat zone 0xe, drop in zone 5), reverse past x_max / x_min
+    and never turn through yaw +pi/2; air and wipe-out, let go. Defaults are
+    drive_real's (Sebastian geometry)."""
+
+    def __init__(self, z_target=5.8, gain=0.5, max_tilt=0.7, deadband=0.12,
+                 x_min=-1.0, x_max=20.0):
+        self.z_target, self.gain, self.max_tilt = z_target, gain, max_tilt
+        self.deadband, self.x_min, self.x_max = deadband, x_min, x_max
+        self.direction = None
+        self.n = 0
+
+    def keys(self, s):
+        self.n += 1
+        if s.regions is None:
+            return []
+        reg = regions_of(s.regions)
+        st = state_of(reg)
+        air = reg["player"][tap_real.P_AIRBORNE]
+        zone = u32(reg["player"], tap_real.P_ZONE)
+        x, _, z = node_pos(reg)
+        wrap = lambda a: (a + math.pi) % (2 * math.pi) - math.pi
+        if st in (4, 5, 6) or st == 0x54:
+            self.direction = None
+        if st in (4, 5, 6):
+            return ["Up", "f"] if self.n % 24 < 5 else ["Up"]
+        if air or st in (0x54, 0x0B, 0x57, 0x02):
+            return []
+        if self.direction is None:
+            self.direction = -1 if x > (self.x_min + self.x_max) / 2 else 1
+        if self.direction > 0 and x > self.x_max:
+            self.direction = -1
+        elif self.direction < 0 and x < self.x_min:
+            self.direction = 1
+        if zone == 0x0E and z < self.z_target - 2:
+            tilt = self.max_tilt
+        elif zone == 0x05:
+            tilt = -self.max_tilt
+        else:
+            tilt = max(-self.max_tilt, min(self.max_tilt, self.gain * (self.z_target - z)))
+        want = math.atan2(math.sin(tilt), self.direction * math.cos(tilt))
+        y = yaw(reg)
+        err = wrap(want - y)
+        up = wrap(math.pi / 2 - y)
+        if abs(up) > 0.3 and (0 < up < err or err < up < 0):
+            err -= math.copysign(2 * math.pi, err)
+        if err > self.deadband:
+            return ["Left"]
+        if err < -self.deadband:
+            return ["Right"]
+        return []
+
+
 def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=30000,
-               max_wait=4000, paddle=True):
+               max_wait=4000, paddle=True, steer_with=None):
     """The wave-query corpus: random-arrow riding, every frame recorded, from
     the first respawn (a new wave starting, phase 0) until at least
     `min_lives` whole wave lives are in the file and `min_riding` rider
@@ -734,6 +790,9 @@ def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=300
 
     def steer(s):
         nonlocal plan, left
+        if steer_with is not None:
+            rig.keys(steer_with.keys(s))
+            return
         st = state_of(s.regions) if s.regions is not None else None
         if left <= 0:
             plan = random_steer(rng, st, paddle)
@@ -760,7 +819,14 @@ def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=300
     prev = 0
     lives = riding = n = 0
     written = False
+    stages = set()
     while n < max_records:
+        if s.regions is not None:
+            w = wave_words(s.regions)
+            if (w[W_PHASE], w[W_STAGE]) not in stages:
+                stages.add((w[W_PHASE], w[W_STAGE]))
+                log("  frame %d: phase %d stage %d (record %d)" % (
+                    s.frame, w[W_PHASE], w[W_STAGE], n))
         rec.write(s, written=written)
         rec.w.flush()
         n += 1
@@ -864,6 +930,10 @@ def main():
                     help="record the wave-query corpus (--beach, --out) instead of the matrix")
     ap.add_argument("--min-lives", type=int, default=3)
     ap.add_argument("--min-riding", type=int, default=6000)
+    ap.add_argument("--feedback", action="store_true",
+                    help="--query: steer with drive_real's feedback controller (long rides)")
+    ap.add_argument("--max-mb", type=float, default=0,
+                    help="--query: stop once the file would pass this many MB")
     ap.add_argument("--no-paddle", action="store_true",
                     help="--query: stand straight away when prone (more riding per record)")
     ap.add_argument("--summary", nargs="+", metavar="SNAP",
@@ -895,10 +965,17 @@ def main():
                            "least %d wave lives and %d riding records, ending at a "
                            "respawn; nothing placed (seed %d%s)." % (
                                a.min_lives, a.min_riding, a.seed,
-                               ", no paddling" if a.no_paddle else ""))
+                               ", no paddling" if a.no_paddle else "") +
+                           (" Steered by FeedbackSteer (drive_real's feedback ride "
+                            "controller), not random arrows; capped at %g MB." % a.max_mb
+                            if a.feedback else ""))
             try:
-                n, lives, riding = query_ride(rig, rec, rng, print, a.min_lives,
-                                              a.min_riding, paddle=not a.no_paddle)
+                size = sum(n for _, n in snap_real.REGIONS) + 28
+                cap = int(a.max_mb * 1e6 // size) if a.max_mb else 30000
+                n, lives, riding = query_ride(
+                    rig, rec, rng, print, a.min_lives, a.min_riding, max_records=cap,
+                    paddle=not a.no_paddle,
+                    steer_with=FeedbackSteer() if a.feedback else None)
             finally:
                 rec.close()
             print("%d records, %d lives, %d riding -> %s" % (n, lives, riding, a.out))
