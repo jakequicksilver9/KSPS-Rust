@@ -41,9 +41,10 @@ Live scan (coast + ride, 25,200 records): `player` 1685 words, 961 constant,
 `body` 64 words, 40 constant, 24 changing, all 24 while riding. Demo scan
 (the three demo files): `player` 1099 changing, 485 while riding; `body` 34
 changing, 24 while riding; 41 words change while riding only in the demos
-(trick and tube states the live rides never reached). The map has 54 named
-entries and 564 unknown ones (520 from the live scan, 41 demo-only, and the
-bytes 0x455..0x457 beside `airborne`).
+(trick and tube states the live rides never reached). The map has 461 named
+entries and 157 unknown ones. It had 54 and 564 (520 from the live scan, 41
+demo-only, and the bytes 0x455..0x457 beside `airborne`) before the query
+records and flags were named from `WAVE_QUERY.md`.
 
 ## The player's step is not `G_DT` (the 1.13–1.22x gap)
 
@@ -142,9 +143,15 @@ a third 540-byte record at `player+0x8c0..0xadb`. A second query
 `query2_point` (`player+0xd08`, `0x4b45e8`). In `steer_mode` 2 on the water the
 board update instead calls `FUN_004b50e0` (ride-line placement, rider.rs),
 which uses the same outputs and copies the main record to `M+0x11c`.
-Inside the three records only word 0 and the two cell indices are named; the
-rest (surface parameters, spline coefficients — not established) are listed
-unknown with their record offset.
+The three records share one layout (`WAVE_QUERY.md`), and their words carry
+the prefixes `query_` (M+0x338), `query2_` (M+0x11c) and `line_query_`
+(M+0x554): `+0x00` `x`, `+0x04` `t`, `+0x08` `line`, `+0x0c` `cell_a`,
+`+0x10` `cell_b`, `+0x14` `render_col`, `+0x18` `render_row`, then
+`y_c3_00..15`, `y_c2_*`, `y_c1_*`, `y_c0_*`, `z_c3_*` .. `z_c0_*` (the
+cross-section spline coefficients, from `+0x1c`). The flags around them:
+`query_ok_flags` (`player+0xcf8`), `tube_refused` (`0x470`), and the
+break-state copy `break_active`, `break_mode`, `break_time_left`,
+`break_stage`, `break_stage_k` (`0x474..0x484`).
 
 ## Required entries
 
@@ -158,7 +165,7 @@ unknown with their record offset.
 | previous state | `player+0x30` `base_state`: the state latched when a state arm commits (57 sites copy +0x2c into it, mostly after an animation start; 0x4da539 saves the old state there before forcing 0x4a). Current state or the state before the last transition on 17987/17999 ride records; through 0x1c/0x3d -> 0x32 carves it holds 0x1c/0x3d. Not a one-frame-lagged copy (14900/17999). `player+0x38` `mode_copy` is the latched previous mode (0x4da529) | inferred |
 | state timer / frame counter | **not found** in `player` or `body`: no word resets to <= 1.5 h at >50% of the 5522 state changes in `fm_ride` and otherwise rises by h (or by 1 per frame); only the idle timer `0x18e0` comes close. Timers that rise by h but do not reset on state changes: `0xfe0`, `0x15dc`, `0x1848` (unknown); `0xdb0` falls by h from 0 after a respawn | — |
 | airborne | `player+0x454` `airborne` (u8); bytes 0x455..0x457 listed unknown (0x455 changes in wipe-outs, 0x456/0x457 only in demos) | confirmed |
-| zone and query block | `zone`, `zone_prev`, `surface_normal`, `water_velocity`, `query_point`, `query2_point`, `surface_point`, `query_cell_a/b`, record words | zone/zone_prev confirmed; the rest inferred |
+| zone and query block | `zone`, `zone_prev`, `surface_normal`, `water_velocity`, `query_point`, `query2_point`, `surface_point`, `query_cell_a/b`, `query_t`, `query_line`, record words (`query_*`, `query2_*`, `line_query_*`), `query_ok_flags` | zone/zone_prev confirmed; the rest inferred |
 | lean / turn accumulators | `lean` `0xd20`, `lean_rate` `0xd1c`, `steer_amount` `0xd18`, `lean_max_deg` `0x448`, `turned` `0xdc4`, `turned_abs` `0xdc0`, `turn_scale` `0x44c`, `lean_step` `0x15c4` | inferred |
 | cached steering `0x15c8` | `steer_cached` | inferred (equals stick_x 59%, the previous stick_x 53%) |
 | input device key `0x19f0` | `device_key` | confirmed |
