@@ -78,6 +78,8 @@ class HPin:
 
     def __enter__(self):
         g = self.g
+        if not g.held:
+            raise RuntimeError("the step pin is only written while the game is held")
         if struct.unpack("<f", g.read(ONE_60, 4))[0] != struct.unpack("<f", struct.pack(
                 "<f", 1 / 60))[0]:
             raise RuntimeError("0x62f94c is not 1/60")
@@ -102,7 +104,9 @@ class HPin:
         self.off()
 
     def off(self):
-        """Restore the clamp. Once: a failed write is not retried."""
+        """Restore the clamp. Once: a failed write is not retried. Only while
+        the game is held: with the tracer gone (game running) it is left in
+        (harmless; gamectl.py --recover or the next HPin removes it)."""
         if not self.on:
             return
         self.on = False
@@ -110,6 +114,10 @@ class HPin:
             self.g.on_detach.remove(self.off)
         if self.g.mem is None:
             raise RuntimeError("the step pin cannot be restored: detached without the hook")
+        if not self.g.held:
+            print("coverage_real: game not held; the step pin is left in "
+                  "(gamectl.py --recover removes it)", file=sys.stderr)
+            return
         for a, (orig, new) in H_PATCH.items():
             self.g.write(a, bytes.fromhex(orig))
 
@@ -265,6 +273,8 @@ class Rig:
             if bad:
                 raise RuntimeError("not the analysed build (%s)" % bad)
             self.g.set_fixed_step(True)
+            # Code is patched only while held: after the first step.
+            snap_real.step(self.g)
             self.pin = HPin(self.g).__enter__()
             self.tap = snap_real.QueryTap(self.g).__enter__()
             self.inj = drive_real.Injector(drive_real.Display())
@@ -848,7 +858,8 @@ def main():
     ap.add_argument("--trials", type=int, default=5)
     ap.add_argument("--beach")
     ap.add_argument("--out")
-    ap.add_argument("--unpin", action="store_true", help="restore the clamp after a killed run")
+    ap.add_argument("--unpin", action="store_true",
+                    help="after a killed run: gamectl --recover (clamp, tap, breakpoint)")
     ap.add_argument("--query", action="store_true",
                     help="record the wave-query corpus (--beach, --out) instead of the matrix")
     ap.add_argument("--min-lives", type=int, default=3)
@@ -863,13 +874,7 @@ def main():
             print(json.dumps(query_summary(path)))
         return
     if a.unpin:
-        g = gamectl.Game()
-        pid = gamectl.one_pid(None)
-        bad = gamectl.check_build(tap_real.Proc(pid))
-        if bad:
-            sys.exit("not the analysed build (%s)" % bad)
-        g.pid, g.mem = pid, open("/proc/%d/mem" % pid, "r+b", 0)
-        unpin_h(g)
+        gamectl.recover()           # stops every thread before it writes
         return
     if a.prove:
         ok, n, _ = prove(a.trials)

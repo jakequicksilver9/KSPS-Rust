@@ -100,10 +100,17 @@ at `0x62dc00`, in the zero padding of `.text` (virtual size `0x22c322`, so
 the block's 17 dwords and the two arguments to `0xcddf00`, in the zero
 padding of `.data1` (virtual size `0x8e0`, page to `0xcde000`), increments
 the call count at `0xcddf4c`, restores `eax`/`ecx` and jumps to
-`0x5c25d0`. It is installed by `snap_real.record()` and `coverage_real.Rig`
-before the first record, and removed on detach (a gamectl detach hook, as for
-the step pin); `gamectl.py --recover` also removes a tap a killed run left.
-A restart undoes it. A record's request is that frame's only when the count
+`0x5c25d0`. Code is patched only while every thread is held:
+`snap_real.record()` and `coverage_real.Rig` install the tap (and the step
+pin) after the first held step, before the first record. On detach, a
+gamectl detach hook puts the call site back (one 5-byte write, held). A
+signal that arrives mid-step is deferred until the step returns, so the
+detach runs held. The stub and its copy are left in place: nothing reaches
+them once the call is back, and the next tap accepts them. If the tracer is
+gone (game running), the hook writes nothing and says so. `gamectl.py
+--recover` (and `coverage_real.py --unpin`, which now calls it) stops every
+thread before it puts the call site and the clamp back. A restart undoes it
+all. A record's request is that frame's only when the count
 went up by exactly 1 since the previous record; airborne and off-grid frames
 do not make the main call.
 
@@ -132,9 +139,18 @@ changed from one stop to the next:
   WAVE_QUERY.md says the query reads: Rush (`mode_0`) `+0xc..+0x1c` and 24
   words in `+0x270..+0x2ec` (599/600 steps), Surge (`mode_2`)
   `+0x298..+0x2a0`, BigRush (`mode_1`) `+0x25c, +0x2ac, +0x2cc`.
-  *Inference*: per-object state of another user of these objects (the
-  objects are WAVE_QUERY.md's, but only `+0x30` and `+0x1b4..+0x250`, plus
-  the Tongue shape `+0x25c..+0x2eb` in Tongue objects, are query inputs).
+  Most of these are not the mode objects' own words. The non-Tongue objects
+  end well before `+0x2f0` (only Tongue has the second shape out to
+  `+0x2eb`), so the fixed `0x2f0` window takes in neighbouring globals:
+  Rush `+0x270` is `0x92bf48`, Surge `+0x298` lies in a separate object at
+  `0x92c5d8`, BigRush `+0x25c` is `0x90d84c`. Each of those addresses occurs
+  as an absolute operand in `.text` (raw byte search of `kspsOLD.exe`:
+  `0x92bf48` at `0x5c3312`, `0x5c39b8`, `0x5c3fbe`; `0x92c5d8` at
+  `0x5c33d2`, ...; `0x90d84c` at `0x5b11a7`, `0x5b2bb8`, ...). Rush
+  `+0xc..+0x1c` are the object's own fields: `FUN_005c23e0` reads them to
+  build the player's break-state copy (`break_*`, FIELD_MAP.md). Neither
+  group is a query input. The region is unchanged: a reader takes only the
+  fields WAVE_QUERY.md lists.
 
 Never changed in those runs: `iter_cap`, both counts, `render_rows`,
 `wave_index`, `ripple_enable`, `grid_box`, the knots and splines,

@@ -153,8 +153,70 @@ class QueryTapTest(unittest.TestCase):
         self.assertLess(snap_real.TAP_CAVE + len(cave), 0x62E000)   # .rdata starts there
         tap.off()
         self.assertEqual(m.get(snap_real.TAP_SITE, 5).hex(), snap_real.TAP_SITE_ORIG)
-        self.assertEqual(m.get(snap_real.TAP_CAVE, len(cave)), bytes(len(cave)))
+        # the stub stays (never cleared under a thread); the next tap accepts it
+        self.assertEqual(m.get(snap_real.TAP_CAVE, len(cave)), cave)
         self.assertEqual(g.on_detach, [])
+        m.put(snap_real.TAP_OUT, b"\x07" * 8)      # the old copy
+        tap = snap_real.QueryTap(g).__enter__()
+        self.assertFalse(tap.leftover)
+        self.assertEqual(m.get(snap_real.TAP_OUT, 8), bytes(8))
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5), snap_real.tap_call())
+
+    def test_not_held(self):
+        g, m = self.game()
+        g.held = False
+        with self.assertRaises(RuntimeError):
+            snap_real.QueryTap(g).__enter__()
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5).hex(), snap_real.TAP_SITE_ORIG)
+        g.held = True
+        tap = snap_real.QueryTap(g).__enter__()
+        g.held = False                          # the tracer died: game running
+        tap.off()
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5), snap_real.tap_call())
+
+    def test_record_taps_after_the_first_step(self):
+        """record() patches nothing before the game is first held."""
+        import tempfile
+        g, m = self.game()
+        g.held = False
+        events = []
+        real_write = g.write
+
+        def write(a, d):
+            if a == snap_real.TAP_SITE:
+                events.append(("tap", g.held))
+            return real_write(a, d)
+        g.write = write
+
+        def step():
+            events.append(("step",))
+            if len([e for e in events if e[0] == "step"]) > 1:
+                raise snap_real.gamectl.GameGone("end of test")
+            g.held = True
+            return 1
+        g.step = step
+
+        class Proc:
+            def __init__(self, pid):
+                pass
+
+            def u32(self, a):
+                return 0
+
+            def read(self, a, n):
+                return m.get(a, n)
+        saved = snap_real.tap_real.Proc, snap_real.gamectl.check_build
+        snap_real.tap_real.Proc = Proc
+        snap_real.gamectl.check_build = lambda p: None
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(snap_real.gamectl.GameGone):
+                    snap_real.record(g, os.path.join(d, "t.snap"), 5)
+        finally:
+            snap_real.tap_real.Proc, snap_real.gamectl.check_build = saved
+        self.assertEqual(events[0], ("step",))
+        self.assertEqual(events[1], ("tap", True))
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5).hex(), snap_real.TAP_SITE_ORIG)
 
     def test_detach_removes_it(self):
         g, m = self.game()

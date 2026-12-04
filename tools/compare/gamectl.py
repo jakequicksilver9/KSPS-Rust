@@ -355,9 +355,16 @@ class Game:
         self.fixed_orig = None
         self.threads = 0
         self.old_handlers = {}
-        # Callables detach() runs first, while the game is still held and
-        # /proc/<pid>/mem still open (a signal goes through detach() too).
+        # Callables detach() runs first, with /proc/<pid>/mem still open (a
+        # signal goes through detach() too). The game is held then unless the
+        # tracer died (self.held False): hooks must not patch code otherwise.
         self.on_detach = []
+        # True while the game is held at a stop: after a step() whose reply
+        # was ok or stalled (the helper holds it after a stall); False before
+        # the first step, while a step runs, and once the tracer is gone.
+        self.held = False
+        self.stepping = False
+        self.pending_signal = None
 
     def attach(self, pid=None):
         pid = one_pid(pid)
@@ -386,17 +393,33 @@ class Game:
         return self
 
     def _on_signal(self, signum, frame):
+        if self.stepping:
+            # Mid-step the game runs: let the step end (the helper finishes
+            # it within STALL_S and holds the game), then detach held.
+            self.pending_signal = signum
+            return
         self.detach()
         sys.exit(128 + signum)
 
     def step(self):
         """Run the game to the next frame boundary and hold it there. Returns
         G_FRAME (not yet incremented for the frame about to render)."""
+        self.held = False
+        self.stepping = True
         try:
             self.helper.stdin.write("step\n")
             reply = self.helper.stdout.readline()
         except OSError:
             reply = ""
+        finally:
+            self.stepping = False
+        word = reply.split(" ", 1)[0].strip()
+        # "stalled" holds the game, unless the threads themselves did not stop
+        self.held = word == "ok" or (word == "stalled" and "did not stop" not in reply)
+        if self.pending_signal is not None:
+            sig, self.pending_signal = self.pending_signal, None
+            self.detach()
+            sys.exit(128 + sig)
         if not reply:
             self._unbreak()
             if not os.path.exists("/proc/%d" % self.pid):
@@ -463,6 +486,7 @@ class Game:
             except subprocess.TimeoutExpired:
                 self.helper.kill()
             self.helper = None
+        self.held = False
         if self.mem is not None:
             self._unbreak()
             if self.fixed_orig is not None:
@@ -512,23 +536,34 @@ def recover(pid=None):
         sys.exit("ksps.exe is traced by pid %s; stop that first" % tracer)
     tr = Tracer(pid)
     tr.seize_all()
+    had, fixed, unpinned, untapped = recover_held(tr)
+    os.kill(pid, signal.SIGCONT)  # in case a group stop was left behind
+    print("byte at %#x was %02x, now %02x; fixed-step byte %#x was %02x, now %02x; "
+          "%d threads released; step pin: %d patch(es) undone; query tap: %d undone"
+          % (BP_ADDR, had, p.read(BP_ADDR, 1)[0], G_FIXED, fixed, p.read(G_FIXED, 1)[0],
+             len(os.listdir("/proc/%d/task" % pid)), unpinned, untapped))
+
+
+def recover_held(tr):
+    """recover() after the seize: stop every thread first, so that no code is
+    patched under a running thread, then undo the fixed-step bit, the step pin
+    and the query tap, and let go (tr.detach() takes the breakpoint out).
+    Returns (breakpoint byte, fixed-step byte, pin patches undone, tap undone)."""
+    tr.stop_all(time.monotonic() + STALL_S)
     had = tr.peek(BP_ADDR)
     fixed = tr.peek(G_FIXED)
     if fixed & 1:                 # left on by the killed run; live play has it clear
         tr.mem.seek(G_FIXED)
         tr.mem.write(bytes([fixed & ~1]))
     import coverage_real          # the step pin a killed coverage/repeat run left
+    import snap_real              # the query tap a killed recorder left
     view = Game()
     view.mem = tr.mem
+    view.held = True
     unpinned = coverage_real.unpin_h(view)
-    import snap_real              # the query tap a killed recorder left
     untapped = snap_real.untap_query(view)
     tr.detach()                   # stops every thread, restores the byte, lets go
-    os.kill(pid, signal.SIGCONT)  # in case a group stop was left behind
-    print("byte at %#x was %02x, now %02x; fixed-step byte %#x was %02x, now %02x; "
-          "%d threads released; step pin: %d patch(es) undone; query tap: %d undone"
-          % (BP_ADDR, had, p.read(BP_ADDR, 1)[0], G_FIXED, fixed, p.read(G_FIXED, 1)[0],
-             len(os.listdir("/proc/%d/task" % pid)), unpinned, untapped))
+    return had, fixed, unpinned, untapped
 
 
 def f32(b):

@@ -59,6 +59,7 @@ def game(patched=()):
     g = gamectl.Game()
     g.pid, g.mem = 1, m
     g.original = m.get(gamectl.BP_ADDR, 1)[0]
+    g.held = True                     # as after the first step()
     return g, m
 
 
@@ -116,6 +117,79 @@ class HPinTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             cr.HPin(g).__enter__()
         self.assertEqual(g.on_detach, [])
+
+    def test_not_held_refused_and_left(self):
+        """Code is patched only while held: not before the first step, and
+        not by a detach hook once the tracer is gone (game running)."""
+        g, m = game()
+        g.held = False
+        with self.assertRaises(RuntimeError):
+            cr.HPin(g).__enter__()
+        self.assertEqual(code(m), ORIG)
+        g.held = True
+        pin = cr.HPin(g).__enter__()
+        g.held = False
+        pin.off()
+        self.assertEqual(code(m), NEW)          # left in for --recover
+
+    def test_signal_mid_step_detaches_after_the_step(self):
+        """A signal while step() waits for the helper is deferred: detach (and
+        its hooks) runs once the step has returned with the game held."""
+        g, m = game()
+        cr.HPin(g).__enter__()
+        g.held, g.stepping = False, True
+        g._on_signal(15, None)
+        self.assertEqual(code(m), NEW)          # nothing written mid-step
+        self.assertIsNotNone(g.mem)
+        self.assertEqual(g.pending_signal, 15)
+
+        class Helper:
+            def __init__(self):
+                import io
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO("ok 3\n")
+
+            def wait(self, t):
+                return 0
+        g.helper = Helper()
+        g.stepping = False
+        with self.assertRaises(SystemExit):
+            g.step()
+        self.assertEqual(code(m), ORIG)         # restored, held, by the deferred detach
+        self.assertIsNone(g.mem)
+
+    def test_recover_stops_threads_before_writing(self):
+        g, m = game(list(cr.H_PATCH))
+        log = []
+
+        class Logged:
+            def seek(self, a):
+                m.seek(a)
+
+            def read(self, n):
+                return m.read(n)
+
+            def write(self, d):
+                log.append(("write", m.pos))
+                return m.write(d)
+
+        class Tracer:
+            mem = Logged()
+
+            def stop_all(self, deadline):
+                log.append(("stop",))
+
+            def peek(self, a):
+                return m.get(a, 1)[0]
+
+            def detach(self):
+                log.append(("detach",))
+        out = gamectl.recover_held(Tracer())
+        self.assertEqual(log[0], ("stop",))
+        self.assertEqual(log[-1], ("detach",))
+        self.assertTrue(any(e[0] == "write" for e in log))
+        self.assertEqual(out[2], 3)
+        self.assertEqual(code(m), ORIG)
 
     def test_unpin_h(self):
         g, m = game(list(cr.H_PATCH))

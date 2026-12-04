@@ -97,7 +97,9 @@ def wave2_layout():
 # zero padding after .data1, then jumps on to 0x5c25d0. Layout of the copy
 # (the `request` entry of wave2): +0x00 block (P at +0, d1 +0x1c, d2 +0x20,
 # R*(0,0,0.2) +0x24, ...), +0x44 warm (low byte), +0x48 on_water (low byte),
-# +0x4c calls so far. Restored on detach, like the step pin.
+# +0x4c calls so far. Written only while the game is held. On detach only the
+# call site is put back (one 5-byte write, held); the stub stays, unreached and
+# inert, and is accepted by the next QueryTap.
 TAP_SITE = 0x4B2B08
 TAP_SITE_ORIG = "e8c3fa1000"                 # call 0x5c25d0
 TAP_FN = 0x5C25D0
@@ -139,6 +141,8 @@ class QueryTap:
 
     def __enter__(self):
         g = self.g
+        if not g.held:
+            raise RuntimeError("the query tap is only written while the game is held")
         site = g.read(TAP_SITE, 5)
         cave = tap_cave()
         if site.hex() not in (TAP_SITE_ORIG, tap_call().hex()):
@@ -147,18 +151,19 @@ class QueryTap:
         have = g.read(TAP_CAVE, len(cave))
         if have not in (bytes(len(cave)), cave):
             raise RuntimeError("the padding at %#x is not empty" % TAP_CAVE)
-        out = g.read(TAP_OUT, TAP_OUT_SIZE)
-        if site == tap_call() or have == cave:
+        if site == tap_call():
             self.leftover = True
             print("snap_real: the query tap was left on by an earlier run; restored",
                   file=sys.stderr)
             untap_query(g)
-        elif out != bytes(TAP_OUT_SIZE):
+        elif have != cave and g.read(TAP_OUT, TAP_OUT_SIZE) != bytes(TAP_OUT_SIZE):
+            # an earlier run's stub leaves its copy behind; empty padding must be empty
             raise RuntimeError("the padding at %#x is not empty" % TAP_OUT)
         g.on_detach.append(self.off)
         self.on = True
         g.write(TAP_OUT, bytes(TAP_OUT_SIZE))
-        g.write(TAP_CAVE, cave)
+        if have != cave:
+            g.write(TAP_CAVE, cave)
         g.write(TAP_SITE, tap_call())
         return self
 
@@ -173,21 +178,21 @@ class QueryTap:
             self.g.on_detach.remove(self.off)
         if self.g.mem is None:
             raise RuntimeError("the query tap cannot be removed: detached without the hook")
+        if not self.g.held:
+            print("snap_real: game not held; the query tap is left in "
+                  "(gamectl.py --recover removes it)", file=sys.stderr)
+            return
         untap_query(self.g)
 
 
 def untap_query(g):
-    """Put the call back and clear the stub and its copy, if a tap is there.
-    Returns 1 if the call was patched, else 0."""
-    n = 0
+    """Put the call back if the tap is in. Returns 1 if it was, else 0. The
+    stub and its copy stay: nothing reaches them once the call is back, and
+    clearing code a thread might be in is what this avoids."""
     if g.read(TAP_SITE, 5) == tap_call():
         g.write(TAP_SITE, bytes.fromhex(TAP_SITE_ORIG))
-        n = 1
-    cave = tap_cave()
-    if g.read(TAP_CAVE, len(cave)) == cave:
-        g.write(TAP_CAVE, bytes(len(cave)))
-        g.write(TAP_OUT, bytes(TAP_OUT_SIZE))
-    return n
+        return 1
+    return 0
 
 
 def read_wave2(g):
@@ -379,9 +384,10 @@ def record(g, path, frames, keys=None, csv=None, on_stop=None):
     n, last, written = 0, None, True
     model, model_pl = None, None
     g.set_fixed_step(True)
-    tap = QueryTap(g).__enter__()
+    tap = None
     try:
         step(g)
+        tap = QueryTap(g).__enter__()       # code is patched only while held
         while not frames or n < frames:
             s = Stop(g, p)
             if written:
@@ -426,7 +432,8 @@ def record(g, path, frames, keys=None, csv=None, on_stop=None):
         for name in held:
             inj.up(name)
         try:
-            tap.off()
+            if tap:
+                tap.off()
         except Exception as e:
             print("snap_real: query tap: %s" % e, file=sys.stderr)
         if w is None:
