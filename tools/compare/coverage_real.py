@@ -16,7 +16,9 @@ G_DT only. Writing 0x6e222c at a stop does nothing: 0x4a3390 rewrites it
 before the rider runs (measured, PROBES.md "Census"). HPin instead patches the
 clamp in memory: both clamp constants' loads (0x5100ec, 0x5100fb) read
 0x62f94c (= 1/60) and the `jne` at 0x51010c that keeps an elapsed below the
-clamp is NOPed, so every frame's elapsed is exactly 1/60. Restored on exit.
+clamp is NOPed, so every frame's elapsed is exactly 1/60. Restored on detach, also
+when a signal or atexit detaches (a gamectl detach hook); a pin a killed run
+left is restored by `gamectl.py --recover`, `--unpin`, or the next HPin.
 
 Placement (place()): writes a saved state back into the live game at a stop:
 the player object (0x1a54 bytes), the body (0xc0 bytes: position,
@@ -54,39 +56,62 @@ ONE_60 = 0x62F94C
 
 
 class HPin:
+    """The step pin. On while entered; off() puts the clamp back. off() is also
+    registered as a gamectl detach hook, so a signal (gamectl's handler
+    detaches) or atexit restores the clamp while the game is still held."""
+
     def __init__(self, g):
         self.g = g
         self.on = False
+        self.leftover = False
 
     def __enter__(self):
         g = self.g
         if struct.unpack("<f", g.read(ONE_60, 4))[0] != struct.unpack("<f", struct.pack(
                 "<f", 1 / 60))[0]:
             raise RuntimeError("0x62f94c is not 1/60")
+        got = {a: g.read(a, len(orig) // 2).hex() for a, (orig, new) in H_PATCH.items()}
         for a, (orig, new) in H_PATCH.items():
-            got = g.read(a, len(orig) // 2).hex()
-            if got not in (orig, new):
-                raise RuntimeError("code at %#x is %s, expected %s" % (a, got, orig))
+            if got[a] not in (orig, new):
+                raise RuntimeError("code at %#x is %s, expected %s" % (a, got[a], orig))
+        if any(got[a] == new for a, (orig, new) in H_PATCH.items()):
+            # A killed run's pin: put the originals back before pinning again.
+            self.leftover = True
+            print("coverage_real: the step pin was left on by an earlier run; restored "
+                  "(%s)" % ", ".join("%#x" % a for a, (o, n) in H_PATCH.items()
+                                     if got[a] == n), file=sys.stderr)
+            unpin_h(g)
+        g.on_detach.append(self.off)
+        self.on = True
         for a, (orig, new) in H_PATCH.items():
             g.write(a, bytes.fromhex(new))
-        self.on = True
         return self
 
     def __exit__(self, *exc):
         self.off()
 
     def off(self):
-        if self.on and self.g.mem is not None:
-            for a, (orig, new) in H_PATCH.items():
-                self.g.write(a, bytes.fromhex(orig))
+        """Restore the clamp. Once: a failed write is not retried."""
+        if not self.on:
+            return
         self.on = False
+        if self.off in self.g.on_detach:
+            self.g.on_detach.remove(self.off)
+        if self.g.mem is None:
+            raise RuntimeError("the step pin cannot be restored: detached without the hook")
+        for a, (orig, new) in H_PATCH.items():
+            self.g.write(a, bytes.fromhex(orig))
 
 
 def unpin_h(g):
-    """Put the clamp back if a killed run left it patched."""
+    """Put the clamp back if a killed run left it patched. Returns how many of
+    the three patches were undone."""
+    n = 0
     for a, (orig, new) in H_PATCH.items():
         if g.read(a, len(new) // 2).hex() == new:
             g.write(a, bytes.fromhex(orig))
+            n += 1
+    return n
 
 
 # --- reading and placing ------------------------------------------------------
@@ -223,24 +248,34 @@ class Rig:
     def __init__(self):
         import drive_real
         self.g = gamectl.Game().attach()
-        self.p = tap_real.Proc(self.g.pid)
-        bad = gamectl.check_build(self.p)
-        if bad:
-            raise RuntimeError("not the analysed build (%s)" % bad)
-        self.g.set_fixed_step(True)
-        self.pin = HPin(self.g).__enter__()
-        self.inj = drive_real.Injector(drive_real.Display())
+        try:
+            self.p = tap_real.Proc(self.g.pid)
+            bad = gamectl.check_build(self.p)
+            if bad:
+                raise RuntimeError("not the analysed build (%s)" % bad)
+            self.g.set_fixed_step(True)
+            self.pin = HPin(self.g).__enter__()
+            self.inj = drive_real.Injector(drive_real.Display())
+        except BaseException:
+            snap_real.safe_detach(self.g)     # runs the pin's detach hook
+            raise
         self.held = set()
         self.model = None
 
     def close(self):
+        """Release keys, unpin, detach. Never raises: a dead game must not
+        replace the exception the caller is unwinding with."""
         for k in list(self.held):
-            self.inj.up(k)
+            try:
+                self.inj.up(k)
+            except Exception as e:
+                print("coverage_real: key up %s: %s" % (k, e), file=sys.stderr)
         self.held.clear()
         try:
             self.pin.off()
-        finally:
-            snap_real.safe_detach(self.g)
+        except Exception as e:
+            print("coverage_real: unpin: %s" % e, file=sys.stderr)
+        snap_real.safe_detach(self.g)
 
     def key(self, name, down):
         (self.inj.down if down else self.inj.up)(name)

@@ -176,7 +176,12 @@ board, free surf. Measured unless marked *inference*.
   update's other callees (`0x4b68a0` on `0x6e2a68`, the state handlers at
   `0x516840`, `0x514770`, ...) and the 64-bit tick counter `0x6e2238`
   (`elapsed × 10000`, read at `0x51bbb2`, `0x57b198`, `0x57d924`), so the pin
-  fixes all of those at 1/60 too, not only the body. Restored on detach.
+  fixes all of those at 1/60 too, not only the body. Restored on detach,
+  including a detach by SIGINT/SIGTERM or at exit (the pin is a gamectl
+  detach hook, run while the game is still held); a pin left by a killed run
+  is undone by `gamectl.py --recover`, `coverage_real.py --unpin`, or the next
+  run's `HPin`, which restores the originals first (`test_hpin.py`, offline,
+  against a fake `/proc/<pid>/mem`).
 - **Placement.** `place()` writes back, at a stop, the player object
   (`0x1a54` bytes), the body (`0xc0`), both node matrices and the 13 wave
   globals from a record of the same session. Proof (`--prove`): a standing
@@ -202,8 +207,8 @@ board, free surf. Measured unless marked *inference*.
   not airborne; slow < 4, fast > 10 units/s (body velocity); mid-turn = Left
   or Right held ≥ 18 frames; climbing = velocity z > 2 and z > 2; zone7_top =
   zone 7; air = airborne byte and not 0x54 (rising/falling by velocity y);
-  tube = zone 1. Library frames come from a random-arrow ride of the same
-  session, and the rare ones from a hunt (placed standing frames steered on
+  tube = zone 1 while standing (so not in 54, 2 or airborne). Library
+  frames come from a random-arrow ride of the same session, and the rare ones from a hunt (placed standing frames steered on
   yaw toward +x, 60 attempts). Each trial: place, hold the modifier, press the
   key for 15 frames, record 30 frames.
 
@@ -212,7 +217,12 @@ board, free surf. Measured unless marked *inference*.
 8 keys × 5 modifiers (none, Left, Right, Up, Down) per situation, 5 trials
 per cell, both directions of travel (nose ±x) where the library had both.
 "Reached" = the placed frame was still in the situation (lying + Up counts as
-paddling, so those 40 lying cells never count as reached).
+paddling, so those 40 lying trials, 8 cells, never count as reached).
+"Reached" is generous by construction: `trial()` hands `situations()` a held
+count of 99 frames for every arrow in the modifier, so a placed prone frame
+with Up held counts as paddling and a placed standing frame with Left or
+Right held counts as mid-turn on the first frame, whether or not the rider
+had been paddling or turning before the placement.
 
 | situation | Sebastian | Trestles | Wave House (INDOOR) |
 | --- | --- | --- | --- |
@@ -225,13 +235,25 @@ paddling, so those 40 lying cells never count as reached).
 | zone 7 near the top | 200 (200), +x only | 200 (160) | 200 (200), +x only |
 | airborne rising | 200 (200) | 200 (200) | 200 (200) |
 | airborne falling | 200 (120) | 200 (160) | 200 (160) |
-| tube (zone 1) | 200 (0): one library frame, zone 1 is gone by the next frame | **not reached** (no zone-1 frame) | **not reached** |
+| tube (zone 1) | 200 (0): one library frame (state 59, airborne byte 0); placed, it went to 54 | **not reached**: zone 1 only in 54 | **not reached**: zone 1 only in 54 |
 
-Totals: 7,400 trials (Sebastian 2,400 incl. the superseded lying/paddling
-run, Trestles 1,800, Wave House 1,800).
+Totals: 6,000 trials (Sebastian 2,400 = 1,200 + 800 + 400 incl. the
+superseded lying/paddling run, Trestles 1,800, Wave House 1,800).
 
-**Cells not reached**: the tube on all three beaches; **Bells** (not unlocked:
-the beach map's lock test was found, `0x46be32..0x46be44` reads a per-entry
+**The tube.** Zone 1 does occur in the recordings, but never while riding:
+`coverage_trestles_1` has 1,680 zone-1 rider records, all state 54;
+`coverage_wavehouse_1` 744, all 54; `coverage_sebastian_2` 2,280 in 59
+(airborne byte 1) and 800 in 54 (the libraries likewise: 54, plus at
+Sebastian 38 frames of 59 with the airborne byte 1 and one with 0). So zone 1 is seen only during a wipe-out (54) or the
+airborne 58 → 59, both of which `situations()` excludes from "tube". The one
+Sebastian library frame counted as tube was state 59 with the airborne byte
+0; written back, it went to 54 on the placed frame, so none of its 200
+trials was in the tube. *Inference*: zone 1 is where the lip comes down;
+riding into it standing (a tube ride) was never produced by the random
+library ride or the hunt.
+
+**Cells not reached**: the tube on all three beaches (above); **Bells**
+(not unlocked: the beach map's lock test was found, `0x46be32..0x46be44` reads a per-entry
 byte at `map+0x2d8+24*i`, but the map object was not located in the heap in
 the time given, and the profile was not edited); **a left-breaking beach**
 (not identified: Sebastian, Trestles and Wave House all carry the wave flag
@@ -255,20 +277,43 @@ placements). Only in the demos (no live key produced them): 1, a, c, 14, 17,
 
 ### What each action key does (measured from the transitions)
 
+Counts are presses by outcome within the 30 recorded frames (census.md "Keys")
+or trials per start state (`coverage_*.cells.json`); the transition table
+counts transitions, so the two differ where a press ends in a chain.
+
 - **F**: from 6 (paddling) → 2 → 4a, the stand-up (100 presses); from 4 (the
-  respawn) nothing in 30 frames until paddled into 6 (155 presses), except
-  4 → 2 3 times; while turning, 32 → 29 (F+Left) and 32 → 2a (F+Right),
-  also 4a → 29 / 2a; 4a → e.
+  respawn) mostly nothing in 30 frames (155 presses) or → 6 (55, with Up
+  held), and → 2 on 7 presses and → 5 on 7 (the transition table has 4 → 2
+  five times: F ×4, F+Up ×1); while turning, 32 → 29 (F+Left) and 32 → 2a
+  (F+Right), also 4a → 29 / 2a; 4a → e (19). From 4c (Wave House) → 4f
+  (10/11, like M and N below).
 - **J**: 4a → 23, 1c → 1d, 3d → 3e; then 1d / 3e ↔ 2f while J and the turn
   are held, 2f → 23; 23 / 2f → 25 (airborne, 58 + 24 times) or 23 → 12
-  (31) once J is let go; 23 → 4a under Up (32).
+  (31) once J is let go; 23 → 4a under Up (32). From 2 (the stand-up,
+  Sebastian placements) J ends it, 2 → 4a, on 19/40 trials against 2-5/40 for
+  every other key (those starts are suspect: state 2 is not reproduced by
+  placement, see above).
   *Inference*: J is the jump (ollie); 25 is its air.
-- **G, C, N, M, KP7, KP9**: no state of their own in any situation on the
-  three beaches within 30 frames: their outcomes per cell are those of each
-  other (e.g. standing fast: 3d → 32, 1c → 32, no change), and in the prone,
-  airborne and zone-7 trials their 30 frames are identical to C's. *Inference*:
-  they are trick buttons that need a state the placements did not give (the
-  demos' trick states 14, 17, 35, ... were not reached), or a longer hold.
+- **G, N, M** have a state of their own from **4c** (Wave House, the only
+  beach with 4c starts; 11 trials per key): G → 4e 11/11, N → 4f 11/11,
+  M → 4f 11/11 (and F → 4f 10/11), where C, J, KP7 and KP9 give no change or
+  54 (C 6 / 5, J 9 / 2, KP7 7 / 4, KP9 8 / 3). The census transitions agree:
+  4c → 4e ×11, all with G held; 4c → 4f ×43 (demo ×8, F ×11, N ×12, M ×12,
+  with any arrows); one placement from 32 that went to 4c under the other
+  keys went to 4e under G.
+  *Inference*: 4c (reached through Down, 47 → 4c) is a stance from which G, N
+  and M start tricks 4e / 4f.
+- **C, KP7, KP9**: no state of their own in any situation on the three
+  beaches within 30 frames. In every other start state (4, 4a, 1c, 3d, 32,
+  6, 5, 47, 4e, 57, 12, b, 59, 54; 32 apart from that one trial) G, N and M
+  also give only what C gives:
+  the turn and riding outcomes (e.g. 3d → 32, 1c → 32, no change), and in the
+  prone, airborne and zone-7 trials their 30 frames are identical to C's (the
+  1c / 3d cells show KP7, KP9, M, N with 2-5 more "no change" than C and G;
+  *inference*: the spread of standing placements, which do not repeat).
+  *Inference*: the remaining tricks need a state the placements did not give
+  (the demos' trick states 14, 17, 35, ... were not reached), or a longer
+  hold.
 - **Left / Right**: 4a → 1c / 3d (743 / 388 presses), the turn.
 - **Up**: 4 → 6 and 5 → 6 (paddle); standing, no state of its own.
 - **Down**: 4a → 47 → 4e or 4c; 4e then → 54 (21) or 4c (12).
@@ -287,32 +332,61 @@ for 20 s. Logs `captures/compare/repeat_*.log`, runs
 
 | script | condition | first frame vs the saved next frame | parts by 0.01 | 0.1 | 1 | 5 | states first differ |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 20 s coast (no keys) | regions + globals | exact (both runs) | 11.27 s | 11.27 s | 11.27 s | 11.27 s | 11.27 s |
-| 20 s steered (Left 0.5 s / none 0.67 s / Right 0.5 s / none 0.67 s) | regions + globals | exact | 17.82 s | 17.82 s | 17.82 s | 17.82 s | 17.82 s |
-| ride into a wipe-out (Right 1.5 s, then Up) | regions + globals | exact | never in 20 s | never | never | never | never |
-| 20 s coast | regions only | run 1 off by 0.013 | 0.00 s | 0.97 s | 9.88 s | 11.50 s | 8.93 s |
+| 20 s coast (no keys) | regions + `.data` | positions and state equal; player 42 / 12 words, globals 3,522 / 2,918 words differ (run 0 / 1) | 11.27 s | 11.27 s | 11.27 s | 11.27 s | 11.27 s |
+| 20 s steered (Left 0.5 s / none 0.67 s / Right 0.5 s / none 0.67 s) | regions + `.data` | positions and state equal; player 42 / 36, globals 2,765 / 2,255 | 17.82 s | 17.82 s | 17.82 s | 17.82 s | 17.82 s |
+| ride into a wipe-out (Right 1.5 s, then Up) | regions + `.data` | positions and state equal; player 42 / 36, globals 3,215 / 2,397 | never in 20 s | never | never | never | never |
+| 20 s coast | regions only | run 0 positions equal (player 42 words differ); run 1 off by 0.013 (player 221, body 13, node 7, node2 10, wave 1 words) | 0.00 s | 0.97 s | 9.88 s | 11.50 s | 8.93 s |
 
-- With the globals restored the two runs were **frame-for-frame identical in
-  state and to < 0.01 in position until a respawn**. Coast: both runs wiped
-  out at the same frame (~9.5 s) and moved identically through the wipe-out
-  (≤ 0.002 apart), and run 1 respawned (54 → 4, at x 7.1, z −8.7) at frame
-  676 while run 0 was still in 54: the jump is the respawn teleport, so all
-  four thresholds part at once. Steered: the same, at 17.82 s. The wipe-out
-  script wiped out twice and respawned twice at the same frames in both runs:
-  identical for 20 s. *Inference*: the respawn delay is timed by something
-  neither the regions nor the globals hold (wall clock, or a heap timer).
-- Regions only (the condition written back 20 s after it was saved): the wave
-  stage `0x90e0b8` has moved on, the first frame is already 0.013 off and the
-  runs drift apart steadily: 0.1 by 1 s, 1 by 10 s.
+"Positions and state equal" means node position, body position and the state
+id, |d| = 0 against the saved next frame; it does not mean the frame repeats.
+Counts are from the logs (`repeat_coast.log`, `repeat_steer.log`,
+`repeat_wipe.log`, `repeat_coast_regions.log`).
+
+- **The brief's step was not met.** The brief asked, where the first frame
+  after the write does not repeat, to list the differing words and extend
+  Task 3's region table until it does. That was not done (ruling: the region
+  table stays as it is; this section records the gap instead). Repeatability
+  came only from writing back the whole of `.data`/`.data1` (6.8 MB) on top of
+  the regions. With the regions alone the first frame of the second run was
+  already 0.013 off with 221 player words differing. And even with `.data`
+  restored the first frame is not the saved one beyond positions and state:
+  42 player words differ in run 0 and 12 / 36 / 36 in run 1 (coast / steer /
+  wipe-out; all of them inside the wave-query records `0x4dc..0xadb`, the
+  scratch seen in the placement proof), and 2,255..3,522 words of the
+  restored globals differ from the saved next frame's. Among them are text strings at
+  `0x7bb478`: `ALL_W_1_F_TUM` vs `KS_BASS_STAND_3` (coast run 0) and
+  `TRY PADDLING FORWARD` vs `160` (wipe-out), and more animation names at
+  `0x79a798` (`BOARD` vs `KS_BASS_STAND_3`) and `0x7b5f38`
+  (`ALL_LIE_PADDEL_1B` vs `160`). *Inference*: those are written each frame
+  from heap objects (animation, HUD) the regions and `.data` do not hold.
+- With `.data` restored the two runs stayed **identical in state and within
+  0.002 in position until a respawn that came at different frames**. Coast:
+  both runs wiped out at frame 568 (9.47 s) and moved together through the
+  wipe-out (≤ 0.0016 apart); run 1 respawned (54 → 4, at x 7.1, z −8.7) at
+  frame 676, run 0 at 824: the jump is the respawn teleport, so all four
+  thresholds part at once, at the first respawn. Steered: both wiped out at
+  frame 462 and respawned together at 684 (the first respawn matched), wiped
+  out again together at 978, and parted at the second respawn: run 1 at 1069
+  (17.82 s) while run 0 was still in 54. The wipe-out script wiped out at 221
+  and 860 and respawned at 455 and 949 in both runs: never parted in 20 s.
+  *Inference*: the respawn delay is timed by something neither the regions
+  nor `.data` hold (wall clock, or a heap timer); with matched respawns the
+  runs stay together.
+- Regions only (run 0 written back at once, run 1 20 s after the save): the
+  wave stage `0x90e0b8` has moved on by run 1, its first frame is already
+  0.013 off and the runs drift apart steadily: 0.1 by 1 s, 1 by 10 s.
 - Restoring the globals from a condition saved by an *earlier* attach (the
   game ran unheld in between) hung the game (no frame after the write; it had
   to be restarted), so `--data` refuses `--condition`.
 
-**Yardstick** (finish line 2): from a fully restored condition, the real game
-repeats itself exactly (in state, and under 0.01 in position) until the first
-respawn after a wipe-out (11-18 s in these runs, never in the run whose
-respawns coincided); with only the rider and the 13 wave globals restored it
-parts by 0.1 in ~1 s and by 1 in ~10 s.
+**Yardstick** (finish line 2): from a condition restored with the regions
+*and* the whole of `.data` (not with the regions alone), the real game
+repeats itself in state and within 0.002 in position until a respawn falls on
+different frames in the two runs: at the first respawn in the coast (11.27 s),
+at the second in the steered ride (17.82 s; the first, at 11.4 s, matched),
+and never in 20 s in the wipe-out run, whose two respawns coincided. With only
+the rider and the 13 wave globals restored it parts by 0.1 in ~1 s and by 1
+in ~10 s.
 
 ## Not done / still unknown
 

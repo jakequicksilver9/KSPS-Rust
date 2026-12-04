@@ -127,11 +127,11 @@ def get_standing(rig, settle=60, want=0x4A):
 
 def run(keys, frames, runs, out, condition=None, data=False, state=0x4A, log=print):
     os.makedirs(out, exist_ok=True)
-    rig = cr.Rig()
-    beach = cr.tap_real.beach_name(rig.p) or ""
     note = cr.H_NOTE + "repeat_real.py: "
     results = []
+    rig = cr.Rig()
     try:
+        beach = cr.tap_real.beach_name(rig.p) or ""
         if condition:
             _, recs = snapshot.read(condition)
             recs = list(recs)

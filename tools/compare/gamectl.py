@@ -355,6 +355,9 @@ class Game:
         self.fixed_orig = None
         self.threads = 0
         self.old_handlers = {}
+        # Callables detach() runs first, while the game is still held and
+        # /proc/<pid>/mem still open (a signal goes through detach() too).
+        self.on_detach = []
 
     def attach(self, pid=None):
         pid = one_pid(pid)
@@ -442,6 +445,13 @@ class Game:
     def detach(self):
         """Remove the breakpoint, put the fixed-step bit back as it was, let
         the game go. Safe to call twice."""
+        hooks, self.on_detach = self.on_detach, []
+        if self.mem is not None:
+            for h in reversed(hooks):
+                try:
+                    h()
+                except Exception as e:   # never let a hook keep the game stopped
+                    print("gamectl: detach hook %r: %s" % (h, e), file=sys.stderr)
         if self.helper is not None:
             try:
                 self.helper.stdin.write("detach\n")
@@ -489,7 +499,8 @@ def backup_profile():
 
 def recover(pid=None):
     """After both gamectl processes died: take the breakpoint out (and the
-    fixed-step bit) of a game that is still running."""
+    fixed-step bit, and coverage_real's step pin) of a game that is still
+    running."""
     pid = one_pid(pid)
     p = tap_real.Proc(pid)
     bad = check_build(p)
@@ -506,11 +517,16 @@ def recover(pid=None):
     if fixed & 1:                 # left on by the killed run; live play has it clear
         tr.mem.seek(G_FIXED)
         tr.mem.write(bytes([fixed & ~1]))
+    import coverage_real          # the step pin a killed coverage/repeat run left
+    view = Game()
+    view.mem = tr.mem
+    unpinned = coverage_real.unpin_h(view)
     tr.detach()                   # stops every thread, restores the byte, lets go
     os.kill(pid, signal.SIGCONT)  # in case a group stop was left behind
     print("byte at %#x was %02x, now %02x; fixed-step byte %#x was %02x, now %02x; "
-          "%d threads released" % (BP_ADDR, had, p.read(BP_ADDR, 1)[0], G_FIXED, fixed,
-                                   p.read(G_FIXED, 1)[0], len(os.listdir("/proc/%d/task" % pid))))
+          "%d threads released; step pin: %d patch(es) undone"
+          % (BP_ADDR, had, p.read(BP_ADDR, 1)[0], G_FIXED, fixed, p.read(G_FIXED, 1)[0],
+             len(os.listdir("/proc/%d/task" % pid)), unpinned))
 
 
 def f32(b):
@@ -609,7 +625,7 @@ def main():
                     help="step the live game --frames times and check every frame")
     ap.add_argument("--frames", type=int, default=2000)
     ap.add_argument("--recover", action="store_true",
-                    help="remove a breakpoint left behind by a killed gamectl")
+                    help="remove a breakpoint (and step pin) left behind by a killed gamectl")
     ap.add_argument("--backup", action="store_true",
                     help="back up the profile (save files, *.reg) and print where")
     ap.add_argument("--pid", type=int, default=None)
