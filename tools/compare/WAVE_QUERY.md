@@ -13,6 +13,16 @@ Notation: `M` is the motion object at `player+0x36c`, so `M+x` is
 Every measured statement says so and gives its count. Statements marked
 *inference* are not measured.
 
+**Precision.** The x87 code keeps intermediates on the FPU stack, but the
+results behave as if every operation were rounded to f32. Measured: evaluating
+the breaking line with each add, multiply and divide rounded to f32, in the
+binary's operand order, reproduces the recorded `query_line` bit for bit on
+96.7% of the 13390 standing stage-0 records, with a maximum error of 7.6e-6.
+The same evaluation in f64 has a median error of 3e-5 and a maximum of 3.7e-4.
+*Inference*: the FPU control word is set to 24-bit precision, which is the
+Direct3D default. The other formulas below were checked in f64 and agree to
+about 1e-6, so a port should still round every operation to f32.
+
 ## Call tree
 
 ```text
@@ -24,7 +34,9 @@ FUN_004b2480 board update (general path; steer_mode not 2/6/8, state not 0x58/0x
  |    |                                 FUN_005c1d80 (water velocity), zone = 4
  |    '- FUN_005c0cd0(request)                 the solve
  |         |- FUN_005be2b0(x)                  breaking line ("line")
- |         |    '- mode object vtable slot 1 (only when rw_stage != 0), ripple
+ |         |    |- mode object vtable slot 1 (only when rw_stage != 0)
+ |         |    |    '- vtable slot 2 (the shifted curve)
+ |         |    '- ripple (inline)
  |         |- FUN_005be520(x, line, buf, 1)    cross-section splines for this x
  |         |    |- FUN_005be820(x)             scale oscillator (+ build-phase taper)
  |         |    |- FUN_005be8f0(x)             offset oscillator
@@ -51,13 +63,16 @@ because they write the same record `M+0x338`: `FUN_004b50e0` at `0x4b521f`
 airborne record in `fm_ride`, 270/270). They are outside this document except
 where noted under Edges.
 
+Once per frame, `FUN_005beac0` advances the wave clock and writes the speeds
+the query reads (`rw_rate`, `0x948cac`); see "Wave speeds" below.
+
 ## Inputs
 
 ### The request, built by the board update
 
 | what | where | value |
 | --- | --- | --- |
-| request point `P` | `F+0x9c..0xa4` (block +0..+8) | `body.position + 0.2 * body.orientation.row2`. The vector is `(0, 0, 0.2)` at `0x6e2b28` (static initialiser `0x4ad920`), turned by `FUN_0059a1c0` with the body orientation at `body+0x2c` (row vector times matrix). Measured: `query_x == position.x + 0.2*row2.x` within 1e-5 on 35% of on-water records, median 2.5e-5. The point is built from the position *before* a later write to `body+0x20` in the same update (FIELD_MAP.md, "Remaining unexplained"), so a recorded position reproduces `P` only approximately. Only `P.x` is stored (record +0, `query_point.x`) |
+| request point `P` | `F+0x9c..0xa4` (block +0..+8) | `body.position + 0.2 * body.orientation.row2`. The vector is `(0, 0, 0.2)` at `0x6e2b28` (static initialiser `0x4ad920`), turned by `FUN_0059a1c0` with the body orientation matrix at `body+0x2c` (row vector times matrix). The matrix rows are 16 bytes apart, at `+0x2c`, `+0x3c` and `+0x4c`, so the offset is 0.2 times row 2, which starts at `body+0x4c`. Measured: `query_x == position.x + 0.2*row2.x` within 1e-5 on 35% of on-water records, median 2.5e-5. The point is built from the position *before* a later write to `body+0x20` in the same update (FIELD_MAP.md, "Remaining unexplained"), so a recorded position reproduces `P` only approximately. Only `P.x` is stored (record +0, `query_point.x`) |
 | normal out | block +0x0c | `&M+0x9f4` (`surface_normal`) |
 | water velocity out | block +0x10 | `&M+0x9e8` (`water_velocity`) |
 | zone out | block +0x14 | `&M+0xa48` (`zone`) |
@@ -70,7 +85,13 @@ where noted under Edges.
 | 0, -1, -1 | args 5..7 | arg 5 = 0 disables the "row window" (flag `0x100`); args 6, 7 are its marker indices |
 
 The block also carries, unused by the query, `R*(0,0,0.2)` at +0x24, the
-per-wave beach index (`FUN_005c2550`) at +0x30, body y, 0, 0.1, 0.
+per-wave WAVEDATA index (`FUN_005c2550`, `0x90e42c[5*rw_wave]`) at +0x30,
+body y, 0, 0.1, 0.
+
+Sanity check (`0x4b2774..0x4b2808`): if any component of `P` is not strictly
+inside `(-1e30, 1e30)` (`0x62e5b8`, `0x62e5b4`), all three components of `P`
+are set to 0 before the call. A NaN compares as unordered and takes the same
+branch. Never observed in `fm_ride`.
 
 `FUN_005c25d0` turns the arguments into a flag word: `0x10` if arg 4, `0x08` if
 a record is given, `0x04` if that and `warm`, `0x01` if `on_water`, `0x02`,
@@ -96,21 +117,28 @@ at beach load from `.WAVE`, `.BEACH` or `WAVEDATA.DAT`.
 | `0x949078[16]`, `0x92c654`, `0x951178..0x951277` | f32, u32 | marker-1 ride line: knots, count, coefficients (below) | `FUN_005bc3e0` | no |
 | `0x90e6a4` | f32 | `t_star`: row knot of the first marker-2 or marker-3 point in column-major order (9.0 at Sebastian) | `FUN_005bc3e0` | no |
 | `0x952268 + 32*i`, i < 58 | f32 | marker records: column parameter (static, `0x5b9a00..`), row parameter; `+8` / `+0x18` their grid x (`index_to_x(column)`, mirrored when `0x952a20`) | `FUN_005bcda0` | no |
-| `0x948a58..0x948cab` | object | the ripple (wavemode.rs `Ripple`): knots `0x948c18`, period `0x948c2c`, coefficients `0x948c48..`, enable `*(0x948a88)` (points at `0x684200`, 1) | load | no |
-| `0x92c368` | ptr | installed break-mode object (used only when `rw_stage != 0`) | `FUN_005bd8d0` | no |
+| `0x951088[50]`, count `0x6840c4` (= 50) | f32 | render column table, searched with the query x for record +0x14. It moves at run time. Measured: the x range recorded for each index overlaps its neighbours' across `fm_ride`, which a fixed table could not produce. Mirrored when `rw_flip` | built around `0x5bf69d` through `FUN_005bf930`; also touched by `FUN_005bffb0` | no |
+| `0x950e38[30]`, count `0x6840c8` (= 30) | f32 | render row table, searched with `t` for record +0x18. Measured: the `t` ranges per index are disjoint over all of `fm_ride` (wave 0), consistent with a table that stays fixed for each wave | built around `0x5bf867` through `FUN_005bf930` | no |
+| `0x90e428 + 20*w`, `0x90e42c + 20*w` | u32 | per-wave index table, 5 dwords per wave `w = rw_wave`: `+0` the wave-slot index `i`, `+4` the WAVEDATA record `b` | beach load | no |
+| `0x948a58..0x948cab` | object | the ripple (wavemode.rs `Ripple`, vtable `0x63d1f0`): knots `0x948c18`, period `0x948c2c`, coefficients `0x948c48..`. Enable is `*(0x948a88)`, a pointer to `0x684200` (1 in the image; `FUN_005bd140` saves it, zeroes it during its probe pass, and restores it) | constructor `0x5ba470`, load | no |
+| `0x684310` | u32 | break-mode index (`breakfile.rs` `Mode`: 0 Rush .. 5 BigTongue) | break scheduling (`0x5bc7a4`, `0x5bca85`, `0x5bd5da`, `0x5bd8bb`, `0x5bee9c`) | yes (wave region word 11) |
+| `0x92c368` | ptr | installed break-mode object `= 0x684508[mode]` (see "The mode curve") | `FUN_005bd8d0`, `0x5ba450` | no |
 | `0x6841fc` | u32 | oscillator enable (1 in the image) | static | no |
-| `0x92c6e8 + 0x248*b` slots 10..13 | f32 | `WAVEDATA.DAT` record `b`: offset amp, offset rate, scale amp, scale rate (Sebastian 0.2, 0.5, 0.07, 0.3); `b = 0x90e42c[5*rw_wave]` | parser, file | no |
-| `0x948cac` | f32 | across-wave water speed (`SpeedZ` eased; -5.0 standing at Sebastian) | `FUN_005beac0` | **no** |
+| `0x92c6e8 + 0x248*b` slots 2, 3, 6..13 | f32 | `WAVEDATA.DAT` record `b`: 2, 3 speed scales; 6 SpeedX, 7 SpeedZ, 8, 9 their eases; 10..13 offset amp, offset rate, scale amp, scale rate (Sebastian 12, 4; 5.5, -5.0; 0.5, 2.9; 0.2, 0.5, 0.07, 0.3); `b = 0x90e42c[5*rw_wave]` | parser, file; copied to `0x6842bc/c0/e4/e8`, `0x6841d8/dc` by `FUN_005bb870` | no |
+| `0x948cac` | f32 | across-wave water speed `c` (below) | `FUN_005beac0` | **no** |
 | `0x68455c` | u32 | Newton iteration cap: 25 in the image, set to 37 the first time any query falls back to bisection, never reset | `FUN_005c0cd0` | no |
 | `0x9490c8`, `0x90ccb0`, `0x948d84`, `0x94e6ac` | | lazily built constants: bisection step 0.56 (= 14*0.04), `ceil(log2(0.56) - log2(0.0002)) + 25 = 37` | `FUN_005c0cd0` | no |
 | `0x6842cc` | u32 | if nonzero `FUN_005be2b0` returns the mirrored x unchanged (0 in the image) | static | no |
 | `0x63d228[1000]` | f32 | sine table, `sin(2*pi*(i+0.5)/1000)` (wavemode.rs) | .rdata | no |
-| `0x952a20` | u8 | break-direction flag (mirror) | load | yes (`rw_flip`) |
-| `0x938758` | f32 | `rw_phase` | `FUN_005beac0` | yes |
-| `0x948cc8` | f32 | `rw_rate` | `FUN_005beac0` | yes |
-| `0x949698`, `0x948ec0` | u32, f32 | `rw_wphase`, `rw_wphase_k` | `FUN_005bdfb0` | yes |
-| `0x90e3d4`, `0x90e0b8` | u32, f32 | `rw_stage`, `rw_stage_k` | `FUN_005bece0` | yes |
-| `0x952a2c` | u32 | `rw_wave` (selects the slot and the WAVEDATA record) | | yes |
+| `0x952a20` | u8 | `rw_flip`: break-direction flag (mirror). 1 on every `fm_ride` record | load | yes (word 12) |
+| `0x938758` | f32 | `rw_phase` | `FUN_005beac0` | yes (word 3) |
+| `0x938754` | f32 | `rw_phase_z`, the across-wave clock (`+= dt*c`) | `FUN_005beac0` | yes (word 4) |
+| `0x948cc8` | f32 | `rw_rate` | `FUN_005beac0` | yes (word 5) |
+| `0x948cc0` | f32 | the scaled along-wave speed that `rw_rate` is divided out of | `FUN_005beac0` | yes (word 6) |
+| `0x949698` | u32 | `rw_wphase`: 0 building, 1 standing, 2 closing | `FUN_005bdfb0` | yes (word 1) |
+| `0x948ec0` | f32 | `rw_wphase_k`: progress through the phase | `FUN_005bdfb0` | yes (word 2) |
+| `0x90e3d4`, `0x90e0b8` | u32, f32 | `rw_stage`, `rw_stage_k` | `FUN_005bece0` | yes (words 9, 10) |
+| `0x952a2c` | u32 | `rw_wave` (selects the slot and the WAVEDATA record) | | yes (word 8) |
 
 Constants: 1e30 sanity bound (`0x62e5b4`), 3.0, 6.0, 0.5, 0.1, 1e-4, 0.0002,
 1e-5 (normal threshold), 2.0 and 1.0 (zone-override box), 2*pi, 1000.
@@ -120,12 +148,20 @@ Constants: 1e30 sanity bound (`0x62e5b4`), 3.0, 6.0, 0.5, 0.1, 1e-4, 0.0002,
 Everything below is needed to evaluate the query and is not in any recorded
 region. Smallest covering ranges:
 
-- `0x948cac..0x948caf`: the across-wave speed. Can be recovered approximately
-  as `delta rw_phase_z / dt` (measured -4.995 median, 0.2% off, because
-  `rw_phase_z` is a large f32), or exactly from `K * s'(t)` in recorded records
-  (5.00000, p1..p99 4.99999..5.00001 over 14442 standing records). It ramps
-  during the build phase (`rw_wphase` 0) and is not reproduced there.
+- `0x948cac..0x948caf`: the across-wave speed `c`. It can be recomputed from
+  WAVEDATA and the *previous* record's `rw_wphase`/`rw_wphase_k` (see "Wave
+  speeds"). It can also be recovered from recorded outputs as
+  `-water_velocity.z * s'(t) / Z'(t)`, or roughly as `delta rw_phase_z / dt`
+  (median -4.995 when standing, 0.2% off because `rw_phase_z` is a large f32).
+  Task 2 records it directly.
 - `0x68455c..0x68455f`: the iteration cap (25 or 37; history-dependent).
+- `0x951088..0x95114f` and `0x6840c4..0x6840c7`: the render column table and
+  its count. Its builder has not been read, so `query_render_col` cannot be
+  reproduced without recording the table.
+- `0x950e38..0x950eaf` and `0x6840c8..0x6840cb`: the render row table and its
+  count (needed for `query_render_row`).
+- `0x90e428..0x90e463`: the per-wave index table (3 waves x 20 bytes).
+- `0x684200..0x684203`: the ripple enable that `0x948a88` points at.
 - `0x6840b4..0x6840c3`, `0x6840f4..0x6840f7`, the wave slot
   (`0x930db0 + i*0x2808`, 0x2808 bytes), `0x949848..0x949887`,
   `0x951b78..0x951bb7`, `0x94ee00..0x950dff`, `0x9496a0..0x94979f`,
@@ -133,11 +169,17 @@ region. Smallest covering ranges:
   `0x951178..0x951277`, `0x90e6a4..0x90e6a7`, `0x952268..0x9529a7`: all
   rebuilt from the shipped `.WAVE` / `.BEACH` files (checked: the rebuild
   reproduces the recorded coefficients, below).
-- `0x948a58..0x948cab`: the ripple; rebuilt from the grid by wavemode.rs
-  `Ripple::build`, which must be done in f32 (an f64 period is 2 ulp off and
-  costs ~3e-4 in `line`).
-- `0x92c368` and the mode object it points at: only when `rw_stage != 0`.
-- `0x92c6e8 + 0x248*b`, slots 10..13: `WAVEDATA.DAT`.
+- `0x948a58..0x948cab`: the ripple. It is rebuilt from the grid by wavemode.rs
+  `Ripple::build`, which must run in f32: an f64 period is 2 ulp off and costs
+  about 3e-4 in `line`.
+- `0x92c368`, `0x684508..0x68451f` (the six object pointers), and the mode
+  objects `0x92bcd8`, `0x90d5f0`, `0x92c370`, `0x951fd0`, `0x951bf8`,
+  `0x90e0d0`, each `+0..+0x2ef`. These are only needed when `rw_stage != 0`.
+  They are rebuilt from the grid by `ModeCurve::build`, which matches the
+  binary's slot 0 (below). The six enable words they point at are
+  `0x684204`, `0x6841e0`, `0x684208`, `0x6841e4`, `0x68420c` and `0x6841e8`,
+  all 1 in the image.
+- `0x92c6e8 + 0x248*b`, slots 2, 3 and 6..13: `WAVEDATA.DAT`.
 - `0x6e9998 + 532*player`: the per-player flag in the zone-16 veto (below).
 
 Player-side inputs are all in the `player` region: `M+0x98d`, `M+0x990`, the
@@ -157,21 +199,148 @@ are left alone and the record is not written. Otherwise build the flag word
 ### FUN_005be2b0: the breaking line
 
 Re-checked against the disassembly. wavemode.rs `breaking_line_rippled`
-already states the same arithmetic, and its stage-1/5 weights are confirmed.
+states the same arithmetic, and its stage-1/5 weights are confirmed. Its
+mode curve has one error, in `slot2`, described under "The mode curve".
 
-1. `v = x`, or `v = xhi + xlo - x` when `rw_flip` (`0x952a20`) is set.
-2. If `rw_stage != 0` and the mode object is enabled, `v = mode.slot1(v)`,
-   clamped to `[xlo, xhi]` (not reproduced here).
-3. Ripple (when enabled): `u = v + |rw_phase| + (xhi - xlo)`;
-   `r = u - trunc(u / period) * period`; `L = v + ripple(r) - r`, where
-   `ripple` is the ripple's natural cubic. Then by stage: 0 gives `L`, 1 gives
-   `k*v + (1-k)*L`, 5 gives `(1-k)*v + k*L` (`k = rw_stage_k`), and 2..4 give
-   `v`. Clamp to `[xlo, xhi]`.
-4. Build phase: `s = (v - xlo)/(xhi - xlo)`. Phase 0: `s = min(s + 1 - rw_wphase_k, 1)`.
-   Phase 2: `s = s - rw_wphase_k`, and if negative the result is `xlo`.
-   Result `line = xlo + s*(xhi - xlo)`.
+1. `v = x`, or `v = (xhi + xlo) - x` when `rw_flip` (`0x952a20`) is set.
+   If `0x6842cc` is nonzero, return `v` now (it is 0 in the image).
+2. Mode curve: if `rw_stage != 0` and the dword the mode object's `+0x30`
+   points at is nonzero, `v = clamp(slot1(v), xlo, xhi)`. `slot1` is vtable
+   slot 1 of the object at `0x92c368`, described in "The mode curve" below.
+3. Ripple: if `*(0x948a88)` is nonzero, compute
+   `u = ((xhi - xlo) + |rw_phase|) + v`, `r = u - trunc(u / period) * period`
+   and `L = (ripple(r) + v) - r`, where `ripple` is the ripple's natural cubic
+   (five segments, binary search over its six knots). Then blend by stage,
+   with `k = rw_stage_k`:
+   - stage 0: `L`
+   - stage 1: `(1-k)*L + k*v`
+   - stage 5: `(1-k)*v + k*L`
+   - any other stage: `v`
 
-`line` is in grid (unmirrored) space and is stored at record +8.
+   The result is clamped to `[xlo, xhi]` and called `w`. If the ripple is
+   disabled, step 3 is skipped entirely, with no blend and no clamp, and
+   `w = v`.
+4. Build-phase sweep, applied to `w` (the clamped result of step 3, not the
+   mirrored `v`): `s = (w - xlo) / (xhi - xlo)`.
+   - Phase 0: `s = min((s + 1) - rw_wphase_k, 1)`.
+   - Phase 2: `s = s - rw_wphase_k`; if that is negative, return `xlo`.
+   - Phase 1: `s` is unchanged.
+
+   The result is `line = s*(xhi - xlo) + xlo`.
+
+`line` is in grid (unmirrored) space and is stored at record +8. The
+expressions above are bracketed in the binary's own order. With every
+operation rounded to f32, they reproduce `query_line` on all 17730 on-water
+records to within 3.1e-5, and 96.7% of standing stage-0 records bit for bit
+(measured; table under "Agreement"). Rounding only the stored values, or
+none, leaves errors up to 4e-4. In the reviewer's recomputation of example
+62553, the modulus in step 3 alone moved `line` by 7e-5.
+
+### The mode curve (vtable slots 0, 1 and 2)
+
+The six mode objects are built by static constructors at `0x5ba0d0..0x5ba426`.
+`0x684508[m]` holds a pointer to object `m`:
+
+| m | mode | object | vtable | slot 0 | slot 1 | slot 2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | Rush | `0x92bcd8` | `0x63d1a8` | `0x5c6a60` | `0x5c6d50` | `0x5c6df0` |
+| 1 | BigRush | `0x90d5f0` | `0x63d1b4` | `0x5c6a60` | `0x5c6d50` | `0x5c6df0` |
+| 2 | Surge | `0x92c370` | `0x63d1c0` | `0x5c6a60` | `0x5c6be0` | `0x5c6c40` |
+| 3 | BigSurge | `0x951fd0` | `0x63d1cc` | `0x5c6a60` | `0x5c6be0` | `0x5c6c40` |
+| 4 | Tongue | `0x951bf8` | `0x63d1d8` | `0x5c6f10` | `0x5c7240` | `0x5c6c40` |
+| 5 | BigTongue | `0x90e0d0` | `0x63d1e4` | `0x5c6f10` | `0x5c7240` | `0x5c6c40` |
+
+Object fields used here:
+- `+0x1b4`: pointer to the six multipliers.
+- `+0x1b8`, `+0x1bc`: the two sample columns.
+- `+0x1c0[6]`: knots.
+- `+0x1d8[6]`: values.
+- `+0x1f0`, `+0x208`, `+0x220`, `+0x238`: cubic, quadratic, linear and constant coefficients.
+- `+0x250`: origin.
+- `+0x30`: pointer to the enable dword.
+- Tongue only, the second shape: `+0x25c[6]` knots, with coefficients at `+0x28c`, `+0x2a4`, `+0x2bc` and `+0x2d4`.
+
+The span is the last knot, `+0x1d4`.
+
+**Slot 0** (`0x5c6a60`, rebuilds the curve for the current wave):
+1. `v1 = index_to_x(map(c1))` and `v2 = index_to_x(map(c2))`, where `c1`, `c2` are the two sample columns. Then `delta = v2 - v1`.
+2. Set knot `i` and value `i` both to `delta * mult[i]`.
+3. Find the last knot equal to its predecessor (index 3 for the shipped multipliers `0, .25, .5, .5, 2.75, 3.75`). Raise that knot by `delta`.
+4. Set `origin = v2 - (that raised knot)`.
+5. Fit a natural cubic.
+
+This matches `ModeCurve::build` and `breakfile.rs` `MULTIPLIERS` / `NUDGED_KNOT`. Rechecked against the disassembly.
+
+**Slot 2** (the shifted curve). The shift `s` depends on the stage:
+- stage 1: `2 - k` for Rush/BigRush (`0x5c6df0`), `k` for the others (`0x5c6c40`);
+- stage 5: `k + 1`;
+- otherwise: 1.
+
+Then `u = (x - origin) + (s - 1) * span` and `t = clamp(u, 0, span)`. The result is
+
+    slot2(x) = (curve(t) + x) - t
+
+that is, `x` plus the curve's deviation from the identity at `t`.
+
+**wavemode.rs `ModeCurve::slot2` returns `curve(t) + x` and is missing the
+`- t` term.** The term is the `fsubrp` at `0x5c6d44` / `0x5c6efa`. Measured
+on the 1055 on-water stage-1..5 records of `fm_ride`, using the recorded x:
+- with `- t`, the median error in `line` is 1.1e-5 or less at every stage. In f64, 1012 of 1055 records are within 1e-4. In f32, all 1055 are within 1.5e-5;
+- without it, the median error is 3 to 18 units.
+
+The rest of `ModeCurve` (`shift`, `eval`, `build`) agrees with the binary.
+
+**Slot 1** (the stage blend). Here `c = slot2(x)` and `k = rw_stage_k`.
+- Rush/BigRush (`0x5c6d50`):
+  - stage 1: `(c - x)*k*k + x` (k squared first);
+  - stages 2..4: `c`;
+  - stage 5: `((c - x)*(1-k))*(1-k) + x`;
+  - otherwise: `x`.
+- Surge/BigSurge (`0x5c6be0`):
+  - stages 1..4: `c`;
+  - stage 5: as Rush;
+  - stage 0 or above 5: `x`.
+- Tongue/BigTongue (`0x5c7240`). First `r = second(x)`: the second shape, evaluated at the raw `x` with no clamp and nothing added back. Then:
+  - stage 1: `(1-k)*x + k*r`;
+  - stage 2: `r`;
+  - stage 3: `c*k + (1-k)*r`;
+  - stage 4: `c`;
+  - stage 5: as Rush;
+  - otherwise: `x`.
+
+`ModeCurve::eval` states these same blends. They were checked against the
+disassembly. Only Rush is exercised by `fm_ride` (mode 0 on every
+stage-nonzero record).
+
+### Wave speeds (FUN_005beac0, once a frame)
+
+Let `p = rw_wphase_k`. The function runs *before* that frame's phase update,
+so the `p` and `rw_wphase` it sees are the previous record's values. The
+ease factor is:
+- phase 0: `f(p) = p*(1 + e*(1 - p))`
+- phase 1: `f = 1`
+- phase 2: `f = 1 - p`
+- any other phase: the speeds are not rewritten.
+
+Both speeds are multiplied by grid scales at load and divided by the same
+scales here (`0x92bcbc = slot 2 / (xhi - xlo)` and
+`0x92bcb8 = slot 3 / (zhi - zlo)`). The scales cancel:
+
+    c  = [0x948cac] = SpeedZ (slot 7) * f(p),  e = slot 9  (Sebastian -5.0, 2.9)
+    rw_rate = [0x948cc8] = +/- SpeedX (slot 6) * f(p),  e = slot 8
+
+`rw_rate` is negated when `rw_flip` is set. At stage 5 (with `0x6841f0` = 0)
+the along-wave speed gets an extra `[0x92bcbc] / [*(mode+4) + 0x14]` term.
+`c` does not. Then `rw_phase += dt*rw_rate` and `rw_phase_z += dt*c`.
+
+Measured against `c` recovered from the recorded water velocity on records
+with `|Z'(t)| > 0.5`:
+- building (phase 0, previous record's `p`): 3153 of 3164 within 1e-4, median 4e-7;
+- standing: 12159 of 12169 within 1e-3, median 7e-7.
+
+This agrees with wavemode.rs `WaveVelocity` (rechecked), with one difference.
+That reading leaves out the grid scales because they cancel for `c`. It
+does not mention the one-frame lag.
 
 ### FUN_005be520: the cross-section at `line`
 
@@ -214,7 +383,14 @@ interval is two marker records' row parameters instead. The main call does
 not set it.)
 
 Set-up:
-- `tol2 = d1^2` when `on_water` (the main call always has flag `0x10`), else 1e-4. `slack = d2^2`.
+- `verify = (flag 0x10) or not on_water` (`0x5c0d37..0x5c0d48`). A converged
+  `t` is checked before it is accepted only when `verify` holds.
+- `tol2`:
+  - `d1^2` when `on_water` and `verify`;
+  - 0 when `on_water` and not `verify` (`0x5c0e3c`; unused, since nothing is checked);
+  - 1e-4 when not `on_water`.
+
+  `slack = d2^2`.
 - Warm (flag 4): `t = t0 =` previous record +4. Using the previous record's
   coefficients: `zp0 = Zprev'(t0)`, `ym = on_water ? Yprev(t0) : P.y`,
   `zm = Zprev(t0)`. Cold: `t = t_lo`, `zp0 = 0`.
@@ -243,8 +419,9 @@ Loop:
      `at_hi`.
    - If the old `it` equals the cap `[0x68455c]`, or the solve is stuck, go to
      **Fail**. `it += 1`.
-   - If `|delta| >= 0.0002` repeat. Otherwise, with flag `0x10` set (always
-     in the main call), set `check` and repeat; without it, stop.
+   - If `|delta| >= 0.0002`, repeat. Otherwise, if `verify` holds, set `check`
+     and repeat. If it does not (only an on-water call without flag `0x10`),
+     stop.
 - **Reject** (from 2): if (warm and on_water) or (`at_lo` and `at_hi`): if
   already bisecting, `ok = 0`, stop. Otherwise enter bisection: `t = t_start`,
   `bisect = true`, recompute `at_lo/at_hi`, set the global cap to 37, and set
@@ -256,15 +433,21 @@ Loop:
   it sets `ok = 0` and stops **without re-evaluating** at the new `t`.
 
 So a cold solve tries Newton from `t_lo`, then from `t_hi`, then bisection
-from `t_lo`. A warm on-water solve tries Newton from `t0`, then bisection from
-`t0`.
+from `t_lo`. The airborne call (cold, z-only, `verify` with
+`tol2` = 1e-4) follows the same order. A warm on-water solve tries Newton from
+`t0`, then bisection from `t0`.
 
 Then, with `t` final:
 - Record (flag 8), via `FUN_005c1c60`: +0 `x`, +4 `t`, +8 `line`, +0xc
   segment of `line` in the x knots, +0x10 segment of `t` in the row knots,
-  +0x14 segment of `x` in the render column table `0x951088` (count
-  `0x6840c4`), +0x18 segment of `t` in the render row table `0x950e38` (count
-  `0x6840c8`), +0x1c..+0x21b `buf` (512 bytes).
+  +0x14 segment of the query `x` (not `line`) in the render column table
+  `0x951088` (count `0x6840c4` = 50), +0x18 segment of `t` in the render row
+  table `0x950e38` (count `0x6840c8` = 30), +0x1c..+0x21b `buf` (512 bytes).
+  The four searches use the same halving as below, with one difference: the
+  two grid searches start at `hi = count - 1`, but the two render searches
+  (`0x5c1cf4`, `0x5c1d2a`) start at `hi = count`. So a value past the last
+  render entry gets index `count - 1`, not `count - 2`. With a count of 1 or
+  less, each search returns 0.
 - Point (block +0..+8): `(x, Y(t), Z(t))`. In 2-D, Y and Z come from the
   last evaluation in step 1. In z-only mode, `Y(t)` is evaluated afresh.
 - Normal (flag 2), `FUN_005c1b60`: `n = (0, Z'(t), -Y'(t))`, normalised if
@@ -280,9 +463,13 @@ Then, with `t` final:
   `r`, and round each to the nearer knot (`c+1` if `X[c+1] - line < line - X[c]`;
   a tie stays at `c`; the same for `r` with `t`).
   `zone = slot+0x2000 + r*0x40 + c*4`, the `.WAVE` region value. Then
-  the override: let `xm(i)` be marker record `i`'s grid x (`index_to_x` of
-  its column: `xm(15) = index_to_x(0) = xlo`, `xm(17) = index_to_x(6)`,
-  `xm(40) = index_to_x(4.6)`). If `xm(15) < line < xm(17)` and
+  the override: let `xm(i) = FUN_005c2510(i)`. That function returns the x
+  stored at marker record `i` + 8, or `(xhi + xlo)` minus it when `rw_flip` is
+  set. The stored x is itself mirrored under `rw_flip` (`FUN_005bcda0`), so
+  in both cases `xm(i)` is the grid x `index_to_x(column)`:
+  `xm(15) = index_to_x(0) = xlo`, `xm(17) = index_to_x(6)`,
+  `xm(40) = index_to_x(4.6)`. *Inference*: the `rw_flip = 0` case is read from
+  the code but never measured, since every `fm_ride` record has `rw_flip` = 1. If `xm(15) < line < xm(17)` and
   `|Y(t) - Y(t_star)| < 2` and `|Z(t) - Z(t_star)| < 1`:
   `zone = 16` if `xm(40) < line`, else 15.
 - Return `ok`.
@@ -294,8 +481,14 @@ Then, with `t` final:
 `0x6e9998 + 532*player` is 0, the state is not 0x57, and
 `player+0x34` (mode) is 2 or 5. If `flag71` and zone is 16 and
 `FUN_004b23a0` returns true, zone goes back to its value before the query
-(`zone_prev`) and `M+0x104` (`tube_refused`) is set. On the next update
-`FUN_004f4300` runs on `*(M+0x9c0)+0x1008` and the flag is cleared.
+(`zone_prev`) and `M+0x104` (`tube_refused`) is set. On any later update where
+the veto does not fire and `M+0x104` is still set (`0x4b2b8e..0x4b2bba`), the
+code does three things:
+- sets the byte at `*(M+0x9c0)+0x1a04` to 1 (`0x4b2ba2`);
+- calls `FUN_004f4300` with `this = *(M+0x9c0)+0x1008`;
+- clears `M+0x104`.
+
+That is normally the next update.
 `FUN_004b23a0` reads the break-state copy that `FUN_005c23e0` writes each
 update into `M+0x108..0x11b` (`break_active`, `break_mode`,
 `break_time_left`, `break_stage`, `break_stage_k`). It returns true when:
@@ -369,10 +562,17 @@ The record field names (`query_t`, `query_line`, `query_y_c3_00`, ...,
 - **Fail exit** leaves the output point from the previous evaluation and the
   record `t` from the new step. These are inconsistent by one step (*inference*: not
   observed).
-- **Airborne** (steer_mode 8): `FUN_004b58f0` queries with `P = body.position`,
-  cold, z-only, no check flag (`0x10` clear). Measured: our z-only solve from
-  `t_lo` reproduces `query_t` to median 7e-8 on 269/270 airborne records.
-  `query_point` is not updated.
+- **Airborne** (steer_mode 8): `FUN_004b58f0` calls with `P = body.position`,
+  warm 0, on_water 0 and arg 4 = 0, so flag `0x10` is clear. Because
+  `on_water` is clear, `verify` still holds: a converged `t` is accepted only
+  if `(Z(t) - P.z)^2 < 1e-4`. Otherwise the solve retries from `t_hi`, then
+  bisects from `t_lo`. `query_point` is not updated.
+
+  Measured: this solve, with `P` taken from the recorded body position,
+  reproduces `query_t` within 1e-4 on 260 of 270 airborne records, median
+  7e-8. On the other 10, `query_x` differs from the recorded body x by 0.13 to
+  0.18, so the body was moved after the query in that update and `P` cannot
+  be rebuilt.
 
 ## Worked examples
 
@@ -407,14 +607,59 @@ written above. The scratch script (f64 except the ripple, which is f32 from
 
 All three agree to 1e-4. The largest error is 4.2e-6, in a 35-unit velocity.
 
+### Break in progress: frame 57955 (Rush, stage 2)
+
+This example uses the same inputs and method as the three above, plus mode 0
+(Rush, wave region word 11) and the mode curve from slot 0 on this grid:
+`delta = 12.820509`, `origin = -5.433610`, `span = 48.076910`.
+
+| | frame 57955 |
+| --- | --- |
+| state, mode `0x34`, wave, phase, stage, `rw_stage_k`, `rw_flip` | 0x24, 2, 0, 1, **2**, 0.493089, 1 |
+| body position, row 2 | (28.409678, -0.431046, -0.257072), (-0.733825, 0.039719, -0.678176) |
+| `P` | (28.262912, -0.423102, -0.392707) |
+| warm, `t0`, `d1` | 1, 1.897815, 1.210106 |
+| `rw_phase`, `rw_wphase_k` | -1970.720581, 0.046700 |
+| mirror: `v = (xhi + xlo) - P.x` | 11.118498 |
+| slot 2: `s`, `u = (v - origin) + (s-1)*span`, `t` | 1, 16.552108, 16.552108 (inside `[0, span]`) |
+| `curve(t)`, `slot2 = (curve(t) + v) - t` | 5.677549, 0.243939 |
+| slot 1 (Rush, stage 2) = slot 2, clamped | 0.243939 |
+| ripple | skipped by the stage-2 blend; phase 1, so no sweep |
+| `line` recorded / computed | 0.243938 / 0.243939 (8.6e-7 in f64; 3.8e-6 with per-operation f32 rounding) |
+| without the `- t` term (wavemode.rs today) | `curve(t) + v = 16.796` (off by 16.55) |
+| scale, offset | 1.069972, 0.091357 |
+| coefficients, max err over segments 0..13 | 2.1e-6 |
+| step-1 evaluations, `ok` | 4, 1 |
+| `t` | 1.856088 (9.4e-8) |
+| `query_point` | (28.262913, -0.423101, -0.392707) (3.3e-7) |
+| `surface_normal` | (0, 0.998590, 0.053084) (4.1e-8) |
+| `water_velocity` | (5.5, -0.247647, 4.658549) (6.2e-7); `s'(t)` = 7.7695 |
+| cells → rounded | 4, 1 → (row 2, col 5) |
+| zone: table → final | 9 → 9. The override fails on `dz = -2.863` (needs a magnitude under 1), even though `xlo < line < 2.0078` |
+| `t_ride`, `surface_point` | 11.079375 (7.9e-8); (28.262913, 2.246608, 7.166630) (7.4e-7) |
+
+Every output agrees to 1e-4. The largest error is 3.8e-6 (`line`, f32 model).
+
 ### Agreement over the whole recording (measured)
 
 - Coefficients rebuilt from the grid at the *recorded* `line`: median 8e-7,
   p99 4.4e-4 (sine-bucket boundaries computed in f64 rather than the game's
   x87), on the `rw_wave` 0 stage-0 sample. Wave 1 and 2 records need the
   `.BEACH` rows B/C (scales 1.0, 1.05).
-- `line` from `query_x` (stage 0, 16942 records): 85% within 1e-4, median
-  2.4e-5, max 3.7e-4.
+- `line` from `query_x`, with every operation rounded to f32, over all 17730
+  on-water records:
+
+  | stage, phase | records | bit-exact | max err |
+  | --- | --- | --- | --- |
+  | 0, building | 3285 | 99.2% | 3.1e-5 |
+  | 0, standing | 13390 | 96.7% | 7.6e-6 |
+  | 1 | 600 | 85.3% | 1.5e-5 |
+  | 2 | 150 | 72.0% | 1.5e-5 |
+  | 3, 4 | 1 + 1 | 100% | 0 |
+  | 5 | 303 | 86.5% | 3.8e-6 |
+
+  The same evaluation in f64 reaches only 83% within 1e-4 on the standing
+  records (median 3e-5, max 3.7e-4).
 - Solve, given the recorded coefficients and the previous record: `t` within
   1e-4 on 87% of all ride records, and on 99.6% of the 4331 where `P.x`
   reconstructs to 2e-6 (median 5e-8). The rest is the reconstruction of `P.y`,
@@ -427,15 +672,50 @@ All three agree to 1e-4. The largest error is 4.2e-6, in a 35-unit velocity.
   other 10 are wipe-out frames off the main path.
 - End to end from `query_x` on stage-0 standing records (13389): every output
   within 1e-4 on 59%. Zone, cells and `x` are 100%. `t` 85%, `query_point`
-  85%, `water_velocity` 72%. The losses come from `line` (83%) and the `P`
-  reconstruction.
+  85%, `water_velocity` 72%. The losses come from `line` (83%, computed in f64
+  for this run, before the f32 result above was found) and from rebuilding `P`.
+- Across-wave speed `c` from the "Wave speeds" formula: 3153 of 3164 building
+  records within 1e-4, 12159 of 12169 standing records within 1e-3 (both
+  medians under 1e-6).
+
+## Existing readings, rechecked
+
+Each item below was checked against the disassembly in this task.
+
+- **crates/ksp-formats/src/wavemode.rs**
+  - Rechecked and confirmed:
+    - `Ripple::apply` and `Ripple::build`.
+    - The stage-0/1/5 ripple blend and the phase sweep in `breaking_line_rippled`.
+    - `ModeCurve::build`, `shift` and `eval` (slots 0 and 1).
+    - `sine_table`.
+    - `WaveVelocity`. It leaves out the grid scales, which cancel, and the one-frame lag in `p`.
+  - Wrong:
+    - `ModeCurve::slot2` is missing `- t`.
+    - `Oscillators::scale` has the sign `1 -`; it should be `1 +`.
+  - Outdated: the doc comment on `breaking_line` still says the ripple table is unidentified.
+- **crates/ksp-formats/src/breakfile.rs**: `MULTIPLIERS` and `NUDGED_KNOT` match slot 0 (`+0x1b4` pointer, last repeated knot). Confirmed.
+- **crates/ksp-formats/src/wave.rs**
+  - `marker_spline` fits the marker-1 points' own `(x, z)`. The engine's ride line (`FUN_005bc3e0`, read by `FUN_005c22b0`) instead uses:
+    - the column's x knot as the knot;
+    - the row knot as the value;
+    - end points padded out to `xlo` and `xhi`.
+  - `zone_thresholds` / `zone_at` reproduce `FUN_005c0030`, a different classifier. They are not the zone the query writes.
+- **crates/ksp-viewer/src/wave.rs**
+  - `ride_row` treats the ride-line value as a z. It is a row parameter.
+  - The `across_flow` comment says the `1/s'(t)` factor "is not part of the flow". For this query's water velocity it is.
+  - The `normal_at` comment describes an along-crest lean from `0x948cac`. The query's normal has x = 0 exactly. Both `0x948cac` and `-rw_rate` enter only the water velocity.
 
 ## Not established
 
-- The mode object's slot 1 (stage != 0) is cited from wavemode.rs and not
-  re-checked here, so no worked example has a break in progress.
-- `0x948cac` during the build phase (the ease in `FUN_005beac0`).
 - The per-player word `0x6e9998 + 532*player` in the veto (assumed 0: the
   veto then explains every refusal in `fm_ride`).
 - What `FUN_004f4300` does with a refused tube.
-- The render tables `0x951088` / `0x950e38` behind `render_col/row`.
+- The builder of the render column table `0x951088`, which moves at run time
+  (code around `0x5bf69d`, `FUN_005bf930`, `FUN_005bffb0`). Until it is read,
+  `query_render_col` needs the table recorded. The row table `0x950e38` looks
+  fixed for each wave but its builder is not read either.
+- The Surge and Tongue slot-1 blends are read from the code only. `fm_ride`
+  breaks in Rush mode only.
+- The stage-5 extra term in the along-wave speed
+  (`[0x92bcbc] / [*(mode+4)+0x14]`) is read but not measured. `rw_rate` is
+  recorded, so the query does not need it.
