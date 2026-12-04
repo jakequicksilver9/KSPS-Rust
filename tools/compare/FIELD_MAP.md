@@ -153,6 +153,28 @@ cross-section spline coefficients, from `+0x1c`). The flags around them:
 break-state copy `break_active`, `break_mode`, `break_time_left`,
 `break_stage`, `break_stage_k` (`0x474..0x484`).
 
+## The rider-update words (RIDER_STEP.md)
+
+Named from the state handlers and the board update (role `state`;
+RIDER_STEP.md has the code addresses and the measurements):
+
+| offset | name | what |
+| --- | --- | --- |
+| `0x15b8` | `input_class` | class written by the classifier `FUN_004cd8c0` |
+| `0x15bc` | `input_class_prev` | the class before reclassifying |
+| `0x15c0` | `class_changed` | 1 when the class changed or the rider left zone `0xe`; sends `0x1c`/`0x3d` to `0x32` |
+| `0x15cc` | `steer_abs` | `abs(steer_cached)`, the turn amount of `0x1c`/`0x3d` |
+| `0x15d0` | `class_zone_prev` | the zone at the classification before last |
+| `0x15d4` | `class_zone` | the zone at the last classification |
+| `0x15dc` | `sm_clock` | `+= h` once per frame |
+| `0x1844` | `sm_done` | frame-done byte of the state-machine loop |
+| `0x1848` | `sm_pass_timer` | `+= h` per state-machine pass, 0 while `stick_y < -0.85` |
+| `0x1a04` | `zone_exit_pending` | sends the rider to state `0x24` |
+| `0xda4` | `backward_timer` | `M+0xa38`, the crash test's riding-backwards timer |
+| `0xda8` | `wipe_timer` | `M+0xa3c`, time wiped before the respawn |
+| `0xdb0` | `respawn_clock` | falls by h from 0 after a respawn |
+| `0xddc` | `lean_integral` | `M+0xa70`, the denominator of the orientation's up-vector blend |
+
 ## Required entries
 
 | required | entry | confidence |
@@ -163,7 +185,7 @@ break-state copy `break_active`, `break_mode`, `break_time_left`,
 | mass | `body+0x00` `mass`, `body+0x04` `inv_mass` | confirmed, inferred |
 | state id | `player+0x2c` `state` | confirmed |
 | previous state | `player+0x30` `base_state`: the state latched when a state arm commits (57 sites copy +0x2c into it, mostly after an animation start; 0x4da539 saves the old state there before forcing 0x4a). Current state or the state before the last transition on 17987/17999 ride records; through 0x1c/0x3d -> 0x32 carves it holds 0x1c/0x3d. Not a one-frame-lagged copy (14900/17999). `player+0x38` `mode_copy` is the latched previous mode (0x4da529) | inferred |
-| state timer / frame counter | **not found** in `player` or `body`: no word resets to <= 1.5 h at >50% of the 5522 state changes in `fm_ride` and otherwise rises by h (or by 1 per frame); only the idle timer `0x18e0` comes close. Timers that rise by h but do not reset on state changes: `0xfe0`, `0x15dc`, `0x1848` (unknown); `0xdb0` falls by h from 0 after a respawn | — |
+| state timer / frame counter | **not found** in `player` or `body`: no word resets to <= 1.5 h at >50% of the 5522 state changes in `fm_ride` and otherwise rises by h (or by 1 per frame); only the idle timer `0x18e0` comes close. Timers that rise by h but do not reset on state changes: `0xfe0` (unknown), `0x15dc` `sm_clock`, `0x1848` `sm_pass_timer`; `0xdb0` `respawn_clock` falls by h from 0 after a respawn | — |
 | airborne | `player+0x454` `airborne` (u8); bytes 0x455..0x457 listed unknown (0x455 changes in wipe-outs, 0x456/0x457 only in demos) | confirmed |
 | zone and query block | `zone`, `zone_prev`, `surface_normal`, `water_velocity`, `query_point`, `query2_point`, `surface_point`, `query_cell_a/b`, `query_t`, `query_line`, record words (`query_*`, `query2_*`, `line_query_*`), `query_ok_flags` | zone/zone_prev confirmed; the rest inferred |
 | lean / turn accumulators | `lean` `0xd20`, `lean_rate` `0xd1c`, `steer_amount` `0xd18`, `lean_max_deg` `0x448`, `turned` `0xdc4`, `turned_abs` `0xdc0`, `turn_scale` `0x44c`, `lean_step` `0x15c4` | inferred |

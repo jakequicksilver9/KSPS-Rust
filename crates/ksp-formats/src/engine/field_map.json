@@ -4290,28 +4290,28 @@
   "region": "player",
   "offset": 3492,
   "type": "f32",
-  "name": "unk_player_0da4",
-  "role": "unknown",
+  "name": "backward_timer",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Motion object player+0x36c, +0xa38. motion object player+0x36c, +0xa38 (+0xa38): accumulated at 0x4b0ef1, zeroed at 0x4b1018/0x4b1045; 0 at almost every state change. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 79 changes (76 while riding), 74 distinct, range 0..0.3355, changes by state 4a:38 32:18 1c:16 4:3, dt-steps 0, h-steps 74. Meaning not established."
+  "evidence": "RIDER_STEP.md: M+0xa38; the crash test FUN_004b0dd0 accumulates it while the board points backwards (zones 3..0xe) and crashes with code 9 / state 0x53 when it runs out; zeroed otherwise. Was Motion object player+0x36c, +0xa38. motion object player+0x36c, +0xa38 (+0xa38): accumulated at 0x4b0ef1, zeroed at 0x4b1018/0x4b1045; 0 at almost every state change. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 79 changes (76 while riding), 74 distinct, range 0..0.3355, changes by state 4a:38 32:18 1c:16 4:3, dt-steps 0, h-steps 74. Meaning not established."
  },
  {
   "region": "player",
   "offset": 3496,
   "type": "u32",
-  "name": "unk_player_0da8",
-  "role": "unknown",
+  "name": "wipe_timer",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Motion object player+0x36c, +0xa3c. Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 4 changes (2 while riding), 3 distinct, values 0x0, 0x31856289, 0xd2e7365, by state 5:2 a:2. Meaning not established."
+  "evidence": "RIDER_STEP.md: M+0xa3c; the board update adds h while wiped (M+0xa08) and respawns (FUN_004b0110) once it passes M+0xa40. Was Motion object player+0x36c, +0xa3c. Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 4 changes (2 while riding), 3 distinct, values 0x0, 0x31856289, 0xd2e7365, by state 5:2 a:2. Meaning not established."
  },
  {
   "region": "player",
   "offset": 3504,
   "type": "f32",
-  "name": "unk_player_0db0",
-  "role": "unknown",
+  "name": "respawn_clock",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Motion object player+0x36c, +0xa44. Decreases by the player step h every update (h-steps 13218); reset to 0 at a respawn. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 13244 changes (12236 while riding), 13220 distinct, range -61..0, changes by state 4a:5293 1c:2814 32:2285 3d:1780, dt-steps 0, h-steps 13218. Meaning not established."
+  "evidence": "RIDER_STEP.md: falls by h from 0 after a respawn. Was Motion object player+0x36c, +0xa44. Decreases by the player step h every update (h-steps 13218); reset to 0 at a respawn. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 13244 changes (12236 while riding), 13220 distinct, range -61..0, changes by state 4a:5293 1c:2814 32:2285 3d:1780, dt-steps 0, h-steps 13218. Meaning not established."
  },
  {
   "region": "player",
@@ -4371,10 +4371,10 @@
   "region": "player",
   "offset": 3548,
   "type": "f32",
-  "name": "unk_player_0ddc",
-  "role": "unknown",
+  "name": "lean_integral",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Motion object player+0x36c, +0xa70. motion object player+0x36c, +0xa70 (+0xa70): set to 1.0 at 0x4b0438/0x4b2ec9, multiplied and stored at 0x4b43fc/0x4b440e. Measured 1..75. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 8178 changes (7709 while riding), 7872 distinct, range 1..74.93, changes by state 1c:2945 3d:2610 32:1739 54:459, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: M+0xa70; the board update adds |steer_amount| * lean_max * pi/180 * h / 0.4 every grounded frame (0x4b43b7..0x4b440e) and resets it to 1 on landing (0x4b2ec9). The settle weight is max(|lean| / lean_integral, 0.5). Exact on 13712 fm_ride pairs. Was Motion object player+0x36c, +0xa70. motion object player+0x36c, +0xa70 (+0xa70): set to 1.0 at 0x4b0438/0x4b2ec9, multiplied and stored at 0x4b43fc/0x4b440e. Measured 1..75. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 8178 changes (7709 while riding), 7872 distinct, range 1..74.93, changes by state 1c:2945 3d:2610 32:1739 54:459, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
@@ -5280,28 +5280,28 @@
   "region": "player",
   "offset": 5560,
   "type": "u32",
-  "name": "unk_player_15b8",
-  "role": "unknown",
+  "name": "input_class",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 1 changes (1 while riding), 2 distinct, values 0x1, 0x54484749, changes by state 3d:1, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: the classifier FUN_004cd8c0 writes the input class here (5 G+F, 2 G, 0xe J, 7 trick flag 0x1913, 0xf C, 4 F, 1 stick held, else unchanged); read by the 0x32 re-pick to choose the pick state. Was fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 1 changes (1 while riding), 2 distinct, values 0x1, 0x54484749, changes by state 3d:1, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
   "offset": 5564,
   "type": "u32",
-  "name": "unk_player_15bc",
-  "role": "unknown",
+  "name": "input_class_prev",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 1 changes (1 while riding), 2 distinct, values 0x1, 0x5f544143, changes by state 3d:1, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: FUN_004cd8c0 copies input_class here before reclassifying. Was fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 1 changes (1 while riding), 2 distinct, values 0x1, 0x5f544143, changes by state 3d:1, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
   "offset": 5568,
   "type": "u32",
-  "name": "unk_player_15c0",
-  "role": "unknown",
+  "name": "class_changed",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 69 changes (69 while riding), 3 distinct, values 0x0, 0x203d2033, 0x1, changes by state 32:34 1c:30 3d:5, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: FUN_004cd8c0 sets 1 when the class differs from input_class_prev or the rider just left zone 0xe (0x15d0 == 0xe, 0x15d4 != 0xe, not a trick maneuver, class not 4/5), else 0; 0x1c/0x3d go to 0x32 when it is set. Exact on 13711/13711 fm_ride riding pairs. Was fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 69 changes (69 while riding), 3 distinct, values 0x0, 0x203d2033, 0x1, changes by state 32:34 1c:30 3d:5, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
@@ -5325,37 +5325,37 @@
   "region": "player",
   "offset": 5580,
   "type": "u32",
-  "name": "unk_player_15cc",
-  "role": "unknown",
+  "name": "steer_abs",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 1693 changes (1693 while riding), 3 distinct, values 0x3f800000, 0x0, 0x5f485345, changes by state 1c:779 32:578 3d:332 24:4, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: FUN_004cd8a0 stores |steer_cached| here; the turn amount passed to FUN_004aefb0 by 0x1c/0x3d. Was fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 1693 changes (1693 while riding), 3 distinct, values 0x3f800000, 0x0, 0x5f485345, changes by state 1c:779 32:578 3d:332 24:4, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
   "offset": 5584,
   "type": "u32",
-  "name": "unk_player_15d0",
-  "role": "unknown",
+  "name": "class_zone_prev",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 550 changes (550 while riding), 8 distinct, values 0x4847494c, 0xb, 0x9, changes by state 1c:290 3d:248 4a:12, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: FUN_004cd8c0 shifts class_zone into it before storing the current zone. Was fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 550 changes (550 while riding), 8 distinct, values 0x4847494c, 0xb, 0x9, changes by state 1c:290 3d:248 4a:12, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
   "offset": 5588,
   "type": "u32",
-  "name": "unk_player_15d4",
-  "role": "unknown",
+  "name": "class_zone",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 553 changes (553 while riding), 8 distinct, values 0x54414354, 0xb, 0x9, changes by state 1c:242 3d:239 4a:38 32:34, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: FUN_004cd8c0 stores the zone (player+0xdb4) here on every classification. Was fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 553 changes (553 while riding), 8 distinct, values 0x54414354, 0xb, 0x9, changes by state 1c:242 3d:239 4a:38 32:34, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
   "offset": 5596,
   "type": "f32",
-  "name": "unk_player_15dc",
-  "role": "unknown",
+  "name": "sm_clock",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Increases by h while standing; 0..68. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 14566 changes (14546 while riding), 14556 distinct, range 0..68.22, changes by state 4a:5409 1c:3183 3d:2741 32:2393, dt-steps 0, h-steps 14556. Meaning not established."
+  "evidence": "RIDER_STEP.md: FUN_004d6f30 adds h once per frame. Was Increases by h while standing; 0..68. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 14566 changes (14546 while riding), 14556 distinct, range 0..68.22, changes by state 4a:5409 1c:3183 3d:2741 32:2393, dt-steps 0, h-steps 14556. Meaning not established."
  },
  {
   "region": "player",
@@ -5442,19 +5442,19 @@
   "region": "player",
   "offset": 6212,
   "type": "u32",
-  "name": "unk_player_1844",
-  "role": "unknown",
+  "name": "sm_done",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 5 changes (3 while riding), 7 distinct, values 0x4e4e4501, 0x1, 0x57ffaa01, by state a:3 5:2. Meaning not established."
+  "evidence": "RIDER_STEP.md: frame-done byte of the state-machine driver FUN_004d6f30: cleared once per frame, set by the handler that ends the frame; the driver loops passes until it is set (0x4d73c3). Was Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 5 changes (3 while riding), 7 distinct, values 0x4e4e4501, 0x1, 0x57ffaa01, by state a:3 5:2. Meaning not established."
  },
  {
   "region": "player",
   "offset": 6216,
   "type": "f32",
-  "name": "unk_player_1848",
-  "role": "unknown",
+  "name": "sm_pass_timer",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Increases by h while standing; dropped from 18.9 to 10.0 at a take-off. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 14556 changes (14546 while riding), 14553 distinct, range 10.02..113.6, changes by state 4a:5409 1c:3183 3d:2741 32:2393, dt-steps 0, h-steps 11474. Meaning not established."
+  "evidence": "RIDER_STEP.md: FUN_004cf580 adds h on every pass of the state machine (0 while stick_y < -0.85); measured rising by passes x h on 13712 fm_ride pairs. Was Increases by h while standing; dropped from 18.9 to 10.0 at a take-off. fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 14556 changes (14546 while riding), 14553 distinct, range 10.02..113.6, changes by state 4a:5409 1c:3183 3d:2741 32:2393, dt-steps 0, h-steps 11474. Meaning not established."
  },
  {
   "region": "player",
@@ -5550,10 +5550,10 @@
   "region": "player",
   "offset": 6660,
   "type": "u32",
-  "name": "unk_player_1a04",
-  "role": "unknown",
+  "name": "zone_exit_pending",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 6 changes (6 while riding), 2 distinct, values 0xffffff00, 0xffffff01, changes by state 24:3 4a:2 3d:1, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "RIDER_STEP.md: byte; the FUN_004cf580 prologue sends the rider to state 0x24 (mode 2) when it is set. Set the frame after tube_refused (player+0x470) was 1 (3 fm_ride pairs). Was fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 6 changes (6 while riding), 2 distinct, values 0xffffff00, 0xffffff01, changes by state 24:3 4a:2 3d:1, dt-steps 0, h-steps 0. Meaning not established."
  },
  {
   "region": "player",
