@@ -149,9 +149,12 @@ the prefixes `query_` (M+0x338), `query2_` (M+0x11c) and `line_query_`
 `+0x10` `cell_b`, `+0x14` `render_col`, `+0x18` `render_row`, then
 `y_c3_00..15`, `y_c2_*`, `y_c1_*`, `y_c0_*`, `z_c3_*` .. `z_c0_*` (the
 cross-section spline coefficients, from `+0x1c`). The flags around them:
-`query_ok_flags` (`player+0xcf8`), `tube_refused` (`0x470`), and the
-break-state copy `break_active`, `break_mode`, `break_time_left`,
-`break_stage`, `break_stage_k` (`0x474..0x484`).
+`query_ok_flags` (`player+0xcf8`), `tube_refused` (`0x470`, a byte), and the
+break state `break_active` (`0x474`, a byte: `rw_stage != 0`), `break_mode`,
+`break_time_left`, `break_stage`, `break_stage_k` (`0x474..0x484`), written
+each board update by `FUN_005c23e0`. `break_stage_k` is not a copy of
+`rw_stage_k`: `FUN_005c23e0` recomputes the progress through the stage and
+writes 1.0 when the stage's duration is 0.
 
 ## The rider-update words (RIDER_STEP.md)
 
