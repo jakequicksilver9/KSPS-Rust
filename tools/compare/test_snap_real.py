@@ -38,7 +38,8 @@ def rec(frame, at=None):
     struct.pack_into("<f", body, 0, MASS)
     struct.pack_into("<3f", body, 0x6C, *(v * MASS for v in VEL))
     regions = {"player": bytes(player), "node": bytes(node), "node2": bytes(0x40),
-               "body": bytes(body), "wave": bytes(52), "view": bytes(0x80)}
+               "body": bytes(body), "wave": bytes(52), "view": bytes(0x80),
+               "wave2": bytes(snap_real.WAVE2_SIZE)}
     return snapshot.Record(frame, frame * DT, f32(DT), 0, 0.0, 0.0, 0, regions)
 
 
@@ -78,7 +79,7 @@ class CheckTest(unittest.TestCase):
         recs[0] = r._replace(regions=dict(r.regions, body=bytes(0x80)))
         res = run(recs, self.tap)
         self.assertEqual(res["frames strictly consecutive"], (7, 8))
-        self.assertEqual(res["rider records carry all six regions at their sizes"], (8, 9))
+        self.assertEqual(res["rider records carry every region at its size"], (8, 9))
 
     def test_motion_residuals_zero_for_steady_motion(self):
         before, after, ratio = snap_real.motion_residuals([rec(f) for f in range(100, 110)])
@@ -98,6 +99,103 @@ class CheckTest(unittest.TestCase):
         recs = [rec(f) for f in range(100, 103)]
         recs[1] = recs[1]._replace(flags=snapshot.WRITTEN)
         self.assertEqual(snap_real.motion_residuals(recs), ([], [], []))
+
+
+class Wave2Test(unittest.TestCase):
+    def test_wave2_region_roundtrip(self):
+        """A record carrying wave2 writes and reads back byte for byte."""
+        import random
+        import tempfile
+        rnd = random.Random(7)
+        wave2 = bytes(rnd.randrange(256) for _ in range(snap_real.WAVE2_SIZE))
+        r = rec(100)
+        regions = [r.regions[n] if n != "wave2" else wave2 for n, _ in snap_real.REGIONS]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "w2.snap")
+            w = snapshot.Writer(path, HEADER)
+            w.write(r.frame, r.clock, r.dt, 0, 0.0, 0.0, 0, regions)
+            w.write(r.frame + 1, r.clock, r.dt, snapshot.NO_RIDER, 0.0, 0.0, 0, None)
+            w.close()
+            header, recs = snapshot.read(path)
+            recs = list(recs)
+        self.assertEqual([x["name"] for x in header["regions"]][-1], "wave2")
+        self.assertEqual(recs[0].regions["wave2"], wave2)
+        for n, _ in snap_real.REGIONS:
+            self.assertEqual(recs[0].regions[n], r.regions[n] if n != "wave2" else wave2)
+        self.assertEqual(len(recs), 2)
+
+    def test_layout_is_contiguous_and_in_order(self):
+        lay = snap_real.wave2_layout()
+        self.assertEqual(list(lay)[:3], ["c", "iter_cap", "render_cols"])
+        self.assertEqual(list(lay)[-1], "request")
+        o = 0
+        for name, (off, n) in lay.items():
+            self.assertEqual(off, o, name)
+            o += n
+        self.assertEqual(o, snap_real.WAVE2_SIZE)
+
+
+class QueryTapTest(unittest.TestCase):
+    """The query tap against a fake /proc/<pid>/mem (test_hpin's)."""
+
+    def game(self, site=None):
+        from test_hpin import game
+        g, m = game()
+        m.put(snap_real.TAP_SITE, site or bytes.fromhex(snap_real.TAP_SITE_ORIG))
+        return g, m
+
+    def test_tap_and_off(self):
+        g, m = self.game()
+        tap = snap_real.QueryTap(g).__enter__()
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5), snap_real.tap_call())
+        cave = snap_real.tap_cave()
+        self.assertEqual(m.get(snap_real.TAP_CAVE, len(cave)), cave)
+        self.assertLess(snap_real.TAP_CAVE + len(cave), 0x62E000)   # .rdata starts there
+        tap.off()
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5).hex(), snap_real.TAP_SITE_ORIG)
+        self.assertEqual(m.get(snap_real.TAP_CAVE, len(cave)), bytes(len(cave)))
+        self.assertEqual(g.on_detach, [])
+
+    def test_detach_removes_it(self):
+        g, m = self.game()
+        snap_real.QueryTap(g).__enter__()
+        g.detach()
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5).hex(), snap_real.TAP_SITE_ORIG)
+
+    def test_leftover_and_foreign(self):
+        g, m = self.game()
+        snap_real.QueryTap(g).__enter__()
+        g.on_detach.clear()                   # a killed run: the tap stays in
+        tap = snap_real.QueryTap(g).__enter__()
+        self.assertTrue(tap.leftover)
+        self.assertEqual(snap_real.untap_query(g), 1)
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5).hex(), snap_real.TAP_SITE_ORIG)
+        g, m = self.game(site=bytes([0x90] * 5))
+        with self.assertRaises(RuntimeError):
+            snap_real.QueryTap(g).__enter__()
+        g, m = self.game()
+        m.put(snap_real.TAP_CAVE + 8, bytes([1]))
+        with self.assertRaises(RuntimeError):
+            snap_real.QueryTap(g).__enter__()
+
+    def test_read_wave2_follows_pointers(self):
+        g, m = self.game()
+        m.put(0x6840F4, struct.pack("<I", 0x930DB0 + 0x2808))
+        m.put(0x930DB0 + 0x2808, b"slot1")
+        m.put(snap_real.RW_WAVE, struct.pack("<I", 2))
+        m.put(snap_real.WAVE_INDEX + 4 + 40, struct.pack("<I", 3))
+        m.put(snap_real.WAVEDATA + 3 * 0x248, b"wd3")
+        m.put(snap_real.MODE_PTRS + 4, struct.pack("<I", 0x90D5F0))
+        m.put(0x90D5F0, b"mode1")
+        m.put(0x6841E0, bytes([1]))
+        b = snap_real.read_wave2(g)
+        lay = snap_real.wave2_layout()
+        at = lambda n, k: b[lay[n][0]:lay[n][0] + k]
+        self.assertEqual(at("slot", 5), b"slot1")
+        self.assertEqual(at("wavedata", 3), b"wd3")
+        self.assertEqual(at("mode_1", 5), b"mode1")
+        self.assertEqual(at("mode_0", 4), bytes(4))           # null pointer: zeros
+        self.assertEqual(at("mode_enables", 8)[4], 1)
 
 
 class DetachTest(unittest.TestCase):

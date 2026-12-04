@@ -37,6 +37,10 @@ pub struct WaveGlobals {
     pub stage: u32,
     pub break_right: bool,
     pub raw: Vec<u8>,
+    /// The `wave2` region (SNAPSHOT.md): the tables and globals the surface
+    /// query reads beyond the 13 `wave` words. `None` for files recorded
+    /// before the region existed.
+    pub extra: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -252,6 +256,7 @@ pub fn frame_from(header: &Header, record: &Record) -> Option<Frame> {
         stage: w(W_STAGE),
         break_right: w(W_BREAK) == 1,
         raw: wave.to_vec(),
+        extra: record.region(header, "wave2").map(<[u8]>::to_vec),
     };
 
     Some(Frame {
@@ -412,6 +417,27 @@ pub(crate) mod tests {
         assert_eq!(f.rider.get_f32("step"), Some(0.0214));
         assert_eq!(f.rider.get_f32("state"), None);
         assert_eq!(f.rider.get_f32("no_such_field"), None);
+    }
+
+    #[test]
+    fn old_wave_region_still_reads() {
+        // A file recorded before `wave2` existed: same globals, no extra.
+        let f = sample_frame();
+        assert_eq!(f.wave.extra, None);
+        let mut h = header();
+        h.regions.push(Region {
+            name: "wave2".into(),
+            size: 6,
+        });
+        let mut r = record(0);
+        r.regions.push(vec![1, 2, 3, 4, 5, 6]);
+        let g = frame_from(&h, &r).unwrap();
+        assert_eq!(g.wave.extra.as_deref(), Some(&[1u8, 2, 3, 4, 5, 6][..]));
+        let without = WaveGlobals {
+            extra: None,
+            ..g.wave.clone()
+        };
+        assert_eq!(without, f.wave);
     }
 
     #[test]

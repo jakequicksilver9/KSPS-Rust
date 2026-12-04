@@ -4,6 +4,7 @@
     python3 /mnt/c/Projs/KSP/tools/compare/snap_real.py -o run.snap --seconds 60 \\
         [--keys keys.txt] [--csv run.csv]
     python3 /mnt/c/Projs/KSP/tools/compare/snap_real.py --selftest
+    python3 /mnt/c/Projs/KSP/tools/compare/snap_real.py --wave2-check 600
 
 Attaches with gamectl (fixed step on), and at every frame boundary reads the
 regions listed in SNAPSHOT.md, writes one snapshot record (snapshot.py), then
@@ -31,8 +32,190 @@ NODE_MATRIX = tap_real.NODE_MATRIX          # node + 0xc: the 4x4 matrix
 WAVE_GLOBALS = [0x949840, 0x949698, 0x948EC0, 0x938758, 0x938754, 0x948CC8, 0x948CC0,
                 0x952A38, 0x952A2C, 0x90E3D4, 0x90E0B8, 0x684310, 0x952A20]
 VIEW = 0x953FF0                              # projection, then view matrix
+
+# The wave2 region: what the surface query reads beyond the 13 `wave` words,
+# in the order of WAVE_QUERY.md "Missing from the snapshot" (SNAPSHOT.md has
+# each entry's evidence). (name, where, size); `where` is an address, or
+# ("ptr", a): the object the pointer at `a` points to (zeros when null), or
+# ("wavedata",): the WAVEDATA.DAT record of the current wave,
+# 0x92c6e8 + 0x248 * u32[0x90e42c + 20 * rw_wave] (zeros when out of range).
+WAVEDATA = 0x92C6E8
+WAVEDATA_SIZE = 0x248
+WAVE_INDEX = 0x90E428                         # 5 dwords per wave: +0 slot i, +4 record b
+RW_WAVE = 0x952A2C
+MODE_PTRS = 0x684508                          # six pointers, one per break mode
+WAVE2 = [
+    ("c", 0x948CAC, 4),                       # across-wave water speed
+    ("iter_cap", 0x68455C, 4),                # Newton cap, 25 then 37
+    ("render_cols", 0x951088, 0xC8),          # render column table [50]
+    ("render_cols_n", 0x6840C4, 4),
+    ("render_rows", 0x950E38, 0x78),          # render row table [30]
+    ("render_rows_n", 0x6840C8, 4),
+    ("wave_index", WAVE_INDEX, 0x3C),         # 3 waves x 20 bytes
+    ("ripple_enable", 0x684200, 4),           # what *(0x948a88) points at
+    ("grid_box", 0x6840B4, 0x10),             # xlo, xhi, zlo, zhi
+    ("slot_ptr", 0x6840F4, 4),
+    ("slot", ("ptr", 0x6840F4), 0x2808),      # the wave slot it points at
+    ("x_knots", 0x949848, 0x40),
+    ("row_knots", 0x951B78, 0x40),
+    ("row_cubics", 0x94EE00, 0x2000),         # [0x684520]: per-row cubics, z rows
+    ("rest_spline", 0x9496A0, 0x100),
+    ("index_spline", 0x9385C8, 0x100),
+    ("ride_knots", 0x949078, 0x40),           # marker-1 ride line
+    ("ride_count", 0x92C654, 4),
+    ("ride_coeffs", 0x951178, 0x100),
+    ("t_star", 0x90E6A4, 4),
+    ("markers", 0x952268, 0x740),             # 58 marker records x 32
+    ("ripple", 0x948A58, 0x254),
+    ("mode_obj", 0x92C368, 4),                # installed break-mode object
+    ("mode_ptrs", MODE_PTRS, 0x18),
+] + [("mode_%d" % m, ("ptr", MODE_PTRS + 4 * m), 0x2F0) for m in range(6)] + [
+    ("mode_enables", (0x684204, 0x6841E0, 0x684208, 0x6841E4, 0x68420C, 0x6841E8), 0x18),
+    ("wavedata", ("wavedata",), WAVEDATA_SIZE),
+    ("veto_flag", 0x6E9998, 4),               # 0x6e9998 + 532 * player, player 0
+    ("request", ("tap",), 0x50),              # QueryTap's copy of the request (below)
+]
+WAVE2_SIZE = sum(n for _, _, n in WAVE2)
+WAVEDATA_MAX = 64          # a record index above this is not a WAVEDATA record
+
+
+def wave2_layout():
+    """{name: (offset in wave2, size)}."""
+    out, o = {}, 0
+    for name, _, n in WAVE2:
+        out[name] = (o, n)
+        o += n
+    return out
+
+
+# The query tap. The request point P (block +0..+8) is built from the body
+# position between the body step and a later write to body+0x20 in the same
+# board update (WAVE_QUERY.md, "The request"), so no recorded region holds
+# it. The tap redirects the main query call (0x4b2b08, `call 0x5c25d0`) to a
+# stub in the zero padding after .text that copies the request block
+# (0x44 bytes), the warm and on_water arguments and a call count into the
+# zero padding after .data1, then jumps on to 0x5c25d0. Layout of the copy
+# (the `request` entry of wave2): +0x00 block (P at +0, d1 +0x1c, d2 +0x20,
+# R*(0,0,0.2) +0x24, ...), +0x44 warm (low byte), +0x48 on_water (low byte),
+# +0x4c calls so far. Restored on detach, like the step pin.
+TAP_SITE = 0x4B2B08
+TAP_SITE_ORIG = "e8c3fa1000"                 # call 0x5c25d0
+TAP_FN = 0x5C25D0
+TAP_CAVE = 0x62DC00                          # .text ends at 0x62d322 (virtual size 0x22c322)
+TAP_OUT = 0xCDDF00                           # .data1 ends at 0xcdd8e0 (virtual size 0x8e0)
+TAP_BLOCK = 0x44
+TAP_OUT_SIZE = 0x50
+
+
+def tap_cave():
+    """The stub's bytes. Entered by the call: [esp] return, [esp+4] block,
+    [esp+8] warm, [esp+0xc] on_water."""
+    out = bytearray(b"\x50\x51\x8b\x44\x24\x0c")        # push eax; push ecx; mov eax,[esp+0xc]
+    for i in range(0, TAP_BLOCK, 4):
+        out += bytes([0x8B, 0x48, i])                     # mov ecx,[eax+i]
+        out += b"\x89\x0d" + struct.pack("<I", TAP_OUT + i)   # mov [TAP_OUT+i],ecx
+    for src, dst in ((0x10, TAP_BLOCK), (0x14, TAP_BLOCK + 4)):
+        out += bytes([0x8B, 0x4C, 0x24, src])             # mov ecx,[esp+src]
+        out += b"\x89\x0d" + struct.pack("<I", TAP_OUT + dst)
+    out += b"\xff\x05" + struct.pack("<I", TAP_OUT + TAP_BLOCK + 8)   # inc dword [count]
+    out += b"\x59\x58"                                     # pop ecx; pop eax
+    end = TAP_CAVE + len(out) + 5
+    out += b"\xe9" + struct.pack("<i", TAP_FN - end)        # jmp 0x5c25d0
+    return bytes(out)
+
+
+def tap_call():
+    return b"\xe8" + struct.pack("<i", TAP_CAVE - (TAP_SITE + 5))
+
+
+class QueryTap:
+    """The query tap: on while entered; off() puts the call back. Registered as
+    a gamectl detach hook, so a signal or atexit restores it while held."""
+
+    def __init__(self, g):
+        self.g = g
+        self.on = False
+        self.leftover = False
+
+    def __enter__(self):
+        g = self.g
+        site = g.read(TAP_SITE, 5)
+        cave = tap_cave()
+        if site.hex() not in (TAP_SITE_ORIG, tap_call().hex()):
+            raise RuntimeError("code at %#x is %s, expected %s" % (TAP_SITE, site.hex(),
+                                                                  TAP_SITE_ORIG))
+        have = g.read(TAP_CAVE, len(cave))
+        if have not in (bytes(len(cave)), cave):
+            raise RuntimeError("the padding at %#x is not empty" % TAP_CAVE)
+        out = g.read(TAP_OUT, TAP_OUT_SIZE)
+        if site == tap_call() or have == cave:
+            self.leftover = True
+            print("snap_real: the query tap was left on by an earlier run; restored",
+                  file=sys.stderr)
+            untap_query(g)
+        elif out != bytes(TAP_OUT_SIZE):
+            raise RuntimeError("the padding at %#x is not empty" % TAP_OUT)
+        g.on_detach.append(self.off)
+        self.on = True
+        g.write(TAP_OUT, bytes(TAP_OUT_SIZE))
+        g.write(TAP_CAVE, cave)
+        g.write(TAP_SITE, tap_call())
+        return self
+
+    def __exit__(self, *exc):
+        self.off()
+
+    def off(self):
+        if not self.on:
+            return
+        self.on = False
+        if self.off in self.g.on_detach:
+            self.g.on_detach.remove(self.off)
+        if self.g.mem is None:
+            raise RuntimeError("the query tap cannot be removed: detached without the hook")
+        untap_query(self.g)
+
+
+def untap_query(g):
+    """Put the call back and clear the stub and its copy, if a tap is there.
+    Returns 1 if the call was patched, else 0."""
+    n = 0
+    if g.read(TAP_SITE, 5) == tap_call():
+        g.write(TAP_SITE, bytes.fromhex(TAP_SITE_ORIG))
+        n = 1
+    cave = tap_cave()
+    if g.read(TAP_CAVE, len(cave)) == cave:
+        g.write(TAP_CAVE, bytes(len(cave)))
+        g.write(TAP_OUT, bytes(TAP_OUT_SIZE))
+    return n
+
+
+def read_wave2(g):
+    """The wave2 region's bytes at this stop."""
+    u32 = lambda a: struct.unpack("<I", g.read(a, 4))[0]
+    out = []
+    for name, where, n in WAVE2:
+        if isinstance(where, int):
+            out.append(g.read(where, n))
+        elif where[0] == "ptr":
+            a = u32(where[1])
+            out.append(g.read(a, n) if a else bytes(n))
+        elif where[0] == "wavedata":
+            w = u32(RW_WAVE)
+            b = u32(WAVE_INDEX + 4 + 20 * w) if w < 3 else WAVEDATA_MAX + 1
+            out.append(g.read(WAVEDATA + WAVEDATA_SIZE * b, n) if b <= WAVEDATA_MAX
+                       else bytes(n))
+        elif where[0] == "tap":
+            out.append(g.read(TAP_OUT, n))
+        else:
+            out.append(b"".join(g.read(a, 4) for a in where))
+    b = b"".join(out)
+    assert len(b) == WAVE2_SIZE
+    return b
+
+
 REGIONS = [("player", 0x2000), ("node", 0x40), ("node2", 0x40), ("body", 0x100),
-           ("wave", 4 * len(WAVE_GLOBALS)), ("view", 0x80)]
+           ("wave", 4 * len(WAVE_GLOBALS)), ("view", 0x80), ("wave2", WAVE2_SIZE)]
 
 # The idle timer (gamectl.P_IDLE): the game opens its pause menu at 180 s. It
 # is reset only once past IDLE_RESET, and the record after it is WRITTEN.
@@ -51,7 +234,9 @@ NOTES = ("Held at every frame by gamectl (breakpoint on FUN_005f7a10, fixed step
          "body region. The player object is 0x1a54 bytes (allocation size at both "
          "construction sites): player bytes 0x1a54..0x1fff lie past it and must be masked "
          "before comparing. The first record is WRITTEN (the fixed-step bit was set before it). "
-         "Regions: SNAPSHOT.md.")
+         "The query tap (QueryTap: the call at 0x4b2b08 redirected through a stub that "
+         "copies the request) is on for the whole recording; wave2's request entry is that "
+         "copy. Regions: SNAPSHOT.md.")
 
 
 def load_keys(path):
@@ -100,6 +285,7 @@ class Stop:
             deref(body, 0x100),
             b"".join(g.read(a, 4) for a in WAVE_GLOBALS),
             g.read(VIEW, 0x80),
+            read_wave2(g),
         ]
 
 
@@ -124,7 +310,7 @@ class CsvOut:
         if self.last is not None:
             self.t += s.clock - self.last if s.clock >= self.last else s.dt
         self.last = s.clock
-        player, node, _, body, wave, _ = s.regions
+        player, node, _, body, wave = s.regions[:5]
         m = struct.unpack("<16f", node)
         mass = struct.unpack_from("<f", body, tap_real.BODY_MASS)[0]
         mom = struct.unpack_from("<3f", body, tap_real.BODY_MOMENTUM)
@@ -193,6 +379,7 @@ def record(g, path, frames, keys=None, csv=None, on_stop=None):
     n, last, written = 0, None, True
     model, model_pl = None, None
     g.set_fixed_step(True)
+    tap = QueryTap(g).__enter__()
     try:
         step(g)
         while not frames or n < frames:
@@ -238,6 +425,10 @@ def record(g, path, frames, keys=None, csv=None, on_stop=None):
     finally:
         for name in held:
             inj.up(name)
+        try:
+            tap.off()
+        except Exception as e:
+            print("snap_real: query tap: %s" % e, file=sys.stderr)
         if w is None:
             open_files(rider=False)
         w.close()
@@ -300,7 +491,7 @@ def check(header, recs, tap, written=None, frames=None):
                 for r in rider)
     res = [
         ("frames strictly consecutive", consec, max(len(recs) - 1, 0)),
-        ("rider records carry all six regions at their sizes", whole, len(rider)),
+        ("rider records carry every region at its size", whole, len(rider)),
         ("node+0x30 position == tap_real's at the same stop", pos, len(rider)),
         ("player[0x2c] == tap_real's state at the same stop", state, len(rider)),
     ]
@@ -373,6 +564,93 @@ def selftest(frames=600):
     return rc
 
 
+MODE_OBJECTS = (0x92BCD8, 0x90D5F0, 0x92C370, 0x951FD0, 0x951BF8, 0x90E0D0)   # WAVE_QUERY.md
+MODE_ENABLE = 0x30          # mode object + 0x30: pointer to its enable dword
+
+
+def wave2_diff(a, b):
+    """{entry name: [word offsets within the entry that differ]} between two
+    wave2 regions."""
+    out = {}
+    for name, (o, n) in wave2_layout().items():
+        if a[o:o + n] != b[o:o + n]:
+            out[name] = [i for i in range(0, n, 4) if a[o + i:o + i + 4] != b[o + i:o + i + 4]]
+    return out
+
+
+def wave2_check(steps=600, seed=1, log=print):
+    """Step 3 of the wave2 task, live: wave2 read twice at one held stop (and
+    again after a wall-clock pause) must be equal; then over `steps` held
+    steps of a random-arrow ride, which entries change from one stop to the
+    next, and on how many steps. Also checks that the mode pointers and their
+    enable pointers are the static addresses WAVE_QUERY.md names."""
+    import random
+    import time
+    import coverage_real
+    rng = random.Random(seed)
+    rig = coverage_real.Rig()
+    try:
+        rig.unpause()
+        for i in range(600):
+            s = rig.stop()
+            rig.unidle(s)
+            if s.regions and coverage_real.state_of(s.regions) in (0x4A, 0x1C, 0x3D, 0x32):
+                break
+            rig.keys(["f"] if (i // 20) % 2 == 0 else [])
+            rig.step()
+        rig.keys([])
+        a = read_wave2(rig.g)
+        b = read_wave2(rig.g)
+        time.sleep(1.0)
+        c = read_wave2(rig.g)
+        log("held stop: read twice equal %s, after 1 s equal %s" % (a == b, a == c))
+        lay = wave2_layout()
+        ptrs = struct.unpack_from("<6I", a, lay["mode_ptrs"][0])
+        log("mode pointers %s the WAVE_QUERY.md objects" % (
+            "==" if ptrs == MODE_OBJECTS else "!= (%s)" % [hex(x) for x in ptrs]))
+        en = [struct.unpack_from("<I", a, lay["mode_%d" % m][0] + MODE_ENABLE)[0]
+              for m in range(6)]
+        log("mode +0x30 enable pointers: %s" % [hex(x) for x in en])
+        changed, steps_seen, first = {}, 0, {}
+        prev, prev_w = a, struct.unpack("<13I", rig.stop().regions[4])
+        keys, left = [], 0
+        for i in range(steps):
+            if left <= 0:
+                keys = rng.choice([[], ["Left"], ["Right"], ["Up"], ["Down"]])
+                left = rng.randint(8, 60)
+            left -= 1
+            rig.keys(keys)
+            rig.step()
+            s = rig.stop()
+            rig.unidle(s)
+            if s.regions is None:
+                continue
+            cur = s.regions[-1]
+            w = struct.unpack("<13I", s.regions[4])
+            ctx = "phase %d wave %d stage %d state %x" % (
+                w[1], w[8], w[9], coverage_real.state_of(s.regions))
+            if (w[8], w[1]) != (prev_w[8], prev_w[1]):
+                log("step %d: wave %d phase %d -> wave %d phase %d" % (
+                    i, prev_w[8], prev_w[1], w[8], w[1]))
+            for name, words in wave2_diff(prev, cur).items():
+                changed.setdefault(name, [0, set()])
+                changed[name][0] += 1
+                changed[name][1].update(words)
+                first.setdefault(name, (i, ctx))
+            prev, prev_w = cur, w
+            steps_seen += 1
+        rig.keys([])
+        log("%d steps:" % steps_seen)
+        for name, (n, words) in changed.items():
+            log("  %-14s changed on %5d steps, %4d words, first at step %d (%s)" % (
+                name, n, len(words), first[name][0], first[name][1]))
+            if len(words) <= 40:
+                log("      words at +%s" % " +".join("%#x" % o for o in sorted(words)))
+        log("  never changed: %s" % ", ".join(n for n in lay if n not in changed))
+    finally:
+        rig.close()
+
+
 def safe_detach(g):
     """g.detach() after the game may have died: never let it mask the cause."""
     try:
@@ -390,11 +668,15 @@ def main():
     ap.add_argument("--keys", help="key script: lines '<frame-offset> <down|up> <key>'")
     ap.add_argument("--csv", help="also write the telemetry CSV (SCHEMA.md) from the same stops")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--wave2-check", type=int, metavar="STEPS",
+                    help="live: is wave2 stable at a held stop, and what changes per step")
     ap.add_argument("--motion", nargs="+", metavar="SNAP",
                     help="offline: print the cross-frame residuals of recorded files")
     a = ap.parse_args()
     if a.motion:
         return motion_report(a.motion)
+    if a.wave2_check:
+        return wave2_check(a.wave2_check)
     if a.selftest:
         sys.exit(selftest(a.frames or 600))
     if not a.out:

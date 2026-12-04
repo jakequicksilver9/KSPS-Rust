@@ -4,6 +4,9 @@
     python3 tools/compare/coverage_real.py --prove [--trials 5]
     python3 tools/compare/coverage_real.py --beach sebastian \\
         --out captures/compare/snap/coverage_sebastian_1.snap [--trials 5]
+    python3 tools/compare/coverage_real.py --query --beach sebastian \\
+        --out captures/compare/snap/query_sebastian_1.snap [--no-paddle]
+    python3 tools/compare/coverage_real.py --summary FILE.snap ...
 
 Root inside WSL; the game must be running in a free surf. Attaches with
 gamectl (fixed step on) and pins the rider's step h (below). Writes only to
@@ -26,6 +29,14 @@ orientation, velocity, momentum, step, ...), both node matrices and the wave
 globals of snap_real.REGIONS, all from one snapshot record of this session.
 A record from another session (the demos) can only give the body's
 position/orientation/velocity/momentum and the node matrices (place_motion()).
+
+The query tap (snap_real.QueryTap) is on whenever a Rig is: every record's
+wave2 region carries the request of the frame's main surface query.
+
+--query records the wave-query corpus (query_ride(): random arrows, every
+frame from a respawn through whole wave lives, nothing placed); --summary
+prints per file the records, rider records per state, wave lives, phases and
+stages, and how the tap's request agrees with the recorded query.
 """
 
 import argparse
@@ -255,6 +266,7 @@ class Rig:
                 raise RuntimeError("not the analysed build (%s)" % bad)
             self.g.set_fixed_step(True)
             self.pin = HPin(self.g).__enter__()
+            self.tap = snap_real.QueryTap(self.g).__enter__()
             self.inj = drive_real.Injector(drive_real.Display())
         except BaseException:
             snap_real.safe_detach(self.g)     # runs the pin's detach hook
@@ -271,10 +283,11 @@ class Rig:
             except Exception as e:
                 print("coverage_real: key up %s: %s" % (k, e), file=sys.stderr)
         self.held.clear()
-        try:
-            self.pin.off()
-        except Exception as e:
-            print("coverage_real: unpin: %s" % e, file=sys.stderr)
+        for what, off in (("unpin", self.pin.off), ("query tap", self.tap.off)):
+            try:
+                off()
+            except Exception as e:
+                print("coverage_real: %s: %s" % (what, e), file=sys.stderr)
         snap_real.safe_detach(self.g)
 
     def key(self, name, down):
@@ -679,6 +692,150 @@ def coverage(beach, out, trials, lib_frames, seed, hunt_n=0, log=print):
         rig.close()
 
 
+# --- the wave-query corpus ------------------------------------------------------
+
+RIDING = (0x4A, 0x1C, 0x3D, 0x32)
+W_PHASE, W_WAVE, W_STAGE, W_MODE = 1, 8, 9, 11      # words of the wave region
+
+
+def wave_words(r):
+    return struct.unpack("<13I", regions_of(r)["wave"])
+
+
+def random_steer(rng, st, paddle=True):
+    """build_library's random-arrow plan for the next stretch: paddle 0-3 s
+    (none without `paddle`) and stand when prone, else hold a random arrow set
+    for 8-70 frames."""
+    if st in (4, 5, 6):
+        return [["Up"]] * (rng.choice([0, 60, 120, 180]) if paddle else 0) + [["f"]] * 12
+    k = rng.choice([[], [], ["Left"], ["Right"], ["Left"], ["Right"], ["Up"], ["Down"],
+                    ["Right", "Up"], ["Left", "Up"]])
+    return [k] * rng.randint(8, 70)
+
+
+def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=30000,
+               max_wait=4000, paddle=True):
+    """The wave-query corpus: random-arrow riding, every frame recorded, from
+    the first respawn (a new wave starting, phase 0) until at least
+    `min_lives` whole wave lives are in the file and `min_riding` rider
+    records are in a riding state, ending at the next respawn. Nothing is
+    placed: the only writes are the idle-timer reset and the pause menu's J."""
+    plan, left = [], 0
+
+    def steer(s):
+        nonlocal plan, left
+        st = state_of(s.regions) if s.regions is not None else None
+        if left <= 0:
+            plan = random_steer(rng, st, paddle)
+            left = len(plan)
+        rig.keys(plan[len(plan) - left])
+        left -= 1
+
+    s = rig.unpause()
+    prev = wave_words(s.regions)[W_PHASE] if s.regions else None
+    for i in range(max_wait):               # to a respawn, not recorded
+        rig.unidle(s)
+        steer(s)
+        rig.step()
+        s = rig.stop()
+        if s.flags & snapshot.PAUSED:
+            s = rig.unpause()
+        ph = wave_words(s.regions)[W_PHASE] if s.regions else None
+        if ph == 0 and prev not in (0, None):
+            break
+        prev = ph
+    else:
+        raise RuntimeError("no new wave in %d frames" % max_wait)
+    log("respawn at frame %d (wave %d)" % (s.frame, wave_words(s.regions)[W_WAVE]))
+    prev = 0
+    lives = riding = n = 0
+    written = False
+    while n < max_records:
+        rec.write(s, written=written)
+        rec.w.flush()
+        n += 1
+        if s.regions is not None and state_of(s.regions) in RIDING:
+            riding += 1
+        written = rig.unidle(s)
+        if s.flags & snapshot.PAUSED:
+            rig.unpause()
+            written = True
+        steer(s)
+        rig.step()
+        s = rig.stop()
+        ph = wave_words(s.regions)[W_PHASE] if s.regions else None
+        if ph == 0 and prev not in (0, None):
+            lives += 1
+            log("  life %d done at frame %d: %d records, %d riding" % (lives, s.frame, n, riding))
+            if lives >= min_lives and riding >= min_riding:
+                rec.write(s, written=written)     # the respawn that ends it
+                n += 1
+                break
+        prev = ph
+    rig.keys([])
+    return n, lives, riding
+
+
+def query_summary(path):
+    """Per file: records, rider records per state, wave lives, phases and
+    stages seen, and the query tap's request against the recorded query."""
+    import snap_real
+    header, recs = snapshot.read(path)
+    lay = snap_real.wave2_layout()
+    ro = lay["request"][0]
+    n = rider = 0
+    states, phases, stages, waves, modes = {}, set(), set(), [], set()
+    tap_ok = tap_new = tap_px = riding_q = 0
+    pz = []
+    prev_count = prev_ph = None
+    for r in recs:
+        n += 1
+        if r.flags & snapshot.NO_RIDER:
+            continue
+        rider += 1
+        st = state_of(r.regions)
+        states[st] = states.get(st, 0) + 1
+        w = wave_words(r.regions)
+        phases.add(w[W_PHASE])
+        stages.add((w[W_WAVE], w[W_STAGE]))
+        modes.add(w[W_MODE])
+        if w[W_PHASE] == 0 and prev_ph not in (0, None) or not waves:
+            waves.append(w[W_WAVE])
+        prev_ph = w[W_PHASE]
+        req = r.regions["wave2"][ro:ro + 0x50]
+        count = struct.unpack_from("<I", req, 0x4C)[0]
+        if prev_count is not None and count == prev_count + 1:
+            tap_new += 1
+            if st in RIDING:
+                riding_q += 1
+                if req[0:4] == r.regions["player"][0x6A4:0x6A8]:
+                    tap_px += 1
+                P = struct.unpack_from("<3f", req, 0)
+                body = r.regions["body"]
+                pos = struct.unpack_from("<3f", body, B_POS)
+                row2 = struct.unpack_from("<3f", body, B_ORIENT + 32)
+                pz.append(max(abs(P[i] - (pos[i] + 0.2 * row2[i])) for i in range(3)))
+        tap_ok += prev_count is not None and count >= prev_count
+        prev_count = count
+    riding = sum(states.get(s, 0) for s in RIDING)
+    return {"file": os.path.basename(path), "beach": header["beach"], "records": n,
+            "rider": rider, "riding": riding,
+            "states": {"%x" % k: v for k, v in sorted(states.items())},
+            "lives_from_respawn": max(len(waves) - 1, 0), "wave_order": waves,
+            "phases": sorted(phases), "wave_stage": sorted(stages), "modes": sorted(modes),
+            "tap": {"count_monotonic": tap_ok, "query_ran": tap_new,
+                    "riding_with_query": riding_q, "P.x == query_x": tap_px,
+                    "|P - (position + 0.2 row2)| max-component": snap_quantiles(pz)}}
+
+
+def snap_quantiles(xs):
+    xs = sorted(xs)
+    if not xs:
+        return None
+    return {"n": len(xs), "median": xs[len(xs) // 2], "p90": xs[int(0.9 * len(xs))],
+            "max": xs[-1], "<=1e-5": sum(x <= 1e-5 for x in xs)}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--lib-frames", type=int, default=10800,
@@ -692,7 +849,19 @@ def main():
     ap.add_argument("--beach")
     ap.add_argument("--out")
     ap.add_argument("--unpin", action="store_true", help="restore the clamp after a killed run")
+    ap.add_argument("--query", action="store_true",
+                    help="record the wave-query corpus (--beach, --out) instead of the matrix")
+    ap.add_argument("--min-lives", type=int, default=3)
+    ap.add_argument("--min-riding", type=int, default=6000)
+    ap.add_argument("--no-paddle", action="store_true",
+                    help="--query: stand straight away when prone (more riding per record)")
+    ap.add_argument("--summary", nargs="+", metavar="SNAP",
+                    help="offline: the wave-query corpus summary of recorded files")
     a = ap.parse_args()
+    if a.summary:
+        for path in a.summary:
+            print(json.dumps(query_summary(path)))
+        return
     if a.unpin:
         g = gamectl.Game()
         pid = gamectl.one_pid(None)
@@ -708,6 +877,30 @@ def main():
         sys.exit(0 if ok == n else 1)
     if not a.out:
         ap.error("--out is required")
+    if a.query:
+        rng = random.Random(a.seed)
+        rig = Rig()
+        try:
+            name = tap_real.beach_name(rig.p) or ""
+            if a.beach and a.beach.upper() not in name.upper():
+                raise RuntimeError("the session is at %s, not %s" % (name, a.beach))
+            rec = Recorder(a.out, name, H_NOTE + "coverage_real.py --query: random held "
+                           "arrows (F to stand, Up to paddle when prone), every frame "
+                           "recorded from a respawn (a new wave in phase 0) through at "
+                           "least %d wave lives and %d riding records, ending at a "
+                           "respawn; nothing placed (seed %d%s)." % (
+                               a.min_lives, a.min_riding, a.seed,
+                               ", no paddling" if a.no_paddle else ""))
+            try:
+                n, lives, riding = query_ride(rig, rec, rng, print, a.min_lives,
+                                              a.min_riding, paddle=not a.no_paddle)
+            finally:
+                rec.close()
+            print("%d records, %d lives, %d riding -> %s" % (n, lives, riding, a.out))
+        finally:
+            rig.close()
+        print(json.dumps(query_summary(a.out)))
+        return
     if a.only:
         SITUATIONS[:] = a.only
     coverage(a.beach, a.out, a.trials, a.lib_frames, a.seed, a.hunt)

@@ -357,6 +357,8 @@ def main():
     ap.add_argument("--gap", type=float, default=0.5)
     ap.add_argument("--times", type=int, default=1)
     ap.add_argument("--to-freesurf", action="store_true")
+    ap.add_argument("--beach-keys", default="",
+                    help="--to-freesurf: keys to tap on the beach map before J, e.g. 'Right Right'")
     ap.add_argument("--snapdir", default=None, help="save a frame after each step")
     ap.add_argument("--seconds", type=float, default=60, help="ride: how long")
     ap.add_argument("--seed", type=int, default=1, help="ride: steering schedule seed")
@@ -798,6 +800,10 @@ def to_freesurf(disp, a):
         say("surfer select: J")
         if not step("j", "beach"):
             return "beach select did not appear"
+    for k in getattr(a, "beach_keys", "").split():
+        say("beach select: %s" % k)
+        inj.tap(k, hold)
+        time.sleep(1.5)
     say("beach select: J on the highlighted beach")
     if not step("j", "menu"):
         return "board select did not appear"

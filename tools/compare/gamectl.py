@@ -499,8 +499,8 @@ def backup_profile():
 
 def recover(pid=None):
     """After both gamectl processes died: take the breakpoint out (and the
-    fixed-step bit, and coverage_real's step pin) of a game that is still
-    running."""
+    fixed-step bit, coverage_real's step pin and snap_real's query tap) of a
+    game that is still running."""
     pid = one_pid(pid)
     p = tap_real.Proc(pid)
     bad = check_build(p)
@@ -521,12 +521,14 @@ def recover(pid=None):
     view = Game()
     view.mem = tr.mem
     unpinned = coverage_real.unpin_h(view)
+    import snap_real              # the query tap a killed recorder left
+    untapped = snap_real.untap_query(view)
     tr.detach()                   # stops every thread, restores the byte, lets go
     os.kill(pid, signal.SIGCONT)  # in case a group stop was left behind
     print("byte at %#x was %02x, now %02x; fixed-step byte %#x was %02x, now %02x; "
-          "%d threads released; step pin: %d patch(es) undone"
+          "%d threads released; step pin: %d patch(es) undone; query tap: %d undone"
           % (BP_ADDR, had, p.read(BP_ADDR, 1)[0], G_FIXED, fixed, p.read(G_FIXED, 1)[0],
-             len(os.listdir("/proc/%d/task" % pid)), unpinned))
+             len(os.listdir("/proc/%d/task" % pid)), unpinned, untapped))
 
 
 def f32(b):

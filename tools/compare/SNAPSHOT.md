@@ -39,6 +39,107 @@ tap's default, the session's active player); a record is
 | `body` | `*(player+0x374)` | `0x100` | The rigid body (REAL_TAP.md: `+0x00` mass, `+0x6c` momentum). A null pointer is recorded as zeros (not seen so far). |
 | `wave` | globals `0x949840, 0x949698, 0x948ec0, 0x938758, 0x938754, 0x948cc8, 0x948cc0, 0x952a38, 0x952a2c, 0x90e3d4, 0x90e0b8, 0x684310, 0x952a20`, 4 bytes each, in this order | `52` | The `rw_*` wave globals (REAL_TAP.md, "The real wave"); `0x952a20` is the flag that negates the wave velocity. |
 | `view` | `0x953ff0` | `0x80` | The projection at `0x953ff0` and the view matrix at `0x954030` (REAL_TAP.md, "Is the picture mirrored?", found by a memory scan in a free surf). Measured here: the recorded projection reads m00 1.376, m11 1.835, as there. |
+| `wave2` | the entries below, in this order | `0x6b78` | What the surface query reads beyond `wave`: the ranges of WAVE_QUERY.md "Missing from the snapshot", in its order, then the query tap's copy of the request. Files recorded before it have no `wave2` region; readers must treat it as optional (`WaveGlobals::extra`). |
+
+### The `wave2` region
+
+Offsets are within the region. "Ptr" entries record the object a pointer
+points to, read through the pointer at each stop (zeros when it is
+null). Everything named here is from WAVE_QUERY.md (read from
+`kspsOLD.exe`); the evidence column says what was measured live for this
+region.
+
+| offset | name | base | size | what, evidence |
+|--------|------|------|------|----------------|
+| `0x0` | `c` | `0x948cac` | 4 | across-wave water speed (f32) |
+| `0x4` | `iter_cap` | `0x68455c` | 4 | Newton iteration cap (25, then 37 after the first bisection) |
+| `0x8` | `render_cols` | `0x951088` | `0xc8` | render column table, 50 f32 |
+| `0xd0` | `render_cols_n` | `0x6840c4` | 4 | its count |
+| `0xd4` | `render_rows` | `0x950e38` | `0x78` | render row table, 30 f32 |
+| `0x14c` | `render_rows_n` | `0x6840c8` | 4 | its count |
+| `0x150` | `wave_index` | `0x90e428` | `0x3c` | per-wave index table, 3 waves x 5 dwords (`+0` slot index, `+4` WAVEDATA record) |
+| `0x18c` | `ripple_enable` | `0x684200` | 4 | what `*(0x948a88)` points at |
+| `0x190` | `grid_box` | `0x6840b4` | `0x10` | `xlo, xhi, zlo, zhi` |
+| `0x1a0` | `slot_ptr` | `0x6840f4` | 4 | pointer to the wave slot |
+| `0x1a4` | `slot` | ptr `[0x6840f4]` | `0x2808` | the wave slot (`0x930db0 + i*0x2808`): planes at `+0x1400/+0x1800/+0x1c00/+0x2000`, rows `+0x2800`, columns `+0x2804`. The pointer is into the static slot array, not the heap |
+| `0x29ac` | `x_knots` | `0x949848` | `0x40` | |
+| `0x29ec` | `row_knots` | `0x951b78` | `0x40` | |
+| `0x2a2c` | `row_cubics` | `0x94ee00` | `0x2000` | per-row cubics and z rows (`[0x684520]`) |
+| `0x4a2c` | `rest_spline` | `0x9496a0` | `0x100` | |
+| `0x4b2c` | `index_spline` | `0x9385c8` | `0x100` | |
+| `0x4c2c` | `ride_knots` | `0x949078` | `0x40` | marker-1 ride line |
+| `0x4c6c` | `ride_count` | `0x92c654` | 4 | |
+| `0x4c70` | `ride_coeffs` | `0x951178` | `0x100` | |
+| `0x4d70` | `t_star` | `0x90e6a4` | 4 | |
+| `0x4d74` | `markers` | `0x952268` | `0x740` | 58 marker records of 32 bytes |
+| `0x54b4` | `ripple` | `0x948a58` | `0x254` | the ripple object |
+| `0x5708` | `mode_obj` | `0x92c368` | 4 | installed break-mode object pointer |
+| `0x570c` | `mode_ptrs` | `0x684508` | `0x18` | the six mode-object pointers |
+| `0x5724` + `0x2f0*m` | `mode_0` .. `mode_5` | ptr `[0x684508 + 4*m]` | `0x2f0` each | the six break-mode objects. Not heap objects: measured live, the six pointers are the static addresses WAVE_QUERY.md names (`0x92bcd8, 0x90d5f0, 0x92c370, 0x951fd0, 0x951bf8, 0x90e0d0`, in the image's `.data`, `0x658000..0xcdc8d8`), and each object's `+0x30` points at the enable word listed next, in order. Size `0x2f0` is WAVE_QUERY.md's `+0..+0x2ef`; the highest field the query reads is the Tongue second shape's constants, `+0x2d4..+0x2eb`. The closest two objects are `0x3d8` apart (`0x951bf8`, `0x951fd0`), so the ranges do not overlap |
+| `0x68c4` | `mode_enables` | `0x684204, 0x6841e0, 0x684208, 0x6841e4, 0x68420c, 0x6841e8` | `0x18` | the six enable words, 4 bytes each, in this order (mode 0..5) |
+| `0x68dc` | `wavedata` | `0x92c6e8 + 0x248*b`, `b = [0x90e42c + 20*rw_wave]` | `0x248` | the `WAVEDATA.DAT` record of the current wave, read at each stop. Zeros if `rw_wave > 2` or `b > 64` (not seen) |
+| `0x6b24` | `veto_flag` | `0x6e9998` | 4 | the per-player word of the zone-16 veto, player 0 (`0x6e9998 + 532*player`) |
+| `0x6b28` | `request` | `0xcddf00` (the tap's copy) | `0x50` | the query tap (below): `+0x00..+0x43` the request block of the main query call (P at `+0`, `d1` `+0x1c`, `d2` `+0x20`, `R*(0,0,0.2)` `+0x24`, the WAVEDATA index `+0x30`, body y `+0x34`, ...), `+0x44` `warm`, `+0x48` `on_water` (low bytes of the call's arguments 2 and 3), `+0x4c` the number of main query calls since the tap went in |
+
+**The request point is not in any other region.** WAVE_QUERY.md: the query
+point is `P = pos + R*(0,0,0.2)` with `pos` the body position between the
+body step and a later write to `body+0x20` in the same board update. Measured
+on `fm_ride.snap` (13726 riding records with a rider before them): `query_x`
+against the *previous* record's `position.x + 0.2*row2.x` has median error
+0.167 and is never within 1e-5; against the same record's, median 2.8e-5,
+within 1e-5 on 4231 (31%). Only `P.x` survives the query (`query_x`); `P.y`
+and `P.z` are overwritten by the solve. A scan of the game's writable memory
+at a held stop found no copy of `P` (the board update's stack block is
+reused by then). So the recorder takes it at the call.
+
+**The query tap** (`snap_real.QueryTap`). The main query call at `0x4b2b08`
+(`e8 c3 fa 10 00`, `call 0x5c25d0`, arguments on the stack: the block
+pointer, `warm`, `on_water`, 1, 0, -1, -1) is redirected to a 192-byte stub
+at `0x62dc00`, in the zero padding of `.text` (virtual size `0x22c322`, so
+`.text` ends at `0x62d322`; `.rdata` starts at `0x62e000`). The stub copies
+the block's 17 dwords and the two arguments to `0xcddf00`, in the zero
+padding of `.data1` (virtual size `0x8e0`, page to `0xcde000`), increments
+the call count at `0xcddf4c`, restores `eax`/`ecx` and jumps to
+`0x5c25d0`. It is installed by `snap_real.record()` and `coverage_real.Rig`
+before the first record, and removed on detach (a gamectl detach hook, as for
+the step pin); `gamectl.py --recover` also removes a tap a killed run left.
+A restart undoes it. A record's request is that frame's only when the count
+went up by exactly 1 since the previous record; airborne and off-grid frames
+do not make the main call.
+
+Measured (`coverage_real.py --summary`, `query_sebastian_1` /
+`query_wavehouse_1`): the count went up by exactly 1 on 14753/15359 and
+8397/8581 record pairs and never went down; on every riding record with a new
+request (6056/6056, 3738/3738) the copied `P.x` is bit-equal to the recorded
+`query_x` (`player+0x6a4`). The copied `P` against the same record's
+`position + 0.2*row2` differs by a median of 0.0017 / 0.0052 in its largest
+component (p90 0.012 / 0.017, max 0.061 / 0.066, within 1e-5 on 4 / 2
+records), so the recorded body does not stand in for `P`.
+
+**Stability (measured, `snap_real.py --wave2-check`, Sebastian, h pinned,
+random arrows).** Read twice at one held stop, and again after a 1 s
+wall-clock pause: byte-equal. Over 1200 and 600 held steps, the entries that
+changed from one stop to the next:
+
+- every step: `render_cols` (49 of 50 words; 1155/1200 and 599/600 steps),
+  `request` (the tap, whenever the main query ran);
+- in the building phase only: `c` (622/1200, 264/600 steps; constant in
+  phase 1, as WAVE_QUERY.md's ease factor `f = 1` predicts);
+- at a new wave only (the step into phase 0, 1 or 2 steps): `slot_ptr`,
+  `slot` (174 words), `row_cubics` (789 words), `markers` (54 words),
+  `mode_obj`, and `mode_3` (`+0x2a4, +0x2c4, +0x2e4`);
+- every step, in the break-mode objects, words outside the fields
+  WAVE_QUERY.md says the query reads: Rush (`mode_0`) `+0xc..+0x1c` and 24
+  words in `+0x270..+0x2ec` (599/600 steps), Surge (`mode_2`)
+  `+0x298..+0x2a0`, BigRush (`mode_1`) `+0x25c, +0x2ac, +0x2cc`.
+  *Inference*: per-object state of another user of these objects (the
+  objects are WAVE_QUERY.md's, but only `+0x30` and `+0x1b4..+0x250`, plus
+  the Tongue shape `+0x25c..+0x2eb` in Tongue objects, are query inputs).
+
+Never changed in those runs: `iter_cap`, both counts, `render_rows`,
+`wave_index`, `ripple_enable`, `grid_box`, the knots and splines,
+`ride_*`, `t_star`, `ripple`, `mode_ptrs`, `mode_4`, `mode_5`,
+`mode_enables`, `wavedata`, `veto_flag`. `rw_stage` stayed 0 in both runs.
 
 ### What a record means (`snap_real.py`)
 
