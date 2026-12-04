@@ -1,0 +1,679 @@
+#!/usr/bin/env python3
+"""Every action key in every situation on the real game, recorded; and placing the rider.
+
+    python3 tools/compare/coverage_real.py --prove [--trials 5]
+    python3 tools/compare/coverage_real.py --beach sebastian \\
+        --out captures/compare/snap/coverage_sebastian_1.snap [--trials 5]
+
+Root inside WSL; the game must be running in a free surf. Attaches with
+gamectl (fixed step on) and pins the rider's step h (below). Writes only to
+the game's memory (every write is undone by a restart of the game).
+
+The step pin. The body's RK4 step h (body+0x80) is the frame's wall-clock
+elapsed time clamped to 0.1 s (0x5100e4..0x510112), passed by argument into
+the session update; 0x4a3390 also copies it to 0x6e222c. Fixed step governs
+G_DT only. Writing 0x6e222c at a stop does nothing: 0x4a3390 rewrites it
+before the rider runs (measured, PROBES.md "Census"). HPin instead patches the
+clamp in memory: both clamp constants' loads (0x5100ec, 0x5100fb) read
+0x62f94c (= 1/60) and the `jne` at 0x51010c that keeps an elapsed below the
+clamp is NOPed, so every frame's elapsed is exactly 1/60. Restored on exit.
+
+Placement (place()): writes a saved state back into the live game at a stop:
+the player object (0x1a54 bytes), the body (0xc0 bytes: position,
+orientation, velocity, momentum, step, ...), both node matrices and the wave
+globals of snap_real.REGIONS, all from one snapshot record of this session.
+A record from another session (the demos) can only give the body's
+position/orientation/velocity/momentum and the node matrices (place_motion()).
+"""
+
+import argparse
+import json
+import math
+import os
+import random
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gamectl      # noqa: E402
+import snap_real    # noqa: E402
+import snapshot     # noqa: E402
+import tap_real     # noqa: E402
+
+PLAYER_SIZE = 0x1A54
+BODY_SIZE = 0xC0
+P_IDLE = gamectl.P_IDLE
+
+# h pin: address -> (original bytes, patched bytes)
+H_PATCH = {
+    0x5100EC: ("44e36200", "4cf96200"),   # fld [0x62e344] (0.1)   -> fld [0x62f94c] (1/60)
+    0x5100FB: ("48f96200", "4cf96200"),   # fld [0x62f948] (1/30)  -> fld [0x62f94c]
+    0x51010C: ("7506", "9090"),           # jne keep-elapsed      -> always the clamp
+}
+ONE_60 = 0x62F94C
+
+
+class HPin:
+    def __init__(self, g):
+        self.g = g
+        self.on = False
+
+    def __enter__(self):
+        g = self.g
+        if struct.unpack("<f", g.read(ONE_60, 4))[0] != struct.unpack("<f", struct.pack(
+                "<f", 1 / 60))[0]:
+            raise RuntimeError("0x62f94c is not 1/60")
+        for a, (orig, new) in H_PATCH.items():
+            got = g.read(a, len(orig) // 2).hex()
+            if got not in (orig, new):
+                raise RuntimeError("code at %#x is %s, expected %s" % (a, got, orig))
+        for a, (orig, new) in H_PATCH.items():
+            g.write(a, bytes.fromhex(new))
+        self.on = True
+        return self
+
+    def __exit__(self, *exc):
+        self.off()
+
+    def off(self):
+        if self.on and self.g.mem is not None:
+            for a, (orig, new) in H_PATCH.items():
+                self.g.write(a, bytes.fromhex(orig))
+        self.on = False
+
+
+def unpin_h(g):
+    """Put the clamp back if a killed run left it patched."""
+    for a, (orig, new) in H_PATCH.items():
+        if g.read(a, len(new) // 2).hex() == new:
+            g.write(a, bytes.fromhex(orig))
+
+
+# --- reading and placing ------------------------------------------------------
+
+def u32(b, o):
+    return struct.unpack_from("<I", b, o)[0]
+
+
+def targets(g, p):
+    """The live addresses the regions come from: dict name -> address."""
+    pl = tap_real.player_ptr(p, 0)
+    node = p.u32(pl + tap_real.P_NODE)
+    node2 = p.u32(pl + snap_real.P_NODE2)
+    body = p.u32(pl + tap_real.P_BODY)
+    return {"player": pl, "node": node + snap_real.NODE_MATRIX,
+            "node2": node2 and node2 + snap_real.NODE_MATRIX, "body": body}
+
+
+def regions_of(rec):
+    """A snapshot Record's regions, or a snap_real.Stop's, as a dict."""
+    if isinstance(rec, dict):
+        return rec
+    if hasattr(rec, "regions"):
+        rec = rec.regions
+        if isinstance(rec, dict):
+            return rec
+    return dict(zip([n for n, _ in snap_real.REGIONS], rec))
+
+
+def place(g, p, rec, wave=True, skip=()):
+    """Write a same-session record's state back. `skip`: player offsets (4-byte
+    words) not to write."""
+    r = regions_of(rec)
+    t = targets(g, p)
+    if u32(r["player"], tap_real.P_NODE) != p.u32(t["player"] + tap_real.P_NODE):
+        raise RuntimeError("the record is from another session (node pointer differs)")
+    pl = bytearray(r["player"][:PLAYER_SIZE])
+    live = g.read(t["player"], PLAYER_SIZE)
+    for o in skip:
+        pl[o:o + 4] = live[o:o + 4]
+    g.write(t["player"], bytes(pl))
+    g.write(t["body"], r["body"][:BODY_SIZE])
+    g.write(t["node"], r["node"])
+    if t["node2"]:
+        g.write(t["node2"], r["node2"])
+    if wave:
+        for i, a in enumerate(snap_real.WAVE_GLOBALS):
+            g.write(a, r["wave"][4 * i:4 * i + 4])
+
+
+B_POS, B_ORIENT, B_VEL, B_MOM = 0x20, 0x2C, 0x14, 0x6C
+
+
+def place_motion(g, p, rec):
+    """From a record of another session (a demo): body position, orientation
+    (three rows, stride 16), velocity, momentum, and the node matrices."""
+    r = regions_of(rec)
+    t = targets(g, p)
+    b = r["body"]
+    g.write(t["body"] + B_POS, b[B_POS:B_POS + 12])
+    for row in range(3):
+        o = B_ORIENT + 16 * row
+        g.write(t["body"] + o, b[o:o + 12])
+    g.write(t["body"] + B_VEL, b[B_VEL:B_VEL + 12])
+    g.write(t["body"] + B_MOM, b[B_MOM:B_MOM + 12])
+    g.write(t["node"], r["node"])
+    if t["node2"]:
+        g.write(t["node2"], r["node2"])
+
+
+def diff_words(a, b, size=None, tol=0.0):
+    """[(offset, a_word, b_word)] for 4-byte words that differ (floats beyond tol)."""
+    size = size or min(len(a), len(b))
+    out = []
+    for o in range(0, size - 3, 4):
+        wa, wb = a[o:o + 4], b[o:o + 4]
+        if wa == wb:
+            continue
+        if tol:
+            fa, fb = struct.unpack("<f", wa)[0], struct.unpack("<f", wb)[0]
+            if abs(fa - fb) <= tol:
+                continue
+        out.append((o, wa, wb))
+    return out
+
+
+def node_pos(r):
+    return struct.unpack_from("<3f", regions_of(r)["node"], 0x30)
+
+
+def body_pos(r):
+    return struct.unpack_from("<3f", regions_of(r)["body"], B_POS)
+
+
+def dist(a, b):
+    return max(abs(x - y) for x, y in zip(a, b))
+
+
+def state_of(r):
+    return u32(regions_of(r)["player"], tap_real.P_STATE)
+
+
+def compare(want, got):
+    """What differs between two records' regions, for the placement report."""
+    w, gt = regions_of(want), regions_of(got)
+    rep = {"node_pos": dist(node_pos(w), node_pos(gt)),
+           "body_pos": dist(body_pos(w), body_pos(gt)),
+           "state": (state_of(w), state_of(gt))}
+    for name, size in (("player", PLAYER_SIZE), ("body", BODY_SIZE), ("node", 0x40),
+                       ("node2", 0x40), ("wave", 52)):
+        rep[name] = diff_words(w[name], gt[name], size)
+    return rep
+
+
+def fmt_diff(rep, limit=40):
+    out = ["node pos max|d| %.3g, body pos max|d| %.3g, state %x vs %x" % (
+        rep["node_pos"], rep["body_pos"], rep["state"][0], rep["state"][1])]
+    for name in ("player", "body", "node", "node2", "wave"):
+        d = rep[name]
+        if not d:
+            continue
+        out.append("  %s: %d words differ" % (name, len(d)))
+        for o, a, b in d[:limit]:
+            fa, fb = struct.unpack("<f", a)[0], struct.unpack("<f", b)[0]
+            out.append("    +%#06x  want %s (%.6g)  got %s (%.6g)" % (o, a.hex(), fa, b.hex(), fb))
+    return "\n".join(out)
+
+
+# --- held stepping ---------------------------------------------------------------
+
+class Rig:
+    """An attached, held, h-pinned game with key injection."""
+
+    def __init__(self):
+        import drive_real
+        self.g = gamectl.Game().attach()
+        self.p = tap_real.Proc(self.g.pid)
+        bad = gamectl.check_build(self.p)
+        if bad:
+            raise RuntimeError("not the analysed build (%s)" % bad)
+        self.g.set_fixed_step(True)
+        self.pin = HPin(self.g).__enter__()
+        self.inj = drive_real.Injector(drive_real.Display())
+        self.held = set()
+        self.model = None
+
+    def close(self):
+        for k in list(self.held):
+            self.inj.up(k)
+        self.held.clear()
+        try:
+            self.pin.off()
+        finally:
+            snap_real.safe_detach(self.g)
+
+    def key(self, name, down):
+        (self.inj.down if down else self.inj.up)(name)
+        (self.held.add if down else self.held.discard)(name)
+
+    def keys(self, want):
+        """Hold exactly the keys in `want`."""
+        for k in list(self.held - set(want)):
+            self.key(k, False)
+        for k in set(want) - self.held:
+            self.key(k, True)
+
+    def stop(self):
+        s = snap_real.Stop(self.g, self.p)
+        if s.regions is not None:
+            if self.model is None or self.model[0] != s.pl:
+                key = u32(s.regions[0], tap_real.P_DEVICE_KEY)
+                self.model = (s.pl, tap_real.InputModel(self.p, key))
+            s.inp = self.model[1].read() or (0.0, 0.0, 0)
+        else:
+            s.inp = (0.0, 0.0, 0)
+        return s
+
+    def step(self):
+        snap_real.step(self.g)
+
+    def unpause(self, tries=6):
+        """If the pause menu is up (the idle timer opens it at 180 s, also while
+        nobody is attached), press J on its first item, CONTINUE."""
+        for _ in range(tries):
+            s = self.stop()
+            if not s.flags & snapshot.PAUSED:
+                return s
+            self.keys(["j"])
+            for _ in range(8):
+                self.step()
+            self.keys([])
+            for _ in range(30):
+                self.step()
+        s = self.stop()
+        if s.flags & snapshot.PAUSED:
+            raise RuntimeError("the game stays paused")
+        return s
+
+    def unidle(self, s):
+        """Keep the idle pause away; True if written."""
+        if s.regions is not None and struct.unpack_from("<f", s.regions[0], P_IDLE)[0] > 100:
+            self.g.write(s.pl + P_IDLE, b"\0\0\0\0")
+            return True
+        return False
+
+
+RIDING_NOT = {4, 5, 6, 0x54}
+
+
+def prove(trials=5, log=print):
+    """Step 2: record a standing frame N and N+1, ride on, write N back, step,
+    compare with N+1. Returns (passes, trials, reports)."""
+    rig = Rig()
+    reports = []
+    try:
+        rig.unpause()
+        # stand up if prone
+        for _ in range(600):
+            s = rig.stop()
+            rig.unidle(s)
+            st = state_of(s.regions) if s.regions else None
+            if st is not None and st not in RIDING_NOT and not s.regions[0][tap_real.P_AIRBORNE]:
+                break
+            rig.keys(["f"] if (s.frame // 20) % 2 == 0 else [])
+            rig.step()
+        rig.keys([])
+        for t in range(trials):
+            for _ in range(10 + 7 * t):
+                rig.step()
+            a = rig.stop()
+            if a.regions is None or state_of(a.regions) in RIDING_NOT:
+                log("trial %d: not riding (state %s); standing up again" % (
+                    t, a.regions and hex(state_of(a.regions))))
+                for _ in range(400):
+                    rig.keys(["f"] if (_ // 20) % 2 == 0 else [])
+                    rig.step()
+                    a = rig.stop()
+                    rig.unidle(a)
+                    if a.regions and state_of(a.regions) not in RIDING_NOT:
+                        break
+                rig.keys([])
+                for _ in range(30):
+                    rig.step()
+                a = rig.stop()
+            rig.unidle(a)          # before the saved record: the write lands in it
+            a = rig.stop()
+            rig.step()
+            b = rig.stop()
+            for _ in range(45):
+                rig.step()
+            place(rig.g, rig.p, a.regions)
+            rig.step()
+            c = rig.stop()
+            rep = compare(b.regions, c.regions)
+            moved = dist(node_pos(a.regions), node_pos(b.regions))
+            ok = (rep["node_pos"] <= 1e-3 and rep["body_pos"] <= 1e-3 and moved > 1e-3
+                  and not (a.flags | b.flags | c.flags) & snapshot.PAUSED)
+            rep["moved"] = moved
+            reports.append((t, ok, rep, a.frame, c.frame))
+            log("trial %d (saved frame %d, state %x, moved %.4g in the recorded frame): %s\n%s"
+                % (t, a.frame, state_of(a.regions), moved, "PASS" if ok else "FAIL",
+                   fmt_diff(rep, 12)))
+    finally:
+        rig.close()
+    return sum(r[1] for r in reports), len(reports), reports
+
+
+# --- the matrix ----------------------------------------------------------------
+
+ACTION_KEYS = [("F", "f"), ("J", "j"), ("G", "g"), ("C", "c"), ("N", "n"), ("M", "m"),
+               ("KP7", "KP_Home"), ("KP9", "KP_Prior")]      # default bindings (tap_real)
+MODS = [None, "Left", "Right", "Up", "Down"]
+SITUATIONS = ["lying", "paddling", "standing_slow", "standing_fast", "mid_turn", "climbing",
+              "zone7_top", "air_rising", "air_falling", "tube"]
+ALL_SITUATIONS = list(SITUATIONS)
+KEY_HOLD = 15          # frames the action key is held
+TRIAL_FRAMES = 30      # records after the press
+LIB_GAP = 40           # frames between library frames of one situation
+
+
+def motion(r):
+    """(velocity xyz, speed, heading sign along x) from a record's body."""
+    b = regions_of(r)["body"]
+    mass = struct.unpack_from("<f", b, 0)[0]
+    mom = struct.unpack_from("<3f", b, B_MOM)
+    v = [m / mass for m in mom] if mass > 0 else [0.0, 0.0, 0.0]
+    m = struct.unpack_from("<16f", regions_of(r)["node"], 0)
+    nose_x = -m[0]                       # the nose is the node's local -X (tap_real)
+    return v, (v[0] ** 2 + v[1] ** 2 + v[2] ** 2) ** 0.5, 1 if nose_x >= 0 else -1
+
+
+def situations(r, held):
+    """The situations a record is in. `held`: frames each arrow has been held
+    (dict), for paddling and mid-turn. Measured definitions: lying/paddling are
+    the prone states 4/5/6 (drive_real.PRONE): paddling is state 6 or Up held
+    >= 20 frames, lying the rest (4 is the respawn, which F does not stand up
+    from in 30 frames; 5 lying in the wave); standing = any other state but
+    0x54 and 2 (the stand-up) with airborne 0; slow < 4 and fast > 10 units/s (body velocity); mid-turn = Left or Right held >= 18
+    frames while standing; climbing = standing, velocity z > 2 (the face rises
+    with +z) and node z > 2; zone7_top = zone 7 (live zone word); air = airborne
+    byte 1 and a state other than 0x54, rising/falling by velocity y; tube =
+    zone 1 while standing."""
+    reg = regions_of(r)
+    pl = reg["player"]
+    st = u32(pl, tap_real.P_STATE)
+    zone = u32(pl, tap_real.P_ZONE)
+    air = pl[tap_real.P_AIRBORNE]
+    v, speed, _ = motion(r)
+    out = set()
+    if st in (4, 5, 6):
+        # census: 4 -> 6 and 5 -> 6 under Up; 6 is the paddling state
+        out.add("paddling" if st == 6 or held.get("Up", 0) >= 20 else "lying")
+        return out
+    if st in (0x54, 2):
+        # 2 is the stand-up (6 -> 2 -> 4a under F). Measured: written back
+        # from the regions alone it goes to 4a on the next frame, where the
+        # game kept 2 for ~70 frames; its timer lives outside the regions
+        # (PROBES.md "The real game against itself"), so it is not a placement
+        # start.
+        return out
+    if air:
+        out.add("air_rising" if v[1] > 0 else "air_falling")
+        return out
+    if speed < 4:
+        out.add("standing_slow")
+    if speed > 10:
+        out.add("standing_fast")
+    if held.get("Left", 0) >= 18 or held.get("Right", 0) >= 18:
+        out.add("mid_turn")
+    if v[2] > 2 and node_pos(r)[2] > 2:
+        out.add("climbing")
+    if zone == 7:
+        out.add("zone7_top")
+    if zone == 1:
+        out.add("tube")
+    return out
+
+
+class Recorder:
+    """snapshot.Writer with snap_real's header, fed from Rig stops."""
+
+    def __init__(self, path, beach, notes):
+        header = {"pe_timestamp": tap_real.PE_TIMESTAMP, "beach": beach, "fixed_step": True,
+                  "regions": [{"name": n, "size": s} for n, s in snap_real.REGIONS],
+                  "notes": snap_real.NOTES + " " + notes}
+        self.w = snapshot.Writer(path, header)
+        self.n = 0
+
+    def write(self, s, written=False):
+        flags = s.flags | (snapshot.WRITTEN if written else 0)
+        self.w.write(s.frame, s.clock, s.dt, flags, s.inp[0], s.inp[1], s.inp[2], s.regions)
+        self.n += 1
+
+    def close(self):
+        self.w.close()
+
+
+H_NOTE = ("The rider's step h is pinned to 1/60 for the whole recording by patching the "
+          "elapsed-time clamp at 0x5100ec/0x5100fb/0x51010c in memory (coverage_real.HPin; "
+          "body+0x80 reads 1/60). ")
+
+
+def build_library(rig, rec, frames, rng, log):
+    """Ride with random held arrows (F to stand, Up to paddle when prone), record
+    every frame, and keep frames of each situation, LIB_GAP apart, per direction."""
+    lib = {s: {1: [], -1: []} for s in ALL_SITUATIONS}
+    last = {}
+    held = {}
+    plan, left = [], 0
+    s = rig.unpause()
+    for i in range(frames):
+        s = rig.stop()
+        w = rig.unidle(s)
+        if w:
+            s = rig.stop()
+        rec.write(s, written=w)
+        if s.flags & snapshot.PAUSED:
+            rig.unpause()
+            continue
+        if s.regions is not None:
+            st = state_of(s.regions)
+            for sit in situations(s.regions, held):
+                # LIB_GAP apart per (situation, state), so rare states get frames too
+                if i - last.get((sit, st), -10 ** 9) >= LIB_GAP:
+                    lib[sit][motion(s.regions)[2]].append(s.regions)
+                    last[(sit, st)] = i
+        else:
+            st = None
+        if left <= 0:
+            if st in (4, 5, 6):
+                # paddle 0-3 s, then stand
+                plan = [["Up"]] * rng.choice([0, 60, 120, 180]) + [["f"]] * 12
+            else:
+                k = rng.choice([[], [], ["Left"], ["Right"], ["Left"], ["Right"], ["Up"],
+                                ["Down"], ["Right", "Up"], ["Left", "Up"]])
+                plan = [k] * rng.randint(8, 70)
+            left = len(plan)
+        want = plan[len(plan) - left]
+        left -= 1
+        for k in ("Left", "Right", "Up", "Down"):
+            held[k] = held.get(k, 0) + 1 if k in want else 0
+        rig.keys(want)
+        rig.step()
+    rig.keys([])
+    log("library: " + ", ".join("%s %d/%d" % (k, len(v[1]), len(v[-1])) for k, v in lib.items()))
+    return lib
+
+
+RARE = ("zone7_top", "air_rising", "air_falling", "tube")
+
+
+def yaw(r):
+    m = struct.unpack_from("<16f", regions_of(r)["node"], 0)
+    return math.atan2(-m[2], -m[0])          # tap_real's yaw: nose (-row 0) in x, z
+
+
+def hunt(rig, rec, lib, attempts, frames, rng, log):
+    """Look for the rare situations: from standing library frames heading +x,
+    steer on yaw toward a random heading near +x (Left raises yaw, PROBES.md)
+    for up to `frames` frames, and keep frames of the rare situations. The
+    launches seen so far all came from riding into zone 7 at the +x end
+    (PROBES.md)."""
+    starts = [f for s in ("standing_fast", "standing_slow", "climbing", "mid_turn")
+              for f in lib[s][1]]
+    if not starts:
+        log("hunt: no standing frame heading +x")
+        return
+    last = {s: -10 ** 9 for s in RARE}
+    n = 0
+    for a in range(attempts):
+        rig.unpause()
+        place(rig.g, rig.p, rng.choice(starts))
+        target = rng.uniform(-0.3, 0.5)
+        written = True
+        for i in range(frames):
+            rig.step()
+            s = rig.stop()
+            rec.write(s, written=written)
+            written = False
+            n += 1
+            if s.regions is None or state_of(s.regions) == 0x54:
+                break
+            for sit in situations(s.regions, {}) & set(RARE):
+                if n - last[sit] >= 10:
+                    lib[sit][motion(s.regions)[2]].append(s.regions)
+                    last[sit] = n
+            err = (target - yaw(s.regions) + math.pi) % (2 * math.pi) - math.pi
+            rig.keys(["Left"] if err > 0.12 else ["Right"] if err < -0.12 else [])
+        rig.keys([])
+    log("hunt (%d attempts, %d frames): " % (attempts, n) +
+        ", ".join("%s %d/%d" % (k, len(lib[k][1]), len(lib[k][-1])) for k in RARE))
+
+
+def spread(frames):
+    """Library frames reordered round-robin over their state ids, so a cell's
+    few trials see each state the situation was found in."""
+    by = {}
+    for f in frames:
+        by.setdefault(state_of(f), []).append(f)
+    out = []
+    lists = list(by.values())
+    for i in range(max(len(v) for v in lists)):
+        out += [v[i] for v in lists if i < len(v)]
+    return out
+
+
+def run_matrix(rig, rec, lib, trials, log, rng, out):
+    """For each situation with library frames, key and modifier: `trials`
+    trials, alternating direction of travel, appended to `out`."""
+    for sit in SITUATIONS:
+        pool = {d: spread(lib[sit][d]) for d in (1, -1) if lib[sit][d]}
+        if not pool:
+            log("%s: no library frame; cells not reached" % sit)
+            continue
+        for name, ks in ACTION_KEYS:
+            for mod in MODS:
+                for t in range(trials):
+                    d = (1, -1)[t % 2] if len(pool) == 2 else next(iter(pool))
+                    k = t // 2 if len(pool) == 2 else t
+                    frame = pool[d][k % len(pool[d])]
+                    base = []
+                    if sit == "paddling" and mod != "Down":
+                        base = ["Up"]
+                    if sit == "mid_turn":
+                        base = [] if mod in ("Left", "Right") else [rng.choice(["Left", "Right"])]
+                    hold = base + ([mod] if mod else [])
+                    out.append(trial(rig, rec, frame, sit, name, ks, mod, hold, d))
+        log("%s: %d trials so far" % (sit, len(out)))
+
+
+def trial(rig, rec, frame, sit, name, ks, mod, hold, d):
+    s = rig.unpause()
+    if s.flags & snapshot.PAUSED:
+        raise RuntimeError("paused")
+    place(rig.g, rig.p, frame)
+    rig.keys(hold)
+    rig.step()                       # the placed frame, arrows already held
+    s = rig.stop()
+    rec.write(s, written=True)
+    place_frame = s.frame
+    reached = s.regions is not None and (
+        sit in situations(s.regions, {"Up": 99 if "Up" in hold else 0,
+                                      "Left": 99 if "Left" in hold else 0,
+                                      "Right": 99 if "Right" in hold else 0}))
+    start = state_of(s.regions) if s.regions else None
+    rig.keys(hold + [ks])
+    outcome = None
+    for i in range(TRIAL_FRAMES):
+        if i == KEY_HOLD:
+            rig.keys(hold)
+        rig.step()
+        s = rig.stop()
+        rec.write(s)
+        if s.regions is not None and outcome is None and state_of(s.regions) != start:
+            outcome = "%x->%x" % (start, state_of(s.regions))
+    rig.keys([])
+    return {"situation": sit, "key": name, "mod": mod, "dir": d, "place_frame": place_frame,
+            "press_frame": place_frame + 1, "end_frame": s.frame, "reached": reached,
+            "start_state": "%x" % start if start is not None else None,
+            "outcome": outcome or "no change"}
+
+
+def coverage(beach, out, trials, lib_frames, seed, hunt_n=0, log=print):
+    rng = random.Random(seed)
+    rig = Rig()
+    try:
+        name = tap_real.beach_name(rig.p) or ""
+        if beach and beach.upper() not in name.upper():
+            raise RuntimeError("the session is at %s, not %s" % (name, beach))
+        lib_path = os.path.splitext(out)[0] + "_lib.snap"
+        rec = Recorder(lib_path, name, H_NOTE + "coverage_real.py library ride: random "
+                       "held arrows, F to stand, Up to paddle; then the hunt for the rare "
+                       "situations (placed from standing frames, WRITTEN, steered on yaw).")
+        try:
+            lib = build_library(rig, rec, lib_frames, rng, log)
+            if hunt_n and any(s in SITUATIONS for s in RARE):
+                hunt(rig, rec, lib, hunt_n, 300, rng, log)
+        finally:
+            rec.close()
+        rec = Recorder(out, name, H_NOTE + "coverage_real.py matrix: each trial places the "
+                       "rider from a library frame of this session (place(): player, body, "
+                       "nodes, wave globals; the record after it is WRITTEN), holds the "
+                       "modifier, presses the key for %d frames, records %d frames. Trials: "
+                       "<name>.cells.json." % (KEY_HOLD, TRIAL_FRAMES))
+        cells = []
+        try:
+            run_matrix(rig, rec, lib, trials, log, rng, cells)
+        finally:
+            rec.close()
+            with open(os.path.splitext(out)[0] + ".cells.json", "w") as f:
+                json.dump({"beach": name, "trials": cells,
+                           "library": {k: [len(v[1]), len(v[-1])] for k, v in lib.items()}}, f)
+        log("%d trials, %d reached -> %s" % (len(cells), sum(c["reached"] for c in cells), out))
+    finally:
+        rig.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--lib-frames", type=int, default=10800,
+                    help="frames of library ride before the matrix")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--hunt", type=int, default=60,
+                    help="attempts at the rare situations (zone 7, air, tube) after the library")
+    ap.add_argument("--only", nargs="+", choices=SITUATIONS, help="situations to run (default all)")
+    ap.add_argument("--prove", action="store_true")
+    ap.add_argument("--trials", type=int, default=5)
+    ap.add_argument("--beach")
+    ap.add_argument("--out")
+    ap.add_argument("--unpin", action="store_true", help="restore the clamp after a killed run")
+    a = ap.parse_args()
+    if a.unpin:
+        g = gamectl.Game()
+        pid = gamectl.one_pid(None)
+        g.pid, g.mem = pid, open("/proc/%d/mem" % pid, "r+b", 0)
+        unpin_h(g)
+        return
+    if a.prove:
+        ok, n, _ = prove(a.trials)
+        print("placement: %d/%d PASS" % (ok, n))
+        sys.exit(0 if ok == n else 1)
+    if not a.out:
+        ap.error("--out is required")
+    if a.only:
+        SITUATIONS[:] = a.only
+    coverage(a.beach, a.out, a.trials, a.lib_frames, a.seed, a.hunt)
+
+
+if __name__ == "__main__":
+    main()

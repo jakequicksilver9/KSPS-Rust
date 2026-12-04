@@ -152,6 +152,168 @@ Hold a heading of −z (toward shore), +z (over the back), +x, −x for up to
   around x −9..−11), the +x end (zone 9 past x ≈ 33–40) and the flat are
   where the game kills him, and there is no way over the back.
 
+## Census
+
+Every action key in every situation, recorded with the rider held at each
+frame (`coverage_real.py`; snapshots `captures/compare/snap/coverage_*.snap`,
+trials in `coverage_*.cells.json`), plus every earlier snapshot; tables in
+`captures/compare/census.md` (`census.py`, 26 files). Default surfer and
+board, free surf. Measured unless marked *inference*.
+
+### How the matrix was run (measured)
+
+- **The step is pinned.** The rider's RK4 step `h` (`body+0x80`) is the
+  frame's wall-clock elapsed time, clamped to 0.1 s at `0x5100e4..0x510112`
+  and handed down by argument; `0x4a3390` copies it to `0x6e222c`, whose
+  address occurs once in the whole file (`kspsOLD.exe`, raw byte search),
+  in the write at `0x4a33a5` (capstone); no pointer to it in `.data`. Writing 1/60 into `0x6e222c` at
+  each stop changed nothing (`body+0x80` 0.020..0.033 over 120 frames, 0/120
+  equal to 1/60): the write is overwritten before the rider runs. Instead
+  `coverage_real.HPin` patches the clamp in memory (both clamp loads read
+  `0x62f94c` = 1/60, the `jne` at `0x51010c` NOPed): `body+0x80` = 1/60 on
+  299/300 held frames in the test (one 0) and on 55,800/55,800 rider records
+  of `coverage_trestles_1`. The clamped elapsed also feeds the session
+  update's other callees (`0x4b68a0` on `0x6e2a68`, the state handlers at
+  `0x516840`, `0x514770`, ...) and the 64-bit tick counter `0x6e2238`
+  (`elapsed × 10000`, read at `0x51bbb2`, `0x57b198`, `0x57d924`), so the pin
+  fixes all of those at 1/60 too, not only the body. Restored on detach.
+- **Placement.** `place()` writes back, at a stop, the player object
+  (`0x1a54` bytes), the body (`0xc0`), both node matrices and the 13 wave
+  globals from a record of the same session. Proof (`--prove`): a standing
+  frame N and N+1 recorded, 45 frames ridden, N written back, one step: node
+  and body position equal to N+1 exactly (|d| = 0) in 5/5 trials (states 2,
+  2, 56, 2, 4a). Player words that still differ on that frame: 42-43 words
+  inside the wave-query records `0x488..0xadb` (scratch the query rewrites)
+  and `0x11ec`. Not reproduced by the regions: the stand-up (state 2): written
+  back mid-stand-up, the game went to 4a on the next frame where it had stayed
+  in 2; with all globals restored as well the first frame matched but the 2 →
+  4a switch came at a different frame in the two runs. So state 2's timer lives
+  in neither the regions nor the image's globals (*inference*: a heap object,
+  e.g. the animation). 320 Sebastian trials (`coverage_sebastian_1`,
+  `start_state` 2 in the cells file) started there before this was found; the
+  later runs exclude state 2 as a start. Also measured: two placements of the
+  same standing frame minutes apart differ by ~0.01 on the first frame (the
+  wave stage `0x90e0b8` moves on with state outside the 13 globals), so in
+  standing situations trials of different keys are not exact repeats of each
+  other; prone, airborne and zone-7 trials are (identical frames for keys with
+  no effect).
+- **Situations** (`coverage_real.situations`): lying = prone state 4/5,
+  paddling = state 6 or Up held ≥ 20 frames, standing = not 4/5/6/2/0x54 and
+  not airborne; slow < 4, fast > 10 units/s (body velocity); mid-turn = Left
+  or Right held ≥ 18 frames; climbing = velocity z > 2 and z > 2; zone7_top =
+  zone 7; air = airborne byte and not 0x54 (rising/falling by velocity y);
+  tube = zone 1. Library frames come from a random-arrow ride of the same
+  session, and the rare ones from a hunt (placed standing frames steered on
+  yaw toward +x, 60 attempts). Each trial: place, hold the modifier, press the
+  key for 15 frames, record 30 frames.
+
+### Trials per cell
+
+8 keys × 5 modifiers (none, Left, Right, Up, Down) per situation, 5 trials
+per cell, both directions of travel (nose ±x) where the library had both.
+"Reached" = the placed frame was still in the situation (lying + Up counts as
+paddling, so those 40 lying cells never count as reached).
+
+| situation | Sebastian | Trestles | Wave House (INDOOR) |
+| --- | --- | --- | --- |
+| lying | 200 (160), −x only, all from state 4 | 200 (152), −x only | 200 (152), −x only |
+| paddling | 200 (176), −x only | 200 (192) | 200 (192) |
+| standing slow | 200 (200), 120 from state 2 | 200 (200) | 200 (152) |
+| standing fast | 200 (168) | 200 (192) | 200 (168) |
+| mid-turn | 200 (200), 120 from state 2 | 200 (200) | 200 (200) |
+| climbing | 200 (200), 80 from state 2 | 200 (184) | 200 (200) |
+| zone 7 near the top | 200 (200), +x only | 200 (160) | 200 (200), +x only |
+| airborne rising | 200 (200) | 200 (200) | 200 (200) |
+| airborne falling | 200 (120) | 200 (160) | 200 (160) |
+| tube (zone 1) | 200 (0): one library frame, zone 1 is gone by the next frame | **not reached** (no zone-1 frame) | **not reached** |
+
+Totals: 7,400 trials (Sebastian 2,400 incl. the superseded lying/paddling
+run, Trestles 1,800, Wave House 1,800).
+
+**Cells not reached**: the tube on all three beaches; **Bells** (not unlocked:
+the beach map's lock test was found, `0x46be32..0x46be44` reads a per-entry
+byte at `map+0x2d8+24*i`, but the map object was not located in the heap in
+the time given, and the profile was not edited); **a left-breaking beach**
+(not identified: Sebastian, Trestles and Wave House all carry the wave flag
+`0x952a20` = 1 and a negative `rw_vel`, and at both Sebastian and Trestles
+zone 7 lies at the +x end and the rider drifts +x, so none is the mirror of
+another in game coordinates; the HUD arrow at Trestles points left —
+*inference* only). Lying at Sebastian started only from state 4.
+
+### States seen
+
+42 state ids (census.md "States"). Live (Sebastian, Trestles, Wave House):
+4 lying after a respawn (zone e), 5 lying in the wave, 6 paddling, 2 the
+stand-up (median dwell 82 frames), 4a riding straight, 1c / 3d turning
+left / right, alternating with 32 every 1-2 frames, 47 → 4e (Down held), 53
+bogged, 54 wiped out (median dwell 222 frames, then 4), 24, e, 11 (after a
+landing), 23 / 1d / 3e / 2f (J), 29 / 2a (F while turning), 25 (airborne after
+23/1d/3e/2f), 57 take-off in zone 7 → 12 airborne → b falling → 11, 58 → 59
+(airborne, zone 1/b; 13 entries, held up to minutes in the coverage
+placements). Only in the demos (no live key produced them): 1, a, c, 14, 17,
+18, 35, 38, 39, 3c, 42, 43, 46; 4c and 4f are in the demos and at Wave House.
+
+### What each action key does (measured from the transitions)
+
+- **F**: from 6 (paddling) → 2 → 4a, the stand-up (100 presses); from 4 (the
+  respawn) nothing in 30 frames until paddled into 6 (155 presses), except
+  4 → 2 3 times; while turning, 32 → 29 (F+Left) and 32 → 2a (F+Right),
+  also 4a → 29 / 2a; 4a → e.
+- **J**: 4a → 23, 1c → 1d, 3d → 3e; then 1d / 3e ↔ 2f while J and the turn
+  are held, 2f → 23; 23 / 2f → 25 (airborne, 58 + 24 times) or 23 → 12
+  (31) once J is let go; 23 → 4a under Up (32).
+  *Inference*: J is the jump (ollie); 25 is its air.
+- **G, C, N, M, KP7, KP9**: no state of their own in any situation on the
+  three beaches within 30 frames: their outcomes per cell are those of each
+  other (e.g. standing fast: 3d → 32, 1c → 32, no change), and in the prone,
+  airborne and zone-7 trials their 30 frames are identical to C's. *Inference*:
+  they are trick buttons that need a state the placements did not give (the
+  demos' trick states 14, 17, 35, ... were not reached), or a longer hold.
+- **Left / Right**: 4a → 1c / 3d (743 / 388 presses), the turn.
+- **Up**: 4 → 6 and 5 → 6 (paddle); standing, no state of its own.
+- **Down**: 4a → 47 → 4e or 4c; 4e then → 54 (21) or 4c (12).
+- **Zone 7** at the top: 57 → 12 (the launch) on every trial at Sebastian
+  whatever the key; at Wave House 57 → 54 on 60 % and 57 → 12 on 40 %.
+- Airborne (12, b, 59): no key changed the state within 30 frames.
+
+## The real game against itself
+
+`repeat_real.py` (Sebastian, h pinned, fixed step on): stand the rider up,
+wait for steady riding (state 4a), save the condition (regions as
+`place()`, plus with `--data` the image's writable globals `.data`/`.data1`,
+6.8 MB), then for each of 2 runs write it back and play the same key script
+for 20 s. Logs `captures/compare/repeat_*.log`, runs
+`captures/compare/repeat_*/run*.snap`. Distances are node positions.
+
+| script | condition | first frame vs the saved next frame | parts by 0.01 | 0.1 | 1 | 5 | states first differ |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 s coast (no keys) | regions + globals | exact (both runs) | 11.27 s | 11.27 s | 11.27 s | 11.27 s | 11.27 s |
+| 20 s steered (Left 0.5 s / none 0.67 s / Right 0.5 s / none 0.67 s) | regions + globals | exact | 17.82 s | 17.82 s | 17.82 s | 17.82 s | 17.82 s |
+| ride into a wipe-out (Right 1.5 s, then Up) | regions + globals | exact | never in 20 s | never | never | never | never |
+| 20 s coast | regions only | run 1 off by 0.013 | 0.00 s | 0.97 s | 9.88 s | 11.50 s | 8.93 s |
+
+- With the globals restored the two runs were **frame-for-frame identical in
+  state and to < 0.01 in position until a respawn**. Coast: both runs wiped
+  out at the same frame (~9.5 s) and moved identically through the wipe-out
+  (≤ 0.002 apart), and run 1 respawned (54 → 4, at x 7.1, z −8.7) at frame
+  676 while run 0 was still in 54: the jump is the respawn teleport, so all
+  four thresholds part at once. Steered: the same, at 17.82 s. The wipe-out
+  script wiped out twice and respawned twice at the same frames in both runs:
+  identical for 20 s. *Inference*: the respawn delay is timed by something
+  neither the regions nor the globals hold (wall clock, or a heap timer).
+- Regions only (the condition written back 20 s after it was saved): the wave
+  stage `0x90e0b8` has moved on, the first frame is already 0.013 off and the
+  runs drift apart steadily: 0.1 by 1 s, 1 by 10 s.
+- Restoring the globals from a condition saved by an *earlier* attach (the
+  game ran unheld in between) hung the game (no frame after the write; it had
+  to be restarted), so `--data` refuses `--condition`.
+
+**Yardstick** (finish line 2): from a fully restored condition, the real game
+repeats itself exactly (in state, and under 0.01 in position) until the first
+respawn after a wipe-out (11-18 s in these runs, never in the run whose
+respawns coincided); with only the rider and the 13 wave globals restored it
+parts by 0.1 in ~1 s and by 1 in ~10 s.
+
 ## Not done / still unknown
 
 - The planned launch matrix (4 angles × 4 input modes × 2 approaches × 2
@@ -162,4 +324,5 @@ Hold a heading of −z (toward shore), +z (over the back), +x, −x for up to
 - The top-of-face behaviour in the lip probe (aimed −x, carried to +x;
   aimed +x, no progress) is unexplained.
 - Held-turn speeds are mostly 6–15 u/s; few clean trials below 4 u/s.
-- Goofy stance, other surfers and other beaches: not tested.
+- Goofy stance and other surfers: not tested. Other beaches: Trestles and
+  Wave House in the census only (above); Bells and the rest locked.
