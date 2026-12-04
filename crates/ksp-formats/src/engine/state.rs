@@ -46,6 +46,10 @@ pub struct Inputs {
     pub buttons: u32,
 }
 
+/// One record's worth of state. `inputs`, `h` and `dt` are those of the step
+/// that produced this record (the one from the previous record to this one),
+/// not of the step that leaves it: the real game's step from record N to N+1
+/// is driven by the inputs and `h` recorded in N+1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub rider: RiderState,

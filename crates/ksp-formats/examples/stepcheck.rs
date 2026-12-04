@@ -3,11 +3,12 @@
 //! `stepcheck <snap>... [--out captures/compare/scoreboard.md]`
 //!
 //! For every consecutive pair of rider frames, predicts the next frame from
-//! the first and scores it per real state. Demo frames are excluded.
+//! the first (with the second's inputs and step length, which are the ones the
+//! step uses) and scores it per real state. Demo frames are excluded.
 
 use std::path::Path;
 
-use ksp_formats::engine::score::{Table, consecutive, score_pair};
+use ksp_formats::engine::score::{Table, consecutive, score_step};
 use ksp_formats::engine::{frame_from, step};
 use ksp_formats::snapshot;
 
@@ -43,7 +44,7 @@ fn main() {
             if prev.is_some() || cur.is_some() {
                 match (&prev, &cur) {
                     (Some(a), Some(b)) if consecutive(a, b) => {
-                        table.add(score_pair(a, b, &step(a)));
+                        table.add(score_step(a, b, step));
                         scored += 1;
                     }
                     // Not consecutive, or a no-rider frame on either side.

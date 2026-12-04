@@ -696,6 +696,9 @@ def main():
     if a.unpin:
         g = gamectl.Game()
         pid = gamectl.one_pid(None)
+        bad = gamectl.check_build(tap_real.Proc(pid))
+        if bad:
+            sys.exit("not the analysed build (%s)" % bad)
         g.pid, g.mem = pid, open("/proc/%d/mem" % pid, "r+b", 0)
         unpin_h(g)
         return

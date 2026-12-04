@@ -51,6 +51,13 @@ the previous frame took. `stick_x`, `stick_y`, `buttons` are
 `tap_real.InputModel` on the player's device state at the stop (0 with no
 rider; during a demo this is the keyboard, not what the demo plays).
 
+Which record drives a step: the step from record N to N+1 uses the inputs and
+step length `h` (body+0x80) recorded in N+1, not N. Measured: 4a->1c has
+`stick_x` 0 in N and -1 in N+1 in 735 of 760 transitions, 4a->3d 0 then +1 in
+380 of 404; `h` is stored during the step, and the body-position residual
+median is 0.0056 with N+1's `h` against 0.0081 with N's. `census.py` and the
+rebuild's `engine::step(state_N, inputs_N+1, h_N+1)` follow this.
+
 Flags as the recorder sets them:
 
 - `NO_RIDER`: the player pointer or `*(player+0x08)` is null. Measured in a

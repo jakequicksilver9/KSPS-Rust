@@ -123,8 +123,8 @@ Frames where two engine steps fell between samples are marked, not guessed.
 ### 2. The single-step check (rebuild side)
 
 A harness that, for each consecutive pair of snapshots, seeds the rebuild's
-rider and wave from frame *n*, steps once with frame *n*'s inputs and step
-length, and compares the result with frame *n+1*. It reports error per field,
+rider and wave from frame *n*, steps once with the inputs and step
+length recorded in frame *n+1* (the step into a frame uses that frame's record), and compares the result with frame *n+1*. It reports error per field,
 grouped by the state the rider was in, and whether the next state agrees. It
 needs a written field map between the real object's offsets and the rebuild's
 fields; an offset with no counterpart is a finding, listed as unmapped.

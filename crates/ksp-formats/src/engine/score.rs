@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use super::state::{Frame, RiderState};
+use super::state::{Frame, Inputs, RiderState};
 use crate::snapshot::{DEMO, PAUSED, WRITTEN};
 
 /// Frames a state needs before it gets a verdict.
@@ -49,6 +49,18 @@ pub fn score_pair(now: &Frame, next: &Frame, predicted: &RiderState) -> PairScor
     }
 }
 
+/// Predict `next` from `now` with `stepper` and score it. The step into
+/// `next` is driven by the inputs and step length recorded in `next`, not in
+/// `now`.
+pub fn score_step(
+    now: &Frame,
+    next: &Frame,
+    stepper: impl Fn(&RiderState, &Inputs, f32) -> RiderState,
+) -> PairScore {
+    let predicted = stepper(&now.rider, &next.inputs, next.h);
+    score_pair(now, next, &predicted)
+}
+
 /// Whether `next` follows `now` as one ordinary step.
 pub fn consecutive(now: &Frame, next: &Frame) -> bool {
     if next.frame != now.frame.wrapping_add(1) {
@@ -61,7 +73,8 @@ pub fn consecutive(now: &Frame, next: &Frame) -> bool {
     if !dt.is_finite() || dt <= 0.0 {
         return false;
     }
-    dist(now.rider.pos, next.rider.pos) <= TELEPORT_SPEED * dt
+    // The body moves a step at a time; the node can jump on real steps.
+    dist(now.rider.body_pos, next.rider.body_pos) <= TELEPORT_SPEED * dt
 }
 
 #[derive(Debug, Default)]
@@ -210,13 +223,31 @@ mod tests {
         n.flags |= WRITTEN;
         assert!(!consecutive(&now, &n), "written");
         let mut n = next.clone();
-        n.rider.pos[0] += 100.0;
+        n.rider.body_pos[0] += 100.0;
         assert!(!consecutive(&now, &n), "teleport");
+        let mut n = next.clone();
+        n.rider.pos[0] += 100.0;
+        assert!(consecutive(&now, &n), "node jump with the body in step is not a teleport");
         for dt in [0.0, f32::NAN, f32::INFINITY] {
             let mut n = next.clone();
             n.dt = dt;
             assert!(!consecutive(&now, &n), "dt {dt}");
         }
+    }
+
+    #[test]
+    fn step_gets_the_next_records_inputs_and_h() {
+        let (now, mut next) = pair();
+        next.inputs = Inputs { stick_x: -1.0, stick_y: 0.0, buttons: 4 };
+        next.h = 0.03;
+        assert_ne!(now.inputs, next.inputs);
+        assert_ne!(now.h, next.h);
+        let seen = std::cell::RefCell::new(None);
+        score_step(&now, &next, |r, i, h| {
+            *seen.borrow_mut() = Some((i.clone(), h));
+            r.clone()
+        });
+        assert_eq!(seen.into_inner(), Some((next.inputs.clone(), 0.03)));
     }
 
     fn ps(state: u32, ok: bool, pos: f32, speed: f32) -> PairScore {
