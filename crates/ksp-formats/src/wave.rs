@@ -111,8 +111,11 @@
 //! line**. `FUN_005c22b0`, the function that computes where the surfer's body
 //! is pulled toward each frame, binary-searches this very knot table and
 //! Horners this very spline's coefficients, so the line the authors drew
-//! through each `.WAVE` is the line a rider is held to. See
-//! [`Wave::marker_spline`]. Markers 2 and 3 each delimit a **span of x** by their
+//! through each `.WAVE` is the line a rider is held to. The engine's fit is
+//! not [`Wave::marker_spline`], though: its knots are the columns' x knots
+//! (x of row 0), its values the **row parameters** of the marker-1 points (not
+//! their z), padded out to the first and last x knot (WAVE_QUERY.md,
+//! "FUN_005c22b0"; ported in `crate::engine::surface::WaveSetup::ride`). Markers 2 and 3 each delimit a **span of x** by their
 //! extreme indices and contribute one z position apiece, and the engine then
 //! binary-searches the z table for those positions to turn them back into
 //! grid indices. So the two are zone boundaries, distinguished from each
@@ -290,6 +293,13 @@ impl Wave {
     /// `0x951238` — the same tables `0x5bc72b` fits). So this curve is what
     /// holds a surfer on the wave.
     ///
+    /// **This fit is not the engine's.** `FUN_005bc3e0` fits the column's x
+    /// knot against the point's *row parameter* (`0..n-1`, since `0x68421c`
+    /// is 0), not its own `(x, z)`, and pads the ends out to the first and
+    /// last x knot (WAVE_QUERY.md, "FUN_005c22b0"). The engine's ride line is
+    /// `crate::engine::surface::WaveSetup::ride`, which reproduces the
+    /// recorded tables bit for bit. This curve is kept as a plan-view path.
+    ///
     /// The corpus test `the_marker_path_is_a_line_on_the_wave` checks the
     /// prediction that follows: across all 27 shipped waves, the fitted z at
     /// any crest position lands inside the face at that position. A ride line
@@ -337,7 +347,10 @@ impl Wave {
     /// `FUN_005c0030` compares the breaking line against four thresholds and
     /// writes a **zone id and a blend weight** per column into a second array
     /// at `DAT_0090cec0` — a "how broken is this column" signal, separate
-    /// from the geometry.
+    /// from the geometry. It is **not** the zone the surface query writes
+    /// (`M+0xa48`): that is the authored region value at the solved, rounded
+    /// grid cell, plus the zone-15/16 override (WAVE_QUERY.md; ported in
+    /// `crate::engine::surface`).
     ///
     /// The thresholds come from the marker planes, and the shipped data makes
     /// that plain: **every one of the 27 waves** puts marker 2 on columns 2 to

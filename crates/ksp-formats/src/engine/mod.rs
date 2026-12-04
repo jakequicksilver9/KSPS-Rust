@@ -4,6 +4,8 @@
 pub mod score;
 pub mod state;
 pub mod step;
+pub mod surface;
 
 pub use state::{Frame, Inputs, RiderState, WaveGlobals, WaveQuery, frame_from};
 pub use step::step;
+pub use surface::{SurfaceHit, WaveSetup, query};

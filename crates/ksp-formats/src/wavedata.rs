@@ -112,13 +112,13 @@ pub const SUB_BLOCKS: [(usize, usize); 2] = [(52, 82), (82, 112)];
 /// multiplying its output:
 ///
 /// ```text
-/// FUN_005be820:  scale  = 1.0 - SINE[(phase/TAU * rate * 1000) % 1000] * amp
-/// FUN_005be8f0:  offset =       SINE[(phase/TAU * rate * 1000) % 1000] * amp
+/// FUN_005be820:  scale  = SINE[(phase/TAU * rate * 1000) % 1000] * amp + 1.0
+/// FUN_005be8f0:  offset = SINE[(phase/TAU * rate * 1000) % 1000] * amp
 /// ```
 ///
-/// The `1.0 -` on one and not the other is exactly right for a multiplicative
+/// The `+ 1.0` on one and not the other is exactly right for a multiplicative
 /// against an additive term: the scale oscillates about unity, the offset
-/// about zero.
+/// about zero. (`phase` is `rw_phase` plus the query x; WAVE_QUERY.md.)
 ///
 /// Locating these needed the record base, which is easy to get wrong.
 /// `FUN_005c2850`'s cursor starts at `0x92c908` and steps `0x248` while below

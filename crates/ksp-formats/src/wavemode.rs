@@ -441,10 +441,15 @@ impl ModeCurve {
     }
 
     /// Slot 2: the curve, in the same space as its input.
+    ///
+    /// `(curve(t) + x) - t`: `x` plus the curve's deviation from the identity
+    /// at `t`. The `- t` is the `fsubrp` at `0x5c6d44` / `0x5c6efa`
+    /// (WAVE_QUERY.md, "The mode curve"); without it the line is off by `t`,
+    /// 3 to 18 units on the recorded breaks.
     pub fn slot2(&self, x: f32, at: Stage) -> f32 {
         let u = (x - self.origin) + self.shift(at) * self.span;
         let t = u.clamp(0.0, self.span);
-        self.curve.eval(t) + x
+        (self.curve.eval(t) + x) - t
     }
 
     /// Tongue's intermediate shape at a crest position.
@@ -493,9 +498,10 @@ impl ModeCurve {
     /// `FUN_005be2b0`: mirror, the mode's curve clamped to the wave's x
     /// extent, then the wave-phase sweep.
     ///
-    /// The periodic ripple is left out deliberately — stages 2 to 4 skip it
-    /// anyway, and it needs a table (`DAT_00948c0c`) built at run time from
-    /// something unidentified. Everything else here is the engine's.
+    /// The ripple is left out here; it is [`Ripple`] (built like a mode's
+    /// curve from the grid), and [`Self::breaking_line_rippled`] blends it in.
+    /// Stages 2 to 4 skip it anyway. The engine-exact line, rounded to f32 in
+    /// the binary's order, is `crate::engine::surface::breaking_line`.
     ///
     /// Note the phase sweep applies even at stage 0 and after a break ends,
     /// exactly as in the original, where the block sits outside the stage
@@ -764,6 +770,26 @@ mod tests {
         }
     }
 
+    /// Slot 2 is `(curve(t) + x) - t`: on an identity curve it returns `x`
+    /// wherever `t` lands, which the old `curve(t) + x` did not.
+    #[test]
+    fn slot2_adds_only_the_deviation_from_identity() {
+        let c = ModeCurve {
+            mode: Mode::Rush,
+            index_to_x: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap(),
+            curve: Spline::fit(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap(),
+            delta: 1.0,
+            origin: 0.0,
+            span: 2.0,
+            extent: (-10.0, 10.0),
+            second: None,
+        };
+        let at = Stage { stage: 2, k: 0.0 };
+        for x in [0.25f32, 1.0, 1.75] {
+            assert!((c.slot2(x, at) - x).abs() < 1e-5, "x={x}: {}", c.slot2(x, at));
+        }
+    }
+
     /// Rush enters from the far end of the crest and Surge from the near end:
     /// the one-instruction difference between the two slot-2 bodies.
     #[test]
@@ -798,11 +824,18 @@ mod tests {
 /// by the `2*pi` constant it divides phases by.
 ///
 /// Sampled at **bucket midpoints**, `sin(2*pi*(i + 0.5)/1000)`, which matches
-/// the shipped table to `f32` precision (worst error 3e-8; assuming whole
-/// buckets instead is off by 3.1e-3, the half-bucket itself).
+/// the shipped table bit for bit on 996 of the 1000 entries (assuming whole
+/// buckets instead is off by 3.1e-3, the half-bucket itself). The other four
+/// are the entries next to a zero crossing (0, 499, 500, 999), where the
+/// shipped magnitude is `0x3b4de315`, 3 ulp below the rounded sine; they are
+/// returned as shipped.
 pub fn sine_table(i: usize) -> f32 {
     let i = i % SINE_ENTRIES;
-    ((core::f64::consts::TAU * (i as f64 + 0.5)) / SINE_ENTRIES as f64).sin() as f32
+    match i {
+        0 | 499 => f32::from_bits(0x3b4d_e315),
+        500 | 999 => -f32::from_bits(0x3b4d_e315),
+        _ => ((core::f64::consts::TAU * (i as f64 + 0.5)) / SINE_ENTRIES as f64).sin() as f32,
+    }
 }
 
 /// Entries in the engine's sine table.
@@ -815,15 +848,19 @@ pub const SINE_ENTRIES: usize = 1000;
 /// its output.
 ///
 /// ```text
-/// FUN_005be820:  scale  = 1.0 - SINE[(phase/TAU * scale_rate  * 1000) % 1000] * scale_amp
-/// FUN_005be8f0:  offset =       SINE[(phase/TAU * offset_rate * 1000) % 1000] * offset_amp
+/// FUN_005be820:  scale  = SINE[(phase/TAU * scale_rate  * 1000) % 1000] * scale_amp + 1.0
+/// FUN_005be8f0:  offset = SINE[(phase/TAU * offset_rate * 1000) % 1000] * offset_amp
 /// ```
 ///
-/// The `1.0 -` on one and not the other is what makes the scale oscillate
-/// about unity and the offset about zero.
+/// The `+ 1.0` on one and not the other is what makes the scale oscillate
+/// about unity and the offset about zero. (This once read `1.0 -`; the binary
+/// adds, and the recorded row values match with `+` to 8e-7 and with `-` to
+/// 0.18: WAVE_QUERY.md, "FUN_005be520".)
 ///
-/// The phase is `DAT_00938758`, a single accumulator that also drives the
-/// ripple, so all three share one clock.
+/// The engine's phase argument is `DAT_00938758` **plus the query x**
+/// (`(rw_phase + x) / TAU`), so the oscillators vary along the crest; callers
+/// here pass whatever phase they want sampled. In the build phase the scale
+/// is also tapered toward the far end (`crate::engine::surface::scale_at`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Oscillators {
     pub offset_amp: f32,
@@ -847,18 +884,23 @@ impl Oscillators {
     /// The engine's sine lookup: normalise the phase by `TAU`, scale by the
     /// rate, take 1000 buckets of it and index the table.
     ///
-    /// The truncation and the wrap are the original's, including that a
-    /// negative result is brought back into range rather than clamped.
+    /// The truncation and the wrap are the original's: a C remainder by
+    /// 1000, and for a negative remainder `r` the table entry `-r`, negated
+    /// (`0x5be86f`: the address `0x63d228 - 4r`, then `fchs`).
     fn sine(phase: f32, rate: f32) -> f32 {
         let cycles = (phase / core::f32::consts::TAU) * rate;
         let i = (cycles * SINE_ENTRIES as f32).trunc() as i64;
-        let i = i.rem_euclid(SINE_ENTRIES as i64) as usize;
-        sine_table(i)
+        let r = i % SINE_ENTRIES as i64;
+        if r >= 0 {
+            sine_table(r as usize)
+        } else {
+            -sine_table((-r) as usize)
+        }
     }
 
     /// The multiplicative term, oscillating about 1.0.
     pub fn scale(&self, phase: f32) -> f32 {
-        1.0 - Self::sine(phase, self.scale_rate) * self.scale_amp
+        Self::sine(phase, self.scale_rate) * self.scale_amp + 1.0
     }
 
     /// The additive term, oscillating about 0.0.
@@ -1259,7 +1301,7 @@ mod surface_tests {
     }
 
     /// The scale oscillates about unity and the offset about zero, which is
-    /// the whole point of the asymmetric `1.0 -`.
+    /// the whole point of the asymmetric `+ 1.0`.
     #[test]
     fn the_oscillators_sit_about_unity_and_zero() {
         let o = Oscillators {
@@ -1283,6 +1325,35 @@ mod surface_tests {
         assert!(s_lo < 0.95 && s_hi > 1.05, "scale should swing: {s_lo}..{s_hi}");
         assert!(o_lo > -0.3 - 1e-3 && o_hi < 0.3 + 1e-3, "{o_lo}..{o_hi}");
         assert!(o_lo < -0.2 && o_hi > 0.2, "offset should swing: {o_lo}..{o_hi}");
+    }
+
+    /// The scale adds the sine (`S * amp + 1`, not `1 - S * amp`), and a
+    /// negative bucket reads the negated table at its magnitude.
+    #[test]
+    fn the_scale_adds_and_negative_buckets_negate() {
+        let o = Oscillators {
+            offset_amp: 0.5,
+            offset_rate: 1.0,
+            scale_amp: 0.5,
+            scale_rate: 1.0,
+        };
+        // phase/TAU * 1000 = 250.5: bucket 250, sine ~ +1.
+        let ph = 250.5 * core::f32::consts::TAU / 1000.0;
+        assert!((o.scale(ph) - 1.5).abs() < 1e-3, "{}", o.scale(ph));
+        assert!((o.offset(ph) - 0.5).abs() < 1e-3, "{}", o.offset(ph));
+        // Bucket -1: C remainder -1, so -table[1], not table[999].
+        let neg = -1.5 * core::f32::consts::TAU / 1000.0;
+        assert_eq!(o.offset(neg), -sine_table(1) * 0.5);
+        assert_ne!(o.offset(neg), sine_table(999) * 0.5);
+    }
+
+    /// The four entries next to a zero crossing are the shipped values.
+    #[test]
+    fn sine_table_near_zero_is_the_shipped_value() {
+        assert_eq!(sine_table(0).to_bits(), 0x3b4d_e315);
+        assert_eq!(sine_table(499).to_bits(), 0x3b4d_e315);
+        assert_eq!(sine_table(500).to_bits(), 0xbb4d_e315);
+        assert_eq!(sine_table(999).to_bits(), 0xbb4d_e315);
     }
 
     /// A beach with zero amplitudes cannot move, whatever the phase.

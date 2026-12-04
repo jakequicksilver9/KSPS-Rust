@@ -292,6 +292,22 @@ impl RiderState {
         Some(f32_at(raw, f.offset))
     }
 
+    /// A named vec3 of the `player` or `body` region, by field-map name.
+    /// `None` for an unknown name, a non-vec3 entry or another region.
+    pub fn get_vec3(&self, name: &str) -> Option<[f32; 3]> {
+        let f = field(name)?;
+        if f.ty != "vec3" {
+            return None;
+        }
+        let raw = match f.region.as_str() {
+            "player" => &self.raw_player,
+            "body" => &self.raw_body,
+            _ => return None,
+        };
+        raw.get(f.offset..f.offset + 12)?;
+        Some(vec3_at(raw, f.offset))
+    }
+
     /// Momentum magnitude over mass (0 for a non-positive mass).
     pub fn speed(&self) -> f32 {
         if self.mass <= 0.0 {
@@ -417,6 +433,10 @@ pub(crate) mod tests {
         assert_eq!(f.rider.get_f32("step"), Some(0.0214));
         assert_eq!(f.rider.get_f32("state"), None);
         assert_eq!(f.rider.get_f32("no_such_field"), None);
+        assert_eq!(f.rider.get_vec3("position"), Some([10.0, 20.0, 30.0]));
+        assert_eq!(f.rider.get_vec3("momentum"), Some([4.0, 0.0, -2.0]));
+        assert_eq!(f.rider.get_vec3("mass"), None);
+        assert_eq!(f.rider.get_vec3("no_such_field"), None);
     }
 
     #[test]
