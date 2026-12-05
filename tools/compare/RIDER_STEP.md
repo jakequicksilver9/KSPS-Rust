@@ -401,9 +401,13 @@ runs them.
      `(pos - marker[0x2f]) . A < 0` with `A = M+0xa94` -> code `0xc`. `pos` is
      the body position (the RK4 position at this point).
 
-   - A crash calls `FUN_004b0520(code)` -> `FUN_004d8db0`. That sets state
-     `0x54`, mode 3 and steer_mode 8. The board update then returns
-     **before** the momentum and placement steps.
+   - A crash calls `FUN_004b0520(code)` -> `FUN_004d8db0`, which sets state
+     `0x54` and mode 3. Steer_mode 8 (and airborne 1) is set only by the
+     launch `FUN_004b07c0` that `FUN_004b0520` calls next (`0x4b0bc3`); the
+     codes without a launch (`0xd..0x14`) keep their steer_mode (LIMITS.md
+     section 3.1). The board update returns **before** the momentum and
+     placement steps only when steer_mode is then 8 (`0x4b2d56`); otherwise
+     it continues on the general path, wiped.
    - Measured on the 10 crash pairs: position(N+1) is exactly the RK4
      position, airborne is 1, steer_mode is 8.
 6. **Placement point** (`0x4b300c..0x4b30d2`): `local = solved - offset`.
