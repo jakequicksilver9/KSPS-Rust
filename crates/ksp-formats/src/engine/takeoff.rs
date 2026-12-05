@@ -152,19 +152,31 @@ const BOARD_TRACK: usize = 0xd0;
 /// file's header word at `+0x10` (`FUN_0040b280`, `0x40b2cf`). Loaded once
 /// per install. `None` when the install has no `REPLAY8.RPL`.
 pub fn load_clip_lengths(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Option<Arc<BTreeMap<u16, f32>>>>>> =
-        OnceLock::new();
+    load_clip_headers(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v[1])).collect()))
+}
+
+/// Clip id to the `.ANMX` header word at `+0xc`: the loader `FUN_0040b280`
+/// copies it into the controller's `+0x6c` (`0x40b4e8`), the root height
+/// `FUN_004d7430` adds to the pelvis point (LIMITS.md 3.5).
+pub fn load_clip_roots(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
+    load_clip_headers(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v[0])).collect()))
+}
+
+/// Clip id to the `.ANMX` header words `+0xc` and `+0x10`, once per install.
+fn load_clip_headers(game_dir: &Path) -> Option<Arc<BTreeMap<u16, [f32; 2]>>> {
+    type Cache = Mutex<BTreeMap<PathBuf, Option<Arc<BTreeMap<u16, [f32; 2]>>>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     let key = game_dir.to_path_buf();
     if let Some(v) = cache.lock().ok()?.get(&key) {
         return v.clone();
     }
-    let v = read_clip_lengths(game_dir).map(Arc::new);
+    let v = read_clip_headers(game_dir).map(Arc::new);
     cache.lock().ok()?.insert(key, v.clone());
     v
 }
 
-fn read_clip_lengths(game_dir: &Path) -> Option<BTreeMap<u16, f32>> {
+fn read_clip_headers(game_dir: &Path) -> Option<BTreeMap<u16, [f32; 2]>> {
     let mut stashes = Vec::new();
     let mut rpl = None;
     let mut stack = vec![game_dir.to_path_buf()];
@@ -189,7 +201,7 @@ fn read_clip_lengths(game_dir: &Path) -> Option<BTreeMap<u16, f32>> {
     let bytes = std::fs::read(rpl?).ok()?;
     let replay = crate::replay::parse(&bytes).ok()?;
     stashes.sort();
-    let mut lengths: BTreeMap<String, f32> = BTreeMap::new();
+    let mut lengths: BTreeMap<String, [f32; 2]> = BTreeMap::new();
     for path in &stashes {
         let Ok(data) = std::fs::read(path) else {
             continue;
@@ -207,7 +219,7 @@ fn read_clip_lengths(game_dir: &Path) -> Option<BTreeMap<u16, f32>> {
             if body.len() >= 0x14 {
                 lengths
                     .entry(stem.to_string())
-                    .or_insert_with(|| rf(body, 0x10));
+                    .or_insert_with(|| [rf(body, 0xc), rf(body, 0x10)]);
             }
         }
     }
@@ -219,6 +231,71 @@ fn read_clip_lengths(game_dir: &Path) -> Option<BTreeMap<u16, f32>> {
             }
         }
     }
+    Some(out)
+}
+
+/// The controller of a respawn record, built by rule when the recording has
+/// no `timers` region (TAKEOFF.md 3.6, "From a respawn"): the get-up clip
+/// that the last wiped record holds in `0x18d4`, started at the respawn
+/// (blend 0, flags `0x1211`, laps -1) and advanced once by `h`, so
+/// `t = elapsed = h`. `None` when the clip's length is not in the data.
+pub fn respawn_timers(
+    setup: &super::surface::WaveSetup,
+    last_wiped: &super::state::RiderState,
+    h: f32,
+) -> Option<Vec<u8>> {
+    let id = super::ride::ru(&last_wiped.raw_player, super::limits::q::P18D4);
+    let id = if id == 0 { 0x144 } else { id as u16 };
+    let end = *setup.clip_lengths.as_ref()?.get(&id)?;
+    let mut tr = Track::empty();
+    tr.end = end;
+    tr.flags = 0x1211;
+    tr.laps = -1;
+    tr.blend = 0.0;
+    if let Some(r) = setup.clip_roots.as_ref().and_then(|m| m.get(&id)) {
+        tr.root = *r;
+    }
+    tr.advance(h);
+    let mut out = Vec::new();
+    tr.write(&mut out);
+    Some(out)
+}
+
+/// The controller of the first wiped record after the crash frame, built by
+/// rule when the recording has no `timers` region (TAKEOFF.md 3.6, "From
+/// any record after a clip set"): the crash frame's mode-3 entry started
+/// wipe clip 0 (clip 4 in phase 4) with blend 0.3, not looped
+/// (`0x4d6b79`), then the world update advanced it once by `h`. `None`
+/// when the record's label is not that clip or its length is not in the
+/// data.
+pub fn wipe_timers(
+    setup: &super::surface::WaveSetup,
+    wiped: &super::state::RiderState,
+    h: f32,
+) -> Option<Vec<u8>> {
+    use super::limits::q;
+    let pl = &wiped.raw_player;
+    let label = pl
+        .get(q::CLIP..q::CLIP + 2)
+        .map(|s| i16::from_le_bytes([s[0], s[1]]))?;
+    let phase = super::ride::ru(pl, q::WIPE_PHASE);
+    let entry = super::ride::ru(pl, q::WIPE_CLIPS + if phase == 4 { 16 } else { 0 });
+    if i64::from(label) != i64::from(entry as i32) {
+        return None;
+    }
+    let id = u16::try_from(label).ok()?;
+    let end = *setup.clip_lengths.as_ref()?.get(&id)?;
+    let mut tr = Track::empty();
+    tr.end = end;
+    tr.blend = 0.3;
+    tr.flags = 0x1a11;
+    tr.laps = -1;
+    if let Some(r) = setup.clip_roots.as_ref().and_then(|m| m.get(&id)) {
+        tr.root = *r;
+    }
+    tr.advance(h);
+    let mut out = Vec::new();
+    tr.write(&mut out);
     Some(out)
 }
 
@@ -315,7 +392,17 @@ impl Sim<'_> {
             Some(len) => tr.end = len,
             None => note(&format!("unported:clip {id:#x} length (not in the data)")),
         }
+        // `+0x6c`, the root height: the `.ANMX` header `+0xc` (`0x40b4e8`).
+        if let Some(r) = self.clip_root(id) {
+            tr.root = r;
+        }
         self.track = Some(tr);
+    }
+
+    /// The root height of clip `id` from the shipped data.
+    pub(super) fn clip_root(&self, id: u16) -> Option<f32> {
+        let roots = self.world.setup?.clip_roots.as_ref()?;
+        roots.get(&id).copied()
     }
 
     /// The length of clip `id` from the shipped data.
@@ -723,7 +810,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004db360`: the stand clip after the take-off.
-    fn stand_clip(&mut self) -> u16 {
+    pub(super) fn stand_clip(&mut self) -> u16 {
         let mut i = self.u(t::STAND_INDEX) + 1;
         if i > 2 {
             i = 0;

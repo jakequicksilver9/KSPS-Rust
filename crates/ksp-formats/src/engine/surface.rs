@@ -319,6 +319,9 @@ pub struct WaveSetup {
     /// [`WaveSetup::load`] (TAKEOFF.md 3.2). `None` from
     /// [`WaveSetup::build`] or when the install has no `REPLAY8.RPL`.
     pub clip_lengths: Option<std::sync::Arc<std::collections::BTreeMap<u16, f32>>>,
+    /// Clip id to its root height (the `.ANMX` header `+0xc`, the
+    /// controller's `+0x6c`), from the same files.
+    pub clip_roots: Option<std::sync::Arc<std::collections::BTreeMap<u16, f32>>>,
 }
 
 /// Marker column parameters for records 15, 17 and 40 (WAVE_QUERY.md).
@@ -415,6 +418,7 @@ impl WaveSetup {
         setup.beach_row = beach_row;
         setup.crash_table = super::limits::load_crash_table(game_dir);
         setup.clip_lengths = super::takeoff::load_clip_lengths(game_dir);
+        setup.clip_roots = super::takeoff::load_clip_roots(game_dir);
         Ok(setup)
     }
 
@@ -527,6 +531,7 @@ impl WaveSetup {
             beach_row: None,
             crash_table: None,
             clip_lengths: None,
+            clip_roots: None,
         }
     }
 

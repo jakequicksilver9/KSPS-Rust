@@ -17,7 +17,15 @@ pub enum Seed {
     Riding,
     /// A state-4 record right after a `0x54` record: the respawn.
     Respawn,
+    /// The first `0x54` record of a wipe-out in view (the record before it
+    /// is not a consecutive `0x54` one): the takeoff recordings start each
+    /// wipe-out after a gap, 30 records before the respawn.
+    Wipe,
 }
+
+/// How many steps apart a rebuild respawn may be from the real one and
+/// still be matched to it.
+pub const RESPAWN_MATCH: i64 = 600;
 
 /// Why a run stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,6 +69,11 @@ pub struct Run {
     pub respawns: usize,
     /// Body distance between rebuild and real right after each respawn pair.
     pub respawn_dist: Vec<f32>,
+    /// For each real respawn pair the run went through: the rebuild's own
+    /// respawn (`0x54 -> 4`) frame minus the real one (negative: early), or
+    /// `None` when the rebuild did not respawn within [`RESPAWN_MATCH`]
+    /// steps of it before the run ended.
+    pub respawn_offsets: Vec<Option<i64>>,
     /// Steps that counted each note (oracle reads, unported paths).
     pub notes: BTreeMap<String, usize>,
 }
@@ -80,12 +93,34 @@ struct Active {
     last_state: u32,
     respawns: usize,
     respawn_dist: Vec<f32>,
+    /// Step numbers of the real and the rebuild respawns.
+    real_resp: Vec<i64>,
+    pred_resp: Vec<i64>,
     notes: BTreeMap<String, usize>,
 }
 
 impl Active {
     fn finish(self, end: End) -> Run {
+        let mut used = vec![false; self.pred_resp.len()];
+        let respawn_offsets = self
+            .real_resp
+            .iter()
+            .map(|&r| {
+                let best = self
+                    .pred_resp
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, p)| !used[*i] && (**p - r).abs() <= RESPAWN_MATCH)
+                    .min_by_key(|(_, p)| (**p - r).abs())
+                    .map(|(i, p)| (i, *p - r));
+                best.map(|(i, d)| {
+                    used[i] = true;
+                    d
+                })
+            })
+            .collect();
         Run {
+            respawn_offsets,
             seed: self.seed,
             parted: self.parted,
             length: self.t,
@@ -104,11 +139,14 @@ impl Active {
 /// `step::ported` knows. `stepper` predicts `next` from the rebuild's own
 /// state and `timers` and the real `prev`/`next` records (their inputs, `h`,
 /// wave globals, buttons); `None` ends the run as `Unrunnable`. `None` frames
-/// are records with no rider.
+/// are records with no rider. A seed record without a `timers` region gets
+/// its controller from `seed_timers(prev, seed)` (TAKEOFF.md 3.6: at a
+/// respawn, the get-up clip by rule); `None` leaves the run without one.
 pub fn free_runs(
     frames: impl IntoIterator<Item = Option<Frame>>,
     seed: Seed,
     mut stepper: impl FnMut(&RiderState, Option<&[u8]>, &Frame, &Frame) -> Option<StepOut>,
+    mut seed_timers: impl FnMut(&Frame, &Frame) -> Option<Vec<u8>>,
 ) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut active: Option<Active> = None;
@@ -124,6 +162,13 @@ pub fn free_runs(
                         may_start = false;
                         Some(End::RealLeft)
                     } else if let Some(out) = stepper(&a.pred, a.timers.as_deref(), p, c) {
+                        let step = a.frames as i64 + 1;
+                        if a.pred.state == 0x54 && out.state.state == 4 {
+                            a.pred_resp.push(step);
+                        }
+                        if respawn {
+                            a.real_resp.push(step);
+                        }
                         a.pred = out.state;
                         a.last_state = a.pred.state;
                         a.timers = out.timers;
@@ -168,11 +213,21 @@ pub fn free_runs(
                     Seed::Respawn => {
                         c.rider.state == 4 && prev.as_ref().is_some_and(|p| respawn_pair(p, c))
                     }
+                    Seed::Wipe => {
+                        c.rider.state == 0x54
+                            && !prev
+                                .as_ref()
+                                .is_some_and(|p| p.rider.state == 0x54 && consecutive(p, c))
+                    }
                 };
                 if starts {
+                    let timers = c
+                        .timers
+                        .clone()
+                        .or_else(|| prev.as_ref().and_then(|p| seed_timers(p, c)));
                     active = Some(Active {
                         pred: c.rider.clone(),
-                        timers: c.timers.clone(),
+                        timers,
                         t: 0.0,
                         frames: 0,
                         parted: [None; 4],
@@ -180,6 +235,8 @@ pub fn free_runs(
                         last_state: c.rider.state,
                         respawns: 0,
                         respawn_dist: Vec::new(),
+                        real_resp: Vec::new(),
+                        pred_resp: Vec::new(),
                         notes: BTreeMap::new(),
                     });
                 }
@@ -245,7 +302,7 @@ mod tests {
             seq.extend(run(first, 40, jump));
             first += 1000;
         }
-        let runs = free_runs(seq, Seed::Riding, still);
+        let runs = free_runs(seq, Seed::Riding, still, |_, _| None);
         assert_eq!(runs.len(), 4);
         for (i, (r, k)) in runs
             .iter()
@@ -274,7 +331,7 @@ mod tests {
         // after the gap the new run starts from a body already at 0 and moves
         // at its record 5, 20 records in; the rebuild is reseeded there.
         a.append(&mut b);
-        let runs = free_runs(a, Seed::Riding, still);
+        let runs = free_runs(a, Seed::Riding, still, |_, _| None);
         assert_eq!(runs[0].end, End::Gap);
         assert_eq!(runs[0].frames, 14);
         assert_eq!(runs[0].parted, [None; 4], "ended before the move");
@@ -288,12 +345,17 @@ mod tests {
     fn leaving_the_ported_states_ends_the_run() {
         let mut seq = run(0, 10, None);
         seq[6].as_mut().unwrap().rider.state = 0x01;
-        let runs = free_runs(seq, Seed::Riding, still);
+        let runs = free_runs(seq, Seed::Riding, still, |_, _| None);
         // a second run starts at the next 0x4a record
         assert_eq!(runs.len(), 2);
         assert_eq!((runs[0].end, runs[0].frames), (End::RealLeft, 5));
         assert_eq!((runs[1].end, runs[1].frames), (End::Recording, 2));
-        let runs = free_runs(run(0, 10, None), Seed::Riding, |_, _, _, _| None);
+        let runs = free_runs(
+            run(0, 10, None),
+            Seed::Riding,
+            |_, _, _, _| None,
+            |_, _| None,
+        );
         assert_eq!((runs[0].end, runs[0].frames), (End::Unrunnable, 0));
     }
 
@@ -325,22 +387,27 @@ mod tests {
                 notes: BTreeMap::new(),
             })
         };
-        let runs = free_runs(seq.clone(), Seed::Riding, follow);
+        let runs = free_runs(seq.clone(), Seed::Riding, follow, |_, _| None);
         assert_eq!(runs.len(), 1, "{runs:?}");
         assert_eq!((runs[0].end, runs[0].frames), (End::Recording, 11));
         assert_eq!(runs[0].respawns, 1);
         assert_eq!(runs[0].respawn_dist, vec![0.0]);
         assert_eq!(runs[0].parted, [None; 4]);
         // a rebuild that stays put does not follow the teleport: it parts
-        let runs = free_runs(seq.clone(), Seed::Riding, |p, t, _, n| {
-            let mut o = still(p, t, n, n)?;
-            o.state.state = n.rider.state;
-            Some(o)
-        });
+        let runs = free_runs(
+            seq.clone(),
+            Seed::Riding,
+            |p, t, _, n| {
+                let mut o = still(p, t, n, n)?;
+                o.state.state = n.rider.state;
+                Some(o)
+            },
+            |_, _| None,
+        );
         assert_eq!(runs[0].respawns, 1);
         assert!(runs[0].parted[3].is_some());
         // seeded at the respawn itself
-        let runs = free_runs(seq, Seed::Respawn, follow);
+        let runs = free_runs(seq, Seed::Respawn, follow, |_, _| None);
         assert_eq!(runs.len(), 1);
         assert_eq!(
             (runs[0].seed, runs[0].frames, runs[0].respawns),

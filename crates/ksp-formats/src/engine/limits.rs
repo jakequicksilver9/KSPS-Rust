@@ -113,6 +113,8 @@ const M_LIP28: (usize, f32, f32) = (0x28, 4.6, 9.0);
 const M_FLOOR: (usize, f32, f32) = (0x30, 7.0, 2.2);
 const M_RESPAWN: (usize, f32, f32) = (0x33, 9.2, 4.0);
 
+/// The blend every limits clip call passes (`0x3e99999a`).
+const CLIP_BLEND: f32 = 0.3;
 /// `0x62e338`: the flight's gravity.
 const FLIGHT_G: f32 = 15.0;
 /// `0x62f8c8`: the pelvis gravity (phases 0 and 2).
@@ -391,25 +393,13 @@ impl Sim<'_> {
             .map_or(0, |s| i32::from(i16::from_le_bytes([s[0], s[1]])))
     }
 
-    /// `FUN_004ccc70(id, ...)` on channel 0: the clip id, and a fresh
-    /// controller (its "ended" test is false until it advances). The blend
-    /// and looping of these clips are not read here: the carried controller
-    /// restarts (time and elapsed 0, the length from the data) and keeps
-    /// its flags and blend (counted).
-    fn play(&mut self, id: i32) {
-        if let Some(s) = self.pl.get_mut(q::CLIP..q::CLIP + 2) {
-            s.copy_from_slice(&(id as i16).to_le_bytes());
-        }
-        self.clip_set = true;
-        if let Some(mut tr) = self.track {
-            note("controller:limits clip (flags and blend kept)");
-            tr.time = 0.0;
-            tr.elapsed = 0.0;
-            tr.step = 0.0;
-            if let Some(len) = u16::try_from(id).ok().and_then(|c| self.clip_length(c)) {
-                tr.end = len;
-            }
-            self.track = Some(tr);
+    /// `FUN_004ccc70(id, blend, looped, 0, 0)` on channel 0, with each
+    /// call site's own blend and looping (LIMITS.md 3.4, "The clip calls"):
+    /// the controller restarted as [`Sim::set_clip`] builds it.
+    fn play(&mut self, id: i32, blend: f32, looped: bool) {
+        match u16::try_from(id) {
+            Ok(c) => self.set_clip(c, blend, looped),
+            Err(_) => note("unported:clip -1 played"),
         }
     }
 
@@ -462,7 +452,7 @@ impl Sim<'_> {
     /// (LIMITS.md 2.1).
     pub(super) fn bogged(&mut self) {
         if self.u(p::BASE_STATE) != 0x53 {
-            self.play(6);
+            self.play(6, CLIP_BLEND, true);
         }
         self.set_u(p::BASE_STATE, 0x53);
         // Clip 6's end crashes with code 9; the timer always comes first.
@@ -498,7 +488,7 @@ impl Sim<'_> {
     /// State `0x24` (`0x4d03e0`): the zone-exit recovery (LIMITS.md 2.2).
     pub(super) fn recovery(&mut self) {
         if self.u(p::BASE_STATE) != 0x24 {
-            self.play(0x166);
+            self.play(0x166, CLIP_BLEND, false);
         }
         wb(&mut self.pl, p::ZONE_EXIT, 0);
         self.set_u(p::BASE_STATE, 0x24);
@@ -510,7 +500,9 @@ impl Sim<'_> {
             self.set_u(p::BASE_STATE, 0x4a);
             self.set_u(p::MODE, 2);
             wb(&mut self.pl, q::P15B0, 1);
-            // FUN_004db360 picks the riding clip (not ported).
+            // FUN_004db360 picks the riding clip (`0x4d04bb`).
+            let c = self.stand_clip();
+            self.set_clip(c, CLIP_BLEND, true);
         }
         self.done = true;
     }
@@ -544,7 +536,7 @@ impl Sim<'_> {
         self.lean_set(0x10, q::SET10);
         let me = self.state();
         if self.u(p::BASE_STATE) != me && me == 0x47 {
-            self.play(0xfb);
+            self.play(0xfb, CLIP_BLEND, true);
         }
         self.set_u(p::BASE_STATE, me);
         if !(self.sy > DUCK_STICK) {
@@ -569,7 +561,7 @@ impl Sim<'_> {
             self.cached_turn();
         }
         if self.u(p::BASE_STATE) != 0x55 {
-            self.play(0xe);
+            self.play(0xe, CLIP_BLEND, true);
         }
         self.set_u(p::BASE_STATE, 0x55);
         self.done = true;
@@ -779,7 +771,7 @@ impl Sim<'_> {
             } else {
                 self.wipe_clip(0)
             };
-            self.play(c);
+            self.play(c, CLIP_BLEND, false);
         }
         self.set_u(p::BASE_STATE, 0x54);
         self.done = true;
@@ -794,26 +786,26 @@ impl Sim<'_> {
                 note("unported:wipe phase-1 capture");
             }
             let c = self.wipe_clip(1);
-            self.play(c);
+            self.play(c, CLIP_BLEND, true);
             self.set_u(q::WIPE_PHASE, 2);
         } else if clip == self.wipe_clip(2) {
             self.set_f(q::PELVIS_FLOOR, tp_y);
             if self.wipe_clip(3) != -1 {
                 let c = self.wipe_clip(3);
-                self.play(c);
+                self.play(c, CLIP_BLEND, false);
             } else {
                 let c = self.wipe_clip(4);
-                self.play(c);
+                self.play(c, CLIP_BLEND, false);
                 self.set_u(q::WIPE_PHASE, 4);
             }
         } else if clip == self.wipe_clip(3) {
             self.set_f(q::PELVIS_FLOOR, tp_y);
             let c = self.wipe_clip(4);
-            self.play(c);
+            self.play(c, CLIP_BLEND, false);
             self.set_u(q::WIPE_PHASE, 4);
         } else if clip == self.wipe_clip(4) {
             let c = self.wipe_clip(5);
-            self.play(c);
+            self.play(c, CLIP_BLEND, false);
             self.set_u(q::WIPE_PHASE, 5);
         } else if clip == self.wipe_clip(5) {
             self.wipe_done();
@@ -826,7 +818,7 @@ impl Sim<'_> {
                 wu(&mut self.pl, q::P18D8, 0x5f);
                 0x146
             };
-            self.play(next);
+            self.play(next, CLIP_BLEND, true);
         }
     }
 
@@ -1105,7 +1097,9 @@ impl Sim<'_> {
     /// channel (9 down to 0) that is active, unfinished and has a positive
     /// `+0x6c`. Only channel 0 is recorded.
     fn anim_offset(&self) -> f32 {
-        if let Some(t) = self.world.timers.and_then(Track::read) {
+        // The controller this step carries: record N's, or the one a clip
+        // set in this step built.
+        if let Some(t) = self.track {
             return if !t.finished() && t.root > 0.0 {
                 t.root
             } else {
@@ -1259,11 +1253,11 @@ impl Sim<'_> {
                     if self.wipe_clip(2) == -1 {
                         self.set_f(q::PELVIS_FLOOR, tp[1]);
                         let c = self.wipe_clip(4);
-                        self.play(c);
+                        self.play(c, CLIP_BLEND, false);
                         self.set_u(q::WIPE_PHASE, 4);
                     } else {
                         let c = self.wipe_clip(2);
-                        self.play(c);
+                        self.play(c, CLIP_BLEND, false);
                         self.set_u(q::WIPE_PHASE, 3);
                     }
                     wb(&mut self.pl, q::PELVIS_IN_AIR, 0);
