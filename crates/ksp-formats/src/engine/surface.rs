@@ -322,6 +322,9 @@ pub struct WaveSetup {
     /// Clip id to its root height (the `.ANMX` header `+0xc`, the
     /// controller's `+0x6c`), from the same files.
     pub clip_roots: Option<std::sync::Arc<std::collections::BTreeMap<u16, f32>>>,
+    /// Clip id to the `PELVIS` node's position stream, from the same files
+    /// (the pelvis bone the wipe-out reads, LIMITS.md 3.5).
+    pub clip_pelvis: Option<std::sync::Arc<std::collections::BTreeMap<u16, crate::anmx::Stream>>>,
 }
 
 /// Marker column parameters for records 15, 17 and 40 (WAVE_QUERY.md).
@@ -419,6 +422,7 @@ impl WaveSetup {
         setup.crash_table = super::limits::load_crash_table(game_dir);
         setup.clip_lengths = super::takeoff::load_clip_lengths(game_dir);
         setup.clip_roots = super::takeoff::load_clip_roots(game_dir);
+        setup.clip_pelvis = super::takeoff::load_clip_pelvis(game_dir);
         Ok(setup)
     }
 
@@ -532,6 +536,7 @@ impl WaveSetup {
             crash_table: None,
             clip_lengths: None,
             clip_roots: None,
+            clip_pelvis: None,
         }
     }
 

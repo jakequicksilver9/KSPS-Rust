@@ -152,31 +152,57 @@ const BOARD_TRACK: usize = 0xd0;
 /// file's header word at `+0x10` (`FUN_0040b280`, `0x40b2cf`). Loaded once
 /// per install. `None` when the install has no `REPLAY8.RPL`.
 pub fn load_clip_lengths(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
-    load_clip_headers(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v[1])).collect()))
+    load_clips(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v.end)).collect()))
 }
 
 /// Clip id to the `.ANMX` header word at `+0xc`: the loader `FUN_0040b280`
 /// copies it into the controller's `+0x6c` (`0x40b4e8`), the root height
 /// `FUN_004d7430` adds to the pelvis point (LIMITS.md 3.5).
 pub fn load_clip_roots(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
-    load_clip_headers(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v[0])).collect()))
+    load_clips(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v.root)).collect()))
 }
 
-/// Clip id to the `.ANMX` header words `+0xc` and `+0x10`, once per install.
-fn load_clip_headers(game_dir: &Path) -> Option<Arc<BTreeMap<u16, [f32; 2]>>> {
-    type Cache = Mutex<BTreeMap<PathBuf, Option<Arc<BTreeMap<u16, [f32; 2]>>>>>;
+/// Clip id to the `PELVIS` node's position stream, local to the rider node
+/// (the root node above it is the identity in every clip that has a
+/// `PELVIS`, checked by the tests). The pelvis bone `BIP01 PELVIS` that
+/// the wipe-out reads (`0x4d8211`) is posed from it (LIMITS.md 3.5).
+pub fn load_clip_pelvis(game_dir: &Path) -> Option<Arc<BTreeMap<u16, crate::anmx::Stream>>> {
+    load_clips(game_dir).map(|h| {
+        Arc::new(
+            h.iter()
+                .filter_map(|(k, v)| v.pelvis.clone().map(|s| (*k, s)))
+                .collect(),
+        )
+    })
+}
+
+/// What the shipped data says about one clip.
+#[derive(Debug, Clone)]
+pub(super) struct ClipInfo {
+    /// Header `+0xc`.
+    pub root: f32,
+    /// Header `+0x10`.
+    pub end: f32,
+    pub pelvis: Option<crate::anmx::Stream>,
+    /// The root node is posed at the identity over the whole clip.
+    pub root_identity: bool,
+}
+
+/// Clip id to its `.ANMX` facts, once per install.
+pub(super) fn load_clips(game_dir: &Path) -> Option<Arc<BTreeMap<u16, ClipInfo>>> {
+    type Cache = Mutex<BTreeMap<PathBuf, Option<Arc<BTreeMap<u16, ClipInfo>>>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     let key = game_dir.to_path_buf();
     if let Some(v) = cache.lock().ok()?.get(&key) {
         return v.clone();
     }
-    let v = read_clip_headers(game_dir).map(Arc::new);
+    let v = read_clips(game_dir).map(Arc::new);
     cache.lock().ok()?.insert(key, v.clone());
     v
 }
 
-fn read_clip_headers(game_dir: &Path) -> Option<BTreeMap<u16, [f32; 2]>> {
+fn read_clips(game_dir: &Path) -> Option<BTreeMap<u16, ClipInfo>> {
     let mut stashes = Vec::new();
     let mut rpl = None;
     let mut stack = vec![game_dir.to_path_buf()];
@@ -200,8 +226,11 @@ fn read_clip_headers(game_dir: &Path) -> Option<BTreeMap<u16, [f32; 2]>> {
     }
     let bytes = std::fs::read(rpl?).ok()?;
     let replay = crate::replay::parse(&bytes).ok()?;
+    let wanted: std::collections::BTreeSet<String> = (0..0x400u16)
+        .filter_map(|id| replay.clip_name(id).map(str::to_ascii_uppercase))
+        .collect();
     stashes.sort();
-    let mut lengths: BTreeMap<String, [f32; 2]> = BTreeMap::new();
+    let mut infos: BTreeMap<String, ClipInfo> = BTreeMap::new();
     for path in &stashes {
         let Ok(data) = std::fs::read(path) else {
             continue;
@@ -215,23 +244,62 @@ fn read_clip_headers(game_dir: &Path) -> Option<BTreeMap<u16, [f32; 2]>> {
             let Some(stem) = name.strip_suffix(".ANMX") else {
                 continue;
             };
-            let Ok(body) = stash.payload(e) else { continue };
-            if body.len() >= 0x14 {
-                lengths
-                    .entry(stem.to_string())
-                    .or_insert_with(|| [rf(body, 0xc), rf(body, 0x10)]);
+            if infos.contains_key(stem) {
+                continue;
             }
+            let Ok(body) = stash.payload(e) else { continue };
+            if body.len() < 0x14 {
+                continue;
+            }
+            let (mut pelvis, mut root_identity) = (None, false);
+            if wanted.contains(stem) {
+                if let Ok(a) = crate::anmx::Animation::parse(body) {
+                    pelvis = a
+                        .find("PELVIS")
+                        .and_then(|n| n.track.as_ref())
+                        .and_then(|t| t.stream(crate::anmx::Channel::Position))
+                        .cloned();
+                    root_identity = root_is_identity(&a);
+                }
+            }
+            infos.insert(
+                stem.to_string(),
+                ClipInfo {
+                    root: rf(body, 0xc),
+                    end: rf(body, 0x10),
+                    pelvis,
+                    root_identity,
+                },
+            );
         }
     }
     let mut out = BTreeMap::new();
     for id in 0..0x400u16 {
         if let Some(name) = replay.clip_name(id) {
-            if let Some(len) = lengths.get(&name.to_ascii_uppercase()) {
-                out.insert(id, *len);
+            if let Some(info) = infos.get(&name.to_ascii_uppercase()) {
+                out.insert(id, info.clone());
             }
         }
     }
     Some(out)
+}
+
+/// Node 0's keys are all zero translation and identity rotation.
+fn root_is_identity(a: &crate::anmx::Animation) -> bool {
+    use crate::anmx::{Channel, Value};
+    let Some(t) = a.nodes.first().and_then(|n| n.track.as_ref()) else {
+        return true;
+    };
+    let ok = |s: Option<&crate::anmx::Stream>, f: &dyn Fn(Value) -> bool| {
+        s.is_none_or(|s| (0..s.count).all(|i| s.key(i).is_none_or(|(_, v)| f(v))))
+    };
+    ok(
+        t.stream(Channel::Position),
+        &|v| matches!(v, Value::Position(p) if p.iter().all(|c| c.abs() < 1e-6)),
+    ) && ok(t.stream(Channel::Rotation), &|v| {
+        matches!(v, Value::Rotation(q) if (q[0].abs() - 1.0).abs() < 1e-6
+            || (q[3].abs() - 1.0).abs() < 1e-6)
+    })
 }
 
 /// The controller of a respawn record, built by rule when the recording has
@@ -318,6 +386,7 @@ impl Track {
             flags: 0,
             laps: -1,
             root: 0.0,
+            prev: None,
         }
     }
 
@@ -345,6 +414,7 @@ impl Track {
         super::ride::wu(timers, c + 0x60, self.flags);
         timers[c + 0x64..c + 0x66].copy_from_slice(&self.laps.to_le_bytes());
         wf(timers, c + 0x6c, self.root);
+        super::limits::Fading::write(self.prev, timers);
     }
 }
 
@@ -372,6 +442,7 @@ impl Sim<'_> {
     /// looped, `| 0x800` blended), laps -1 (all measured after every set,
     /// TAKEOFF.md 3.2).
     pub(super) fn set_clip(&mut self, id: u16, blend: f32, looped: bool) {
+        let before = self.clip_id();
         if let Some(s) = self.pl.get_mut(p_clip()..p_clip() + 2) {
             s.copy_from_slice(&id.to_le_bytes());
         }
@@ -380,7 +451,18 @@ impl Sim<'_> {
             wb(&mut self.pl, 0x215, 1);
         }
         self.clip_set = true;
+        let old = self.track;
         let mut tr = self.track.unwrap_or_else(Track::empty);
+        // A blended set leaves the clip that played fading out over it.
+        tr.prev = match old {
+            Some(o) if blend > NO_BLEND => Some(super::limits::Fading {
+                id: before,
+                time: o.time,
+                end: o.end,
+                looped: o.flags & 4 != 0,
+            }),
+            _ => None,
+        };
         tr.time = 0.0;
         tr.elapsed = 0.0;
         tr.step = 0.0;

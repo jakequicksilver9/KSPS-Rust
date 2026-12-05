@@ -115,6 +115,8 @@ const M_RESPAWN: (usize, f32, f32) = (0x33, 9.2, 4.0);
 
 /// The blend every limits clip call passes (`0x3e99999a`).
 const CLIP_BLEND: f32 = 0.3;
+/// `0x63390c`: cos 7.5 degrees, the settle's restart turn.
+const SETTLE_TURN: f32 = 0.991_445;
 /// `0x62e338`: the flight's gravity.
 const FLIGHT_G: f32 = 15.0;
 /// `0x62f8c8`: the pelvis gravity (phases 0 and 2).
@@ -250,7 +252,28 @@ pub struct Track {
     pub laps: i16,
     /// `+0x6c`: what `FUN_004d7430` adds to the pelvis height.
     pub root: f32,
+    /// The clip fading out while this one blends in (another channel of
+    /// the controller, not recorded): set by a blended clip set in this
+    /// port, carried in an engine-only tail of the `timers` bytes
+    /// ([`FADE_TAIL`]). `None` when it is not known.
+    pub prev: Option<Fading>,
 }
+
+/// A clip that keeps playing while the next one blends in over it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fading {
+    pub id: u16,
+    pub time: f32,
+    pub end: f32,
+    pub looped: bool,
+}
+
+/// The engine-only tail of a `timers` byte vector that carries
+/// [`Track::prev`]: the magic `FADE`, the clip id (u16), looped (u16), time,
+/// end. Recorded regions are [`crate::engine::takeoff::TIMERS_LEN`] long and
+/// have none.
+pub const FADE_TAIL: usize = 16;
+const FADE_MAGIC: u32 = 0x4544_4146;
 
 impl Track {
     /// The rider track of a `timers` region; `None` when its pointer is 0
@@ -273,6 +296,7 @@ impl Track {
             flags: ru(timers, 8 + 0x60),
             laps,
             root: t(0x6c),
+            prev: Fading::read(timers),
         })
     }
 
@@ -295,6 +319,14 @@ impl Track {
     pub fn advance(&mut self, h: f32) {
         self.step = h;
         self.elapsed += h;
+        if let Some(f) = self.prev.as_mut() {
+            f.time += h;
+            if f.looped && f.end > 0.01 {
+                while f.time > f.end {
+                    f.time -= f.end;
+                }
+            }
+        }
         self.flags &= !0x400;
         if self.flags & 0x40 != 0 || self.end <= 0.01 {
             return;
@@ -314,6 +346,137 @@ impl Track {
             self.time -= h * self.speed;
         }
     }
+}
+
+impl Fading {
+    fn read(timers: &[u8]) -> Option<Fading> {
+        let o = super::takeoff::TIMERS_LEN;
+        if timers.len() < o + FADE_TAIL || ru(timers, o) != FADE_MAGIC {
+            return None;
+        }
+        let w = ru(timers, o + 4);
+        Some(Fading {
+            id: (w & 0xffff) as u16,
+            looped: w >> 16 != 0,
+            time: rf(timers, o + 8),
+            end: rf(timers, o + 12),
+        })
+    }
+
+    /// Write `prev` (or clear the tail) into a `timers` vector that is
+    /// already [`super::takeoff::TIMERS_LEN`] long.
+    pub(super) fn write(prev: Option<Fading>, timers: &mut Vec<u8>) {
+        let o = super::takeoff::TIMERS_LEN;
+        match prev {
+            Some(f) => {
+                timers.resize(o + FADE_TAIL, 0);
+                wu(timers, o, FADE_MAGIC);
+                wu(timers, o + 4, u32::from(f.id) | (u32::from(f.looped) << 16));
+                wf(timers, o + 8, f.time);
+                wf(timers, o + 12, f.end);
+            }
+            None => timers.truncate(o),
+        }
+    }
+
+    /// The pose time of this clip.
+    fn pose_time(&self) -> f32 {
+        pose_time(self.time, self.end, self.looped)
+    }
+}
+
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The unit quaternion `(w, x, y, z)` of rows `m` (row vectors).
+fn rows_quat(m: [V; 3]) -> [f32; 4] {
+    let tr = m[0][0] + m[1][1] + m[2][2];
+    if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (m[1][2] - m[2][1]) / s,
+            (m[2][0] - m[0][2]) / s,
+            (m[0][1] - m[1][0]) / s,
+        ]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+        [
+            (m[1][2] - m[2][1]) / s,
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[2][0] + m[0][2]) / s,
+        ]
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+        [
+            (m[2][0] - m[0][2]) / s,
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+        ]
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+        [
+            (m[0][1] - m[1][0]) / s,
+            (m[2][0] + m[0][2]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+        ]
+    }
+}
+
+/// The rows of unit quaternion `q`.
+fn quat_rows(q: [f32; 4]) -> [V; 3] {
+    let [w, x, y, z] = q;
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y + w * z),
+            2.0 * (x * z - w * y),
+        ],
+        [
+            2.0 * (x * y - w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + w * x),
+        ],
+        [
+            2.0 * (x * z + w * y),
+            2.0 * (y * z - w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ]
+}
+
+/// Spherical interpolation along the shorter arc, renormalised.
+fn slerp(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
+    let mut b = b;
+    let mut d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    if d < 0.0 {
+        b = b.map(|c| -c);
+        d = -d;
+    }
+    let (k0, k1) = if d > 0.9999 {
+        (1.0 - u, u)
+    } else {
+        let th = d.acos();
+        let s = th.sin();
+        (((1.0 - u) * th).sin() / s, (u * th).sin() / s)
+    };
+    let r = [0, 1, 2, 3].map(|i| k0 * a[i] + k1 * b[i]);
+    let l = r.iter().map(|c| c * c).sum::<f32>().sqrt();
+    r.map(|c| c / l)
+}
+
+/// A controller time as the pose samples it: wrapped for a looped clip
+/// (the advance already wraps it), held at the end otherwise.
+fn pose_time(t: f32, end: f32, looped: bool) -> f32 {
+    if looped || t <= end { t.max(0.0) } else { end }
 }
 
 /// The solved point a query record holds: `(x, Y(t), Z(t))`, the y and z
@@ -692,15 +855,21 @@ impl Sim<'_> {
         wb(&mut self.pl, q::PELVIS_WARM, 0);
         let w = rv(&self.pl, p::WATER_VELOCITY);
         wv(&mut self.pl, q::WIPE_WATER, w);
-        // The pelvis point. A crash in the board update does not run the
-        // pelvis this frame, so record N+1 holds the bone position itself.
-        let tp = match self.oracle() {
-            Some(o) => {
+        // The pelvis point: the bone (`0x4d6c55`).
+        let tp = match (self.pelvis_bone(), self.oracle()) {
+            (Some(bone), _) => bone,
+            (None, Some(o)) => {
                 note("oracle:pelvis_bone");
-                rv(&o.raw_player, q::PELVIS_POINT) // ORACLE-FED: pelvis_bone
+                // A crash in the board update does not run the pelvis this
+                // frame, so record N+1 holds the bone position itself; after
+                // a prologue crash it holds it moved by one step.
+                // `pelvis` takes the step back off when it runs.
+                let otp = rv(&o.raw_player, q::PELVIS_POINT); // ORACLE-FED: pelvis_bone
+                self.bone_oracle = true;
+                otp
             }
-            None => {
-                note("unported:pelvis bone (no oracle; the rider node stands in)");
+            (None, None) => {
+                note("unported:pelvis bone (no pose; the rider node stands in)");
                 self.now_node
             }
         };
@@ -976,6 +1145,39 @@ impl Sim<'_> {
         self.node_t = new_pos;
     }
 
+    /// `FUN_004d5bc0(up, h, which)`: the orientation settle (LIMITS.md 3.6).
+    /// The settle clock `0x1960` runs up to `0x1964` (restarted at `h` when
+    /// the target normal turned more than 7.5 degrees from `0x1838`); the
+    /// rows turn from `r` toward the basis `[t x f', t, f']`, where `t` is
+    /// the world up (`up`) or the main query's normal `0xd60`, and `f'` is
+    /// `r`'s third row with its part along `t` removed, by the quaternion
+    /// slerp at `clock / 0x1964`.
+    pub(super) fn settle(&mut self, up: bool, r: [V; 3]) -> [V; 3] {
+        let h = self.h;
+        let mut clock = self.f(q::SETTLE_CLOCK) + h;
+        let time = self.f(q::SETTLE_TIME);
+        if clock >= time {
+            clock = time;
+        }
+        let t = if up {
+            UP
+        } else {
+            normalize(rv(&self.pl, p::NORMAL))
+        };
+        let f = r[2];
+        let fp = normalize(sub(f, mul(t, dot(f, t))));
+        if !up {
+            let d = dot(t, rv(&self.pl, p::SOLVED_COPY_PREV));
+            if d < SETTLE_TURN {
+                clock = h;
+            }
+        }
+        self.set_f(q::SETTLE_CLOCK, clock);
+        let target = [cross(t, fp), t, fp];
+        let u = if time > 0.0 { clock / time } else { 1.0 };
+        quat_rows(slerp(rows_quat(r), rows_quat(target), u))
+    }
+
     /// `FUN_004d5bc0`, the orientation settle after a launch, is not read:
     /// the body rows are record N+1's (also in the launch frame).
     pub(super) fn flight_orientation(&mut self) {
@@ -1093,6 +1295,48 @@ impl Sim<'_> {
         // setup already show the new one.
     }
 
+    /// The `BIP01 PELVIS` bone's world position as this frame reads it
+    /// (`FUN_0056f750`, the node's world matrix `+0x30`, `0x4d8216`): the
+    /// skeleton the world update posed after frame N, at record N's rider
+    /// node, with record N's clip at record N's controller time (LIMITS.md
+    /// 3.5, "The pelvis bone"):
+    /// `node + R · lerp(fading pose, clip pose, elapsed / blend)`, the
+    /// pelvis node's position local to the rider node (the root node is the
+    /// identity). While a blend is in progress the fading clip must be
+    /// known: carried from the clip set ([`Track::prev`]), or wipe clip 0
+    /// held at its end under wipe clip 1. `None` when it cannot be posed.
+    pub(super) fn pelvis_bone(&self) -> Option<V> {
+        use crate::anmx::Value;
+        let tr = self.track_start?;
+        let streams = self.world.setup?.clip_pelvis.as_ref()?;
+        let at = |id: u16, t: f32| match streams.get(&id)?.sample(t)? {
+            Value::Position(p) => Some(p),
+            _ => None,
+        };
+        let id = self.clip_start;
+        let mut local = at(id, pose_time(tr.time, tr.end, tr.flags & 4 != 0))?;
+        if tr.flags & 0x800 != 0 && tr.blend > 0.0 && tr.elapsed < tr.blend {
+            let fading = match tr.prev {
+                Some(f) => at(f.id, f.pose_time()),
+                None if i32::from(id as i16) == self.wipe_clip(1) => {
+                    let c0 = u16::try_from(self.wipe_clip(0)).ok()?;
+                    at(c0, f32::MAX)
+                }
+                None => None,
+            }?;
+            let w = tr.elapsed / tr.blend;
+            for k in 0..3 {
+                local[k] = fading[k] + (local[k] - fading[k]) * w;
+            }
+        }
+        let r = self.now_rot;
+        let mut out = self.now_node;
+        for (k, o) in out.iter_mut().enumerate() {
+            *o += local[0] * r[0][k] + local[1] * r[1][k] + local[2] * r[2][k];
+        }
+        Some(out)
+    }
+
     /// `FUN_004d7430`: the pelvis height offset, from the first animation
     /// channel (9 down to 0) that is active, unfinished and has a positive
     /// `+0x6c`. Only channel 0 is recorded.
@@ -1126,14 +1370,9 @@ impl Sim<'_> {
         match phase {
             0 | 2 => {
                 tv = sub(tv, mul(UP, h * PELVIS_G));
-                if self.crashed_now {
-                    // The bone position the crash took: record N+1's point
-                    // less this frame's step (`pelvis_bone`, counted at the
-                    // crash).
-                    if let Some(o) = self.oracle() {
-                        let otp = rv(&o.raw_player, q::PELVIS_POINT); // ORACLE-FED: pelvis_bone
-                        tp = sub(otp, mul(tv, h));
-                    }
+                if self.bone_oracle {
+                    // Record N+1's point less this frame's step.
+                    tp = sub(tp, mul(tv, h));
                 }
                 tp = add(tp, mul(tv, h));
             }
@@ -1223,9 +1462,9 @@ impl Sim<'_> {
         wv(&mut self.pl, q::WIPE_WATER, water);
         wb(&mut self.pl, q::PELVIS_WARM, 1);
         let mut block = solved;
-        // The pelvis bone's height (`pelvis_bone`): the rider node's stands
-        // in; record N+1 decides whether the water entry happened.
-        let bone_y = self.now_node[1];
+        // The pelvis bone's height (`0x4d822a`), posed as at frame N.
+        let bone = self.pelvis_bone();
+        let bone_y = bone.map_or(self.now_node[1], |b| b[1]);
         let mut hgt = -(solved[1] - bone_y);
         let m30 = self.marker(M_FLOOR);
         let dd = bone_y - m30[1];
@@ -1236,12 +1475,28 @@ impl Sim<'_> {
         if rb(&self.pl, q::PELVIS_IN_AIR) != 0 && tv[1] < 0.0 {
             let n = normal;
             let computed = (hgt < 0.0 && n[1] > 0.0 && dot(n, tv) < 0.0 && zone != 1) || dd < 0.0;
-            let enter = match self.oracle() {
-                Some(o) => {
+            let enter = match (bone, self.oracle()) {
+                (Some(_), o) => {
+                    // Scored against record N+1 (not read by the step).
+                    if let Some(o) = o {
+                        let real = rb(&o.raw_player, q::PELVIS_IN_AIR) == 0;
+                        note(match (computed, real) {
+                            (true, true) => "check:water entry on the frame",
+                            (false, false) => "check:no water entry, as recorded",
+                            (true, false) => "check:water entry early",
+                            (false, true) => "check:water entry late",
+                        });
+                    }
+                    computed
+                }
+                (None, Some(o)) => {
                     note("oracle:pelvis_bone");
                     rb(&o.raw_player, q::PELVIS_IN_AIR) == 0 // ORACLE-FED: pelvis_bone
                 }
-                None => computed,
+                (None, None) => {
+                    note("unported:pelvis bone (no pose; the rider node stands in)");
+                    computed
+                }
             };
             if enter {
                 if dd > 0.0 && zone == 7 && dot(tv, tv) > 0.5 {
@@ -1277,6 +1532,11 @@ impl Sim<'_> {
         if phase == 3 || ph45 {
             tp[1] += self.anim_offset();
         }
+        // `0x4d8a28`: the rider node's rows settle, toward the world up in
+        // phases 4 and 5 (or with `P+0x462` set), else toward the normal.
+        let up = ph45 || rb(&self.pl, q::P462) != 0;
+        let rows = self.settle(up, self.now_rot);
+        self.rider_rot = Some(rows);
         if ph45 {
             let floor = self.f(q::PELVIS_FLOOR);
             if tp[1] > floor {

@@ -456,6 +456,12 @@ pub(super) struct Sim<'a> {
     pub(super) done: bool,
     /// Record N's rider node translation (`RiderState::pos`).
     pub(super) now_node: V,
+    /// Record N's rider node rows (`RiderState::rot`).
+    pub(super) now_rot: [V; 3],
+    /// Record N's controller and clip label, as the world update left them:
+    /// the pose the skeleton had when this frame reads a bone.
+    pub(super) track_start: Option<super::limits::Track>,
+    pub(super) clip_start: u16,
     /// The board update returned before the node mirror (a crash with a
     /// launch): the rider node keeps record N's transform.
     pub(super) node_kept: bool,
@@ -465,6 +471,11 @@ pub(super) struct Sim<'a> {
     pub(super) clip_set: bool,
     /// A crash (`FUN_004b0520`) happened this frame.
     pub(super) crashed_now: bool,
+    /// The crash's pelvis point is record N+1's (`pelvis_bone`, ORACLE-FED):
+    /// the bone could not be posed.
+    pub(super) bone_oracle: bool,
+    /// The rider node's rows the pelvis's settle left (`FUN_004d5bc0`).
+    pub(super) rider_rot: Option<[V; 3]>,
     /// Channel 0 of the rider node's animation controller: record N's
     /// (`World::timers`), restarted by a clip set this frame
     /// (`FUN_004ccc70`), advanced by the world update after the step.
@@ -514,10 +525,18 @@ pub(crate) fn ride_step_timers(
         node_t: [0.0; 3],
         done: false,
         now_node: now.pos,
+        now_rot: now.rot,
+        track_start: world.timers.and_then(super::limits::Track::read),
+        clip_start: now
+            .raw_player
+            .get(0x210..0x212)
+            .map_or(u16::MAX, |s| u16::from_le_bytes([s[0], s[1]])),
         node_kept: false,
         pelvis_ran: false,
         clip_set: false,
         crashed_now: false,
+        bone_oracle: false,
+        rider_rot: None,
         track: world.timers.and_then(super::limits::Track::read),
         timers_out: world.timers.map(<[u8]>::to_vec),
         jump_node: false,
@@ -1859,8 +1878,11 @@ impl Sim<'_> {
             (now.pos, now.rot)
         } else if self.pelvis_ran {
             // The pelvis point is the rider node's translation; its rows
-            // come from the orientation settle FUN_004d5bc0 (not ported).
-            (rv(&self.pl, super::limits::q::PELVIS_POINT), now.rot)
+            // come from the orientation settle FUN_004d5bc0.
+            (
+                rv(&self.pl, super::limits::q::PELVIS_POINT),
+                self.rider_rot.unwrap_or(now.rot),
+            )
         } else {
             self.node_from_body();
             if self.jump_node {
