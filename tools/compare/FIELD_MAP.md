@@ -178,6 +178,34 @@ RIDER_STEP.md has the code addresses and the measurements):
 | `0xdb0` | `respawn_clock` | falls by h from 0 after a respawn |
 | `0xddc` | `lean_integral` | `M+0xa70`, the denominator of the orientation's up-vector blend |
 
+## The wipe-out words (LIMITS.md)
+
+Named from the crash `FUN_004b0520`, the pelvis setup `FUN_004d8db0`, the
+pelvis motion `FUN_004d7f70`, the mode-3 handler `FUN_004d6ae0` and the
+respawn `FUN_004b0110` (role `state`; LIMITS.md has the code addresses and the
+measurements):
+
+| offset | name | what |
+| --- | --- | --- |
+| `0x455` | `airborne_prev` | `M+0xe9`, airborne of the previous board update (orientation fallback) |
+| `0x458` | `fallback_counter` | `M+0xec`, the orientation fallback counter; -1 after a respawn |
+| `0xda0` | `crash_code` | `M+0xa34`, indexes the crash table `0x66fa38` (stride `0x4c`) |
+| `0xda8` | `wipe_timer` | `M+0xa3c`, `+= h` while wiped; respawn once it passes `wipe_limit` (was typed u32) |
+| `0xdac` | `wipe_limit` | `M+0xa40`, 50 at the crash, 0 when the last clip ends or J is pressed |
+| `0x1894` | `pelvis_velocity` | velocity of the wipe-out pelvis point |
+| `0x18a0` | `pelvis_point` | the pelvis point; the node translation while wiped |
+| `0x18ac` | `wipe_water_velocity` | spring target of phases 3..5 |
+| `0x18b8` | `wipe_normal` | surface normal at the pelvis point |
+| `0x18c4` | `wipe_zone` | zone at the crash |
+| `0x18c8` | `wipe_phase` | wipe-out phase 0..5 |
+| `0x18cc` | `wipe_code` | copy of `crash_code` |
+| `0x18d0` | `pelvis_floor` | lowest pelvis height in phases 4/5 |
+| `0x18e8`..`0x1908` | `wipe_clip_0`..`wipe_clip_8` | the crash row's nine clip ids |
+| `0x1910` | `pelvis_in_air` | cleared when the pelvis point enters the water |
+| `0x1960` | `settle_clock` | orientation settle clock after a crash, 0..`settle_time` |
+| `0x1964` | `settle_time` | 0.3 |
+| `0x197c` | `tube_balance` | the tube balance; crash at +-1 |
+
 ## Required entries
 
 | required | entry | confidence |

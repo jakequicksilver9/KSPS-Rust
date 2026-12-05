@@ -447,10 +447,10 @@
   "region": "player",
   "offset": 1109,
   "type": "u8",
-  "name": "unk_player_0455",
-  "role": "unknown",
+  "name": "airborne_prev",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "motion object player+0x36c, +0xe9 (+0xe9), the byte after airborne. Live: changes only during wipe-out (state 0x54: word 0x454 reads 0x66200101, 260 records of fm_coast+fm_ride). Meaning not established."
+  "evidence": "LIMITS.md: M+0xe9, the airborne byte of the previous board update; with fallback_counter it drives the orientation fallback. 1 on 577/15360 records of query_sebastian_1 and 172/8582 of query_wavehouse_1, all in the wipe-out flight (state 0x54, steer_mode 8)."
  },
  {
   "region": "player",
@@ -469,6 +469,15 @@
   "role": "unknown",
   "confidence": "inferred",
   "evidence": "motion object player+0x36c, +0xeb (+0xeb). Reads 0x66 live; changes only in the demos (as 0x456). Meaning not established."
+ },
+ {
+  "region": "player",
+  "offset": 1112,
+  "type": "u32",
+  "name": "fallback_counter",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: M+0xec, the orientation fallback counter; the respawn FUN_004b0110 sets it to -1. -1 on every record of query_sebastian_1 and query_wavehouse_1."
  },
  {
   "region": "player",
@@ -4288,6 +4297,15 @@
  },
  {
   "region": "player",
+  "offset": 3488,
+  "type": "u32",
+  "name": "crash_code",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: M+0xa34, the crash code written by FUN_004b0520; it indexes the crash table 0x66fa38 (stride 0x4c). Equals wipe_code (0x18cc) on every record of query_sebastian_1 and query_wavehouse_1."
+ },
+ {
+  "region": "player",
   "offset": 3492,
   "type": "f32",
   "name": "backward_timer",
@@ -4298,11 +4316,20 @@
  {
   "region": "player",
   "offset": 3496,
-  "type": "u32",
+  "type": "f32",
   "name": "wipe_timer",
   "role": "state",
   "confidence": "inferred",
-  "evidence": "RIDER_STEP.md: M+0xa3c; the board update adds h while wiped (M+0xa08) and respawns (FUN_004b0110) once it passes M+0xa40. Was Motion object player+0x36c, +0xa3c. Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 4 changes (2 while riding), 3 distinct, values 0x0, 0x31856289, 0xd2e7365, by state 5:2 a:2. Meaning not established."
+  "evidence": "LIMITS.md: M+0xa3c; the board update FUN_004b2480 adds h while wiped (M+0xa08) and respawns (FUN_004b0110) once it passes wipe_limit in mode 3. The respawn zeroes it. Range 0..4.33 in query_*.snap."
+ },
+ {
+  "region": "player",
+  "offset": 3500,
+  "type": "f32",
+  "name": "wipe_limit",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: M+0xa40; 50.0 from the crash FUN_004b0520, 0 from FUN_004b04f0 when the last wipe-out clip ends (or J is pressed), which lets wipe_timer pass it and respawn. Values 0 and 50 only in query_*.snap."
  },
  {
   "region": "player",
@@ -5458,12 +5485,75 @@
  },
  {
   "region": "player",
+  "offset": 6292,
+  "type": "vec3",
+  "name": "pelvis_velocity",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Velocity of the wipe-out pelvis point; set by FUN_004d8db0 from the crash table impulse, then integrated per phase by FUN_004d7f70 (gravity 30 in phases 0/2, the water spring in 3, the drift in 4/5)."
+ },
+ {
+  "region": "player",
+  "offset": 6304,
+  "type": "vec3",
+  "name": "pelvis_point",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: The wipe-out pelvis point; starts at the world position of the BIP01 PELVIS bone (FUN_004d8db0) and moves by pelvis_velocity (FUN_004d7f70). The node translation equals it while wiped out."
+ },
+ {
+  "region": "player",
+  "offset": 6316,
+  "type": "vec3",
+  "name": "wipe_water_velocity",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: The water velocity copied at the crash and refreshed by the pelvis query; the spring target of phases 3..5 (y forced to 0 in phases 4/5)."
+ },
+ {
+  "region": "player",
+  "offset": 6328,
+  "type": "vec3",
+  "name": "wipe_normal",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: The surface normal for the pelvis point; first set by FUN_004d8db0, used by the phase-3 spring."
+ },
+ {
+  "region": "player",
+  "offset": 6340,
+  "type": "u32",
+  "name": "wipe_zone",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: The zone at the crash (FUN_004d8db0)."
+ },
+ {
+  "region": "player",
   "offset": 6344,
   "type": "u32",
-  "name": "unk_player_18c8",
-  "role": "unknown",
+  "name": "wipe_phase",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 4 changes (2 while riding), 3 distinct, values 0x0, 0x108218c4, 0x45555449, by state 5:2 a:2. Meaning not established."
+  "evidence": "LIMITS.md: The wipe-out phase 0..5 that selects FUN_004d7f70's motion (table 0x4d8af4) and is advanced by the mode-3 handler FUN_004d6ae0 as each clip ends. Starts at 1 when the crash table flags1 has 0x20, else 0."
+ },
+ {
+  "region": "player",
+  "offset": 6348,
+  "type": "u32",
+  "name": "wipe_code",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Copy of the crash code made by FUN_004d8db0."
+ },
+ {
+  "region": "player",
+  "offset": 6352,
+  "type": "f32",
+  "name": "pelvis_floor",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: The lowest pelvis height of phases 4/5: the pelvis point's y is clamped to it, and it follows the point down."
  },
  {
   "region": "player",
@@ -5494,12 +5584,93 @@
  },
  {
   "region": "player",
-  "offset": 6416,
+  "offset": 6376,
   "type": "u32",
-  "name": "unk_player_1910",
-  "role": "unknown",
+  "name": "wipe_clip_0",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 15 changes (3 while riding), 7 distinct, values 0x101, 0x1, 0x10101, by state 6:10 a:3 5:2. Meaning not established."
+  "evidence": "LIMITS.md: The first of nine clip ids (0x18e8..0x1908) copied from the crash table row; the mode-3 handler plays them in order. -1 means none."
+ },
+ {
+  "region": "player",
+  "offset": 6380,
+  "type": "u32",
+  "name": "wipe_clip_1",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 1."
+ },
+ {
+  "region": "player",
+  "offset": 6384,
+  "type": "u32",
+  "name": "wipe_clip_2",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 2: the water-entry clip (phase 3)."
+ },
+ {
+  "region": "player",
+  "offset": 6388,
+  "type": "u32",
+  "name": "wipe_clip_3",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 3."
+ },
+ {
+  "region": "player",
+  "offset": 6392,
+  "type": "u32",
+  "name": "wipe_clip_4",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 4: the tumble (phase 4)."
+ },
+ {
+  "region": "player",
+  "offset": 6396,
+  "type": "u32",
+  "name": "wipe_clip_5",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 5: the last clip (phase 5); its end calls FUN_004b04f0."
+ },
+ {
+  "region": "player",
+  "offset": 6400,
+  "type": "u32",
+  "name": "wipe_clip_6",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 6."
+ },
+ {
+  "region": "player",
+  "offset": 6404,
+  "type": "u32",
+  "name": "wipe_clip_7",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 7; -1 (codes 0x0b..0x14) skips the launch FUN_004b07c0."
+ },
+ {
+  "region": "player",
+  "offset": 6408,
+  "type": "u32",
+  "name": "wipe_clip_8",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Crash-table clip id 8."
+ },
+ {
+  "region": "player",
+  "offset": 6416,
+  "type": "u8",
+  "name": "pelvis_in_air",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: Set by FUN_004d8db0 at the crash; cleared when the pelvis point enters the water (FUN_004d7f70), which plays wipe_clip_2."
  },
  {
   "region": "player",
@@ -5518,6 +5689,33 @@
   "role": "unknown",
   "confidence": "inferred",
   "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): f32, 7646 changes (1996 while riding), 302 distinct, range 0..6.556, changes by state 4:2690 6:2009 5:944 2:767, dt-steps 26, h-steps 19. Meaning not established."
+ },
+ {
+  "region": "player",
+  "offset": 6496,
+  "type": "f32",
+  "name": "settle_clock",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: The orientation-settle clock of FUN_004d5bc0 after a crash: 0 at the crash, rises by h to settle_time. Range 0..0.3 in query_*.snap."
+ },
+ {
+  "region": "player",
+  "offset": 6500,
+  "type": "f32",
+  "name": "settle_time",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: 0.3, the settle duration written by FUN_004d8db0."
+ },
+ {
+  "region": "player",
+  "offset": 6524,
+  "type": "f32",
+  "name": "tube_balance",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LIMITS.md: The tube balance (FUN_004db640); >= 1 or <= -1 crashes with code 0x11/0x12. Not initialised outside the tube (NaN in query_sebastian_1)."
  },
  {
   "region": "player",
