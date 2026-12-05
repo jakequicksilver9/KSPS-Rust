@@ -524,7 +524,7 @@ House 35, Trestles 33), the test predicts `0xe` on every pair that goes to
 `0xe` (3, 1, 1) and on no other. A small sample: the steering taps F while
 riding, and most releases fail `cl` or `b1b`.
 
-### 5.4 State `0xe` (entry read; the board path read in part; not ported)
+### 5.4 State `0xe` (read with capstone; ported in `engine/takeoff.rs`)
 
 **The entry**, from the jump test (5.3) when steer_mode `0xd14` is not
 already 2: `0x1924 := -1`, then:
@@ -567,59 +567,83 @@ Then `FUN_004f10a0(P+0xe2c)` (not read), then `FUN_004b5ed0(M, 0)`:
 
 Then `0x194c := 0` and `0xd14 := 2` (5.3).
 
-**Each frame in `0xe`**, the state handler (from the earlier reading):
+**Each frame in `0xe`**, the handler at `0x4d04e3` (read with capstone;
+`FUN_004f4570(P+0x1008, 3, h, 0)` and `FUN_004c8f00` are not read and
+write nothing the rider's motion uses):
 
-- J -> state `0x23`, mode 5.
-- `0x1954` accumulates `h` while the stick is held; past 0.15 s, state
-  `0x30` (F held) or `0x32`, with an impulse `-4 · (0,0,1) · mass`.
-- Clip `0xe0` ended -> clip `0x1928`.
-- Clip ended (`0x4d0b6b`) -> `0x4a`.
-- A marker-`0x15` distance test (25) -> `0xf` through `FUN_004cd410`.
+1. Clip `0xe0` ended (`FUN_004cd070`) -> the clip held in `0x1928`
+   (blend 0.3, **looped**), clip2 0.
+2. J held -> state `0x23`, mode 5 (no further work this frame).
+3. The stick timer `0x1954` reads **stick_x only**, and is tested
+   *before* it grows:
+   - `0x1954 > 0.15` and stick_x != 0: the impulse `-4 · (0,0,1) · mass`
+     (`.bss` `0x6e91e0`, `FUN_0040f010`), then state `0x30` with class
+     `0x15b8 := 4` if F is held (not newly pressed), else state `0x32`;
+   - `0x1954 <= 0.15` and stick_x != 0: `0x1954 += h`;
+   - otherwise `0x1954 := 0`.
+4. The end test (`0x4d0745`): the window (5.3) holds and either
+   `floor <= 0x1930` or (the body is within 5 of marker `0x15`, squared
+   distance < 25, and `v · A < 0`). `floor` is -5.5 when the break is
+   active with the break mode 4 or 5, else 0. If it holds,
+   `0x1930 -= h` and `FUN_004cd410` decides: the body is past marker
+   `0xd` along the direction marker `0xd` -> marker `0xe` (dot > 0) to stay
+   in `0xe`. Otherwise (either test failing) state `0xf`, the impulse
+   `-2 · (0,0,1) · mass`, steer_mode `0xd14 := 0`.
+5. done is set.
+
+Markers in `wave2` sit at `0x4d74 + 32 · idx` (`(col, row)` at `+0`,
+`+4`, the point at `+8`). The earlier reading was wrong in two places: the timer
+reads stick_x only, and "clip ended -> `0x4a`" (`0x4d0b6b`) belongs to the
+next handler, which starts at `0x4d0b63` (its own `P+0x30 := P+0x2c`), not
+to `0xe`.
 
 **The board update with steer_mode 2: `FUN_004b50e0(h)`** (`0x4b50e0..
 0x4b58e3`), taken instead of the general path while grounded (LIMITS.md
 section 1). In order:
 
 1. `M+0xc..0x14 := R · M+0xf8` (`FUN_0059a1c0`).
-2. The query: `FUN_005c25d0` at the body position, with the previous point
-   `M+0x990..0x998` as the warm start when the ok byte `M+0x98d` is set; it
-   writes `M+0x98d` and `M+0x990..`. A range list decides whether the surface
-   point (`FUN_005c22b0`) goes to `M+0xa88` and back into `M+0x990..`. The
-   list is at `0x90cd38 + 0x80 k` (`k` = 0 when the session word `+0x268` is
-   6, else 2; items of `0x18` bytes; the count at `+0x24`), tested against
-   one value from the query (which one was not followed). With 6 the point
-   is used unless the value is inside a range; otherwise only when it is
-   inside one. The query record `M+0x338` is copied to `M+0x11c` (`0x87`
-   words); `M+0x98c := M+0x98d`.
-3. `A := normalise(P+0x1934)`.
+2. The query `FUN_005c25d0` at the body position, no request offset, with
+   verify = the ok byte `M+0x98d` and the previous point `M+0x990..0x998`
+   as the warm start when it is set (the same distance arguments as the
+   main query: `d1 = |pos - prev| + 1`, `d2 = d1` warm, else 1 and 0). It
+   writes `M+0x98d`, `M+0x990..`, the normal and the water velocity;
+   `FUN_005c22b0` gives the surface point `M+0xa88`. A range list decides
+   whether the surface point replaces the query point `p`: it is at
+   `0x90cd38 + 0x80 k` (`k` = 0 when the session word `+0x268` is 6, else
+   2; items of `0x18` bytes, the count at `+0x24`), a run-time table that is
+   not recorded. **Taken as empty** (*inference*): `p` is the query point,
+   which reproduces every recorded `0xe` frame. The query record
+   `M+0x338` is copied to `M+0x11c` (`0x87` words); `M+0x98c := M+0x98d`.
+3. `A := P+0x1934`.
 4. **The speed**: `M+0xa84 -= 0.6 · 0.5 · h` (`0x6682c0`, `0x6682c4`);
    if it is then above 7 (`0x63367c`), `:= 7`.
 5. **The momentum** `:= M+0xa84 · A · mass`, replacing what was there.
-6. A correction towards the surface point. `e = M+0xa88 - p`, with `p`
-   from step 2. The part of `e` along `A` is removed, then it is scaled by
-   `2 · 3` (`0x66834c`), by `h` and by 30 (`0x62f8c8`), and has the
-   `.bss` vector `0x6e9768` added. Its part along the normal `M+0x9f4` is
-   added to the momentum. *Not decoded in full*: the exact stack operands
-   of this step were not followed.
-7. The orientation settle `FUN_004d5bc0(1, h, 1)` (LIMITS.md section 3.5),
-   the node from the body, and the node translation.
-8. The lean: `M+0x9b4 := M+0x9b4 - M+0x9b4 · M+0x9b0 · h`, then a rotation
-   about the body axis `M+0xf8` by it (`FUN_0059a5d0`) into the node.
-9. `M+0xa6c := 0`; **zone `M+0xa48 := 5`**.
-10. `FUN_005c2760` bounds test: outside, both query ok bytes `M+0x98c`,
-    `M+0x98d := 0`.
-11. A collision test `FUN_004ab790` (`*0x6e8d60`): on a hit, crash `0xc`
-    (`FUN_004b0520(0xc, 0)`).
+6. **The pull towards the surface point.** `e = M+0xa88 - p`;
+   `U = 30 · h · 6 · (e - (e·A) A)` (6 is `3 + 3`, `0x66834c`; 30 is
+   `0x62f8c8`), plus the `.bss` vector `0x6e9768` (read as 0). **The
+   part of `U` across the normal** `n = M+0x9f4` is added to the momentum:
+   `momentum += U - (U·n) n`. (The earlier text said the part *along*
+   the normal; the disassembly subtracts it.)
+7. The orientation settle `FUN_004d5bc0(1, h, [0x669f48])` (LIMITS.md
+   section 3.5; unread, ORACLE-FED as `jump_settle`).
+8. **The body position and the board node go to `p`** (`0x4b5653..`), with
+   no offset (the general path's node offset is not applied).
+9. The lean: `M+0x9b4 := (-M+0x9b4 · M+0x9b0) · h + M+0x9b4`, then a
+   rotation about the body axis `M+0xf8` by it (`FUN_0059a5d0`) into the
+   node.
+10. The turn rate `M+0xa6c := 0`; **zone `M+0xa48 := 5`**.
+11. `FUN_005c2760(min, max, 1, 1)`: outside the grid box inset by 1 on
+    each side, both query ok bytes `M+0x98c`, `M+0x98d := 0`.
+12. A collision test `FUN_004ab790` (`*0x6e8d60`): on a hit, crash `0xc`
+    (`FUN_004b0520(0xc, 0)`). Not read; no recorded `0xe` frame crashes.
 
 Measured, on the 0xe records of `takeoff_sebastian_1` (two jumps, 20
 records): the axis is `(1, 0, 0)`, `momentum.x` equals `M+0xa84` exactly,
 `M+0xa84` falls by 0.005 a frame (0.3 h), the zone is 5, the first jump
-starts at the cap 7.0, and `0x1930` falls by `h` a frame.
-
-So a port of `0xe` needs steps 5 and 6 of `FUN_004b50e0`, the settle, and
-the handler above. The correction (step 6), the query variant
-`FUN_005c25d0`, the range list and the collision test are not decoded
-here.
+starts at the cap 7.0, and `0x1930` falls by `h` a frame. The port
+reproduces every recorded `0xe -> 0xe/0x32` pair to within 3.8e-6 with the
+settle fed (507 pairs over the four `takeoff_*` files and the older
+recordings, section 8).
 
 ## 6. Fields read and written
 
@@ -905,10 +929,11 @@ momentum max 1.6e-6; lean and the controller's time exact.
 
 ## 9. Not covered
 
-- **`0xe` after its entry.** The entry and the shape of `FUN_004b50e0` are
-  in 5.4. Not decoded: its correction towards the surface point (step 6),
-  the query variant `FUN_005c25d0`, the range list and the collision test.
-  The `0xe -> 0xf` exit and `0xf` are not ported.
+- **`0xe`, the parts left open.** The range list at `0x90cd38` is taken as
+  empty and the `.bss` vector `0x6e9768` as 0 (both run-time values, not
+  recorded); the settle `FUN_004d5bc0` is ORACLE-FED; the collision test
+  `FUN_004ab790` is not read. The `0xe -> 0xf` exit is ported but state
+  `0xf`'s force is not, nor `0x23`, `0x30` and `0x56`.
 - **States `0x3`, `0x7`, `0x56`**: read (`0x3`, `0x7`) or only named
   (`0x56`); none occurs in the recordings.
 - **The clip length source**: header or per-track. The loader reads
@@ -924,5 +949,8 @@ momentum max 1.6e-6; lean and the controller's time exact.
   located but not explained inside `surface.rs`.
 - **The session gate** of state 7 (two players) is not read.
 - **The zone-9 stand clip** (session table) is not ported.
-- **The port is a patch**, `checks/takeoff/ride_takeoff.patch`, not part of
-  `crates/`. Porting into the engine is step 3 of the plan.
+- **The port** lives in `crates/ksp-formats/src/engine/takeoff.rs` (states
+  `0x4`, `0x5`, `0x6`, `0x2`, `0xe`); the old patch
+  `checks/takeoff/ride_takeoff.patch` is superseded. A limits clip set
+  (`controller:limits clip`) restarts the carried controller but keeps its
+  flags and blend, an approximation of `FUN_004ccc70` for the limits states.
