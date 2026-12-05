@@ -1,0 +1,399 @@
+# How a free-surf session starts
+
+This document gives the rider's first frame in a free-surf session, built
+from the binary and the shipped files with no recording. It also gives the
+default control mapping.
+
+Everything here was read out of `kspsOLD.exe` (image base `0x400000`) and
+the shipped `Start.exe` with capstone. It was checked against the recordings
+in `captures/compare/snap/` (`nullrider`, `query_*` and `takeoff_*`).
+
+Each statement carries one of these labels:
+
+- **binary**: read in the code.
+- **shipped**: read in a shipped data file.
+- **measured**: seen in the recordings.
+- *inference*: concluded from the evidence but not read directly.
+- **FITTED**: no source was found, so the value is the one the recordings
+  show.
+
+The account as data is `tools/compare/checks/session/account.py`. Its checker
+is `check_session.py`, described in section 5.
+
+## 1. Where the first frame comes from
+
+**The first frame is the respawn routine's output** (binary).
+
+`FUN_00514420` starts and restarts a session. It is called from `0x457270`,
+`0x457b00` and `0x484610` (the menus' "start") and from `0x5143a0` (retry).
+It does the following, in order:
+
+1. `FUN_004a33d0` seeds the game RNG `*(0x6edea8)` with the low dword of
+   `QueryPerformanceCounter`.
+2. For each player slot (`+0x140`, `+0x144`), it calls `FUN_004b0110` (the
+   respawn, LIMITS.md 4.1, on `M = P+0x36c`), then `FUN_004cbf80`.
+3. `FUN_005bdd00` sets **`rw_wave` (`0x952a2c`) := 0** and runs the wave
+   start `FUN_005bdd10`. The wave start draws the wave sets with the LCG
+   `x*0x41c64e6d + 0x3039`. It then calls each player's vtable `+0x50`
+   (`0x4ca590` → `FUN_004ae080`), which runs the respawn and `FUN_004cbf80`
+   again, then `FUN_004cbf80` once more. This is the same chain as
+   TAKEOFF.md 3.5, item 3.
+
+The wave slot at the start is therefore **slot 0**. This was read in the
+binary and **measured**: `nullrider.snap` records `rw_wave = 0` and wave
+clock 0 from frame 4603 to 4608. The clock first ticks at frame 4609 (0.0167).
+
+**A fresh session starts in state 5 (lying still), not state 4.**
+`FUN_004cbf10`, inside the respawn, sets `state := wiped(0xd74) ? 4 : 5`.
+It does this only when the state is not already 4 or 5. Two paths reach it:
+
+- **The constructor.** It calls `FUN_004cbf10` while `wiped` is 0, so the
+  state is already 5 when the session starts. The get-up clip never plays at
+  a session start.
+- **A respawn after a wipe-out.** The state is `0x54` and `wiped` is 1, so
+  the result is state 4.
+
+The h = 0 player update inside `FUN_004cbf80` (`0x4cc12b`) then runs the
+state's entry:
+
+- **State 5 entry:** `0x30 := 5`, clip `0xff` and clip2 `0x59`, and
+  `0x15b0 := 0` (TAKEOFF.md 2).
+- **State 4 entry:** clip `0x18d4`. `FUN_004cbf80` then writes the label
+  `0x144`/`0x60` after it.
+
+**Measured.** `nullrider.snap` is the one recording that holds a real fresh
+session start (Sebastian, the default surfer, index 3):
+
+- **Frame 4603** is the constructed player: state 5, base 0, clip 0.
+- **Frames 4605–4608** are the session start, held for four frames: state 5,
+  base 5, mode 4/4, clip `0xff`/`0x59`, momentum 0, body h 0. The position is
+  `(7.09795, -0, -8.54996)`.
+- **Frame 4609** is the first step.
+
+The other recordings never start at a session start:
+
+| file group | first rider record | instead |
+|---|---|---|
+| `query_*` | a mid-session respawn record (state 4, `rw_wave` 1 or 2) | |
+| `takeoff_sebastian_2`, `takeoff_trestles_1`, `takeoff_wavehouse_1` | state `0x54`, mid-wipe | the checker uses their respawn records |
+| `takeoff_sebastian_1` | state 5, with momentum | |
+
+The position x and z at the session start equal those of every Sebastian
+respawn bit for bit. This **measures** that the session start is the respawn
+point.
+
+**What the first frame needs that is not in the shipped files:**
+
+- **The RNG seed** (`QueryPerformanceCounter`). It picks the wave sets
+  (WAVE_TIMELINE.md, Task 1), not anything in the rider's frame. The respawn
+  point at Sebastian is the same in slots 0, 1 and 2 (measured), so the
+  rider's frame does not depend on it there. *Inference*: it does not depend
+  on it at the other beaches either, since marker `0x33` and WAVEDATA
+  `+0x10`/`+0x14` were the same at every respawn of a beach (155 records).
+- **The matrix at `0x6e6668`.** It is .bss and was read live as the identity
+  (TAKEOFF.md 3.5).
+- **The up vector `0x6e7030`.** It is `(0, 1, 0)` (`FUN_004cbf80` copies it
+  to `0x182c..0x1840`; measured).
+- **The beach-row flag `0x6e9910 + row*0x84`.** It gives the sign of
+  `M+0xaa0`. *Inference*: it is BEACHDATA.DAT column 7 (the break flag).
+  Every recorded beach has the flag set, so the other sign is untested.
+- **The surfer table's run-time columns** (section 2, `0x1dc`) and the
+  stats table `0x6a7460`. The stats table is filled by a static initialiser
+  (`FUN_0042e670`) whose arguments are constants in the binary. The value at
+  `0x19f8` (0.93) was measured, not derived.
+- **The h = 0 update's outputs.** These are the surface query's results and
+  the settle of the orientation and position y. The port computes them from
+  the shipped wave tables (section 3, STEP).
+- **The FITTED words** (section 3, LEFTOVER). They are uninitialised heap in
+  the game.
+
+## 2. Construction and level-load initialisation
+
+These are the writers, in order. All were read in the binary.
+
+1. **The player constructor `FUN_004c91b0`.** It allocates `0x1a54` bytes at
+   `0x521b14` and `0x5238fe` during the level load. **The heap is not
+   zeroed**: words the constructor does not write hold ASCII garbage (frame
+   4603 of `nullrider`). The constructor:
+   - zeroes `0x170..0x1c8`, `0x15e8..0x15f0`, `0x182c..0x1840`,
+     `0x1894..0x18b4`, `0x18e0`, `0x190c`, `0x19cc` and the byte `0x1824`;
+   - sets the u16 `0x210 = 0xff`, the u16 `0x216 = 0x59`, the byte
+     `0x15b0 = 1` and `0x1ec = 0.2`;
+   - calls `FUN_004cbf10`, which gives state 5;
+   - sets `0x18d4 = 0x144` and `0x18d8 = 0x60`;
+   - sets `0x190c = 1` only when the stance byte `0x1dc` is set.
+2. **The motion object `M = P+0x36c`.**
+   - Its constructor, `FUN_004ad940`, sets `M+0xe8`/`0xe9 = 1` and
+     `M+0xec = -1` (`P+0x458`). It sets `M+0x9ac`, `M+0xa2c`, `M+0xa40` and
+     `M+0xa70` to 1.0 and `M+0xa84 = 7.0`. It allocates the body `0xa4`
+     bytes at `M+8` (`FUN_004efcf0`).
+   - Its init, `FUN_004adb50`, sets the body's mass to 1 and `body+4 = 1`,
+     `M+4 = 17`, `M+0xf8..0x100 = (0, 0, 1)`, `M+0xc..0x14 = (0, 0, 1)` and
+     `M+0x18 = 0`. It also fills the preset table `M+0x34..0xe4` (45, 4, 52,
+     6, …, `M+0xd4 = 20`, `M+0xd8 = 5`).
+3. **The surfer, `FUN_004cba60`.** It looks the surfer's name up in the
+   table at `0x66a4a4` (stride `0x28c`, 14 entries) and sets:
+   - `P+0x1598 :=` the index;
+   - `P+0x54..0x68 := base + i` for six stand clips, where the base is the
+     entry's `-0x18c` (in .data; `0x16a` for entry 3, the default surfer);
+   - the stance byte `0x1dc := entry+0x94 != 0`.
+
+   The static .data holds 0 in the name and stance columns of all 14
+   entries, so *(inference)* they are filled at run time.
+   `FUN_004ca6e0` sets `0x19f4..0x1a00` from the stats table `0x6a7460`.
+4. **Level setup, `FUN_004add10`.** It copies the beach row (`0x6e991c..`)
+   into the globals `0x6682a4..0x66a274`.
+5. **The session start, section 1.** This runs the respawn `FUN_004b0110`,
+   `FUN_004cbf10` and `FUN_004cbf80`. `FUN_004cbf80` writes:
+   - `0x184 = 0.86`, `0x188 = 4.0`, `0x18c = 0.35`, and 0 at `0x190..0x1c8`;
+   - `0x15e8..0x15f0 :=` the globals `0x6e9768..0x6e9770`;
+   - `0x182c..0x1840 :=` up, twice;
+   - the bytes `0x1910..0x1912 := 1`;
+   - the u16 `0x210 := 0x144` and `0x216 := 0x60`;
+   - `0x18c8 := 0`, `0x1d8 := 0.001`, `0x15dc := 0` and `0x208 := 0`;
+   - the bytes `0x1a50`, `0x1a51` and `0x1a04 := 0`;
+   - `0x19d0..0x19ec := 0`.
+
+   Then it runs the h = 0 update. `FUN_004ae080` (the wave start) sets
+   `M+0xa94` and `M+0xaa0`.
+
+## 3. Every field the engine reads, at the session start
+
+**Which fields the engine reads** was measured, not assumed. A seed record
+was perturbed word by word (bytes `0↔1`, `x·1.5 + 0.37`, `+3`) and the
+engine's rebuild was rerun over 400–2500 recorded steps. A word counts as
+read if its perturbation changes anything else. The seeds were two per file
+in the four `takeoff_*` files and one per file in `query_sebastian_1`,
+`query_trestles_1` and `query_wavehouse_1`.
+
+The union is **79 words** (66 player, 13 body). The list overcounts. A
+word-level hit can come from a byte write in the same word rather than a
+read. A byte-level rerun on 21 words showed this for the high bytes of
+`0x16c`, `0x180`, `0x15b0` and `0x18e4`. The table below therefore lists
+fields at the engine's own widths, from `ride.rs`, `limits.rs` and
+`takeoff.rs`.
+
+"fresh" is the session start and "respawn" is a respawn after a wipe-out.
+The kinds are as follows:
+
+- **EXACT**: bit-exact in both.
+- **POS** and **AXIS**: computed from the wave's shipped tables.
+- **STEP**: the routine's value, moved by the h = 0 update (and, in a respawn
+  record, by the frame's own board update).
+- **LEFTOVER**: no write before the first read.
+
+### Body
+
+| offset | field | fresh | respawn | kind | source |
+|---|---|---|---|---|---|
+| `0x00` | mass | 1.0 | = | EXACT | M init `FUN_004adb50` (binary) |
+| `0x20`, `0x28` | position x, z | respawn point | = | POS | `FUN_004b0110`: marker `0x33` + `(∓3.5·wd10, 0, 3.5·wd14)`, x `∓5`, clamped 5 inside the grid box (LIMITS.md 4.1; shipped wave tables, BEACHDATA col 7) |
+| `0x24` | position y | 0 | surface | STEP | marker y (0.306 at Sebastian) settled to the surface by the h = 0 update (measured 0 ± 5e-11) |
+| `0x3c..0x54` | orientation rows 1, 2 | Ry(π): `(0,1,0)`, `(0,0,-1)` | tilted | STEP | `FUN_004b0110`: `R := Ry(π)·[0x6e6668]` (identity); fresh within 3e-6 |
+| `0x6c..0x74` | momentum | 0 | one force step | STEP | `FUN_004b0110 := 0`; a respawn record holds the frame's mode-4 force step (TAKEOFF.md 3.5, 2.9e-2) |
+
+### Player
+
+| offset | width | fresh | respawn | kind | label | source |
+|---|---|---|---|---|---|---|
+| `0x2c` state | u32 | 5 | 4 | EXACT | binary | `FUN_004cbf10`: wiped ? 4 : 5 |
+| `0x30` base | u32 | 5 | 4 | EXACT | binary | `FUN_004cbf10 := 0`; the state entry in the h = 0 update |
+| `0x34` mode | u32 | 4 | 4 | EXACT | binary | `FUN_004cbf10` |
+| `0x38` mode_copy | u32 | 4 | 4 | EXACT | binary | `FUN_004cbf10 := 0`; the prone handler's `0x38 := mode` |
+| `0x54..0x68` | u32 ×6 | `0x16a..0x16f` | = | EXACT | binary | `FUN_004cba60`, surfer entry 3 |
+| `0x1dc` stance | u8 | 0 | = | EXACT | **FITTED** | surfer table `+0x94`, filled at run time |
+| `0x19f8` | f32 | 0.93 | = | EXACT | measured | `FUN_004ca6e0`: `0.85 + 0.15·(a+b)/30` from `0x6a7460` |
+| `0x370` | f32 | 17 | = | EXACT | binary | `M+4` |
+| `0x3a0`, `0x3a4`, `0x3a8`, `0x3ac` | f32 | 45, 4, 52, 6 | = | EXACT | binary | `M+0x34..0x40` |
+| `0x3c0`, `0x3c4` | f32 | 3, 12 | = | EXACT | binary | `M+0x54`, `M+0x58` |
+| `0x440`, `0x444` | f32 | 20, 5 | = | EXACT | binary | `M+0xd4`, `M+0xd8` (the prone lean set) |
+| `0x458` fallback | u32 | `0xffffffff` | = | EXACT | binary | `M+0xec := -1`; the respawn |
+| `0x464..0x46c` forward_local | f32 ×3 | (0, 0, 1) | = | EXACT | binary | `M+0xf8..0x100` |
+| `0x454`, `0x455` airborne | u8 | 0 | = | EXACT | binary | respawn |
+| `0x470` tube_refused, `0x474` break_active | u8 | 0 | = | EXACT | binary | respawn (and the break copy, 0 at the start) |
+| `0xd18` steer_amount, `0xd20` lean | f32 | 0 | = | EXACT | binary | respawn |
+| `0xd74` wiped | u8 | 0 | = | EXACT | binary | respawn |
+| `0xda4`, `0xda8`, `0xdb0` timers | f32 | 0 | = | EXACT | binary | respawn |
+| `0xddc` lean_integral | f32 | 1 | = | EXACT | binary | respawn |
+| `0x1a04` zone_exit | u8 | 0 | = | EXACT | binary | respawn, `FUN_004cbf80` |
+| `0x182c` | f32 | 0 | = | EXACT | binary | `FUN_004cbf80`: up |
+| `0x1830`, `0x1834` | f32 | 1, 0 | ≈ | STEP | binary | up, then the h = 0 surface normal (≤ 1.4e-7) |
+| `0x1910` pelvis_in_air | u8 | 1 | = | EXACT | binary | `FUN_004cbf80` |
+| `0x1824` | u8 | 0 | = | EXACT | binary | constructor |
+| `0x190c` clip_alt | u32 | 0 | = | EXACT | binary | constructor (1 only with the stance set) |
+| `0x210` clip | u16 | `0xff` | `0x144` | EXACT | binary | the state-5 entry / the `FUN_004cbf80` label |
+| `0x15b0` | u8 | 0 | = | EXACT | binary | the state-4/5 entry |
+| `0x18e4` | u8 | 1 | `1 - [0x1001]` of the last `0x54` record | EXACT | binary + measured | the prone handler's mode change sets it, and byte `0x1001` clears it (TAKEOFF.md 2) |
+| `0xcf8`, `0xcf9` ok | u8 | 1, 1 | ≈ | STEP | measured | respawn `:= 0`, then the h = 0 query (`0xcf9 = 0` in 8 of 155 respawns) |
+| `0xdb4` zone | u32 | `0xe` | = | STEP | measured | respawn `:= 4`, then the h = 0 query |
+| `0x6b8`, `0x6bc` render col/row | u32 | 4, 1 | 4, 0–1 | STEP | measured | the h = 0 query |
+| `0x48c` query2_t, `0x6a8` query_t | f32 | 0.834, 0.877 (Sebastian) | per point | STEP | measured | the h = 0 query: computed by the port, not by the account |
+| `0xe00` | f32 | per beach | = | AXIS | binary | `FUN_004ae080`: `M+0xa94 :=` unit(m1d − m17 minus its up part), x |
+| `0xe14` | f32 | per beach | = | AXIS | binary, sign *inference* | `M+0xaa0 := ±(M+0xa94 × up)`, z; minus when the break flag is set |
+| `0x18e0` idle_timer | f32 | 0 | left over | LEFTOVER | binary | constructor; not reset by the respawn |
+| `0x19cc` stand index | u32 | 0 | left over | LEFTOVER | binary | constructor; not reset by the respawn |
+| `0xdd8` turn_rate | f32 | 0 | left over | LEFTOVER | measured | 0 at `nullrider`'s start |
+| `0x16c` takeoff_late | u8 | 0 | left over | LEFTOVER | **FITTED** | written at the take-off before the stand-up reads it |
+| `0x180`, `0x181` | u8 | 0, 1 | left over | LEFTOVER | **FITTED** | the take-off prologue / the mode change |
+| `0x218`, `0x460`, `0x15d8` | u8 | 0 | 0 | LEFTOVER | **FITTED** | the take-off prologue writes them |
+| `0x45c` | u8 | 0 | 0 | LEFTOVER | **FITTED** | `M+0xf0`: no writer found in the constructors |
+| `0x1001` | u8 | 0 | 0 | LEFTOVER | **FITTED** | no writer found in the constructors |
+| `0x15b8` input_class | u32 | 1 | left over | LEFTOVER | **FITTED** | the ride's class update |
+| `0x15d4` class_zone | u32 | 9 | left over | LEFTOVER | **FITTED** | the ride's class update |
+| `0x1810` pelvis_warm | u8 | 1 | 1 | LEFTOVER | **FITTED** | set by the wipe-out's pelvis query |
+
+**The FITTED values** are the commonest value in the 155 respawn records.
+
+At `nullrider`'s session start, six of them hold heap garbage instead:
+`0x16c` (`0x20`), `0x180`/`0x181` (`0x0d`/`0x0a`), `0x15b8` (`'IGHT'`),
+`0x15d4` (`'TCAT'`) and `0x1810` (`0x48`). A port cannot reproduce garbage,
+so it uses the FITTED value. *Inference*: until the first take-off,
+`0x16c`, `0x180`, `0x181` and `0x15d8` are written before they are read.
+For `0x15b8`, `0x15d4` and `0x1810` the first read may see the FITTED value
+rather than the garbage the real game had.
+
+## 4. The default control mapping
+
+**Where the bindings live.** `ksps.exe` reads `Game\config.cfg` in
+`FUN_004a2490`. It parses `keyset=`, `kN=`, `padset` and `gp`, and has no
+`RegSetValue`. The shipped launcher `Start.exe` (an MFC "KSPS Configuration
+Utility") writes `config.cfg` from
+`HKCU\Software\Aspyr Media\Kelly Slaters Pro Surfer\Settings`, values
+`k%i_%i` and `gp%i_%i`. Its defaults are `GetProfileInt` defaults taken from
+**the table at `0x426658`** (binary, Start.exe).
+
+**What each slot is called.** The slots map to the dialog's edit controls
+through the DDX at `0x40307f`. The dialog's labels name each slot, and the
+bitmaps beside them name the button. Those bitmaps are the in-game glyphs
+of `Data/interface`:
+
+- `IGO_ICON_X` = J
+- `IGO_ICON_triangle` = F
+- `IGO_ICON_circle` = G
+- `IGO_ICON_square` = C
+- `left_1` = L, `right_1` = R
+- `start` = PAUSE
+
+**From slot to `buttons` bit.** `FUN_004a1530` reads each control through the
+switch at `0x4a1be0` (binary; REAL_TAP.md). For example, control `0x0a`
+reads slot 4, and also Enter and keypad Enter. The `buttons` bit is the
+tap's (`tap_real.py`, `BUTTON_CONTROLS`).
+
+| slot | Start.exe label | PlayStation | control | `buttons` bit | default set 0 | default set 1 | live install (`drive_real.py`) | pad default |
+|---|---|---|---|---|---|---|---|---|
+| 0 | Speed Up | up | stick | — | Up | W | Up | axis |
+| 1 | Stall/SuperStall | down | stick | — | Down | S | Down | axis |
+| 2 | Turn Left | left | stick | — | Left | A | Left | axis |
+| 3 | Turn Right | right | stick | — | Right | D | Right | axis |
+| 4 | Jump | **Cross** (J glyph) | `0x0a` | **1** | **KP2** | K | J | button 0 |
+| 5 | Floater | **Triangle** (F) | `0x0e` | **0** | **KP8** | I | F | button 1 |
+| 6 | Grab Turns | **Circle** (G) | `0x0b` | **2** | **KP6** | L | G | button 2 |
+| 7 | Carve/Snaps | **Square** (C) | `0x0d` | **3** | **KP4** | J | C | button 3 |
+| 8 | Camera Mode | — | `0x12` | 6 | KP7 | U | KP7 | — |
+| 9 | Rear View | — | `0x13` | 7 | KP9 | O | KP9 | — |
+| 10 | Cash In Combo | — | `0x09` | — | KP0 | P | KP0 | — |
+| 11 | Pause | Start | `0x14` | — | Esc | `` ` `` | Esc | — |
+| 12 | Spin Left | **L1** | `0x10` | 4 | Del | Q | N | — |
+| 13 | Spin Right | **R1** | `0x11` | 5 | PgDn | E | M | — |
+
+The DIK codes of set 0 at `0x426658` are `c8 d0 cb cd 50 48 4d 4b 47 49 52
+01 d3 d1`. The gamepad defaults at `0x4266c8` are `2, 2, 1, 1, 0xb, 0xc,
+0xd, 0xe`, then 0. Joystick sources `0xb..0x27` are `rgbButtons[src − 0xb]`
+(`FUN_004a1d90`).
+
+**The keypad diamond matches the PlayStation face buttons.** KP2 (bottom) is
+Cross, KP8 (top) is Triangle, KP6 (right) is Circle and KP4 (left) is
+Square. This agrees with the icons, though it was not used to derive them.
+
+**The live install is not the default.** Its `config.cfg` and registry hold
+set 0 = `Up Down Left Right J F G C KP7 KP9 KP0 Esc N M`, and `k1_7 = -1`.
+These are the keys `drive_real.py` and `tap_real.py` drive.
+
+**The fallback without `config.cfg`.** `ksps.exe` has a different set 0 at
+`0x4a24b7`: `W S A D KP2 KP8 KP6 KP4 KP7 KP9 Up Esc Left Right`.
+
+**Inside the game, the glyph CStrings** at `0x6a7360` were read live
+(read-only): `%U %D %L %R %Q %W %K %V %C %X %T %S %Y %Y %H %H RELEASE LAUNCH
+%C %A`. `FUN_0043e280` maps `@A`, `@B`, `@C`, `@S`, `@T` and `@X` to them.
+
+pad.rs's tutorial-text reading agrees with this table on four buttons:
+
+- Square is the carve and Circle the grab turn.
+- Cross is "hold to launch", the jump.
+- Triangle is the stand-up. The take-off is F held (TAKEOFF.md 2): bit 0,
+  Triangle, which Start.exe calls Floater.
+
+It differs on one point: pad.rs makes Cross also the speed button. In the
+binary, Speed Up is slot 0, the stick or arrow up, and has no `buttons` bit.
+
+## 5. The check
+
+```
+python tools/compare/checks/session/check_session.py [files...] [--cache DIR] [--verbose]
+cd tools/compare/checks/session && python3 -m unittest test_session
+```
+
+**What the checker compares.** It builds the frame from `account.py`. The
+POS and AXIS terms come from the record's own wave tables: `wave2` markers
+`0x17`, `0x1d` and `0x33`, WAVEDATA, the grid box, and BEACHDATA column 7. A
+file without `wave2` (`nullrider`) borrows them from a file of the same
+beach. The checker compares, field by field:
+
+- every session-start record (state 5, base 5, mode 4, momentum and body h
+  exactly 0);
+- every respawn record (`0x54 → 4`);
+- a file's first rider record, when it opens on a respawn record.
+
+**What fails the check.** EXACT, POS and AXIS fail on any mismatch. STEP
+fails only at a session start, within its tolerance. LEFTOVER is only
+reported.
+
+**The result on all ten files:**
+
+```
+session starts: 4/4 records match; respawns: 155/155 records match (EXACT, POS, AXIS)
+```
+
+What the totals cover:
+
+- **Session starts.** The four records are `nullrider` frames 4605–4608, one
+  start held for four frames.
+- **Respawns.** The 155 respawn records include the five `query_*` first
+  records.
+- **POS.** The maximum error is 0 at the start and 4.8e-6 at respawns.
+- **AXIS.** The maximum error is 3.6e-8.
+- **STEP fields at the start.** The orientation is within 2.9e-6 and y
+  within 4.8e-11; the momentum, the ok bytes, the zone, the render column and
+  row, and `0x1830`/`0x1834` match.
+- **LEFTOVER fields at the start.** `0x16c`, `0x180`, `0x181`, `0x15b8`,
+  `0x15d4` and `0x1810` miss, all 6 expected (heap garbage, section 3).
+
+## 6. What free run's seed still copies from a recording
+
+`freerun.rs` seeds a run with `pred: c.rider.clone()`, the whole recorded
+`RiderState` (`raw_player`, `raw_body`). It takes the controller from the
+record's `timers` region, or by rule at a respawn (`respawn_timers`,
+TAKEOFF.md 3.6).
+
+With this account, the following are still copied from the recording at a
+respawn seed:
+
+- the STEP words the frame's own update moves (the momentum, with its
+  unexplained 2.9e-2 residual, TAKEOFF.md 3.5; position y; the orientation
+  tilt; the query outputs);
+- the LEFTOVER words: `0x16c`, `0x180`, `0x181`, `0x15b8`, `0x15d4`, `0x18e0`,
+  `0x19cc`, `0xdd8` and `0x1810`, which carry the previous ride's values;
+- every word the engine does not read.
+
+At a session start, every read word comes from the account. The only
+exceptions are the h = 0 query outputs, which the port computes.
+
+## 7. Not covered
+
+- **Goofy stance and other surfers.** The stance column of the surfer table
+  and the names are filled at run time from a source not found.
+  `0x19f8` = 0.93 is measured for surfer 3 only.
+- **The sign of `M+0xaa0` when the break flag is clear.** Every recorded
+  beach has the flag set.
+- **No new recording was made.** The fresh-start evidence is `nullrider.snap`
+  alone, at Sebastian.
