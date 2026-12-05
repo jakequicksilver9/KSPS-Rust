@@ -1,0 +1,1614 @@
+//! The limits: bogging (`0x53`), the zone-exit recovery (`0x24`), the duck
+//! dive (`0x47`), the crash and its launch, the wipe-out (`0x54`: flight,
+//! landing, wiped ride, the pelvis point) and the respawn into state 4, as
+//! `tools/compare/LIMITS.md` reads them out of `kspsOLD.exe`.
+//!
+//! These are more arms of the one frame `ride.rs` steps (`Sim`): the mode-2
+//! handlers chain from its state machine, the mode-3 handler `FUN_004d6ae0`
+//! replaces it while wiped, and the wiped branch of the board update
+//! (`0x4b2574`) runs the wipe timer, the respawn and the flight
+//! `FUN_004b58f0` before the general path. `FUN_004d7500` then runs the
+//! pelvis point `FUN_004d7f70`, which is the rider node's translation while
+//! wiped.
+//!
+//! What the snapshot does not hold is read from record N+1 and marked
+//! `ORACLE-FED` (counted, [`ORACLE_READS`]):
+//! - `flight_orientation`: the orientation settle `FUN_004d5bc0` (unread) in
+//!   the launch frame and the flight;
+//! - `duck_ratio`: `FUN_004d9ad0`'s break-segment ratio for `0x47` (the
+//!   run-time table `0x90cd2c` is not recorded);
+//! - `clip_finished`: "the clip has ended" (`FUN_004cd070`) in recordings
+//!   without the `timers` region; with it, record N's controller decides;
+//! - `pelvis_bone`: the `BIP01 PELVIS` bone (animation, not recorded): the
+//!   pelvis point at the crash and the water-entry test that reads its height;
+//! - `anim_offset`: `FUN_004d7430`, the pelvis height offset of animation
+//!   channels 1..9 (only channel 0 is recorded);
+//! - `pelvis_query`, `flight_query`: the two queries' outputs, only when the
+//!   record has no `wave2` region (as `ride.rs` does for the main query).
+//!
+//! Out of scope: the tube (mode 7; its entry from `0x47` is ported, its
+//! motion is not), `0x55` (no writer in this build; its handler is ported
+//! and never entered), the paddle (mode 4) beyond the respawn frame itself.
+
+use super::ride::{
+    BTN_J, Sim, Source, V, W_FLIP, add, b, dot, mul, normalize, note, p, rb, read_record, rf, ru,
+    rv, sub, wave_word, wb, wf, write_record, wu, wv,
+};
+use super::surface::{self, Request, WarmStart};
+
+/// The states this module adds to the step. `0x55` is ported but has no
+/// writer, so it is not listed.
+pub const LIMITS: [u32; 4] = [0x53, 0x54, 0x24, 0x47];
+
+/// Every field read from record N+1 instead of computed in this module.
+/// Each read is marked with an `ORACLE-FED:` comment naming one of these.
+pub const ORACLE_READS: &[&str] = &[
+    "flight_orientation",
+    "duck_ratio",
+    "clip_finished",
+    "pelvis_bone",
+    "anim_offset",
+    "pelvis_query",
+    "flight_query",
+];
+
+/// Player-object offsets of the wipe-out words (FIELD_MAP.md, "The wipe-out
+/// words") and the few others these arms touch.
+pub(super) mod q {
+    /// Byte: the stance (`s = -1` when set, LIMITS.md 3.1).
+    pub const STANCE: usize = 0x1dc;
+    /// `P+0x1d8`: 0.001 after a respawn.
+    pub const P1D8: usize = 0x1d8;
+    /// `P+0x208`: 0 after a respawn.
+    pub const P208: usize = 0x208;
+    /// i16: the clip playing on channel 0 (`FUN_004ccc70`).
+    pub const CLIP: usize = 0x210;
+    /// `M+0xb4`/`M+0xb8`: lean set `0x10` (`0x47`).
+    pub const SET10: usize = 0x420;
+    /// `M+0xd4`/`M+0xd8`: lean set `0x14` (`0x24`).
+    pub const SET14: usize = 0x440;
+    /// Byte `P+0x45c`: the upside-down crash keeps the momentum unless set.
+    pub const P45C: usize = 0x45c;
+    /// Byte `M+0xf6`.
+    pub const P462: usize = 0x462;
+    /// Byte `M+0x98e`: the third query ok byte.
+    pub const OK3: usize = 0xcfa;
+    /// Byte `P+0x15b0`.
+    pub const P15B0: usize = 0x15b0;
+    /// The pelvis query's record (a copy of `M+0x338` made at the crash).
+    pub const RECORD_COPY: usize = 0x15f4;
+    pub const RECORD_LEN: usize = 0x21c;
+    /// Byte: the pelvis query is warm.
+    pub const PELVIS_WARM: usize = 0x1810;
+    pub const PELVIS_VELOCITY: usize = 0x1894;
+    pub const PELVIS_POINT: usize = 0x18a0;
+    pub const WIPE_WATER: usize = 0x18ac;
+    pub const WIPE_NORMAL: usize = 0x18b8;
+    pub const WIPE_ZONE: usize = 0x18c4;
+    pub const WIPE_PHASE: usize = 0x18c8;
+    pub const WIPE_CODE: usize = 0x18cc;
+    pub const PELVIS_FLOOR: usize = 0x18d0;
+    pub const P18D4: usize = 0x18d4;
+    pub const P18D8: usize = 0x18d8;
+    pub const WIPE_CLIPS: usize = 0x18e8;
+    /// Bytes `0x1910..0x1912`; `0x1910` is `pelvis_in_air`.
+    pub const PELVIS_IN_AIR: usize = 0x1910;
+    pub const SETTLE_CLOCK: usize = 0x1960;
+    pub const SETTLE_TIME: usize = 0x1964;
+    /// `P+0x19d0..0x19ec`, zeroed at the crash.
+    pub const P19D0: usize = 0x19d0;
+    pub const P19EC: usize = 0x19ec;
+}
+
+/// The `wavedata` entry of the `wave2` region (SNAPSHOT.md): the current
+/// wave's `WAVEDATA.DAT` record.
+const WAVE2_WAVEDATA: usize = 0x68dc;
+
+/// Marker records (index, column, row) these arms read; the static
+/// parameters as `wave2` records them (initialiser `0x5b9a00..`).
+const M_DUCK: (usize, f32, f32) = (0x11, 6.0, 9.0);
+const M_LIP28: (usize, f32, f32) = (0x28, 4.6, 9.0);
+const M_FLOOR: (usize, f32, f32) = (0x30, 7.0, 2.2);
+const M_RESPAWN: (usize, f32, f32) = (0x33, 9.2, 4.0);
+
+/// `0x62e338`: the flight's gravity.
+const FLIGHT_G: f32 = 15.0;
+/// `0x62f8c8`: the pelvis gravity (phases 0 and 2).
+const PELVIS_G: f32 = 30.0;
+/// `0x66a010 * 0x62f8c8`: the phase-3 spring to the surface.
+const PELVIS_SINK: f32 = 60.0;
+/// `0x66a00c`: the phase-3..5 water drag.
+const PELVIS_DRAG: f32 = 2.5;
+/// `0x62fc18`: the launch's and the pelvis's least normal speed.
+const LEAST_NORMAL: f32 = 0.3;
+/// `0x62f8b0`: the bounce.
+const BOUNCE: f32 = 1.5;
+/// `0x633624`: the duck dive's stick threshold.
+const DUCK_STICK: f32 = 0.85;
+const UP: V = [0.0, 1.0, 0.0];
+
+// ---------------------------------------------------------------------------
+// The crash table
+// ---------------------------------------------------------------------------
+
+/// `0x66fa38 + code * 0x4c`.
+const CRASH_TABLE_VA: u32 = 0x0066_fa38;
+const CRASH_CODES: usize = 0x15;
+/// The build the table was read from.
+const PE_TIMESTAMP: u32 = 0x3f40_da1b;
+
+/// Read the crash table from the install's executable (`kspsOLD.exe`, else
+/// `ksps.exe`, of the expected build), looking in `game_dir`, its `Game`
+/// folder and its parent.
+pub fn load_crash_table(game_dir: &std::path::Path) -> Option<Vec<[u32; 19]>> {
+    let mut dirs = vec![game_dir.to_path_buf(), game_dir.join("Game")];
+    if let Some(parent) = game_dir.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    for d in &dirs {
+        for name in ["kspsOLD.exe", "ksps.exe"] {
+            let Ok(bytes) = std::fs::read(d.join(name)) else {
+                continue;
+            };
+            if let Some(t) = crash_table_from_exe(&bytes) {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+/// The crash table out of a PE image's file-backed sections.
+pub fn crash_table_from_exe(d: &[u8]) -> Option<Vec<[u32; 19]>> {
+    let u16_at = |o: usize| d.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
+    let u32_at = |o: usize| {
+        d.get(o..o + 4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    };
+    let pe = u32_at(0x3c)? as usize;
+    if u32_at(pe + 8)? != PE_TIMESTAMP {
+        return None;
+    }
+    let nsec = u16_at(pe + 6)? as usize;
+    let opt = u16_at(pe + 20)? as usize;
+    let base = u32_at(pe + 24 + 28)?;
+    let mut off = pe + 24 + opt;
+    let want = CRASH_TABLE_VA;
+    let len = (CRASH_CODES * 0x4c) as u32;
+    for _ in 0..nsec {
+        let va0 = u32_at(off + 12)?;
+        let rsz = u32_at(off + 16)?;
+        let raw = u32_at(off + 20)?;
+        let start = base.wrapping_add(va0);
+        if start <= want && want + len <= start.wrapping_add(rsz) {
+            let at = (raw + (want - start)) as usize;
+            let mut t = Vec::with_capacity(CRASH_CODES);
+            for c in 0..CRASH_CODES {
+                let mut row = [0u32; 19];
+                for (i, w) in row.iter_mut().enumerate() {
+                    *w = u32_at(at + c * 0x4c + 4 * i)?;
+                }
+                t.push(row);
+            }
+            return Some(t);
+        }
+        off += 40;
+    }
+    None
+}
+
+/// One row of the crash table (LIMITS.md section 3.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrashRow {
+    pub clips: [i32; 9],
+    pub flags1: u32,
+    pub impulse: V,
+    pub k1: f32,
+    pub flags2: u32,
+    pub launch: V,
+    pub k2: f32,
+}
+
+impl CrashRow {
+    pub fn from_words(w: &[u32; 19]) -> CrashRow {
+        let f = |i: usize| f32::from_bits(w[i]);
+        let mut clips = [0i32; 9];
+        for (i, c) in clips.iter_mut().enumerate() {
+            *c = w[i] as i32;
+        }
+        CrashRow {
+            clips,
+            flags1: w[9],
+            impulse: [f(10), f(11), f(12)],
+            k1: f(13),
+            flags2: w[14],
+            launch: [f(15), f(16), f(17)],
+            k2: f(18),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The animation controller
+// ---------------------------------------------------------------------------
+
+/// Channel 0 of the rider node's animation controller, as the `timers`
+/// region holds it (SNAPSHOT.md; TAKEOFF.md section 3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Track {
+    pub time: f32,
+    pub step: f32,
+    pub end: f32,
+    pub speed: f32,
+    pub blend: f32,
+    pub elapsed: f32,
+    pub flags: u32,
+    pub laps: i16,
+    /// `+0x6c`: what `FUN_004d7430` adds to the pelvis height.
+    pub root: f32,
+}
+
+impl Track {
+    /// The rider track of a `timers` region; `None` when its pointer is 0
+    /// (no controller).
+    pub fn read(timers: &[u8]) -> Option<Track> {
+        if ru(timers, 4) == 0 {
+            return None;
+        }
+        let t = |o: usize| rf(timers, 8 + o);
+        let laps = timers
+            .get(8 + 0x64..8 + 0x66)
+            .map_or(0, |s| i16::from_le_bytes([s[0], s[1]]));
+        Some(Track {
+            time: t(0x48),
+            step: t(0x4c),
+            end: t(0x50),
+            speed: t(0x54),
+            blend: t(0x58),
+            elapsed: t(0x5c),
+            flags: ru(timers, 8 + 0x60),
+            laps,
+            root: t(0x6c),
+        })
+    }
+
+    /// `FUN_004cd070` on this track: the clip has ended.
+    pub fn finished(&self) -> bool {
+        if self.flags & 4 != 0 && (self.laps == -1 || self.laps > 0) {
+            return false;
+        }
+        if self.flags & 2 != 0 {
+            return self.time <= 0.0;
+        }
+        if self.time < self.end {
+            return false;
+        }
+        !(self.flags & 0x800 != 0 && self.elapsed < self.blend)
+    }
+
+    /// `0x40bd20(h)`: the world update's advance, after the player update
+    /// (TAKEOFF.md section 3.3; the node's time scale taken as 1).
+    pub fn advance(&mut self, h: f32) {
+        self.step = h;
+        self.elapsed += h;
+        self.flags &= !0x400;
+        if self.flags & 0x40 != 0 || self.end <= 0.01 {
+            return;
+        }
+        if self.flags & 2 == 0 {
+            self.time += h * self.speed;
+            if self.flags & 4 != 0 && self.time > self.end && (self.laps == -1 || self.laps > 0) {
+                while self.time > self.end {
+                    self.time -= self.end;
+                }
+                self.flags |= 0x400;
+                if self.laps > 0 {
+                    self.laps -= 1;
+                }
+            }
+        } else {
+            self.time -= h * self.speed;
+        }
+    }
+}
+
+/// The solved point a query record holds: `(x, Y(t), Z(t))`, the y and z
+/// sections (16 cubic segments on integer knots each) evaluated at the
+/// record's `t` (as `checks/limits_model.py`'s `solved_flight`).
+pub(super) fn record_point(pl: &[u8], base: usize) -> V {
+    let t = rf(pl, base + 4);
+    let (mut lo, mut hi) = (0usize, 16usize);
+    while hi > lo + 1 {
+        let mid = (lo + hi) / 2;
+        if t > mid as f32 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let u = t - lo as f32;
+    let sec = |sb: usize| {
+        let c = |j: usize| rf(pl, sb + (j * 16 + lo) * 4);
+        ((c(0) * u + c(1)) * u + c(2)) * u + c(3)
+    };
+    [rf(pl, base), sec(base + 0x1c), sec(base + 0x11c)]
+}
+
+/// How a clip-timed exit is decided without the `timers` region.
+#[derive(Clone, Copy)]
+enum Fallback {
+    /// Not at all: the exit never comes from the recording.
+    None,
+    /// Record N+1 plays another clip.
+    ClipChanged,
+    /// Record N+1 left this state.
+    StateLeft(u32),
+}
+
+// ---------------------------------------------------------------------------
+// The arms
+// ---------------------------------------------------------------------------
+
+impl Sim<'_> {
+    fn oracle(&self) -> Option<&super::state::RiderState> {
+        self.world.oracle
+    }
+
+    fn setup(&self) -> &surface::WaveSetup {
+        self.world.setup.expect("ride_step needs a setup")
+    }
+
+    fn flip(&self) -> bool {
+        wave_word(&self.world.wave.raw, W_FLIP) & 0xff != 0
+    }
+
+    /// A marker record's point: record N+1's `wave2` when it is there (the
+    /// wave ticks before the rider), else rebuilt from the shipped grid.
+    fn marker(&self, (idx, col, row): (usize, f32, f32)) -> V {
+        if let Some(e) = self.world.wave.extra.as_deref() {
+            let o = surface::wave2::MARKERS + 32 * idx;
+            if e.len() >= o + 20 {
+                return rv(e, o + 8);
+            }
+        }
+        self.setup().marker_point(col, row, self.flip())
+    }
+
+    /// A word of the wave's `WAVEDATA.DAT` record (record N+1's `wave2`).
+    fn wavedata(&self, off: usize) -> Option<f32> {
+        let e = self.world.wave.extra.as_deref()?;
+        let o = WAVE2_WAVEDATA + off;
+        (e.len() >= o + 4).then(|| rf(e, o))
+    }
+
+    fn clip(&self) -> i32 {
+        self.pl
+            .get(q::CLIP..q::CLIP + 2)
+            .map_or(0, |s| i32::from(i16::from_le_bytes([s[0], s[1]])))
+    }
+
+    /// `FUN_004ccc70(id, ...)` on channel 0: the clip id, and a fresh
+    /// controller (its "ended" test is false until it advances).
+    fn play(&mut self, id: i32) {
+        if let Some(s) = self.pl.get_mut(q::CLIP..q::CLIP + 2) {
+            s.copy_from_slice(&(id as i16).to_le_bytes());
+        }
+        self.clip_set = true;
+    }
+
+    /// `FUN_004cd070`: the clip on channel 0 has ended. Record N's
+    /// controller (the `timers` region holds it after the world update's
+    /// advance, which is what this frame's player update reads).
+    fn clip_finished(&self, fallback: Fallback) -> bool {
+        if self.clip_set {
+            return false;
+        }
+        if let Some(t) = self.world.timers {
+            return Track::read(t).is_none_or(|tr| tr.finished());
+        }
+        let Some(o) = self.oracle() else {
+            return false;
+        };
+        let o_clip = o
+            .raw_player
+            .get(q::CLIP..q::CLIP + 2)
+            .map_or(0, |s| i32::from(i16::from_le_bytes([s[0], s[1]])));
+        match fallback {
+            Fallback::None => false,
+            Fallback::ClipChanged => {
+                note("oracle:clip_finished");
+                o_clip != self.clip() // ORACLE-FED: clip_finished
+            }
+            Fallback::StateLeft(st) => {
+                note("oracle:clip_finished");
+                o.state != st // ORACLE-FED: clip_finished
+            }
+        }
+    }
+
+    /// The crash table row of `code`, from the setup's executable.
+    fn crash_row(&self, code: u32) -> Option<CrashRow> {
+        let t = self.setup().crash_table.as_ref()?;
+        t.get(code as usize).map(CrashRow::from_words)
+    }
+
+    // -----------------------------------------------------------------------
+    // Mode-2 handlers
+    // -----------------------------------------------------------------------
+
+    /// State `0x53` (`0x4d45a5`): bogged. No turn; the crash test decides
+    /// (LIMITS.md 2.1).
+    pub(super) fn bogged(&mut self) {
+        if self.u(p::BASE_STATE) != 0x53 {
+            self.play(6);
+        }
+        self.set_u(p::BASE_STATE, 0x53);
+        // Clip 6's end crashes with code 9; the timer always comes first.
+        if self.clip() == 6 && self.clip_finished(Fallback::None) {
+            self.crash(9);
+            return;
+        }
+        self.done = true;
+    }
+
+    /// The steer cache `FUN_004cd8a0`.
+    fn steer_cache(&mut self) {
+        let st = self.clamp_stick();
+        self.set_f(p::STEER_CACHED, st);
+        self.set_f(p::STEER_ABS, st.abs());
+    }
+
+    /// A lean set: maneuver, `lean_max_deg`, `turn_scale`.
+    fn lean_set(&mut self, maneuver: u32, at: usize) {
+        self.set_u(p::MANEUVER, maneuver);
+        let (a, c) = (self.f(at), self.f(at + 4));
+        self.set_f(p::LEAN_MAX, a);
+        self.set_f(p::TURN_SCALE, c);
+    }
+
+    /// The turn by the cached stick's sign.
+    fn cached_turn(&mut self) {
+        let dir = if self.f(p::STEER_CACHED) > 0.0 { 4 } else { 5 };
+        let amount = self.f(p::STEER_ABS);
+        self.turn(dir, amount, 4.5);
+    }
+
+    /// State `0x24` (`0x4d03e0`): the zone-exit recovery (LIMITS.md 2.2).
+    pub(super) fn recovery(&mut self) {
+        if self.u(p::BASE_STATE) != 0x24 {
+            self.play(0x166);
+        }
+        wb(&mut self.pl, p::ZONE_EXIT, 0);
+        self.set_u(p::BASE_STATE, 0x24);
+        self.steer_cache();
+        self.lean_set(0x14, q::SET14);
+        self.cached_turn();
+        if self.clip_finished(Fallback::StateLeft(0x24)) {
+            self.set_u(p::STATE, 0x4a);
+            self.set_u(p::BASE_STATE, 0x4a);
+            self.set_u(p::MODE, 2);
+            wb(&mut self.pl, q::P15B0, 1);
+            // FUN_004db360 picks the riding clip (not ported).
+        }
+        self.done = true;
+    }
+
+    /// State `0x47` (`0x4d0d7c`): the duck dive (LIMITS.md 2.3).
+    pub(super) fn duck(&mut self) {
+        // The tube entry FUN_004da400: zone 9, the node at or behind marker
+        // 0x28, facing the break.
+        let x = self.node_rows[2][0];
+        let breaks = self.beach.breaks_right;
+        let facing = (x < 0.0 && breaks) || (x >= 0.0 && !breaks) || (x == 0.0 && breaks);
+        if self.zone() == 9 && self.node_t[2] <= self.marker(M_LIP28)[2] && facing {
+            // The level table's `+0x84` (BEACHDATA column 40).
+            let tube = self
+                .setup()
+                .beach_row
+                .as_ref()
+                .and_then(|r| r.float(40))
+                .map(|v| v != 0.0);
+            match tube {
+                Some(t) => {
+                    self.set_u(p::MODE, 7);
+                    self.set_u(p::STATE, if t { 0x4e } else { 0x4c });
+                }
+                None => note("unported:tube entry (no BEACHDATA column 40)"),
+            }
+            note("unported:tube (mode 7)");
+            self.done = true;
+            return;
+        }
+        self.lean_set(0x10, q::SET10);
+        let me = self.state();
+        if self.u(p::BASE_STATE) != me && me == 0x47 {
+            self.play(0xfb);
+        }
+        self.set_u(p::BASE_STATE, me);
+        if !(self.sy > DUCK_STICK) {
+            self.set_u(p::STATE, 0x4a);
+            self.done = true;
+            return;
+        }
+        if self.sx != 0.0 {
+            self.steer_cache();
+            self.lean_set(0, p::M34);
+            self.cached_turn();
+        }
+        self.done = true;
+    }
+
+    /// State `0x55` (`0x4d408d`). No instruction enters it in this build
+    /// (LIMITS.md 2.4); ported for completeness.
+    pub(super) fn respawned(&mut self) {
+        if self.sx != 0.0 {
+            self.steer_cache();
+            self.lean_set(0, p::M34);
+            self.cached_turn();
+        }
+        if self.u(p::BASE_STATE) != 0x55 {
+            self.play(0xe);
+        }
+        self.set_u(p::BASE_STATE, 0x55);
+        self.done = true;
+    }
+
+    // -----------------------------------------------------------------------
+    // The crash
+    // -----------------------------------------------------------------------
+
+    /// `FUN_004b1830`: the crash code from the board's flat heading.
+    pub(super) fn b1830_code(&self) -> u32 {
+        let mut fz = self.node_rows[2];
+        fz[1] = 0.0;
+        let fz = normalize(fz);
+        let a = dot(fz, rv(&self.pl, p::AXIS_A));
+        let bz = -fz[2];
+        let stance = rb(&self.pl, q::STANCE) != 0;
+        let flag = self.beach.breaks_right;
+        let (one, other) = if stance { (0xe, 0xd) } else { (0xd, 0xe) };
+        if a >= 0.707 {
+            if flag { one } else { other }
+        } else if a <= -0.707 {
+            if flag { other } else { one }
+        } else if bz >= 0.707 {
+            0xf
+        } else {
+            0x10
+        }
+    }
+
+    /// `FUN_004b0520(code)`: the crash. True when it launched (steer_mode
+    /// 8): only then does the board update stop at the crash test.
+    pub(super) fn crash(&mut self, code: u32) -> bool {
+        self.crashed_now = true;
+        self.set_u(p::CRASH_CODE, code);
+        wb(&mut self.pl, p::WIPED, 1);
+        self.set_f(p::WIPE_LIMIT, 50.0);
+        // The main query's record becomes the pelvis query's.
+        let (a, n) = (p::RECORD, q::RECORD_LEN);
+        if self.pl.len() >= q::RECORD_COPY + n && self.pl.len() >= a + n {
+            let rec = self.pl[a..a + n].to_vec();
+            self.pl[q::RECORD_COPY..q::RECORD_COPY + n].copy_from_slice(&rec);
+        }
+        if let Some(s) = self.pl.get_mut(q::P19D0..q::P19EC) {
+            s.fill(0);
+        }
+        let Some(row) = self.crash_row(code) else {
+            note("unported:crash table (no executable in the install)");
+            self.set_u(p::STATE, 0x54);
+            self.set_u(p::MODE, 3);
+            return false;
+        };
+        self.pelvis_setup(code, &row);
+        if row.flags1 & 0x20 != 0 {
+            return false;
+        }
+        // Single player: the session clock's ten-second penalty
+        // (`0x71c07c`, not in the snapshot).
+        self.launch(&row)
+    }
+
+    /// `FUN_004d8db0`: the pelvis setup (LIMITS.md 3.1).
+    fn pelvis_setup(&mut self, code: u32, row: &CrashRow) {
+        wu(&mut self.pl, q::WIPE_CODE, code);
+        let n = rv(&self.pl, p::NORMAL);
+        wv(&mut self.pl, q::WIPE_NORMAL, n);
+        // The pelvis bone's world position: see `pelvis` (`pelvis_bone`).
+        let s = if rb(&self.pl, q::STANCE) != 0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let (x, z) = (self.node_rows[0], self.node_rows[2]);
+        let f1 = row.flags1;
+        let mut imp = [0.0f32; 3];
+        if f1 & 1 != 0 {
+            imp = row.impulse;
+            if self.u(p::MODE_COPY) == 6 && rb(&self.pl, q::P45C) == 0 {
+                imp[2] = 0.0;
+                let mo = mul(self.momentum(), 0.4);
+                wv(&mut self.bd, b::MOMENTUM, mo);
+            }
+        }
+        let sz = mul(z, s);
+        let term = if f1 & 2 != 0 && f1 & 4 != 0 {
+            Some(normalize(add(sz, x)))
+        } else if f1 & 0x40 != 0 && f1 & 4 != 0 {
+            Some(normalize(sub(sz, x)))
+        } else if f1 & 2 != 0 {
+            Some(x)
+        } else if f1 & 4 != 0 {
+            Some(sz)
+        } else {
+            None
+        };
+        if let Some(t) = term {
+            imp = add(imp, mul(t, row.k1));
+        }
+        if f1 & 8 != 0 {
+            imp = add(imp, mul(normalize(self.momentum()), row.k1));
+        }
+        let mut pv = if f1 & 0x10 != 0 {
+            add(self.momentum(), imp)
+        } else {
+            imp
+        };
+        pv[1] = imp[1];
+        let d = dot(pv, n);
+        if d <= LEAST_NORMAL {
+            pv = add(sub(pv, mul(n, d)), mul(n, LEAST_NORMAL));
+        }
+        wv(&mut self.pl, q::PELVIS_VELOCITY, pv);
+        self.set_u(p::STATE, 0x54);
+        self.set_u(p::MODE, 3);
+        for (i, c) in row.clips.iter().enumerate() {
+            wu(&mut self.pl, q::WIPE_CLIPS + 4 * i, *c as u32);
+        }
+        wf(&mut self.pl, q::SETTLE_TIME, 0.3);
+        wf(&mut self.pl, q::SETTLE_CLOCK, 0.0);
+        wu(
+            &mut self.pl,
+            q::WIPE_PHASE,
+            if f1 & 0x20 != 0 { 1 } else { 0 },
+        );
+        let zone = self.zone();
+        wu(&mut self.pl, q::WIPE_ZONE, zone);
+        wb(&mut self.pl, q::PELVIS_IN_AIR, 1);
+        wb(&mut self.pl, q::PELVIS_WARM, 0);
+        let w = rv(&self.pl, p::WATER_VELOCITY);
+        wv(&mut self.pl, q::WIPE_WATER, w);
+        // The pelvis point. A crash in the board update does not run the
+        // pelvis this frame, so record N+1 holds the bone position itself.
+        let tp = match self.oracle() {
+            Some(o) => {
+                note("oracle:pelvis_bone");
+                rv(&o.raw_player, q::PELVIS_POINT) // ORACLE-FED: pelvis_bone
+            }
+            None => {
+                note("unported:pelvis bone (no oracle; the rider node stands in)");
+                self.now_node
+            }
+        };
+        wv(&mut self.pl, q::PELVIS_POINT, tp);
+    }
+
+    /// `FUN_004b07c0`: the launch (LIMITS.md 3.1). False, with nothing
+    /// changed, for the rows whose `wipe_clip_7` is -1.
+    fn launch(&mut self, row: &CrashRow) -> bool {
+        if row.clips[7] == -1 {
+            return false;
+        }
+        let m = self.mass();
+        let f2 = row.flags2;
+        let mut v = if f2 & 1 != 0 { row.launch } else { [0.0; 3] };
+        if f2 & 2 != 0 {
+            v = add(v, mul(self.node_rows[2], row.k2));
+        } else if f2 & 4 != 0 {
+            v = add(v, mul(self.node_rows[0], row.k2));
+        } else if f2 & 8 != 0 {
+            v = add(v, mul(normalize(self.momentum()), row.k2));
+        }
+        let mut mo = if f2 & 0x10 != 0 {
+            add(self.momentum(), mul(v, m))
+        } else {
+            mul(v, m)
+        };
+        if mo[1] < 0.0 {
+            mo[1] = v[1] * m;
+        }
+        let n = rv(&self.pl, p::NORMAL);
+        let d = dot(n, mo);
+        if d <= LEAST_NORMAL * m {
+            mo = add(sub(mo, mul(n, d)), mul(n, LEAST_NORMAL * m));
+        }
+        wv(&mut self.bd, b::MOMENTUM, mo);
+        wb(&mut self.pl, p::AIRBORNE, 1);
+        self.set_u(p::STEER_MODE, 8);
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Mode 3
+    // -----------------------------------------------------------------------
+
+    /// `FUN_004b04f0`: the wipe-out's end.
+    fn wipe_done(&mut self) {
+        self.set_f(p::WIPE_LIMIT, 0.0);
+        self.set_u(p::STEER_MODE, 0);
+    }
+
+    fn wipe_clip(&self, i: usize) -> i32 {
+        ru(&self.pl, q::WIPE_CLIPS + 4 * i) as i32
+    }
+
+    /// `FUN_004d6ae0`: the mode-3 handler, the clip chain (LIMITS.md 3.4).
+    pub(super) fn wiped_handler(&mut self) {
+        self.set_f(p::SM_CLOCK, 0.0);
+        wb(&mut self.pl, q::P15B0, 0);
+        self.set_u(p::STATE, 0x54);
+        let mode = self.mode();
+        self.set_u(p::MODE_COPY, mode);
+        wb(&mut self.pl, p::SM_DONE, 1);
+        let phase = self.u(q::WIPE_PHASE);
+        if self.u(p::BASE_STATE) != 0x54 {
+            let c = if phase == 4 {
+                self.wipe_clip(4)
+            } else {
+                self.wipe_clip(0)
+            };
+            self.play(c);
+        }
+        self.set_u(p::BASE_STATE, 0x54);
+        self.done = true;
+        if !self.clip_finished(Fallback::ClipChanged) {
+            return;
+        }
+        let clip = self.clip();
+        let tp_y = self.f(q::PELVIS_POINT + 4);
+        if clip == self.wipe_clip(0) {
+            if phase == 1 {
+                // The phase-1 capture (code 0xb only) and its launch.
+                note("unported:wipe phase-1 capture");
+            }
+            let c = self.wipe_clip(1);
+            self.play(c);
+            self.set_u(q::WIPE_PHASE, 2);
+        } else if clip == self.wipe_clip(2) {
+            self.set_f(q::PELVIS_FLOOR, tp_y);
+            if self.wipe_clip(3) != -1 {
+                let c = self.wipe_clip(3);
+                self.play(c);
+            } else {
+                let c = self.wipe_clip(4);
+                self.play(c);
+                self.set_u(q::WIPE_PHASE, 4);
+            }
+        } else if clip == self.wipe_clip(3) {
+            self.set_f(q::PELVIS_FLOOR, tp_y);
+            let c = self.wipe_clip(4);
+            self.play(c);
+            self.set_u(q::WIPE_PHASE, 4);
+        } else if clip == self.wipe_clip(4) {
+            let c = self.wipe_clip(5);
+            self.play(c);
+            self.set_u(q::WIPE_PHASE, 5);
+        } else if clip == self.wipe_clip(5) {
+            self.wipe_done();
+            let next = if self.wipe_clip(5) == 0x142 {
+                wu(&mut self.pl, q::P18D4, 0x144);
+                wu(&mut self.pl, q::P18D8, 0x60);
+                0x143
+            } else {
+                wu(&mut self.pl, q::P18D4, 0x147);
+                wu(&mut self.pl, q::P18D8, 0x5f);
+                0x146
+            };
+            self.play(next);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The board update's limits arms
+    // -----------------------------------------------------------------------
+
+    /// `0x4b3cdc..0x4b3f93`: the `0x47` momentum, replacing the force
+    /// integration (LIMITS.md 2.3). `local` is this frame's placement point.
+    pub(super) fn duck_momentum(&mut self, local: V) -> V {
+        let h = self.h;
+        let m = self.mass();
+        let v = mul(self.momentum(), 1.0 / m);
+        let mut vx = v[0];
+        let zx = self.node_rows[2][0];
+        if zx > 0.25 {
+            vx -= 12.0 * h;
+        } else if zx < -0.25 {
+            vx += 12.0 * h;
+        }
+        vx = vx.clamp(-10.0, 10.0);
+        let (Some(a), Some(c)) = (self.wavedata(0x1d0), self.wavedata(0x1dc)) else {
+            note("unported:0x47 momentum without wave2");
+            return self.momentum();
+        };
+        let [xlo, xhi, _, _] = self.box_;
+        let fr = (local[0] - xlo) / (xhi - xlo);
+        let dz = ((1.0 - fr) * a + fr * c - local[2]).min(1.9);
+        let x = self.node_t[0];
+        let m11 = self.marker(M_DUCK)[0];
+        let flag = self.beach.breaks_right;
+        let vz = if (x < m11 && flag) || (x > m11 && !flag) {
+            let r = self.duck_ratio(vx, v[1], dz, m);
+            3.0 * dz * (1.0 - r)
+        } else {
+            6.0 * dz
+        };
+        mul([vx, v[1], vz], m)
+    }
+
+    /// `clamp(FUN_004d9ad0(0, 0, 1e6), 0, 0.8)`. The break-segment table
+    /// `0x90cd2c` is built at run time and not recorded, so the ratio is
+    /// solved from record N+1's speed: the projection that follows keeps
+    /// the speed, so `vz^2 = |v(N+1)|^2 - vx^2 - vy^2`.
+    fn duck_ratio(&self, vx: f32, vy: f32, dz: f32, m: f32) -> f32 {
+        let Some(o) = self.oracle() else {
+            note("unported:0x47 ratio (no oracle; 0.8)");
+            return 0.8;
+        };
+        note("oracle:duck_ratio");
+        let ov = mul(o.momentum, 1.0 / m); // ORACLE-FED: duck_ratio
+        if dz == 0.0 {
+            return 0.8;
+        }
+        let vz2 = (dot(ov, ov) - vx * vx - vy * vy).max(0.0);
+        let vz = vz2.sqrt().copysign(dz);
+        (1.0 - vz / (3.0 * dz)).clamp(0.0, 0.8)
+    }
+
+    /// `FUN_004b58f0`: the wipe-out flight, steer_mode 8 (LIMITS.md 3.2).
+    pub(super) fn flight(&mut self) {
+        let h = self.h;
+        let m = self.mass();
+        let pos = self.pos();
+        let air = self.airborne();
+        let ok = rb(&self.pl, p::OK) != 0;
+        let (solved, vn, zone) = match self.src {
+            Source::Port(setup, g) => {
+                let req = Request {
+                    point: pos,
+                    warm: !air && ok,
+                    on_water: !air,
+                    verify: !air && ok,
+                    // `[0x684554]`, `[0x684558]`.
+                    d1: 1.0,
+                    d2: 2.0,
+                    prev: Some(WarmStart::from_record(
+                        setup,
+                        &read_record(&self.pl, p::RECORD),
+                    )),
+                    iter_cap: self.iter_cap(),
+                };
+                let s = surface::solve(setup, &g, &req);
+                note("query:port");
+                wb(&mut self.pl, p::OK, u8::from(s.ok));
+                wv(&mut self.pl, p::WATER_VELOCITY, s.hit.water_velocity);
+                self.set_u(p::ZONE, s.hit.zone);
+                if s.on_grid {
+                    write_record(&mut self.pl, p::RECORD, &s);
+                }
+                (s.point, Some(s.hit.normal), s.hit.zone)
+            }
+            Source::Oracle(o) => {
+                note("oracle:flight_query");
+                let op = &o.raw_player;
+                let solved = record_point(op, p::RECORD); // ORACLE-FED: flight_query
+                let zone = ru(op, p::ZONE); // ORACLE-FED: flight_query
+                let w = rv(op, p::WATER_VELOCITY); // ORACLE-FED: flight_query
+                let okb = rb(op, p::OK); // ORACLE-FED: flight_query
+                wb(&mut self.pl, p::OK, okb);
+                wv(&mut self.pl, p::WATER_VELOCITY, w);
+                self.set_u(p::ZONE, zone);
+                let n = p::RECORD;
+                if let (Some(src), true) = (op.get(n..n + 0x21c), self.pl.len() >= n + 0x21c) {
+                    let src = src.to_vec();
+                    self.pl[n..n + 0x21c].copy_from_slice(&src);
+                }
+                (solved, None, zone)
+            }
+        };
+        wb(&mut self.pl, p::OK2, 0);
+        let mut mo = self.momentum();
+        mo[1] -= h * FLIGHT_G * m;
+        let mut hgt = pos[1] - solved[1];
+        if matches!(zone, 1 | 8) {
+            wb(&mut self.pl, p::OK, 0);
+            hgt = 2.0;
+        }
+        let m30 = self.marker(M_FLOOR);
+        let dd = pos[1] - m30[1];
+        let mut new_pos = pos;
+        if mo[1] <= 0.0 {
+            // The normal tests need the query's normal; without it (oracle
+            // mode) they are taken to pass, as the checks do.
+            let normal_ok = vn.is_none_or(|n| n[1] > 0.0 && dot(n, mo) < 0.0);
+            let on_water = hgt < 0.0 && normal_ok && zone != 1;
+            if on_water || dd < 0.0 {
+                let bounce = dd > 0.0 && zone == 7 && dot(mo, mo) > 0.5;
+                match (bounce, vn) {
+                    (true, Some(n)) => {
+                        mo = sub(mo, mul(n, BOUNCE * dot(n, mo)));
+                        new_pos = solved;
+                    }
+                    (true, None) => note("unported:flight bounce (normal not recorded)"),
+                    _ => {
+                        self.set_u(p::STEER_MODE, 0);
+                        wb(&mut self.pl, p::AIRBORNE, 0);
+                        new_pos = solved;
+                        if hgt > 0.0 {
+                            new_pos[1] = m30[1];
+                        }
+                    }
+                }
+            }
+        }
+        wv(&mut self.bd, b::MOMENTUM, mo);
+        wv(&mut self.bd, b::POSITION, new_pos);
+        // The lean relaxes; the board node takes the body rows turned by it
+        // and the body position.
+        let lean = self.f(p::LEAN);
+        let lean = (-lean * self.f(p::LEAN_RATE)) * h + lean;
+        self.set_f(p::LEAN, lean);
+        self.flight_orientation();
+        self.node_from_body();
+        self.node_t = new_pos;
+    }
+
+    /// `FUN_004d5bc0`, the orientation settle after a launch, is not read:
+    /// the body rows are record N+1's (also in the launch frame).
+    pub(super) fn flight_orientation(&mut self) {
+        let Some(o) = self.oracle() else {
+            note("unported:flight orientation (FUN_004d5bc0)");
+            return;
+        };
+        note("oracle:flight_orientation");
+        let ob = &o.raw_body;
+        let o_rows = [
+            rv(ob, b::ORIENTATION), // ORACLE-FED: flight_orientation
+            rv(ob, b::ORIENTATION + 16),
+            rv(ob, b::ORIENTATION + 32),
+        ];
+        self.set_rows(o_rows);
+    }
+
+    /// `FUN_004b0110` and `FUN_004cbf80`: the respawn (LIMITS.md 4.1).
+    pub(super) fn respawn(&mut self) {
+        self.set_u(p::ZONE, 4);
+        let m = self.marker(M_RESPAWN);
+        let setup = self.setup();
+        let (f10, f14) = match (self.wavedata(0x10), self.wavedata(0x14)) {
+            (Some(a), Some(c)) => (a, c),
+            _ => (setup.speeds[0], setup.speeds[1]),
+        };
+        let (xlo, xhi, zlo, zhi) = (setup.xlo, setup.xhi, setup.zlo, setup.zhi);
+        let flag = self.beach.breaks_right;
+        let mut at = add(m, [-3.5 * (if flag { f10 } else { -f10 }), 0.0, 3.5 * f14]);
+        at[0] += if flag { -5.0 } else { 5.0 };
+        at[0] = at[0].max(xlo + 5.0).min(xhi - 5.0);
+        at[2] = at[2].max(zlo + 5.0).min(zhi - 5.0);
+        wv(&mut self.bd, b::POSITION, at);
+        wv(&mut self.bd, b::MOMENTUM, [0.0; 3]);
+        // The body's velocity and step length read 0 in every respawn
+        // record (146 of 146 in the query and takeoff files), though
+        // FUN_004b0110 writes neither. *Inference*: the wave restart
+        // `FUN_005bdfd0(1)` resets the body; the write is not located.
+        wv(&mut self.bd, b::VELOCITY, [0.0; 3]);
+        wf(&mut self.bd, b::STEP, 0.0);
+        // `Ry(pi)` applied to the matrix at `0x6e6668` (.bss, not read;
+        // taken as the identity).
+        let r = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+        self.set_rows(r);
+        // FUN_004cbf10.
+        self.set_u(p::BASE_STATE, 0);
+        if !matches!(self.state(), 4 | 5) {
+            self.set_u(p::MODE, 4);
+            self.set_u(p::MODE_COPY, 0);
+            self.set_u(p::STATE, if self.wiped() { 4 } else { 5 });
+        }
+        // The node from the body, no offset.
+        self.node_rows = r;
+        self.node_t = at;
+        for o in [p::BACKWARD_TIMER, p::WIPE_TIMER, p::RESPAWN_CLOCK] {
+            self.set_f(o, 0.0);
+        }
+        self.set_f(p::LEAN_INTEGRAL, 1.0);
+        for o in [
+            p::ZONE_EXIT,
+            p::TUBE_REFUSED,
+            p::AIRBORNE,
+            p::AIRBORNE_PREV,
+            p::OK2,
+            p::OK,
+            q::OK3,
+            p::BREAK_ACTIVE,
+            q::P462,
+            p::WIPED,
+        ] {
+            wb(&mut self.pl, o, 0);
+        }
+        self.set_u(p::FALLBACK, u32::MAX);
+        self.set_f(p::STEER_AMOUNT, 0.0);
+        self.set_u(p::STEER_MODE, 0);
+        self.set_f(p::LEAN, 0.0);
+        self.set_f(p::LEAN_RATE, 0.0);
+        // FUN_004cbf80.
+        wv(&mut self.pl, p::SOLVED_COPY, UP);
+        wv(&mut self.pl, p::SOLVED_COPY_PREV, UP);
+        for o in q::PELVIS_IN_AIR..q::PELVIS_IN_AIR + 3 {
+            wb(&mut self.pl, o, 1);
+        }
+        self.play(0x144);
+        self.set_u(q::WIPE_PHASE, 0);
+        self.set_f(q::P1D8, 0.001);
+        self.set_f(p::SM_CLOCK, 0.0);
+        self.set_f(q::P208, 0.0);
+        // FUN_005bdfd0(1) restarts the wave: record N+1's wave globals and
+        // setup already show the new one.
+    }
+
+    /// `FUN_004d7430`: the pelvis height offset, from the first animation
+    /// channel (9 down to 0) that is active, unfinished and has a positive
+    /// `+0x6c`. Only channel 0 is recorded.
+    fn anim_offset(&self) -> f32 {
+        if let Some(t) = self.world.timers.and_then(Track::read) {
+            return if !t.finished() && t.root > 0.0 {
+                t.root
+            } else {
+                0.0
+            };
+        }
+        if let Some(o) = self.oracle() {
+            note("oracle:anim_offset");
+            let op = &o.raw_player;
+            // ORACLE-FED: anim_offset (no `timers` region)
+            return rf(op, q::PELVIS_POINT + 4) - record_point(op, q::RECORD_COPY)[1];
+        }
+        0.0
+    }
+
+    /// `FUN_004d7f70`: the pelvis point, the rider node's translation while
+    /// wiped (LIMITS.md 3.5).
+    pub(super) fn pelvis(&mut self) {
+        let h = self.h;
+        let phase = self.u(q::WIPE_PHASE);
+        let ph02 = matches!(phase, 0 | 2);
+        let mut tv = rv(&self.pl, q::PELVIS_VELOCITY);
+        let mut tp = rv(&self.pl, q::PELVIS_POINT);
+        match phase {
+            0 | 2 => {
+                tv = sub(tv, mul(UP, h * PELVIS_G));
+                if self.crashed_now {
+                    // The bone position the crash took: record N+1's point
+                    // less this frame's step (`pelvis_bone`, counted at the
+                    // crash).
+                    if let Some(o) = self.oracle() {
+                        let otp = rv(&o.raw_player, q::PELVIS_POINT); // ORACLE-FED: pelvis_bone
+                        tp = sub(otp, mul(tv, h));
+                    }
+                }
+                tp = add(tp, mul(tv, h));
+            }
+            1 => {
+                note("unported:wipe phase 1 (FUN_004c8f40)");
+                self.node_kept = true;
+                return;
+            }
+            3 => {
+                let n = rv(&self.pl, q::WIPE_NORMAL);
+                let w = rv(&self.pl, q::WIPE_WATER);
+                let a = dot(UP, n);
+                let sink = mul(sub(UP, mul(n, a)), -PELVIS_SINK);
+                let pull = mul(sub(w, tv), PELVIS_DRAG);
+                tv = add(tv, mul(add(pull, sink), h));
+                tv = sub(tv, mul(n, dot(tv, n)));
+                tp = add(tp, mul(tv, h));
+            }
+            4 | 5 => {
+                let mut w = rv(&self.pl, q::WIPE_WATER);
+                w[1] = 0.0;
+                wv(&mut self.pl, q::WIPE_WATER, w);
+                tv = add(tv, mul(mul(mul(sub(w, tv), PELVIS_DRAG), 3.0), h));
+                tp = add(tp, mul(tv, h));
+            }
+            _ => {}
+        }
+        self.pelvis_ran = true;
+        wv(&mut self.pl, q::PELVIS_VELOCITY, tv);
+        wv(&mut self.pl, q::PELVIS_POINT, tp);
+        let wn = rv(&self.pl, q::WIPE_NORMAL);
+        wv(&mut self.pl, p::SOLVED_COPY_PREV, wn);
+
+        // The query at the pelvis point, on its own record.
+        let warm = rb(&self.pl, q::PELVIS_WARM) != 0;
+        let (d1, d2) = if warm {
+            let last = record_point(&self.pl, q::RECORD_COPY);
+            let d = sub(tp, last);
+            let l = (d[2] * d[2] + d[1] * d[1] + d[0] * d[0]).sqrt() + 1.0;
+            (l, l)
+        } else {
+            (1.0, 0.0)
+        };
+        let wzone = self.u(q::WIPE_ZONE);
+        if ph02 && matches!(wzone, 9 | 1) {
+            // Arg 5: the row window between markers 0x31 and 0x32.
+            note("unported:pelvis query row window");
+        }
+        let (solved, normal, zone, water) = match self.src {
+            Source::Port(setup, g) => {
+                let req = Request {
+                    point: tp,
+                    warm,
+                    on_water: false,
+                    verify: !ph02,
+                    d1,
+                    d2,
+                    prev: Some(WarmStart::from_record(
+                        setup,
+                        &read_record(&self.pl, q::RECORD_COPY),
+                    )),
+                    iter_cap: self.iter_cap(),
+                };
+                let s = surface::solve(setup, &g, &req);
+                if s.on_grid {
+                    write_record(&mut self.pl, q::RECORD_COPY, &s);
+                }
+                (s.point, s.hit.normal, s.hit.zone, s.hit.water_velocity)
+            }
+            Source::Oracle(o) => {
+                note("oracle:pelvis_query");
+                let op = &o.raw_player;
+                let solved = record_point(op, q::RECORD_COPY); // ORACLE-FED: pelvis_query
+                let n = rv(op, q::WIPE_NORMAL); // ORACLE-FED: pelvis_query
+                let z = ru(op, q::WIPE_ZONE); // ORACLE-FED: pelvis_query
+                let w = rv(op, q::WIPE_WATER); // ORACLE-FED: pelvis_query
+                let rc = q::RECORD_COPY;
+                if let (Some(src), true) = (op.get(rc..rc + 0x21c), self.pl.len() >= rc + 0x21c) {
+                    let src = src.to_vec();
+                    self.pl[rc..rc + 0x21c].copy_from_slice(&src);
+                }
+                (solved, n, z, w)
+            }
+        };
+        wv(&mut self.pl, q::WIPE_NORMAL, normal);
+        wu(&mut self.pl, q::WIPE_ZONE, zone);
+        wv(&mut self.pl, q::WIPE_WATER, water);
+        wb(&mut self.pl, q::PELVIS_WARM, 1);
+        let mut block = solved;
+        // The pelvis bone's height (`pelvis_bone`): the rider node's stands
+        // in; record N+1 decides whether the water entry happened.
+        let bone_y = self.now_node[1];
+        let mut hgt = -(solved[1] - bone_y);
+        let m30 = self.marker(M_FLOOR);
+        let dd = bone_y - m30[1];
+        if matches!(zone, 1 | 8) || (self.u(q::WIPE_CODE) == 0xd && zone == 7) {
+            hgt = 2.0;
+            wb(&mut self.pl, q::PELVIS_WARM, 0);
+        }
+        if rb(&self.pl, q::PELVIS_IN_AIR) != 0 && tv[1] < 0.0 {
+            let n = normal;
+            let computed = (hgt < 0.0 && n[1] > 0.0 && dot(n, tv) < 0.0 && zone != 1) || dd < 0.0;
+            let enter = match self.oracle() {
+                Some(o) => {
+                    note("oracle:pelvis_bone");
+                    rb(&o.raw_player, q::PELVIS_IN_AIR) == 0 // ORACLE-FED: pelvis_bone
+                }
+                None => computed,
+            };
+            if enter {
+                if dd > 0.0 && zone == 7 && dot(tv, tv) > 0.5 {
+                    // The bounce.
+                    tv = sub(tv, mul(n, BOUNCE * dot(n, tv)));
+                    tp = block;
+                    wv(&mut self.pl, q::PELVIS_VELOCITY, tv);
+                } else {
+                    if self.wipe_clip(2) == -1 {
+                        self.set_f(q::PELVIS_FLOOR, tp[1]);
+                        let c = self.wipe_clip(4);
+                        self.play(c);
+                        self.set_u(q::WIPE_PHASE, 4);
+                    } else {
+                        let c = self.wipe_clip(2);
+                        self.play(c);
+                        self.set_u(q::WIPE_PHASE, 3);
+                    }
+                    wb(&mut self.pl, q::PELVIS_IN_AIR, 0);
+                    if hgt > 0.0 {
+                        block[1] = m30[1];
+                    }
+                }
+            }
+        }
+        let phase = self.u(q::WIPE_PHASE);
+        let ph45 = matches!(phase, 4 | 5);
+        if phase == 3 {
+            tp = block;
+        } else if ph45 {
+            tp[1] = block[1];
+        }
+        if phase == 3 || ph45 {
+            tp[1] += self.anim_offset();
+        }
+        if ph45 {
+            let floor = self.f(q::PELVIS_FLOOR);
+            if tp[1] > floor {
+                tp[1] = floor;
+            } else if tp[1] < floor {
+                self.set_f(q::PELVIS_FLOOR, tp[1]);
+            }
+            // J skips the rest of the wipe-out.
+            if self.held(BTN_J) && self.pressed(BTN_J) {
+                self.wipe_done();
+                wu(&mut self.pl, q::P18D4, 0x144);
+                wu(&mut self.pl, q::P18D8, 0x60);
+            }
+        }
+        wv(&mut self.pl, q::PELVIS_POINT, tp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::engine::score::{
+        RESPAWN_ROW, Table, consecutive, respawn_pair, score_respawn, score_step,
+    };
+    use crate::engine::state::Frame;
+    use crate::engine::step::{World, step};
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    fn install() -> Option<PathBuf> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
+        p.exists().then_some(p)
+    }
+
+    /// The rider frames of a recording, in order, with the beach.
+    fn frames(name: &str) -> Option<(String, Vec<Frame>)> {
+        let snap = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../captures/compare/snap")
+            .join(name);
+        let (header, records) = crate::snapshot::open(&snap).ok()?;
+        let beach = header.beach.to_ascii_uppercase();
+        let v = records
+            .into_iter()
+            .filter_map(|r| crate::engine::frame_from(&header, &r))
+            .collect();
+        Some((beach, v))
+    }
+
+    /// The wave setups a recording rides, keyed by the wave index.
+    struct Setups {
+        dir: PathBuf,
+        beach: String,
+        map: BTreeMap<u32, surface::WaveSetup>,
+    }
+
+    impl Setups {
+        fn get(&mut self, f: &Frame) -> &surface::WaveSetup {
+            let rw = u32::from_le_bytes(f.wave.raw[32..36].try_into().unwrap());
+            self.map
+                .entry(rw)
+                .or_insert_with(|| surface::WaveSetup::load(&self.dir, &self.beach, rw).unwrap())
+        }
+    }
+
+    fn load(name: &str) -> Option<(Setups, Vec<Frame>)> {
+        let Some(dir) = install() else {
+            eprintln!("SKIP: no game install");
+            return None;
+        };
+        let Some((beach, v)) = frames(name) else {
+            eprintln!("SKIP: no {name}");
+            return None;
+        };
+        let s = Setups {
+            dir,
+            beach,
+            map: BTreeMap::new(),
+        };
+        Some((s, v))
+    }
+
+    /// Step record N to N+1 the way the scoreboard does (record N+1's
+    /// inputs, step length and wave; record N's timers).
+    fn predict(setup: &surface::WaveSetup, a: &Frame, b: &Frame, oracle: bool) -> RiderState {
+        let w = World {
+            setup: Some(setup),
+            wave: &b.wave,
+            oracle: oracle.then_some(&b.rider),
+            prev_buttons: a.inputs.buttons,
+            prev_wave: Some(&a.wave),
+            timers: a.timers.as_deref(),
+        };
+        let h = if b.h > 0.0 { b.h } else { a.h };
+        step(&a.rider, &b.inputs, h, &w)
+    }
+
+    use super::super::state::RiderState;
+
+    fn close(a: V, b: V, tol: f32) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() <= tol * b[i].abs().max(1.0))
+    }
+
+    fn dist(a: V, b: V) -> f32 {
+        let d = sub(a, b);
+        dot(d, d).sqrt()
+    }
+
+    /// LIMITS.md section 6's worked examples (query_sebastian_1), each one
+    /// step from record N against the values the section lists for N+1.
+    #[test]
+    fn worked_examples_limits() {
+        let Some((mut setups, v)) = load("query_sebastian_1.snap") else {
+            return;
+        };
+        let at = |frame: u32| v.iter().position(|f| f.frame == frame).unwrap();
+        enum Want {
+            Body { pos: V, momentum: V },
+            Momentum(V),
+            PelvisPoint(V),
+            PelvisVelocity(V),
+            RespawnXz(f32, f32),
+        }
+        let examples: [(u32, u32, Want); 9] = [
+            // Example 1: 0x53 -> 0x53.
+            (
+                35792,
+                0x53,
+                Want::Body {
+                    pos: [35.792244, -0.5709555, 1.285117],
+                    momentum: [1.8417999, 0.4671858, -12.419178],
+                },
+            ),
+            // Example 2: 0x24 -> 0x24.
+            (
+                33880,
+                0x24,
+                Want::Body {
+                    pos: [36.9797134, -0.4048561, 3.4504426],
+                    momentum: [4.5364618, 0.4170697, 1.5237657],
+                },
+            ),
+            // Example 4: the flight.
+            (
+                33933,
+                0x54,
+                Want::Body {
+                    pos: [39.7958755, 0.8522673, 2.3570869],
+                    momentum: [-1.0148519, 5.1906471, -0.1355817],
+                },
+            ),
+            // Example 5: the wiped ride.
+            (
+                33182,
+                0x54,
+                Want::Body {
+                    pos: [25.5053997, -0.362951, -0.8303065],
+                    momentum: [3.2844853, -0.2836853, 7.3408246],
+                },
+            ),
+            // Example 6: the duck dive.
+            (
+                32891,
+                0x47,
+                Want::Momentum([-2.4713526, 0.0832784, 0.827135]),
+            ),
+            // Example 7: the pelvis point, phases 0, 3 and 4.
+            (
+                34994,
+                0x54,
+                Want::PelvisPoint([5.0092034, 0.1867299, 2.9623888]),
+            ),
+            (
+                35015,
+                0x54,
+                Want::PelvisVelocity([-2.7579138, 0.0089072, -1.2273355]),
+            ),
+            (
+                35033,
+                0x54,
+                Want::PelvisVelocity([3.0642862, -0.004386, 3.1994522]),
+            ),
+            // Example 8: the respawn (record 33357 is the first state-4 one).
+            (33356, 4, Want::RespawnXz(7.097946, -8.549957)),
+        ];
+        for (frame, state, want) in &examples {
+            let i = at(*frame);
+            let (a, b) = (&v[i], &v[i + 1]);
+            let setup = setups.get(b);
+            let n = predict(setup, a, b, true);
+            assert_eq!(n.state, *state, "{frame}: state {:#x}", n.state);
+            match want {
+                Want::Body { pos, momentum } => {
+                    assert!(
+                        close(n.body_pos, *pos, 1e-5),
+                        "{frame}: pos {:?}",
+                        n.body_pos
+                    );
+                    assert!(
+                        close(n.momentum, *momentum, 1e-5),
+                        "{frame}: momentum {:?}",
+                        n.momentum
+                    );
+                }
+                Want::Momentum(m) => {
+                    assert!(
+                        close(n.momentum, *m, 1e-5),
+                        "{frame}: momentum {:?}",
+                        n.momentum
+                    )
+                }
+                Want::PelvisPoint(t) => {
+                    let got = rv(&n.raw_player, q::PELVIS_POINT);
+                    assert!(close(got, *t, 1e-5), "{frame}: tp {got:?}");
+                    assert!(close(n.pos, *t, 1e-5), "{frame}: node {:?}", n.pos);
+                }
+                Want::PelvisVelocity(t) => {
+                    let got = rv(&n.raw_player, q::PELVIS_VELOCITY);
+                    assert!(close(got, *t, 1e-5), "{frame}: tv {got:?}");
+                }
+                Want::RespawnXz(x, z) => {
+                    assert!(
+                        (n.body_pos[0] - x).abs() < 1e-5,
+                        "{frame}: x {}",
+                        n.body_pos[0]
+                    );
+                    assert!(
+                        (n.body_pos[2] - z).abs() < 1e-5,
+                        "{frame}: z {}",
+                        n.body_pos[2]
+                    );
+                    assert!(close(n.body_pos, b.rider.body_pos, 1e-5));
+                }
+            }
+        }
+    }
+
+    /// While wiped with `mode_copy` 3 the rider node is the pelvis point,
+    /// which leaves the body (up to tens of units), and the step follows it.
+    #[test]
+    fn wipeout_node_follows_its_own_path() {
+        let Some((mut setups, v)) = load("query_sebastian_1.snap") else {
+            return;
+        };
+        let (mut n, mut good, mut far) = (0usize, 0usize, 0usize);
+        for w in v.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let pl = &a.rider.raw_player;
+            if a.rider.state != 0x54 || !consecutive(a, b) || ru(pl, p::MODE_COPY) != 3 {
+                continue;
+            }
+            if ru(&b.rider.raw_player, p::MODE_COPY) != 3 || b.rider.state != 0x54 {
+                continue;
+            }
+            let setup = setups.get(b);
+            let next = predict(setup, a, b, true);
+            if ru(pl, q::WIPE_PHASE) == 1 {
+                continue;
+            }
+            n += 1;
+            assert_eq!(next.pos, rv(&next.raw_player, q::PELVIS_POINT));
+            if dist(next.pos, b.rider.pos) < 0.02 {
+                good += 1;
+            }
+            if dist(b.rider.pos, b.rider.body_pos) > 5.0 {
+                far += 1;
+            }
+        }
+        assert!(n > 1000, "{n} wiped frames");
+        assert!(far > 0, "the node never left the body");
+        assert!(good as f64 >= 0.99 * n as f64, "{good} of {n} within 0.02");
+    }
+
+    /// The `0x54 -> 4` pairs teleport the body; they are scored in the
+    /// respawn row, not skipped, and the step puts the rider where the game
+    /// does.
+    #[test]
+    fn respawn_is_scored_not_skipped() {
+        let Some((mut setups, v)) = load("takeoff_sebastian_1.snap") else {
+            return;
+        };
+        let mut t = Table::default();
+        let mut n = 0;
+        for w in v.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if !(a.rider.state == 0x54 && b.rider.state == 4 && b.frame == a.frame + 1) {
+                continue;
+            }
+            assert!(!consecutive(a, b), "{}: no teleport", b.frame);
+            assert!(respawn_pair(a, b), "{}: not a respawn pair", b.frame);
+            let setup = setups.get(b);
+            let s = score_respawn(a, b, Some(setup), step);
+            assert_eq!(s.state, RESPAWN_ROW);
+            assert!(s.next_state_ok, "{}: state", b.frame);
+            assert!(s.pos_err < 1e-3, "{}: pos {}", b.frame, s.pos_err);
+            assert!(
+                s.speed_err_rel < 0.05,
+                "{}: speed {}",
+                b.frame,
+                s.speed_err_rel
+            );
+            t.add(s);
+            n += 1;
+        }
+        assert!(n > 10, "{n} respawns");
+        assert!(t.render().contains("| respawn |"));
+        // An ordinary pair is still scored as its own state.
+        let w = v
+            .windows(2)
+            .find(|w| w[0].rider.state == 0x54 && consecutive(&w[0], &w[1]))
+            .unwrap();
+        let setup = setups.get(&w[1]);
+        assert_eq!(score_step(&w[0], &w[1], Some(setup), step).state, 0x54);
+    }
+
+    /// With the `timers` region and no record N+1 at all, the step leaves
+    /// the wipe-out on the frame the game does: every `0x54` pair of a
+    /// takeoff file predicts state 4 exactly when the game respawns.
+    #[test]
+    fn respawn_exit_frame_matches() {
+        let Some((mut setups, v)) = load("takeoff_sebastian_1.snap") else {
+            return;
+        };
+        let (mut pairs, mut exits) = (0, 0);
+        for w in v.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if a.rider.state != 0x54 || b.frame != a.frame + 1 || a.timers.is_none() {
+                continue;
+            }
+            if !(consecutive(a, b) || respawn_pair(a, b)) {
+                continue;
+            }
+            let setup = setups.get(b);
+            let next = predict(setup, a, b, false);
+            assert_eq!(
+                next.state == 4,
+                b.rider.state == 4,
+                "{}: predicted {:#x}, recorded {:#x}",
+                b.frame,
+                next.state,
+                b.rider.state
+            );
+            pairs += 1;
+            exits += usize::from(b.rider.state == 4);
+        }
+        assert!(exits > 10, "{exits} exits in {pairs} pairs");
+    }
+
+    #[test]
+    fn oracle_fed_reads_are_listed() {
+        let src = include_str!("limits.rs");
+        let tag = concat!("ORACLE", "-FED: ");
+        let mut seen = Vec::new();
+        for line in src.lines() {
+            if let Some(i) = line.find(tag) {
+                let name: String = line[i + tag.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    ORACLE_READS.contains(&name.as_str()),
+                    "{name} is read ORACLE-FED but not listed"
+                );
+                seen.push(name);
+            }
+        }
+        for name in ORACLE_READS {
+            assert!(
+                seen.iter().any(|s| s == name),
+                "{name} listed but never read"
+            );
+        }
+        let all = crate::engine::step::oracle_reads();
+        assert!(ORACLE_READS.iter().all(|r| all.contains(r)));
+    }
+}

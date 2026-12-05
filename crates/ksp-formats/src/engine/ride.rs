@@ -45,7 +45,7 @@ thread_local! {
 }
 
 /// Count one use of `key` in the current step.
-fn note(key: &str) {
+pub(crate) fn note(key: &str) {
     COUNTS.with(|c| *c.borrow_mut().entry(key.to_string()).or_default() += 1);
 }
 
@@ -62,7 +62,7 @@ pub fn take_counts() -> BTreeMap<String, usize> {
 // ---------------------------------------------------------------------------
 
 /// Player-object offsets (`P`); `M = P + 0x36c` is the motion object.
-mod p {
+pub(super) mod p {
     pub const STATE: usize = 0x2c;
     pub const BASE_STATE: usize = 0x30;
     pub const MODE: usize = 0x34;
@@ -114,6 +114,9 @@ mod p {
     pub const A10: usize = 0xd7c;
     pub const CRASH_CODE: usize = 0xda0;
     pub const BACKWARD_TIMER: usize = 0xda4;
+    /// `M+0xa3c`, `M+0xa40` (LIMITS.md section 1).
+    pub const WIPE_TIMER: usize = 0xda8;
+    pub const WIPE_LIMIT: usize = 0xdac;
     pub const RESPAWN_CLOCK: usize = 0xdb0;
     pub const ZONE: usize = 0xdb4;
     pub const ZONE_PREV: usize = 0xdb8;
@@ -146,7 +149,7 @@ mod p {
 }
 
 /// Body offsets.
-mod b {
+pub(super) mod b {
     pub const MASS: usize = 0x0;
     pub const VELOCITY: usize = 0x14;
     pub const POSITION: usize = 0x20;
@@ -161,27 +164,27 @@ const W_LIFE: usize = 7;
 const W_STAGE: usize = 9;
 const W_STAGE_K: usize = 10;
 const W_MODE: usize = 11;
-const W_FLIP: usize = 12;
+pub(super) const W_FLIP: usize = 12;
 
 // ---------------------------------------------------------------------------
 // Constants of the image
 // ---------------------------------------------------------------------------
 
 /// `0x6330e4 * 0x62e41c`: degrees to radians as the game forms it.
-fn deg() -> f32 {
+pub(super) fn deg() -> f32 {
     std::f32::consts::PI * 0.005_555_555_7
 }
 /// `0x62e5ac`: the airborne height.
-const AIR_HEIGHT: f32 = 0.05;
+pub(super) const AIR_HEIGHT: f32 = 0.05;
 
 /// `Inputs::buttons` bits (`tap_real.BUTTON_CONTROLS`) of the controls the
 /// riding states read: F (`0xce`/`0xcf`), J (`0xcd`), G (`0xc9`), C (`0xd1`).
 const BTN_F: u32 = 1 << 0;
-const BTN_J: u32 = 1 << 1;
+pub(super) const BTN_J: u32 = 1 << 1;
 const BTN_G: u32 = 1 << 2;
 const BTN_C: u32 = 1 << 3;
 /// `0x6e2b28`: the request offset, turned by the body orientation.
-const REQUEST_OFFSET: f32 = 0.2;
+pub(super) const REQUEST_OFFSET: f32 = 0.2;
 /// The second query's request offset (immediate at `0x4b437a`).
 const REQUEST2_OFFSET: f32 = 0.5;
 /// `0x633674`: the keel and drag clamp factor.
@@ -205,7 +208,7 @@ const FALLBACK_FRAMES: i32 = 15;
 /// `0x62f8e8`: the lean integral's time constant.
 const LEAN_TAU: f32 = 0.4;
 /// `0x6330e0`: the normalisation guard.
-const TINY: f32 = 1.0e-5;
+pub(super) const TINY: f32 = 1.0e-5;
 /// `0x66a26c`: the backward timer's scale, 1.0 in the image. Read only at
 /// `0x4b0efd`, `0x4b0f83` and `0x4b10ee`; no instruction stores to it. The
 /// one other reference, `push 0x66a26c` at `0x4e8f98`, registers it with a
@@ -224,7 +227,7 @@ const BACKWARD_TURN: f32 = 0.65;
 // `node` region against `node2` on every riding record of
 // `query_sebastian_1`, 6038 of 6056; the other 18 read 0.6152, which
 // suggests an animation-driven pose.
-const RIDER_NODE_UP: f32 = 0.61922;
+pub(super) const RIDER_NODE_UP: f32 = 0.61922;
 /// The board node's offset in the body frame, from the binary: `(0, 0.1, 0)`
 /// built on the stack at `0x4b24ca..0x4b24e0` and `(0, 0, 0.2)` in the
 /// global `0x6e2b28` (set by `0x4ad920`), each turned by the body rows
@@ -316,57 +319,57 @@ impl Markers {
 // Bytes and vectors
 // ---------------------------------------------------------------------------
 
-type V = [f32; 3];
+pub(super) type V = [f32; 3];
 
-fn rf(b: &[u8], o: usize) -> f32 {
+pub(super) fn rf(b: &[u8], o: usize) -> f32 {
     b.get(o..o + 4)
         .map_or(0.0, |s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
-fn ru(b: &[u8], o: usize) -> u32 {
+pub(super) fn ru(b: &[u8], o: usize) -> u32 {
     b.get(o..o + 4)
         .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
-fn rb(b: &[u8], o: usize) -> u8 {
+pub(super) fn rb(b: &[u8], o: usize) -> u8 {
     b.get(o).copied().unwrap_or(0)
 }
-fn rv(b: &[u8], o: usize) -> V {
+pub(super) fn rv(b: &[u8], o: usize) -> V {
     [rf(b, o), rf(b, o + 4), rf(b, o + 8)]
 }
-fn wf(b: &mut [u8], o: usize, v: f32) {
+pub(super) fn wf(b: &mut [u8], o: usize, v: f32) {
     if let Some(s) = b.get_mut(o..o + 4) {
         s.copy_from_slice(&v.to_le_bytes());
     }
 }
-fn wu(b: &mut [u8], o: usize, v: u32) {
+pub(super) fn wu(b: &mut [u8], o: usize, v: u32) {
     if let Some(s) = b.get_mut(o..o + 4) {
         s.copy_from_slice(&v.to_le_bytes());
     }
 }
-fn wb(b: &mut [u8], o: usize, v: u8) {
+pub(super) fn wb(b: &mut [u8], o: usize, v: u8) {
     if let Some(s) = b.get_mut(o) {
         *s = v;
     }
 }
-fn wv(b: &mut [u8], o: usize, v: V) {
+pub(super) fn wv(b: &mut [u8], o: usize, v: V) {
     for (i, x) in v.iter().enumerate() {
         wf(b, o + 4 * i, *x);
     }
 }
 
-fn add(a: V, c: V) -> V {
+pub(super) fn add(a: V, c: V) -> V {
     [a[0] + c[0], a[1] + c[1], a[2] + c[2]]
 }
-fn sub(a: V, c: V) -> V {
+pub(super) fn sub(a: V, c: V) -> V {
     [a[0] - c[0], a[1] - c[1], a[2] - c[2]]
 }
-fn mul(a: V, s: f32) -> V {
+pub(super) fn mul(a: V, s: f32) -> V {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 /// `x*y + ...` in the order the board update forms it: `(z + y) + x`.
-fn dot(a: V, c: V) -> f32 {
+pub(super) fn dot(a: V, c: V) -> f32 {
     a[2] * c[2] + a[1] * c[1] + a[0] * c[0]
 }
-fn cross(a: V, c: V) -> V {
+pub(super) fn cross(a: V, c: V) -> V {
     [
         a[1] * c[2] - a[2] * c[1],
         a[2] * c[0] - a[0] * c[2],
@@ -375,7 +378,7 @@ fn cross(a: V, c: V) -> V {
 }
 /// `FUN_004025e0` / `FUN_004025b0`: scale to unit length unless the length
 /// is at most `1e-5`.
-fn normalize(v: V) -> V {
+pub(super) fn normalize(v: V) -> V {
     let l2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
     if l2 > TINY * TINY {
         mul(v, 1.0 / l2.sqrt())
@@ -384,7 +387,7 @@ fn normalize(v: V) -> V {
     }
 }
 /// A row vector times the rows of `r`: `v0 r0 + v1 r1 + v2 r2`.
-fn turn_by(v: V, r: &[V; 3]) -> V {
+pub(super) fn turn_by(v: V, r: &[V; 3]) -> V {
     [
         v[0] * r[0][0] + v[1] * r[1][0] + v[2] * r[2][0],
         v[0] * r[0][1] + v[1] * r[1][1] + v[2] * r[2][1],
@@ -392,7 +395,7 @@ fn turn_by(v: V, r: &[V; 3]) -> V {
     ]
 }
 
-fn read_record(pl: &[u8], base: usize) -> PrevRecord {
+pub(super) fn read_record(pl: &[u8], base: usize) -> PrevRecord {
     let mut section: Section = [0.0; 128];
     for (i, v) in section.iter_mut().enumerate() {
         *v = rf(pl, base + 0x1c + 4 * i);
@@ -405,7 +408,7 @@ fn read_record(pl: &[u8], base: usize) -> PrevRecord {
 
 /// `FUN_005c1c60`'s fields that the port reproduces (the two render-table
 /// indices are left as they were).
-fn write_record(pl: &mut [u8], base: usize, s: &Solved) {
+pub(super) fn write_record(pl: &mut [u8], base: usize, s: &Solved) {
     wf(pl, base, s.point[0]);
     wf(pl, base + 4, s.t);
     wf(pl, base + 8, s.line);
@@ -416,7 +419,7 @@ fn write_record(pl: &mut [u8], base: usize, s: &Solved) {
     }
 }
 
-fn wave_word(raw: &[u8], i: usize) -> u32 {
+pub(super) fn wave_word(raw: &[u8], i: usize) -> u32 {
     ru(raw, 4 * i)
 }
 
@@ -425,32 +428,43 @@ fn wave_word(raw: &[u8], i: usize) -> u32 {
 // ---------------------------------------------------------------------------
 
 /// How the step gets its query outputs.
-enum Source<'a> {
+pub(super) enum Source<'a> {
     /// The ported solve on the recorded wave.
     Port(&'a WaveSetup, Globals),
     /// Record N+1's outputs.
     Oracle(&'a RiderState),
 }
 
-struct Sim<'a> {
-    pl: Vec<u8>,
-    bd: Vec<u8>,
-    sx: f32,
-    sy: f32,
+pub(super) struct Sim<'a> {
+    pub(super) pl: Vec<u8>,
+    pub(super) bd: Vec<u8>,
+    pub(super) sx: f32,
+    pub(super) sy: f32,
     /// This frame's and the previous frame's buttons (`Inputs::buttons`).
-    buttons: u32,
-    prev_buttons: u32,
-    h: f32,
-    beach: Beach,
-    markers: Markers,
-    box_: [f32; 4],
-    world: &'a World<'a>,
-    src: Source<'a>,
+    pub(super) buttons: u32,
+    pub(super) prev_buttons: u32,
+    pub(super) h: f32,
+    pub(super) beach: Beach,
+    pub(super) markers: Markers,
+    pub(super) box_: [f32; 4],
+    pub(super) world: &'a World<'a>,
+    pub(super) src: Source<'a>,
     /// The board node's world matrix at the start of the frame (record N):
     /// rows and translation.
-    node_rows: [V; 3],
-    node_t: V,
-    done: bool,
+    pub(super) node_rows: [V; 3],
+    pub(super) node_t: V,
+    pub(super) done: bool,
+    /// Record N's rider node translation (`RiderState::pos`).
+    pub(super) now_node: V,
+    /// The board update returned before the node mirror (a crash with a
+    /// launch): the rider node keeps record N's transform.
+    pub(super) node_kept: bool,
+    /// The pelvis point ran (`FUN_004d7f70`) and set the rider node.
+    pub(super) pelvis_ran: bool,
+    /// A clip was started this frame on channel 0 (its controller is fresh).
+    pub(super) clip_set: bool,
+    /// A crash (`FUN_004b0520`) happened this frame.
+    pub(super) crashed_now: bool,
 }
 
 /// One frame of the player update from a riding state. `None` when the
@@ -486,63 +500,73 @@ pub(crate) fn ride_step(
         node_rows: [[0.0; 3]; 3],
         node_t: [0.0; 3],
         done: false,
+        now_node: now.pos,
+        node_kept: false,
+        pelvis_ran: false,
+        clip_set: false,
+        crashed_now: false,
     };
     s.node_from_body();
+    if s.u(p::STEER_MODE) == 8 {
+        // The flight (`FUN_004b58f0`) leaves the board node at the body
+        // position, with no offset (LIMITS.md section 3.2 item 6).
+        s.node_t = s.pos();
+    }
     s.frame();
     Some(s.finish(now))
 }
 
 impl Sim<'_> {
-    fn f(&self, o: usize) -> f32 {
+    pub(super) fn f(&self, o: usize) -> f32 {
         rf(&self.pl, o)
     }
-    fn u(&self, o: usize) -> u32 {
+    pub(super) fn u(&self, o: usize) -> u32 {
         ru(&self.pl, o)
     }
-    fn set_f(&mut self, o: usize, v: f32) {
+    pub(super) fn set_f(&mut self, o: usize, v: f32) {
         wf(&mut self.pl, o, v);
     }
-    fn set_u(&mut self, o: usize, v: u32) {
+    pub(super) fn set_u(&mut self, o: usize, v: u32) {
         wu(&mut self.pl, o, v);
     }
-    fn state(&self) -> u32 {
+    pub(super) fn state(&self) -> u32 {
         self.u(p::STATE)
     }
-    fn mode(&self) -> u32 {
+    pub(super) fn mode(&self) -> u32 {
         self.u(p::MODE)
     }
-    fn zone(&self) -> u32 {
+    pub(super) fn zone(&self) -> u32 {
         self.u(p::ZONE)
     }
-    fn airborne(&self) -> bool {
+    pub(super) fn airborne(&self) -> bool {
         rb(&self.pl, p::AIRBORNE) != 0
     }
-    fn wiped(&self) -> bool {
+    pub(super) fn wiped(&self) -> bool {
         rb(&self.pl, p::WIPED) != 0
     }
-    fn maneuver(&self) -> u32 {
+    pub(super) fn maneuver(&self) -> u32 {
         self.u(p::MANEUVER)
     }
-    fn mass(&self) -> f32 {
+    pub(super) fn mass(&self) -> f32 {
         rf(&self.bd, b::MASS)
     }
-    fn pos(&self) -> V {
+    pub(super) fn pos(&self) -> V {
         rv(&self.bd, b::POSITION)
     }
-    fn momentum(&self) -> V {
+    pub(super) fn momentum(&self) -> V {
         rv(&self.bd, b::MOMENTUM)
     }
-    fn rows(&self) -> [V; 3] {
+    pub(super) fn rows(&self) -> [V; 3] {
         let o = b::ORIENTATION;
         [rv(&self.bd, o), rv(&self.bd, o + 16), rv(&self.bd, o + 32)]
     }
-    fn set_rows(&mut self, r: [V; 3]) {
+    pub(super) fn set_rows(&mut self, r: [V; 3]) {
         let o = b::ORIENTATION;
         wv(&mut self.bd, o, r[0]);
         wv(&mut self.bd, o + 16, r[1]);
         wv(&mut self.bd, o + 32, r[2]);
     }
-    fn wave_f(&self, i: usize) -> f32 {
+    pub(super) fn wave_f(&self, i: usize) -> f32 {
         f32::from_bits(wave_word(&self.world.wave.raw, i))
     }
     fn is_trick(&self) -> bool {
@@ -551,7 +575,7 @@ impl Sim<'_> {
 
     /// The board node (`node2`) as the previous frame's mirror left it:
     /// `Rz(lean) R` and `pos + (0, 0.1, 0.2) R` (RIDER_STEP.md 3.5).
-    fn node_from_body(&mut self) {
+    pub(super) fn node_from_body(&mut self) {
         let r = self.rows();
         let l = self.f(p::LEAN);
         let (sn, cs) = (l.sin(), l.cos());
@@ -584,6 +608,11 @@ impl Sim<'_> {
         if self.u(p::STEER_MODE) != 6 {
             self.board_update();
         }
+        // FUN_004d7500: while wiped with mode_copy 3, the pelvis point
+        // (LIMITS.md section 3.5) sets the rider node.
+        if self.wiped() && self.u(p::MODE_COPY) == 3 {
+            self.pelvis();
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -603,13 +632,26 @@ impl Sim<'_> {
             note("unported:F release (jump test 0x4cf9e8)");
         }
         for _ in 0..16 {
+            if self.mode() == 3 {
+                // FUN_004d6f30 dispatches mode 3 to FUN_004d6ae0.
+                self.wiped_handler();
+                break;
+            }
             self.set_f(p::THRUST, 0.0);
             wv(&mut self.pl, p::EXTRA_FORCE, [0.0; 3]);
             if self.prologue() {
                 break;
             }
+            if self.mode() == 3 {
+                // The prologue crashed the rider: the chain goes on in mode 3.
+                continue;
+            }
             match self.state() {
                 0x4a => self.stand(),
+                0x53 => self.bogged(),
+                0x24 => self.recovery(),
+                0x47 => self.duck(),
+                0x55 => self.respawned(),
                 0x32 => self.repick(),
                 0x2d | 0x33 | 0x26 | 0x27 | 0x30 | 0x31 => self.pick(),
                 0x1c => self.turning(5),
@@ -648,10 +690,11 @@ impl Sim<'_> {
         // `0x4cfd4e`) and the surface normal both point down.
         if self.node_rows[1][1] < 0.0 && self.f(p::NORMAL + 4) < 0.0 {
             if matches!(zone, 1 | 0xf | 9 | 0x10) {
-                // FUN_004b1830's code, then FUN_004b0520.
-                note("unported:upside-down crash code");
-                self.crash(0);
-                return true;
+                // FUN_004b1830's code, then FUN_004b0520; the chain goes on
+                // in mode 3 (LIMITS.md section 3.1).
+                let code = self.b1830_code();
+                self.crash(code);
+                return false;
             }
             if !matches!(self.state(), 0xe | 0x57 | 2) {
                 self.set_u(p::STATE, 0x58);
@@ -661,15 +704,14 @@ impl Sim<'_> {
             }
         }
         if rb(&self.pl, p::ZONE_EXIT) != 0 {
+            // `0x4cfdfc`: ahead of whatever the state was (LIMITS.md 1.1).
             self.set_u(p::STATE, 0x24);
             self.set_u(p::MODE, 2);
-            note("unported:chain to 0x24");
-            return true;
         }
         // FUN_005c25b0: rw_life - rw_clock < 2.5 ends the wave.
         if self.wave_f(W_LIFE) - self.wave_f(W_CLOCK) < 2.5 {
             self.crash(0xc);
-            return true;
+            return false;
         }
         let t = if self.sy < -0.85 {
             0.0
@@ -682,7 +724,7 @@ impl Sim<'_> {
 
     /// A transition as the crash test writes it: base_state := the old
     /// state, state, mode_copy := the old mode, mode.
-    fn set_state_mode(&mut self, state: u32, mode: u32) {
+    pub(super) fn set_state_mode(&mut self, state: u32, mode: u32) {
         let (st, md) = (self.state(), self.mode());
         self.set_u(p::BASE_STATE, st);
         self.set_u(p::STATE, state);
@@ -690,18 +732,7 @@ impl Sim<'_> {
         self.set_u(p::MODE, mode);
     }
 
-    /// `FUN_004b0520` / `FUN_004d8db0`: the crash.
-    fn crash(&mut self, code: u32) {
-        self.set_u(p::CRASH_CODE, code);
-        wb(&mut self.pl, p::WIPED, 1);
-        self.set_u(p::STATE, 0x54);
-        self.set_u(p::MODE, 3);
-        self.set_u(p::STEER_MODE, 8);
-        wb(&mut self.pl, p::AIRBORNE, 1);
-        self.done = true;
-    }
-
-    fn clamp_stick(&self) -> f32 {
+    pub(super) fn clamp_stick(&self) -> f32 {
         self.sx.clamp(-1.0, 1.0)
     }
 
@@ -748,12 +779,12 @@ impl Sim<'_> {
     }
 
     /// `FUN_004da5c0`: marker `0x28`'s z is at most the board node's z.
-    fn marker28_below(&self) -> bool {
+    pub(super) fn marker28_below(&self) -> bool {
         self.markers.lip28[2] <= self.node_t[2]
     }
 
     /// `FUN_004c8c80(id)` for a button control: held this frame.
-    fn held(&self, bit: u32) -> bool {
+    pub(super) fn held(&self, bit: u32) -> bool {
         self.buttons & bit != 0
     }
 
@@ -761,7 +792,7 @@ impl Sim<'_> {
     /// `FUN_00597640` returns the sign of `cur - prev` (each thresholded at
     /// 0.75) and the caller tests it for nonzero, so a release counts as
     /// well as a press.
-    fn pressed(&self, bit: u32) -> bool {
+    pub(super) fn pressed(&self, bit: u32) -> bool {
         (self.buttons ^ self.prev_buttons) & bit != 0
     }
 
@@ -825,9 +856,8 @@ impl Sim<'_> {
             !x_neg
         };
         if facing && self.can_duck() && self.sy > 0.85 {
+            // Chains into the duck dive's handler (LIMITS.md 2.3).
             self.set_u(p::STATE, 0x47);
-            note("unported:chain to 0x47");
-            self.done = true;
             return;
         }
         // `0x4d02fb`: J held -> `0x23`, mode 5; chains.
@@ -941,7 +971,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004aefb0(dir, amount, h, rate_k)`.
-    fn turn(&mut self, dir: u32, amount: f32, rate_k: f32) {
+    pub(super) fn turn(&mut self, dir: u32, amount: f32, rate_k: f32) {
         if self.wiped() {
             return;
         }
@@ -1066,19 +1096,35 @@ impl Sim<'_> {
         if self.u(p::A10) != 0 {
             note("unported:FUN_004ae810");
         }
+        // The wiped branch (`0x4b2574`, LIMITS.md section 1 item 3): the
+        // wipe timer and the respawn, then the steer_mode dispatch.
         if self.wiped() {
-            note("unported:wiped board update");
-            return;
+            let wt = h + self.f(p::WIPE_TIMER);
+            self.set_f(p::WIPE_TIMER, wt);
+            if wt > self.f(p::WIPE_LIMIT) && self.mode() == 3 {
+                self.respawn();
+            }
         }
         let steer = self.u(p::STEER_MODE);
-        if (steer == 2 && !self.airborne()) || steer == 8 {
-            // FUN_004b50e0 / FUN_004b58f0.
-            note(&format!("unported:board update steer_mode {steer}"));
+        if steer == 6 {
             return;
         }
+        if steer == 2 && !self.airborne() {
+            // FUN_004b50e0.
+            note("unported:board update steer_mode 2");
+            return;
+        }
+        if steer == 8 {
+            self.flight();
+            return;
+        }
+        // The respawn above may have moved the body and turned it; the
+        // request offset `off` and `pos` are the frame's start values
+        // (`0x4b249f`, `0x4b24a4`), the rest is read afresh.
+        let r = self.rows();
 
-        // The request block.
-        let request = add(off, pos);
+        // The request block (`0x4b2664`: the body position read afresh).
+        let request = add(off, self.pos());
         let request = if request.iter().all(|v| *v > -1.0e30 && *v < 1.0e30) {
             request
         } else {
@@ -1087,7 +1133,7 @@ impl Sim<'_> {
         let warm = rb(&self.pl, p::OK) != 0;
         let d1 = if warm {
             let q = rv(&self.pl, p::QUERY_POINT);
-            let d = sub(pos, q);
+            let d = sub(self.pos(), q);
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() + 1.0
         } else {
             1.0
@@ -1129,7 +1175,7 @@ impl Sim<'_> {
         if matches!(state, 0x58 | 0x12 | 0x25) {
             wb(&mut self.pl, p::OK2, 0);
         } else {
-            solved = self.main_query(request, warm, d1, d2, pos);
+            solved = self.main_query(request, warm, d1, d2, self.pos());
             let prev = rv(&self.pl, p::SOLVED_COPY);
             wv(&mut self.pl, p::SOLVED_COPY_PREV, prev);
             wv(&mut self.pl, p::SOLVED_COPY, solved);
@@ -1138,10 +1184,14 @@ impl Sim<'_> {
                 lip = self.lip_routine();
                 if !lip {
                     if let Some(code) = self.crash_test() {
-                        // FUN_004b0520, then the board update returns
-                        // (steer_mode 8) before the momentum and placement.
-                        self.crash(code);
-                        return;
+                        // FUN_004b0520; the board update returns only when
+                        // it launched (steer_mode 8, `0x4b2d56`), else it
+                        // goes on along the general path, now wiped.
+                        if self.crash(code) {
+                            self.node_kept = true;
+                            self.flight_orientation();
+                            return;
+                        }
                     }
                 }
             }
@@ -1184,8 +1234,11 @@ impl Sim<'_> {
         // Integrate.
         let state = self.state();
         let mode = self.mode();
-        if !self.airborne() && matches!(state, 0x47 | 0x48 | 0x4e) {
-            note("unported:0x47 momentum");
+        if !self.airborne() && state == 0x47 {
+            let mo = self.duck_momentum(local);
+            wv(&mut self.bd, b::MOMENTUM, mo);
+        } else if !self.airborne() && matches!(state, 0x48 | 0x4e) {
+            note("unported:0x48/0x4e momentum");
         } else if mode == 7 {
             note("unported:mode-7 momentum");
         } else if state != 7 {
@@ -1348,7 +1401,7 @@ impl Sim<'_> {
 
     /// The global iteration cap (`0x68455c`) as the query finds it: record
     /// N's `wave2` (see `World::prev_wave`), else record N+1's.
-    fn iter_cap(&self) -> u32 {
+    pub(super) fn iter_cap(&self) -> u32 {
         let prev = self.world.prev_wave.and_then(|w| w.extra.as_deref());
         let extra = match prev {
             Some(e) => Some(e),
@@ -1436,7 +1489,7 @@ impl Sim<'_> {
 
     /// `FUN_004b0dd0`: the crash test. `Some(code)` for a crash. Also the
     /// riding-backwards timer and its `0x53` state.
-    fn crash_test(&mut self) -> Option<u32> {
+    pub(super) fn crash_test(&mut self) -> Option<u32> {
         let h = self.h;
         let mode = self.mode();
         // `0x6ecfdc` is 0 in the image.
@@ -1460,10 +1513,7 @@ impl Sim<'_> {
         };
         match case {
             0 if state != 0x57 => return Some(0xc),
-            1 => {
-                note("unported:FUN_004b1830");
-                return Some(0);
-            }
+            1 => return Some(self.b1830_code()),
             2 if state != 0x57 => return Some(0),
             5 if state != 0x57 => return Some(8),
             6 => return Some(0),
@@ -1598,17 +1648,23 @@ impl Sim<'_> {
             note("unported:state 0xf force");
             return f0;
         }
-        if mode == 4 {
-            note("unported:mode-4 force");
+        // `[0x6ecee8]` is 0 in the image: no along-wave share in mode 4
+        // (TAKEOFF.md section 4).
+        if mode != 4 {
+            vr[0] += w[0] * HALF;
         }
-        vr[0] += w[0] * HALF;
         let d = dot(vr, c);
         let keel = mul(sub(vr, mul(c, d)), -self.beach.keel);
         let mut l74 = 1.0f32;
         let mut l60 = 1.0f32;
         let bl = zone == 0xa || (zone == 9 && !self.marker28_below());
-        if state == 7 || mode == 4 {
-            note("unported:state-7 / mode-4 keel");
+        if mode == 4 {
+            // `0x668310`, `0x668314`: 5, doubled when `bl` (TAKEOFF.md 4).
+            let k = if bl { 10.0 } else { 5.0 };
+            l74 = k;
+            l60 = k;
+        } else if state == 7 {
+            note("unported:state-7 keel");
         } else if state == 0x57 || zone == 7 {
             note("unported:zone-7 keel");
         } else if bl {
@@ -1766,10 +1822,14 @@ impl Sim<'_> {
 
     /// Package the frame's result.
     fn finish(mut self, now: &RiderState) -> RiderState {
-        let crashed = self.u(p::STEER_MODE) == 8 && self.state() == 0x54 && now.state != 0x54;
-        let (pos, rot) = if crashed {
-            // The board update returned before the node mirror.
+        let (pos, rot) = if self.node_kept {
+            // The board update returned before the node mirror (a launch),
+            // or the pelvis point left the node alone (phase 1).
             (now.pos, now.rot)
+        } else if self.pelvis_ran {
+            // The pelvis point is the rider node's translation; its rows
+            // come from the orientation settle FUN_004d5bc0 (not ported).
+            (rv(&self.pl, super::limits::q::PELVIS_POINT), now.rot)
         } else {
             self.node_from_body();
             let br = self.node_rows;
@@ -2100,6 +2160,7 @@ mod tests {
                 oracle: Some(&orc),
                 prev_buttons: 0,
                 prev_wave: None,
+                timers: None,
             };
             let inputs = Inputs {
                 stick_x: e.stick_x,
@@ -2141,7 +2202,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x6, 0x54, 0x12] {
+        for state in [0x6, 0x4e, 0x12] {
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);
@@ -2152,6 +2213,7 @@ mod tests {
                 oracle: Some(&orc),
                 prev_buttons: 0,
                 prev_wave: None,
+                timers: None,
             };
             let inputs = Inputs {
                 stick_x: -1.0,
@@ -2234,6 +2296,7 @@ mod tests {
                 "{name} listed but never read"
             );
         }
-        assert_eq!(crate::engine::step::oracle_reads(), ORACLE_READS);
+        let all = crate::engine::step::oracle_reads();
+        assert_eq!(&all[..ORACLE_READS.len()], ORACLE_READS);
     }
 }

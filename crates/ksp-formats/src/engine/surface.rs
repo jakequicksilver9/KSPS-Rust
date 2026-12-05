@@ -309,6 +309,11 @@ pub struct WaveSetup {
     /// found it: the rider's per-beach constants (`FUN_004add10`) and the
     /// break direction. `None` from [`WaveSetup::build`].
     pub beach_row: Option<crate::beachdata::Beach>,
+    /// The crash table `0x66fa38` (codes 0..`0x14`, 19 dwords each) read from
+    /// the install's executable by [`WaveSetup::load`] (LIMITS.md section
+    /// 3.1). `None` from [`WaveSetup::build`] or when no executable of the
+    /// expected build was found.
+    pub crash_table: Option<Vec<[u32; 19]>>,
 }
 
 /// Marker column parameters for records 15, 17 and 40 (WAVE_QUERY.md).
@@ -403,6 +408,7 @@ impl WaveSetup {
             .and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
         let mut setup = WaveSetup::build(want, wave_slot, row, grid, breaks, osc, speeds);
         setup.beach_row = beach_row;
+        setup.crash_table = super::limits::load_crash_table(game_dir);
         Ok(setup)
     }
 
@@ -513,6 +519,7 @@ impl WaveSetup {
             osc,
             speeds,
             beach_row: None,
+            crash_table: None,
         }
     }
 

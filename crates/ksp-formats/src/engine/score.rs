@@ -19,6 +19,9 @@ const POS_P95_LIMIT: f32 = 0.02;
 const SPEED_P95_LIMIT: f32 = 0.02;
 /// Faster than this (units/s) is a respawn teleport, not a step.
 const TELEPORT_SPEED: f32 = 60.0;
+/// The scoreboard row of the respawn pairs (`0x54 -> 4`), which teleport the
+/// body: not a state id (those are below `0x5a`).
+pub const RESPAWN_ROW: u32 = 0x1_0000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairScore {
@@ -68,6 +71,7 @@ pub fn score_step(
         oracle: Some(&next.rider),
         prev_buttons: now.inputs.buttons,
         prev_wave: Some(&now.wave),
+        timers: now.timers.as_deref(),
     };
     let predicted = stepper(&now.rider, &next.inputs, next.h, &world);
     score_pair(now, next, &predicted)
@@ -75,6 +79,49 @@ pub fn score_step(
 
 /// Whether `next` follows `now` as one ordinary step.
 pub fn consecutive(now: &Frame, next: &Frame) -> bool {
+    consecutive_but_teleport(now, next)
+        && dist(now.rider.body_pos, next.rider.body_pos) <= TELEPORT_SPEED * next.dt
+}
+
+/// A respawn pair: the real rider goes from the wipe-out (`0x54`) to state 4
+/// and the body teleports to the respawn point (LIMITS.md section 4), in two
+/// records that are otherwise consecutive. These pairs are scored in their
+/// own row ([`RESPAWN_ROW`]) instead of being skipped as a teleport.
+pub fn respawn_pair(now: &Frame, next: &Frame) -> bool {
+    now.rider.state == 0x54
+        && next.rider.state == 4
+        && consecutive_but_teleport(now, next)
+        && !consecutive(now, next)
+}
+
+/// Score a respawn pair in the respawn row (see [`respawn_pair`]).
+pub fn score_respawn(
+    now: &Frame,
+    next: &Frame,
+    setup: Option<&WaveSetup>,
+    stepper: impl Fn(&RiderState, &Inputs, f32, &World) -> RiderState,
+) -> PairScore {
+    // The respawn zeroes the body's step length, so record N+1 reads
+    // `h` = 0; the frame ran with the step length of the frames around it
+    // (`h` is 1/60 throughout these recordings): record N's.
+    let world = World {
+        setup,
+        wave: &next.wave,
+        oracle: Some(&next.rider),
+        prev_buttons: now.inputs.buttons,
+        prev_wave: Some(&now.wave),
+        timers: now.timers.as_deref(),
+    };
+    let h = if next.h > 0.0 { next.h } else { now.h };
+    let predicted = stepper(&now.rider, &next.inputs, h, &world);
+    PairScore {
+        state: RESPAWN_ROW,
+        ..score_pair(now, next, &predicted)
+    }
+}
+
+/// Every test of [`consecutive`] but the body's speed.
+fn consecutive_but_teleport(now: &Frame, next: &Frame) -> bool {
     if next.frame != now.frame.wrapping_add(1) {
         return false;
     }
@@ -82,11 +129,8 @@ pub fn consecutive(now: &Frame, next: &Frame) -> bool {
         return false;
     }
     let dt = next.dt;
-    if !dt.is_finite() || dt <= 0.0 {
-        return false;
-    }
     // The body moves a step at a time; the node can jump on real steps.
-    dist(now.rider.body_pos, next.rider.body_pos) <= TELEPORT_SPEED * dt
+    dt.is_finite() && dt > 0.0
 }
 
 #[derive(Debug, Default)]
@@ -147,9 +191,14 @@ impl Table {
                     "fail"
                 }
             };
+            let name = if *state == RESPAWN_ROW {
+                "respawn".to_string()
+            } else {
+                format!("{state:#x}")
+            };
             let _ = writeln!(
                 out,
-                "| {state:#x} | {} | {pct:.1} | {p50:.4} | {p95:.4} | {sp95:.4} | {yp95:.4} | {verdict} |",
+                "| {name} | {} | {pct:.1} | {p50:.4} | {p95:.4} | {sp95:.4} | {yp95:.4} | {verdict} |",
                 v.len()
             );
         }

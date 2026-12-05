@@ -16,8 +16,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
+use ksp_formats::engine::limits::LIMITS;
 use ksp_formats::engine::ride::{self, RIDING};
-use ksp_formats::engine::score::{Table, consecutive, score_step};
+use ksp_formats::engine::score::{Table, consecutive, respawn_pair, score_respawn, score_step};
+use ksp_formats::engine::step::ported;
 use ksp_formats::engine::{WaveSetup, frame_from, oracle_reads, step};
 use ksp_formats::snapshot;
 
@@ -50,6 +52,7 @@ fn main() {
     let mut identity = 0usize;
     let mut no_setup = 0usize;
     let mut file_lines = String::new();
+    let mut respawns = 0usize;
     for f in &files {
         let (header, records) = match snapshot::open(Path::new(f)) {
             Ok(x) => x,
@@ -66,7 +69,7 @@ fn main() {
             let cur = frame_from(&header, &r);
             if prev.is_some() || cur.is_some() {
                 match (&prev, &cur) {
-                    (Some(a), Some(b)) if consecutive(a, b) => {
+                    (Some(a), Some(b)) if consecutive(a, b) || respawn_pair(a, b) => {
                         let setup = match &game {
                             Some(g) => {
                                 let rw_wave =
@@ -84,13 +87,18 @@ fn main() {
                             }
                             None => None,
                         };
-                        if RIDING.contains(&a.rider.state) && setup.is_none() {
+                        if ported(a.rider.state) && setup.is_none() {
                             identity += 1;
                             if game.is_some() {
                                 no_setup += 1;
                             }
                         }
-                        let s = score_step(a, b, setup, step);
+                        let s = if consecutive(a, b) {
+                            score_step(a, b, setup, step)
+                        } else {
+                            respawns += 1;
+                            score_respawn(a, b, setup, step)
+                        };
                         bt.add(s.clone());
                         table.add(s);
                         scored += 1;
@@ -125,9 +133,10 @@ fn main() {
     md.push_str("\n## Footer\n\n");
     let _ = writeln!(
         md,
-        "- riding pairs ({}) scored as the identity: {identity}{}",
+        "- ported pairs ({}) scored as the identity: {identity}{}",
         RIDING
             .iter()
+            .chain(&LIMITS)
             .map(|s| format!("{s:#x}"))
             .collect::<Vec<_>>()
             .join(", "),
@@ -142,7 +151,17 @@ fn main() {
         "- pairs that ran the ported query: {}",
         counts.get("query:port").copied().unwrap_or(0)
     );
-    md.push_str("- ORACLE-FED reads (from record N+1, only where the record has no `wave2`; the ok flags are read twice a frame, one per query):\n");
+    let _ = writeln!(
+        md,
+        "- respawn pairs (`0x54 -> 4`, the body teleports) scored in the `respawn` row: {respawns}"
+    );
+    md.push_str(
+        "- ORACLE-FED reads (from record N+1): the query outputs only where the record has no \
+         `wave2` (the ok flags are read twice a frame, one per query); `flight_orientation` \
+         (FUN_004d5bc0 unread), `duck_ratio` (table 0x90cd2c unrecorded), `clip_finished` (no \
+         `timers` region), `pelvis_bone` (the pelvis bone, animation), `anim_offset` \
+         (FUN_004d7430, channels 1..9 unrecorded) whenever the step needs them:\n",
+    );
     for name in oracle_reads() {
         let n = counts.get(&format!("oracle:{name}")).copied().unwrap_or(0);
         let _ = writeln!(md, "  - `{name}`: {n} reads");

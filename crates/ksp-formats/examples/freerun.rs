@@ -76,6 +76,7 @@ fn main() {
                 oracle: None,
                 prev_buttons: prev.inputs.buttons,
                 prev_wave: Some(&prev.wave),
+                timers: None,
             };
             Some(step(pred, &next.inputs, next.h, &world))
         });

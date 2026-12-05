@@ -1,6 +1,7 @@
 //! The rider's step: one game frame of the player update, for the states
 //! ported so far, and the identity for every other state.
 
+use super::limits;
 use super::ride;
 use super::state::{Inputs, RiderState, WaveGlobals};
 use super::surface::WaveSetup;
@@ -31,6 +32,14 @@ pub struct World<'a> {
     /// it before record N+1 is taken); `surface::check_frame` does the same.
     /// `None` falls back to `wave` (counted as `iter_cap:next-record`).
     pub prev_wave: Option<&'a WaveGlobals>,
+    /// Record N's `timers` region (`Frame::timers`): the animation
+    /// controller the clip-timed exits test (`FUN_004cd070`; LIMITS.md
+    /// section 4.4). The world update advances it after the player update,
+    /// so record N holds what frame N+1's update reads. Added for the limits
+    /// (plan 3): no other source holds it. `None` for recordings without the
+    /// region; those exits then come from record N+1 (`ORACLE-FED:
+    /// clip_finished`).
+    pub timers: Option<&'a [u8]>,
 }
 
 /// The rider state one step after `now`.
@@ -41,11 +50,11 @@ pub struct World<'a> {
 /// step length at body+0x80 is stored during the step. So to predict record
 /// N+1 from record N, pass N+1's `Frame.inputs` and `Frame.h`.
 ///
-/// States `0x4a`, `0x1c`, `0x3d` and `0x32` run the ported update
-/// (`ride.rs`); every other state, and a ported state without a setup, comes
-/// back unchanged.
+/// States `0x4a`, `0x1c`, `0x3d` and `0x32` (`ride.rs`) and the limits
+/// `0x53`, `0x54`, `0x24`, `0x47` (`limits.rs`) run the ported update; every
+/// other state, and a ported state without a setup, comes back unchanged.
 pub fn step(now: &RiderState, inputs: &Inputs, h: f32, world: &World) -> RiderState {
-    if ride::RIDING.contains(&now.state) {
+    if ported(now.state) {
         if let Some(next) = ride::ride_step(now, inputs, h, world) {
             return next;
         }
@@ -53,10 +62,21 @@ pub fn step(now: &RiderState, inputs: &Inputs, h: f32, world: &World) -> RiderSt
     now.clone()
 }
 
+/// Whether `step` runs the ported update from `state`.
+pub fn ported(state: u32) -> bool {
+    ride::RIDING.contains(&state) || limits::LIMITS.contains(&state)
+}
+
 /// The field names a step reads from record N+1 (`World::oracle`) instead of
-/// computing them. Only used when the record has no `wave2` region.
-pub fn oracle_reads() -> &'static [&'static str] {
+/// computing them: the query outputs (`ride.rs`, only when the record has no
+/// `wave2` region), then the limits' reads of what the snapshot does not
+/// hold (`limits.rs`).
+pub fn oracle_reads() -> Vec<&'static str> {
     ride::ORACLE_READS
+        .iter()
+        .chain(limits::ORACLE_READS)
+        .copied()
+        .collect()
 }
 
 #[cfg(test)]
@@ -73,6 +93,7 @@ mod tests {
             oracle: None,
             prev_buttons: 0,
             prev_wave: None,
+            timers: None,
         };
         assert_eq!(step(&f.rider, &f.inputs, f.h, &w), f.rider);
     }
