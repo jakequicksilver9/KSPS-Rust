@@ -63,6 +63,8 @@ pub(super) mod q {
     pub const P208: usize = 0x208;
     /// i16: the clip playing on channel 0 (`FUN_004ccc70`).
     pub const CLIP: usize = 0x210;
+    /// u16: the second channel's clip (`FUN_004ccdf0`).
+    pub const CLIP2: usize = 0x216;
     /// `M+0xb4`/`M+0xb8`: lean set `0x10` (`0x47`).
     pub const SET10: usize = 0x420;
     /// `M+0xd4`/`M+0xd8`: lean set `0x14` (`0x24`).
@@ -336,13 +338,15 @@ pub(super) fn record_point(pl: &[u8], base: usize) -> V {
 
 /// How a clip-timed exit is decided without the `timers` region.
 #[derive(Clone, Copy)]
-enum Fallback {
+pub(super) enum Fallback {
     /// Not at all: the exit never comes from the recording.
     None,
     /// Record N+1 plays another clip.
     ClipChanged,
     /// Record N+1 left this state.
     StateLeft(u32),
+    /// Record N+1 is in this state.
+    Became(u32),
 }
 
 // ---------------------------------------------------------------------------
@@ -381,30 +385,44 @@ impl Sim<'_> {
         (e.len() >= o + 4).then(|| rf(e, o))
     }
 
-    fn clip(&self) -> i32 {
+    pub(super) fn clip(&self) -> i32 {
         self.pl
             .get(q::CLIP..q::CLIP + 2)
             .map_or(0, |s| i32::from(i16::from_le_bytes([s[0], s[1]])))
     }
 
     /// `FUN_004ccc70(id, ...)` on channel 0: the clip id, and a fresh
-    /// controller (its "ended" test is false until it advances).
+    /// controller (its "ended" test is false until it advances). The blend
+    /// and looping of these clips are not read here: the carried controller
+    /// restarts (time and elapsed 0, the length from the data) and keeps
+    /// its flags and blend (counted).
     fn play(&mut self, id: i32) {
         if let Some(s) = self.pl.get_mut(q::CLIP..q::CLIP + 2) {
             s.copy_from_slice(&(id as i16).to_le_bytes());
         }
         self.clip_set = true;
+        if let Some(mut tr) = self.track {
+            note("controller:limits clip (flags and blend kept)");
+            tr.time = 0.0;
+            tr.elapsed = 0.0;
+            tr.step = 0.0;
+            if let Some(len) = u16::try_from(id).ok().and_then(|c| self.clip_length(c)) {
+                tr.end = len;
+            }
+            self.track = Some(tr);
+        }
     }
 
     /// `FUN_004cd070`: the clip on channel 0 has ended. Record N's
     /// controller (the `timers` region holds it after the world update's
-    /// advance, which is what this frame's player update reads).
-    fn clip_finished(&self, fallback: Fallback) -> bool {
+    /// advance, which is what this frame's player update reads), as the
+    /// step carries it (`Sim::track`).
+    pub(super) fn clip_finished(&self, fallback: Fallback) -> bool {
         if self.clip_set {
             return false;
         }
-        if let Some(t) = self.world.timers {
-            return Track::read(t).is_none_or(|tr| tr.finished());
+        if self.world.timers.is_some() || self.track.is_some() {
+            return self.track.is_none_or(|tr| tr.finished());
         }
         let Some(o) = self.oracle() else {
             return false;
@@ -422,6 +440,10 @@ impl Sim<'_> {
             Fallback::StateLeft(st) => {
                 note("oracle:clip_finished");
                 o.state != st // ORACLE-FED: clip_finished
+            }
+            Fallback::Became(st) => {
+                note("oracle:clip_finished");
+                o.state == st // ORACLE-FED: clip_finished
             }
         }
     }
@@ -998,8 +1020,9 @@ impl Sim<'_> {
         wv(&mut self.bd, b::MOMENTUM, [0.0; 3]);
         // The body's velocity and step length read 0 in every respawn
         // record (146 of 146 in the query and takeoff files), though
-        // FUN_004b0110 writes neither. *Inference*: the wave restart
-        // `FUN_005bdfd0(1)` resets the body; the write is not located.
+        // FUN_004b0110 writes neither: the body step of `FUN_004cbf80`'s
+        // h = 0 player update does, from the zeroed momentum (TAKEOFF.md
+        // 3.5).
         wv(&mut self.bd, b::VELOCITY, [0.0; 3]);
         wf(&mut self.bd, b::STEP, 0.0);
         // `Ry(pi)` applied to the matrix at `0x6e6668` (.bss, not read;
@@ -1045,7 +1068,31 @@ impl Sim<'_> {
         for o in q::PELVIS_IN_AIR..q::PELVIS_IN_AIR + 3 {
             wb(&mut self.pl, o, 1);
         }
-        self.play(0x144);
+        if self.u(q::P18D4) == 0 {
+            wu(&mut self.pl, q::P18D4, 0x144);
+            wu(&mut self.pl, q::P18D8, 0x60);
+        }
+        // Its player update with h = 0 (`0x4cc12b`) runs the state machine:
+        // the state-4 entry starts the get-up clip held in `0x18d4` (blend
+        // 0) and sets `0x30 := 4` (TAKEOFF.md 3.5). Its body step and board
+        // update with h = 0 leave nothing that the frame's own board update
+        // does not redo. The wave restart `FUN_005bdfd0(1)` runs
+        // `FUN_004b0110` and `FUN_004cbf80` again: the same point, the same
+        // entry.
+        if self.mode() == 4 {
+            let (h, done) = (self.h, self.done);
+            self.h = 0.0;
+            self.prone();
+            self.h = h;
+            self.done = done;
+        }
+        // The label, always, after the entry (`0x4cc0a4`, `0x4cc0cd`).
+        if let Some(s) = self.pl.get_mut(q::CLIP..q::CLIP + 2) {
+            s.copy_from_slice(&0x144u16.to_le_bytes());
+        }
+        if let Some(s) = self.pl.get_mut(q::CLIP2..q::CLIP2 + 2) {
+            s.copy_from_slice(&0x60u16.to_le_bytes());
+        }
         self.set_u(q::WIPE_PHASE, 0);
         self.set_f(q::P1D8, 0.001);
         self.set_f(p::SM_CLOCK, 0.0);

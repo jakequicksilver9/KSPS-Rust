@@ -5,6 +5,7 @@ use super::limits;
 use super::ride;
 use super::state::{Inputs, RiderState, WaveGlobals};
 use super::surface::WaveSetup;
+use super::takeoff;
 
 /// What a step reads besides the rider itself.
 ///
@@ -50,21 +51,47 @@ pub struct World<'a> {
 /// step length at body+0x80 is stored during the step. So to predict record
 /// N+1 from record N, pass N+1's `Frame.inputs` and `Frame.h`.
 ///
-/// States `0x4a`, `0x1c`, `0x3d` and `0x32` (`ride.rs`) and the limits
-/// `0x53`, `0x54`, `0x24`, `0x47` (`limits.rs`) run the ported update; every
+/// States `0x4a`, `0x1c`, `0x3d` and `0x32` (`ride.rs`), the limits
+/// `0x53`, `0x54`, `0x24`, `0x47` (`limits.rs`) and the take-off `0x4`,
+/// `0x5`, `0x6`, `0x2`, `0xe` (`takeoff.rs`) run the ported update; every
 /// other state, and a ported state without a setup, comes back unchanged.
 pub fn step(now: &RiderState, inputs: &Inputs, h: f32, world: &World) -> RiderState {
+    step_with_timers(now, inputs, h, world).0
+}
+
+/// [`step`], and the `timers` region after it, to carry into the next step
+/// as its `World::timers` (TAKEOFF.md section 3): the rider controller as
+/// the frame's clip sets and the world update's advance leave it. A region
+/// is built from nothing when a clip is set with none in (the respawn's
+/// get-up clip, TAKEOFF.md 3.6). States the step leaves as the identity
+/// hand the region on advanced by `h`.
+pub fn step_with_timers(
+    now: &RiderState,
+    inputs: &Inputs,
+    h: f32,
+    world: &World,
+) -> (RiderState, Option<Vec<u8>>) {
     if ported(now.state) {
-        if let Some(next) = ride::ride_step(now, inputs, h, world) {
+        if let Some(next) = ride::ride_step_timers(now, inputs, h, world) {
             return next;
         }
     }
-    now.clone()
+    let timers = world.timers.map(|t| {
+        let mut t = t.to_vec();
+        if let Some(mut tr) = limits::Track::read(&t) {
+            tr.advance(h);
+            tr.write(&mut t);
+        }
+        t
+    });
+    (now.clone(), timers)
 }
 
 /// Whether `step` runs the ported update from `state`.
 pub fn ported(state: u32) -> bool {
-    ride::RIDING.contains(&state) || limits::LIMITS.contains(&state)
+    ride::RIDING.contains(&state)
+        || limits::LIMITS.contains(&state)
+        || takeoff::TAKEOFF.contains(&state)
 }
 
 /// The field names a step reads from record N+1 (`World::oracle`) instead of
@@ -75,6 +102,7 @@ pub fn oracle_reads() -> Vec<&'static str> {
     ride::ORACLE_READS
         .iter()
         .chain(limits::ORACLE_READS)
+        .chain(takeoff::ORACLE_READS)
         .copied()
         .collect()
 }

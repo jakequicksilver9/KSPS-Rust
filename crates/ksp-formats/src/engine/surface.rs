@@ -314,6 +314,11 @@ pub struct WaveSetup {
     /// 3.1). `None` from [`WaveSetup::build`] or when no executable of the
     /// expected build was found.
     pub crash_table: Option<Vec<[u32; 19]>>,
+    /// Clip id to clip length (the `.ANMX` header `+0x10` of the animation
+    /// manifest 0 of `REPLAY8.RPL` names), read from the install by
+    /// [`WaveSetup::load`] (TAKEOFF.md 3.2). `None` from
+    /// [`WaveSetup::build`] or when the install has no `REPLAY8.RPL`.
+    pub clip_lengths: Option<std::sync::Arc<std::collections::BTreeMap<u16, f32>>>,
 }
 
 /// Marker column parameters for records 15, 17 and 40 (WAVE_QUERY.md).
@@ -409,6 +414,7 @@ impl WaveSetup {
         let mut setup = WaveSetup::build(want, wave_slot, row, grid, breaks, osc, speeds);
         setup.beach_row = beach_row;
         setup.crash_table = super::limits::load_crash_table(game_dir);
+        setup.clip_lengths = super::takeoff::load_clip_lengths(game_dir);
         Ok(setup)
     }
 
@@ -520,6 +526,7 @@ impl WaveSetup {
             speeds,
             beach_row: None,
             crash_table: None,
+            clip_lengths: None,
         }
     }
 

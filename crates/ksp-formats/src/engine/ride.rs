@@ -179,9 +179,9 @@ pub(super) const AIR_HEIGHT: f32 = 0.05;
 
 /// `Inputs::buttons` bits (`tap_real.BUTTON_CONTROLS`) of the controls the
 /// riding states read: F (`0xce`/`0xcf`), J (`0xcd`), G (`0xc9`), C (`0xd1`).
-const BTN_F: u32 = 1 << 0;
+pub(super) const BTN_F: u32 = 1 << 0;
 pub(super) const BTN_J: u32 = 1 << 1;
-const BTN_G: u32 = 1 << 2;
+pub(super) const BTN_G: u32 = 1 << 2;
 const BTN_C: u32 = 1 << 3;
 /// `0x6e2b28`: the request offset, turned by the body orientation.
 pub(super) const REQUEST_OFFSET: f32 = 0.2;
@@ -465,17 +465,27 @@ pub(super) struct Sim<'a> {
     pub(super) clip_set: bool,
     /// A crash (`FUN_004b0520`) happened this frame.
     pub(super) crashed_now: bool,
+    /// Channel 0 of the rider node's animation controller: record N's
+    /// (`World::timers`), restarted by a clip set this frame
+    /// (`FUN_004ccc70`), advanced by the world update after the step.
+    pub(super) track: Option<super::limits::Track>,
+    /// The `timers` region the step hands on (record N's, with the board
+    /// controller's writes).
+    pub(super) timers_out: Option<Vec<u8>>,
 }
 
-/// One frame of the player update from a riding state. `None` when the
+/// One frame of the player update from a ported state, and the `timers`
+/// region after the frame: the controller as the world update leaves it
+/// (advanced by `h` after the player update, TAKEOFF.md section 3.3;
+/// `None` when there was no region and no clip was set). `None` when the
 /// world lacks what the step needs (no setup, no beach row, or neither a
 /// `wave2` region nor an oracle).
-pub(crate) fn ride_step(
+pub(crate) fn ride_step_timers(
     now: &RiderState,
     inputs: &Inputs,
     h: f32,
     world: &World,
-) -> Option<RiderState> {
+) -> Option<(RiderState, Option<Vec<u8>>)> {
     let setup = world.setup?;
     let beach = Beach::from_row(setup.beach_row.as_ref()?)?;
     let flip = wave_word(&world.wave.raw, W_FLIP) & 0xff != 0;
@@ -505,6 +515,8 @@ pub(crate) fn ride_step(
         pelvis_ran: false,
         clip_set: false,
         crashed_now: false,
+        track: world.timers.and_then(super::limits::Track::read),
+        timers_out: world.timers.map(<[u8]>::to_vec),
     };
     s.node_from_body();
     if s.u(p::STEER_MODE) == 8 {
@@ -513,7 +525,14 @@ pub(crate) fn ride_step(
         s.node_t = s.pos();
     }
     s.frame();
-    Some(s.finish(now))
+    // `0x40bd20(h)` from the world update (`0x5283d0`), after the player
+    // update.
+    let mut timers = s.timers_out.take();
+    if let Some(mut tr) = s.track {
+        tr.advance(h);
+        tr.write(timers.get_or_insert_with(Vec::new));
+    }
+    Some((s.finish(now), timers))
 }
 
 impl Sim<'_> {
@@ -626,11 +645,6 @@ impl Sim<'_> {
         self.set_u(p::SM_DONE, 0);
         wb(&mut self.pl, p::B1913, 0);
         self.done = false;
-        if self.pressed(BTN_F) && !self.held(BTN_F) {
-            // `0x4cf7b7` / `0x4cf9e8`: an F release can start the jump
-            // (state `0xe`) before the handlers run. Not ported.
-            note("unported:F release (jump test 0x4cf9e8)");
-        }
         for _ in 0..16 {
             if self.mode() == 3 {
                 // FUN_004d6f30 dispatches mode 3 to FUN_004d6ae0.
@@ -639,6 +653,14 @@ impl Sim<'_> {
             }
             self.set_f(p::THRUST, 0.0);
             wv(&mut self.pl, p::EXTRA_FORCE, [0.0; 3]);
+            if self.mode() == 4 {
+                // FUN_004d6f30 dispatches mode 4 to FUN_004cdd00.
+                self.prone();
+                if self.done {
+                    break;
+                }
+                continue;
+            }
             if self.prologue() {
                 break;
             }
@@ -648,6 +670,8 @@ impl Sim<'_> {
             }
             match self.state() {
                 0x4a => self.stand(),
+                2 => self.standup(),
+                0xe => self.jump_state(),
                 0x53 => self.bogged(),
                 0x24 => self.recovery(),
                 0x47 => self.duck(),
@@ -672,8 +696,9 @@ impl Sim<'_> {
     /// The prologue of `FUN_004cf580`. True when it ends the chain in a
     /// state this port does not step.
     fn prologue(&mut self) -> bool {
-        let mode = self.mode();
-        self.set_u(p::MODE_COPY, mode);
+        // The resets on a mode change, `mode_copy`, and the jump test
+        // (takeoff.rs).
+        self.prologue_takeoff();
         // FUN_004cdc80: a grounded rider in zones 7, 0x10, 8, 2, 0xf.
         let zone = self.zone();
         if !self.airborne() && matches!(zone, 7 | 0x10 | 8 | 2 | 0xf) {
@@ -1110,8 +1135,8 @@ impl Sim<'_> {
             return;
         }
         if steer == 2 && !self.airborne() {
-            // FUN_004b50e0.
-            note("unported:board update steer_mode 2");
+            // FUN_004b50e0 (takeoff.rs).
+            self.jump_board();
             return;
         }
         if steer == 8 {
@@ -2202,7 +2227,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x6, 0x4e, 0x12] {
+        for state in [0x23, 0x4e, 0x12] {
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);

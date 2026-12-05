@@ -8,7 +8,8 @@ pub mod score;
 pub mod state;
 pub mod step;
 pub mod surface;
+pub mod takeoff;
 
 pub use state::{Frame, Inputs, RiderState, WaveGlobals, WaveQuery, frame_from};
-pub use step::{World, oracle_reads, step};
+pub use step::{World, oracle_reads, step, step_with_timers};
 pub use surface::{SurfaceHit, WaveSetup, query};
