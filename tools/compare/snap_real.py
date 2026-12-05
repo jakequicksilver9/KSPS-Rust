@@ -219,8 +219,49 @@ def read_wave2(g):
     return b
 
 
+# The timers region: the animation tracks that time the stand-up (state 2),
+# the respawn (the 0x54 clip chain), the 4 -> 5 lie and the other clip-gated
+# exits (TAKEOFF.md, "The hidden timer"). FUN_004cd070 asks track 0 of the
+# rider node *(player+0x08): FUN_00422af0(node, 0) returns *(node+0xdc) when
+# bit 4 of its byte +4 is set. The track's time is +0x48, its last step +0x4c,
+# duration +0x50, speed +0x54, blend +0x58, elapsed +0x5c, flags +0x60, loop
+# count +0x64 (s16); the world update (0x5283d0) advances it after the
+# player update. FUN_004cd0e0 asks the same of track 0 of *(player+0xe1c).
+# Each pointer is read at the stop; a null pointer gives zeros.
+P_BOARD_ANIM = 0xE1C
+NODE_TRACK0 = 0xDC
+TRACK_SIZE = 0xC0
+TIMERS = [("node_ptr", 4), ("track_ptr", 4), ("track", TRACK_SIZE),
+          ("board_ptr", 4), ("board_track_ptr", 4), ("board_track", TRACK_SIZE)]
+TIMERS_SIZE = sum(n for _, n in TIMERS)
+
+
+def timers_layout():
+    """{name: (offset in timers, size)}."""
+    out, o = {}, 0
+    for name, n in TIMERS:
+        out[name] = (o, n)
+        o += n
+    return out
+
+
+def read_timers(g, player):
+    """The timers region's bytes at this stop, from the player object's bytes."""
+    u32 = lambda a: struct.unpack("<I", g.read(a, 4))[0]
+    out = []
+    for owner in (tap_real.P_NODE, P_BOARD_ANIM):
+        obj = struct.unpack_from("<I", player, owner)[0]
+        track = u32(obj + NODE_TRACK0) if obj else 0
+        out.append(struct.pack("<2I", obj, track))
+        out.append(g.read(track, TRACK_SIZE) if track else bytes(TRACK_SIZE))
+    b = b"".join(out)
+    assert len(b) == TIMERS_SIZE
+    return b
+
+
 REGIONS = [("player", 0x2000), ("node", 0x40), ("node2", 0x40), ("body", 0x100),
-           ("wave", 4 * len(WAVE_GLOBALS)), ("view", 0x80), ("wave2", WAVE2_SIZE)]
+           ("wave", 4 * len(WAVE_GLOBALS)), ("view", 0x80), ("wave2", WAVE2_SIZE),
+           ("timers", TIMERS_SIZE)]
 
 # The idle timer (gamectl.P_IDLE): the game opens its pause menu at 180 s. It
 # is reset only once past IDLE_RESET, and the record after it is WRITTEN.
@@ -241,7 +282,8 @@ NOTES = ("Held at every frame by gamectl (breakpoint on FUN_005f7a10, fixed step
          "before comparing. The first record is WRITTEN (the fixed-step bit was set before it). "
          "The query tap (QueryTap: the call at 0x4b2b08 redirected through a stub that "
          "copies the request) is on for the whole recording; wave2's request entry is that "
-         "copy. Regions: SNAPSHOT.md.")
+         "copy. The timers region holds the rider node's and the board object's "
+         "animation track 0 (the clip timers). Regions: SNAPSHOT.md.")
 
 
 def load_keys(path):
@@ -291,6 +333,7 @@ class Stop:
             b"".join(g.read(a, 4) for a in WAVE_GLOBALS),
             g.read(VIEW, 0x80),
             read_wave2(g),
+            read_timers(g, player),
         ]
 
 
@@ -632,7 +675,7 @@ def wave2_check(steps=600, seed=1, log=print):
             rig.unidle(s)
             if s.regions is None:
                 continue
-            cur = s.regions[-1]
+            cur = s.regions[[n for n, _ in REGIONS].index("wave2")]
             w = struct.unpack("<13I", s.regions[4])
             ctx = "phase %d wave %d stage %d state %x" % (
                 w[1], w[8], w[9], coverage_real.state_of(s.regions))

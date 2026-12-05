@@ -39,7 +39,7 @@ def rec(frame, at=None):
     struct.pack_into("<3f", body, 0x6C, *(v * MASS for v in VEL))
     regions = {"player": bytes(player), "node": bytes(node), "node2": bytes(0x40),
                "body": bytes(body), "wave": bytes(52), "view": bytes(0x80),
-               "wave2": bytes(snap_real.WAVE2_SIZE)}
+               "wave2": bytes(snap_real.WAVE2_SIZE), "timers": bytes(snap_real.TIMERS_SIZE)}
     return snapshot.Record(frame, frame * DT, f32(DT), 0, 0.0, 0.0, 0, regions)
 
 
@@ -118,7 +118,7 @@ class Wave2Test(unittest.TestCase):
             w.close()
             header, recs = snapshot.read(path)
             recs = list(recs)
-        self.assertEqual([x["name"] for x in header["regions"]][-1], "wave2")
+        self.assertEqual([x["name"] for x in header["regions"]][-2], "wave2")
         self.assertEqual(recs[0].regions["wave2"], wave2)
         for n, _ in snap_real.REGIONS:
             self.assertEqual(recs[0].regions[n], r.regions[n] if n != "wave2" else wave2)
@@ -133,6 +133,63 @@ class Wave2Test(unittest.TestCase):
             self.assertEqual(off, o, name)
             o += n
         self.assertEqual(o, snap_real.WAVE2_SIZE)
+
+
+class TimersTest(unittest.TestCase):
+    def test_timers_region_roundtrip(self):
+        """A record carrying timers writes and reads back byte for byte, after
+        wave2; a file without the region (written before it) still reads."""
+        import random
+        import tempfile
+        rnd = random.Random(11)
+        timers = bytes(rnd.randrange(256) for _ in range(snap_real.TIMERS_SIZE))
+        r = rec(100)
+        regions = [r.regions[n] if n != "timers" else timers for n, _ in snap_real.REGIONS]
+        old = dict(HEADER, regions=[x for x in HEADER["regions"] if x["name"] != "timers"])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.snap")
+            w = snapshot.Writer(path, HEADER)
+            w.write(r.frame, r.clock, r.dt, 0, 0.0, 0.0, 0, regions)
+            w.close()
+            header, recs = snapshot.read(path)
+            recs = list(recs)
+            path = os.path.join(d, "old.snap")
+            w = snapshot.Writer(path, old)
+            w.write(r.frame, r.clock, r.dt, 0, 0.0, 0.0, 0, regions[:-1])
+            w.close()
+            _, olds = snapshot.read(path)
+            olds = list(olds)
+        self.assertEqual([x["name"] for x in header["regions"]][-1], "timers")
+        self.assertEqual(recs[0].regions["timers"], timers)
+        self.assertEqual(recs[0].regions["wave2"], r.regions["wave2"])
+        self.assertNotIn("timers", olds[0].regions)
+        self.assertEqual(olds[0].regions["wave2"], r.regions["wave2"])
+
+    def test_layout(self):
+        lay = snap_real.timers_layout()
+        self.assertEqual(list(lay), ["node_ptr", "track_ptr", "track", "board_ptr",
+                                     "board_track_ptr", "board_track"])
+        o = 0
+        for name, (off, n) in lay.items():
+            self.assertEqual(off, o, name)
+            o += n
+        self.assertEqual(o, snap_real.TIMERS_SIZE)
+
+    def test_read_timers_follows_pointers(self):
+        from test_hpin import game
+        g, m = game()
+        player = bytearray(0x2000)
+        struct.pack_into("<I", player, 0x08, 0x500000)        # the rider node
+        struct.pack_into("<I", player, 0xE1C, 0)              # no board object
+        m.put(0x500000 + 0xDC, struct.pack("<I", 0x510000))   # its track 0
+        m.put(0x510000 + 0x48, struct.pack("<3f", 0.5, 1 / 60, 1.25))
+        b = snap_real.read_timers(g, bytes(player))
+        lay = snap_real.timers_layout()
+        at = lambda n: b[lay[n][0]:lay[n][0] + lay[n][1]]
+        self.assertEqual(struct.unpack("<2I", b[:8]), (0x500000, 0x510000))
+        self.assertEqual(struct.unpack_from("<3f", at("track"), 0x48), (0.5, f32(1 / 60), 1.25))
+        self.assertEqual(at("board_ptr") + at("board_track_ptr"), bytes(8))
+        self.assertEqual(at("board_track"), bytes(snap_real.TRACK_SIZE))   # null: zeros
 
 
 class QueryTapTest(unittest.TestCase):

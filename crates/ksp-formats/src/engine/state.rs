@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use crate::snapshot::{Header, NO_RIDER, Record};
+use crate::snapshot::{Header, Record, NO_RIDER};
 
 /// The field map, a copy of `tools/compare/field_map.json`.
 pub const FIELD_MAP_JSON: &str = include_str!("field_map.json");
@@ -64,6 +64,11 @@ pub struct Frame {
     pub h: f32,
     pub frame: u32,
     pub flags: u32,
+    /// The `timers` region (SNAPSHOT.md, TAKEOFF.md): the rider node's and the
+    /// board object's animation track 0, whose time gates the stand-up, the
+    /// respawn and the other clip-timed exits. `None` for files recorded
+    /// before the region existed.
+    pub timers: Option<Vec<u8>>,
 }
 
 /// One entry of the field map: where a named word lives.
@@ -272,6 +277,7 @@ pub fn frame_from(header: &Header, record: &Record) -> Option<Frame> {
         dt: record.dt,
         frame: record.frame,
         flags: record.flags,
+        timers: record.region(header, "timers").map(<[u8]>::to_vec),
     })
 }
 
@@ -458,6 +464,24 @@ pub(crate) mod tests {
             ..g.wave.clone()
         };
         assert_eq!(without, f.wave);
+    }
+
+    #[test]
+    fn old_files_have_no_timers() {
+        // A file recorded before `timers` existed reads with `timers` None;
+        // one with the region carries its bytes, and nothing else changes.
+        let f = sample_frame();
+        assert_eq!(f.timers, None);
+        let mut h = header();
+        h.regions.push(Region {
+            name: "timers".into(),
+            size: 4,
+        });
+        let mut r = record(0);
+        r.regions.push(vec![9, 8, 7, 6]);
+        let g = frame_from(&h, &r).unwrap();
+        assert_eq!(g.timers.as_deref(), Some(&[9u8, 8, 7, 6][..]));
+        assert_eq!(Frame { timers: None, ..g }, f);
     }
 
     #[test]

@@ -6,6 +6,8 @@
         --out captures/compare/snap/coverage_sebastian_1.snap [--trials 5]
     python3 tools/compare/coverage_real.py --query --beach sebastian \\
         --out captures/compare/snap/query_sebastian_1.snap [--no-paddle]
+    python3 tools/compare/coverage_real.py --takeoff --beach sebastian --max-mb 300 \\
+        --out captures/compare/snap/takeoff_sebastian_1.snap [--min-cycles 24]
     python3 tools/compare/coverage_real.py --summary FILE.snap ...
 
 Root inside WSL; the game must be running in a free surf. Attaches with
@@ -852,6 +854,132 @@ def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=300
     return n, lives, riding
 
 
+# --- the take-off corpus ----------------------------------------------------
+
+TAKEOFF = (2, 3, 4, 5, 6, 7, 0x0E, 0x0F)     # prone, paddling, stand-up, F-release
+
+
+class TakeoffSteer:
+    """Keys for the take-off corpus (TAKEOFF.md): prone, a random plan of
+    paddling (Up, now and then with Left/Right or Down, or nothing) and then F
+    for 1-30 frames; in the stand-up, random arrows and now and then J or F;
+    standing, `ride` frames of random arrows with F taps (an F release is the
+    0xe jump), then Down with a random turn until the wipe-out; in 0x54
+    nothing."""
+
+    def __init__(self, rng, ride=(40, 120)):
+        self.rng, self.ride = rng, ride
+        self.plan, self.at, self.key = [], 0, None
+        self.riding = 0
+
+    def _prone_plan(self):
+        r = self.rng
+        out = []
+        for _ in range(r.choice([1, 1, 2])):
+            k = r.choice([[], ["Up"], ["Up"], ["Up"], ["Up", "Left"], ["Up", "Right"],
+                          ["Left"], ["Right"], ["Down"]])
+            out += [k] * r.choice([10, 30, 60, 90])
+        return out + [["f"]] * r.choice([1, 3, 12, 30]) + [[]] * r.choice([0, 5, 20])
+
+    def _ride_plan(self):
+        r = self.rng
+        if self.riding >= self.limit:
+            return [["Down", r.choice(["Left", "Right"])]] * r.randint(20, 90)
+        k = r.choice([[], ["Left"], ["Right"], ["f"], ["f", "Left"], ["f", "Right"],
+                      ["Up"], ["Left", "Up"], ["Right", "Up"]])
+        return [k] * r.randint(5, 40)
+
+    def keys(self, s):
+        if s.regions is None:
+            return []
+        st = state_of(s.regions)
+        key = ("prone" if st in (3, 4, 5, 6, 7) else "stand" if st == 2 else
+               "wiped" if st == 0x54 else "ride")
+        if key != self.key:
+            self.key, self.plan, self.at = key, [], 0
+            if key == "ride":
+                self.riding, self.limit = 0, self.rng.randint(*self.ride)
+        if self.at >= len(self.plan):
+            self.at = 0
+            if key == "prone":
+                self.plan = self._prone_plan()
+            elif key == "stand":
+                self.plan = [self.rng.choice([[], [], ["Left"], ["Right"], ["Up"], ["j"],
+                                              ["f"]])] * self.rng.randint(5, 30)
+            elif key == "ride":
+                self.plan = self._ride_plan()
+            else:
+                self.plan = [[]]
+        if key == "ride":
+            self.riding += 1
+        k = self.plan[self.at]
+        self.at += 1
+        return k
+
+
+def takeoff_ride(rig, rec, rng, log, min_cycles=24, max_records=8000, after=20, before=30,
+                 max_frames=400000):
+    """The take-off corpus: TakeoffSteer drives the rider round respawn ->
+    prone/paddling -> stand-up -> riding -> wipe-out. Recorded: every stop in
+    a TAKEOFF state, the `after` stops that follow one, and the last `before`
+    stops of each 0x54 (buffered, written when it ends); the rest of the
+    riding and of the wipe-out is skipped, so `frame` has gaps. A cycle is a
+    respawn (0x54 -> 4) that reaches the stand-up's exit (2 -> anything).
+    Stops at `min_cycles` cycles or `max_records` records. Nothing is placed:
+    the only writes are the idle-timer reset and the pause menu's J, and the
+    next record written after one is WRITTEN."""
+    steer = TakeoffSteer(rng)
+    s = rig.unpause()
+    n = cycles = 0
+    respawned = False
+    since = after + 1
+    tail = []
+    written = True                   # the fixed-step bit was set before
+    prev_st = None
+    for _ in range(max_frames):
+        st = state_of(s.regions) if s.regions is not None else None
+        if st is not None and prev_st is not None and st != prev_st:
+            if prev_st == 0x54 and st == 4:
+                respawned = True
+            if prev_st == 2 and respawned:
+                cycles += 1
+                respawned = False
+                log("  cycle %d at frame %d (%d records)" % (cycles, s.frame, n))
+        if st in TAKEOFF:
+            since = 0
+        else:
+            since += 1
+        keep = st in TAKEOFF or since <= after
+        if st == 0x54 and not keep:
+            tail.append(s)
+            del tail[:-before]
+        else:
+            if tail and st != 0x54:
+                for t in tail:
+                    rec.write(t, written=written)
+                    written = False
+                    n += 1
+                tail = []
+            if keep:
+                rec.write(s, written=written)
+                written = False
+                n += 1
+                rec.w.flush()
+        if cycles >= min_cycles or n >= max_records:
+            break
+        prev_st = st
+        if rig.unidle(s):
+            written = True
+        if s.flags & snapshot.PAUSED:
+            rig.unpause()
+            written = True
+        rig.keys(steer.keys(s))
+        rig.step()
+        s = rig.stop()
+    rig.keys([])
+    return n, cycles
+
+
 def query_summary(path):
     """Per file: records, rider records per state, wave lives, phases and
     stages seen, and the query tap's request against the recorded query."""
@@ -936,6 +1064,10 @@ def main():
                     help="--query: stop once the file would pass this many MB")
     ap.add_argument("--no-paddle", action="store_true",
                     help="--query: stand straight away when prone (more riding per record)")
+    ap.add_argument("--takeoff", action="store_true",
+                    help="record the take-off corpus (--beach, --out; --max-mb caps it)")
+    ap.add_argument("--min-cycles", type=int, default=24,
+                    help="--takeoff: respawn -> stand-up cycles to record")
     ap.add_argument("--summary", nargs="+", metavar="SNAP",
                     help="offline: the wave-query corpus summary of recorded files")
     a = ap.parse_args()
@@ -982,6 +1114,31 @@ def main():
         finally:
             rig.close()
         print(json.dumps(query_summary(a.out)))
+        return
+    if a.takeoff:
+        rng = random.Random(a.seed)
+        rig = Rig()
+        try:
+            name = tap_real.beach_name(rig.p) or ""
+            if a.beach and a.beach.upper() not in name.upper():
+                raise RuntimeError("the session is at %s, not %s" % (name, a.beach))
+            rec = Recorder(a.out, name, H_NOTE + "coverage_real.py --takeoff: TakeoffSteer "
+                           "(random paddling and F when prone, random arrows and F taps "
+                           "standing, then Down to the wipe-out); recorded only in the "
+                           "take-off states %s, the 20 stops after them and the last 30 "
+                           "stops of each 0x54, so frames have gaps; nothing placed "
+                           "(seed %d, %d cycles asked, capped at %g MB)." % (
+                               ", ".join("%x" % x for x in TAKEOFF), a.seed, a.min_cycles,
+                               a.max_mb))
+            try:
+                size = sum(n for _, n in snap_real.REGIONS) + 28
+                cap = int(a.max_mb * 1e6 // size) if a.max_mb else 8000
+                n, cycles = takeoff_ride(rig, rec, rng, print, a.min_cycles, cap)
+            finally:
+                rec.close()
+            print("%d records, %d cycles -> %s" % (n, cycles, a.out))
+        finally:
+            rig.close()
         return
     if a.only:
         SITUATIONS[:] = a.only
