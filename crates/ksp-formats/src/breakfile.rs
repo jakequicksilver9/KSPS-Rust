@@ -44,7 +44,8 @@
 //! keyframe.field_at_0 = iVar4;
 //! ```
 //!
-//! `3.051851e-05` is 1/32768, so that is a uniform value in [0, 1) walked
+//! `3.051851e-05` is `[0x62e364]` = `0x38000100` = f32(1/32767), so that is a
+//! uniform value in [0, 1] (the top draw, 32767, gives 1.0) walked
 //! against the **cumulative** weights: roulette-wheel sampling. Exactly one
 //! mode fires per break, chosen at random with the authored odds, and the
 //! index is written into the keyframe's first dword.
@@ -323,7 +324,8 @@ pub const NO_MODE: usize = 6;
 ///
 /// A plain linear congruential generator with the constants `rand` has used
 /// since V7 Unix. The engine takes bits 16..30 of the state and scales by
-/// 1/32768, so a draw is a 15-bit value in [0, 1).
+/// `[0x62e364]` = `0x38000100` = f32(1/32767) (WAVE_TIMELINE.md section 3,
+/// "Rolls"), so a draw is a 15-bit value in [0, 1]: the top draw is 1.0.
 ///
 /// Reproducing it exactly matters: which break a wave uses is one of these
 /// draws, so a faithful reimplementation has to roll the same numbers in the
@@ -343,7 +345,24 @@ impl Lcg {
     pub fn next_unit(&mut self) -> f32 {
         self.state = self.state.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
         let bits = (self.state >> 16) & 0x7fff;
-        bits as f32 * (1.0 / 32768.0)
+        bits as f32 * ROLL_SCALE
+    }
+
+    /// The raw 15-bit draw (bits 16..30 of the stepped state).
+    pub fn next_draw(&mut self) -> u32 {
+        self.state = self.state.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
+        (self.state >> 16) & 0x7fff
+    }
+}
+
+/// `[0x62e364]`: the roll scale, f32(1/32767) (`0x38000100`), not 1/32768.
+pub const ROLL_SCALE: f32 = f32::from_bits(0x3800_0100);
+
+#[cfg(test)]
+mod lcg_scale_tests {
+    #[test]
+    fn roll_scale_is_the_images_constant() {
+        assert_eq!(super::ROLL_SCALE, (1.0f64 / 32767.0) as f32);
     }
 }
 
@@ -651,7 +670,10 @@ mod tests {
         assert!((frac(Mode::Rush as usize) - 0.10).abs() < 0.01, "{hits:?}");
         assert!((frac(Mode::Surge as usize) - 0.70).abs() < 0.01, "{hits:?}");
         assert!((frac(Mode::Tongue as usize) - 0.20).abs() < 0.01, "{hits:?}");
-        assert_eq!(hits[NO_MODE], 0, "a total of 1.0 always fires");
+        // A total of 1.0 fires on every draw but the top one: 32767 scales
+        // to r = 1.0 exactly and equality does not win (WAVE_TIMELINE.md
+        // section 3), about one draw in 32768.
+        assert!(hits[NO_MODE] * 32768 <= 3 * N, "{hits:?}");
     }
 
     #[test]
@@ -690,16 +712,17 @@ mod tests {
 
     #[test]
     fn the_generator_matches_the_engines_constants() {
-        // seed * 0x41c64e6d + 0x3039, then bits 16..30 over 32768.
+        // seed * 0x41c64e6d + 0x3039, then bits 16..30 times f32(1/32767).
         let mut rng = Lcg::new(1);
         let first = rng.next_unit();
         assert_eq!(rng.state, 1u32.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039));
-        assert_eq!(first, ((rng.state >> 16) & 0x7fff) as f32 / 32768.0);
-        // Every draw is a 15-bit fraction, so strictly inside [0, 1).
+        assert_eq!(first, ((rng.state >> 16) & 0x7fff) as f32 * ROLL_SCALE);
+        // Every draw is a 15-bit fraction of 32767, so inside [0, 1].
         for _ in 0..10_000 {
             let v = rng.next_unit();
-            assert!((0.0..1.0).contains(&v), "draw {v}");
+            assert!((0.0..=1.0).contains(&v), "draw {v}");
         }
+        assert_eq!(32767.0 * ROLL_SCALE, 1.0);
     }
 }
 

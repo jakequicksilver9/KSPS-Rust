@@ -325,6 +325,14 @@ pub struct WaveSetup {
     /// Clip id to the `PELVIS` node's position stream, from the same files
     /// (the pelvis bone the wipe-out reads, LIMITS.md 3.5).
     pub clip_pelvis: Option<std::sync::Arc<std::collections::BTreeMap<u16, crate::anmx::Stream>>>,
+    /// The row's whole `WAVEDATA.DAT` record, as the wave build copies it
+    /// (`wave2 +0x68dc`, slot `i` at `+4i`): the timeline's speeds and grid
+    /// scales (WAVE_TIMELINE.md section 2) and the words the rider reads.
+    /// `None` from [`WaveSetup::build`].
+    pub wavedata: Option<crate::wavedata::Record>,
+    /// How many `wave` rows the `.BEACH` has (`[0x952a28]`, the respawn's
+    /// wave cycle). [`WaveSetup::build`] gives `wave_slot + 1`.
+    pub beach_rows: u32,
 }
 
 /// Marker column parameters for records 15, 17 and 40 (WAVE_QUERY.md).
@@ -419,6 +427,8 @@ impl WaveSetup {
             .and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
         let mut setup = WaveSetup::build(want, wave_slot, row, grid, breaks, osc, speeds);
         setup.beach_row = beach_row;
+        setup.wavedata = Some(rec.clone());
+        setup.beach_rows = rows.len() as u32;
         setup.crash_table = super::limits::load_crash_table(game_dir);
         setup.clip_lengths = super::takeoff::load_clip_lengths(game_dir);
         setup.clip_roots = super::takeoff::load_clip_roots(game_dir);
@@ -537,6 +547,8 @@ impl WaveSetup {
             clip_lengths: None,
             clip_roots: None,
             clip_pelvis: None,
+            wavedata: None,
+            beach_rows: wave_slot + 1,
         }
     }
 
@@ -657,8 +669,24 @@ impl Globals {
 // The breaking line, FUN_005be2b0
 // ---------------------------------------------------------------------------
 
-/// Slot 2 of a mode object: `(curve(t) + x) - t`.
-fn slot2(obj: &ModeObject, mode: u32, g: &Globals, x: f32) -> f32 {
+/// The span slot 2 reads: through a static pointer that the first caller of
+/// each function body sets (`0xcd468c` in `0x5c6df0`, Rush and BigRush;
+/// `0xcd4694` in `0x5c6c40`, Surge .. BigTongue). The wave build runs the
+/// modes in order, so it is Rush's span for modes 0 and 1 and Surge's for
+/// 2..5 (WAVE_TIMELINE.md section 5.3: only that reproduces the recorded
+/// BigRush and BigSurge column distributions).
+pub fn cached_span(setup: &WaveSetup, mode: u32) -> f32 {
+    let first = if mode <= 1 { 0 } else { 2 };
+    setup
+        .modes
+        .get(first)
+        .or_else(|| setup.modes.get(mode as usize))
+        .map_or(0.0, |o| o.curve.span())
+}
+
+/// Slot 2 of a mode object: `(curve(t) + x) - t`, with the cached `span`
+/// ([`cached_span`]).
+fn slot2(obj: &ModeObject, mode: u32, g: &Globals, x: f32, span: f32) -> f32 {
     let k = g.stage_k;
     let rush = mode <= 1;
     let s = match g.stage {
@@ -667,11 +695,6 @@ fn slot2(obj: &ModeObject, mode: u32, g: &Globals, x: f32) -> f32 {
         5 => k + 1.0,
         _ => 1.0,
     };
-    // WAVE_QUERY.md does not say so, but slot 2 reads the span through a
-    // pointer it caches on its first call (`0xcd468c` / `0xcd4694`), so it is
-    // the span of the first object that ever ran that body. Here it is the
-    // object's own; see the Task 3 report.
-    let span = obj.curve.span();
     let u = (x - obj.origin) + (s - 1.0) * span;
     let t = if u.is_nan() {
         span
@@ -687,8 +710,9 @@ fn slot2(obj: &ModeObject, mode: u32, g: &Globals, x: f32) -> f32 {
 }
 
 /// Slot 1: the stage blend over slot 2.
-fn slot1(obj: &ModeObject, mode: u32, g: &Globals, x: f32) -> f32 {
+fn slot1(obj: &ModeObject, mode: u32, g: &Globals, x: f32, span: f32) -> f32 {
     let k = g.stage_k;
+    let slot2 = |obj: &ModeObject, mode: u32, g: &Globals, x: f32| slot2(obj, mode, g, x, span);
     let ease_out = |x: f32| {
         let w = 1.0 - k;
         let c = slot2(obj, mode, g, x);
@@ -730,7 +754,7 @@ pub fn breaking_line(setup: &WaveSetup, g: &Globals, x: f32) -> f32 {
     let mut cur = v;
     if g.stage != 0 {
         if let Some(obj) = setup.modes.get(g.mode as usize) {
-            let m = slot1(obj, g.mode, g, v);
+            let m = slot1(obj, g.mode, g, v, cached_span(setup, g.mode));
             cur = if m < xlo {
                 xlo
             } else if m > xhi {
@@ -955,6 +979,22 @@ impl Request {
 /// `0x68455c` in the image.
 pub const ITER_CAP_START: u32 = 25;
 
+thread_local! {
+    static LAST_CAP: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The global iteration cap `0x68455c` as the last [`solve`] on this thread
+/// left it (`None` when no solve ran since the last call), then reset. The
+/// rider step reads the cap from the previous frame's `wave2`
+/// (`World::prev_wave`); a session carries it forward with this.
+pub fn take_iter_cap() -> Option<u32> {
+    LAST_CAP.with(|c| c.take())
+}
+
+fn put_iter_cap(cap: u32) {
+    LAST_CAP.with(|c| c.set(Some(cap)));
+}
+
 /// Everything one call writes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Solved {
@@ -1008,6 +1048,7 @@ pub fn solve(setup: &WaveSetup, g: &Globals, req: &Request) -> Solved {
     // The gate.
     let inside = |v: f32, lo: f32, hi: f32| v < hi && v > lo;
     if !(inside(p[0], setup.xlo, setup.xhi) && inside(p[2], setup.zlo, setup.zhi)) {
+        put_iter_cap(cap);
         return Solved {
             hit: SurfaceHit {
                 surface_point: [p[0], 0.0, p[2]],
@@ -1284,6 +1325,7 @@ pub fn solve(setup: &WaveSetup, g: &Globals, req: &Request) -> Solved {
         sec_val(&buf, knots, n, Y3, t_ride),
         sec_val(&buf, knots, n, Z3, t_ride),
     ];
+    put_iter_cap(cap);
 
     Solved {
         hit: SurfaceHit {

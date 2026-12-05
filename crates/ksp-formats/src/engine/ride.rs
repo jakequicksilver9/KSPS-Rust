@@ -500,48 +500,7 @@ pub(crate) fn ride_step_timers(
     h: f32,
     world: &World,
 ) -> Option<(RiderState, Option<Vec<u8>>)> {
-    let setup = world.setup?;
-    let beach = Beach::from_row(setup.beach_row.as_ref()?)?;
-    let flip = wave_word(&world.wave.raw, W_FLIP) & 0xff != 0;
-    let src = if world.wave.extra.is_some() {
-        Source::Port(setup, Globals::from_wave(setup, world.wave))
-    } else {
-        Source::Oracle(world.oracle?)
-    };
-    let mut s = Sim {
-        pl: now.raw_player.clone(),
-        bd: now.raw_body.clone(),
-        sx: inputs.stick_x,
-        sy: inputs.stick_y,
-        buttons: inputs.buttons,
-        prev_buttons: world.prev_buttons,
-        h,
-        beach,
-        markers: Markers::build(setup, flip),
-        box_: [setup.xlo, setup.xhi, setup.zlo, setup.zhi],
-        world,
-        src,
-        node_rows: [[0.0; 3]; 3],
-        node_t: [0.0; 3],
-        done: false,
-        now_node: now.pos,
-        now_rot: now.rot,
-        track_start: world.timers.and_then(super::limits::Track::read),
-        clip_start: now
-            .raw_player
-            .get(0x210..0x212)
-            .map_or(u16::MAX, |s| u16::from_le_bytes([s[0], s[1]])),
-        node_kept: false,
-        pelvis_ran: false,
-        clip_set: false,
-        crashed_now: false,
-        bone_oracle: false,
-        rider_rot: None,
-        track: world.timers.and_then(super::limits::Track::read),
-        timers_out: world.timers.map(<[u8]>::to_vec),
-        jump_node: false,
-    };
-    s.node_from_body();
+    let mut s = Sim::new(now, inputs, h, world)?;
     let steer = s.u(p::STEER_MODE);
     if steer == 8 || (steer == 2 && !s.airborne()) {
         // The flight (`FUN_004b58f0`) and the jump (`FUN_004b50e0`) leave
@@ -558,6 +517,80 @@ pub(crate) fn ride_step_timers(
         tr.write(timers.get_or_insert_with(Vec::new));
     }
     Some((s.finish(now), timers))
+}
+
+/// The respawn routine on its own: `FUN_004b0110` and `FUN_004cbf80`'s
+/// writes and the state entry of its h = 0 update (LIMITS.md 4.1,
+/// SESSION_START.md section 1), as [`Sim::respawn`] runs them inside the
+/// board update. Nothing advances the controller. A session runs the h = 0
+/// player update itself afterwards (`step_with_timers` with `h = 0`) for the
+/// board update's outputs. `None` when the world lacks what the step needs.
+pub(crate) fn respawn_routine(
+    now: &RiderState,
+    world: &World,
+) -> Option<(RiderState, Option<Vec<u8>>)> {
+    let none = Inputs {
+        stick_x: 0.0,
+        stick_y: 0.0,
+        buttons: 0,
+    };
+    let mut s = Sim::new(now, &none, 0.0, world)?;
+    s.respawn();
+    let mut timers = s.timers_out.take();
+    if let Some(tr) = s.track {
+        tr.write(timers.get_or_insert_with(Vec::new));
+    }
+    Some((s.finish(now), timers))
+}
+
+impl<'a> Sim<'a> {
+    /// The frame's simulator at record N (`now`), the board node as the
+    /// previous frame's mirror left it.
+    fn new(now: &RiderState, inputs: &Inputs, h: f32, world: &'a World<'a>) -> Option<Sim<'a>> {
+        let setup = world.setup?;
+        let beach = Beach::from_row(setup.beach_row.as_ref()?)?;
+        let flip = wave_word(&world.wave.raw, W_FLIP) & 0xff != 0;
+        let src = if world.wave.extra.is_some() {
+            Source::Port(setup, Globals::from_wave(setup, world.wave))
+        } else {
+            Source::Oracle(world.oracle?)
+        };
+        let mut s = Sim {
+            pl: now.raw_player.clone(),
+            bd: now.raw_body.clone(),
+            sx: inputs.stick_x,
+            sy: inputs.stick_y,
+            buttons: inputs.buttons,
+            prev_buttons: world.prev_buttons,
+            h,
+            beach,
+            markers: Markers::build(setup, flip),
+            box_: [setup.xlo, setup.xhi, setup.zlo, setup.zhi],
+            world,
+            src,
+            node_rows: [[0.0; 3]; 3],
+            node_t: [0.0; 3],
+            done: false,
+            now_node: now.pos,
+            now_rot: now.rot,
+            track_start: world.timers.and_then(super::limits::Track::read),
+            clip_start: now
+                .raw_player
+                .get(0x210..0x212)
+                .map_or(u16::MAX, |s| u16::from_le_bytes([s[0], s[1]])),
+            node_kept: false,
+            pelvis_ran: false,
+            clip_set: false,
+            crashed_now: false,
+            bone_oracle: false,
+            rider_rot: None,
+            track: world.timers.and_then(super::limits::Track::read),
+            timers_out: world.timers.map(<[u8]>::to_vec),
+            jump_node: false,
+        };
+        s.node_from_body();
+        Some(s)
+    }
 }
 
 impl Sim<'_> {
@@ -1232,9 +1265,13 @@ impl Sim<'_> {
             wb(&mut self.pl, p::OK2, 0);
         } else {
             solved = self.main_query(request, warm, d1, d2, self.pos());
+            // `0x182c` and `0x1838` hold the query's normal and the previous
+            // one (every recording: `0x182c` equals `0xd60` after the
+            // update; LIMITS.md 3.6 reads `0x1838` as a normal).
             let prev = rv(&self.pl, p::SOLVED_COPY);
             wv(&mut self.pl, p::SOLVED_COPY_PREV, prev);
-            wv(&mut self.pl, p::SOLVED_COPY, solved);
+            let n = rv(&self.pl, p::NORMAL);
+            wv(&mut self.pl, p::SOLVED_COPY, n);
             height = (off[1] + pos[1]) - solved[1];
             if !self.wiped() && self.state() != 7 {
                 lip = self.lip_routine();

@@ -113,6 +113,9 @@ const M_LIP28: (usize, f32, f32) = (0x28, 4.6, 9.0);
 const M_FLOOR: (usize, f32, f32) = (0x30, 7.0, 2.2);
 const M_RESPAWN: (usize, f32, f32) = (0x33, 9.2, 4.0);
 
+/// The marker records these arms read (index, column, row).
+pub const LIMIT_MARKERS: [(usize, f32, f32); 4] = [M_DUCK, M_LIP28, M_FLOOR, M_RESPAWN];
+
 /// The blend every limits clip call passes (`0x3e99999a`).
 const CLIP_BLEND: f32 = 0.3;
 /// `0x63390c`: cos 7.5 degrees, the settle's restart turn.
@@ -578,6 +581,10 @@ impl Sim<'_> {
             return self.track.is_none_or(|tr| tr.finished());
         }
         let Some(o) = self.oracle() else {
+            // No controller and no recording: the clip never ends.
+            if !matches!(fallback, Fallback::None) {
+                note("unported:clip end (no controller)");
+            }
             return false;
         };
         let o_clip = o
@@ -1266,6 +1273,16 @@ impl Sim<'_> {
             wu(&mut self.pl, q::P18D4, 0x144);
             wu(&mut self.pl, q::P18D8, 0x60);
         }
+        // The label, always, before the h = 0 update (`0x4cc0a4`,
+        // `0x4cc0cd`; SESSION_START.md section 1): the state entry below
+        // overwrites it (state 5: clip `0xff`), or sets the same clip
+        // (state 4: `0x18d4`, `0x144`).
+        if let Some(s) = self.pl.get_mut(q::CLIP..q::CLIP + 2) {
+            s.copy_from_slice(&0x144u16.to_le_bytes());
+        }
+        if let Some(s) = self.pl.get_mut(q::CLIP2..q::CLIP2 + 2) {
+            s.copy_from_slice(&0x60u16.to_le_bytes());
+        }
         // Its player update with h = 0 (`0x4cc12b`) runs the state machine:
         // the state-4 entry starts the get-up clip held in `0x18d4` (blend
         // 0) and sets `0x30 := 4` (TAKEOFF.md 3.5). Its body step and board
@@ -1279,13 +1296,6 @@ impl Sim<'_> {
             self.prone();
             self.h = h;
             self.done = done;
-        }
-        // The label, always, after the entry (`0x4cc0a4`, `0x4cc0cd`).
-        if let Some(s) = self.pl.get_mut(q::CLIP..q::CLIP + 2) {
-            s.copy_from_slice(&0x144u16.to_le_bytes());
-        }
-        if let Some(s) = self.pl.get_mut(q::CLIP2..q::CLIP2 + 2) {
-            s.copy_from_slice(&0x60u16.to_le_bytes());
         }
         self.set_u(q::WIPE_PHASE, 0);
         self.set_f(q::P1D8, 0.001);

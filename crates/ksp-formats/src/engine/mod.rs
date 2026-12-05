@@ -5,11 +5,14 @@ pub mod freerun;
 pub mod limits;
 pub mod ride;
 pub mod score;
+pub mod session;
 pub mod state;
 pub mod step;
 pub mod surface;
 pub mod takeoff;
+pub mod timeline;
 
 pub use state::{Frame, Inputs, RiderState, WaveGlobals, WaveQuery, frame_from};
 pub use step::{World, oracle_reads, step, step_with_timers};
+pub use session::Session;
 pub use surface::{SurfaceHit, WaveSetup, query};

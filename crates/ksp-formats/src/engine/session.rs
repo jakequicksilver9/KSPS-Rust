@@ -1,0 +1,544 @@
+//! A free-surf session from the shipped game files alone: the wave timeline
+//! ([`super::timeline`]) and the rider step ([`super::step`]) run together,
+//! one fixed 1/60 frame at a time, the way the game's session update runs
+//! them (the wave ticks first, then the rider; a respawn's wave start comes
+//! after the rider in the same frame).
+//!
+//! The first frame is the respawn routine's output (`FUN_00514420`,
+//! `tools/compare/SESSION_START.md`): wave slot 0, state 5 (lying still), the
+//! respawn point, then the h = 0 player update for the surface query's
+//! outputs. The words the account labels FITTED or MEASURED (no source in the
+//! binary) are the account's values, and say so below.
+//!
+//! What the recordings fed the step (`ORACLE-FED`) has a play behaviour here:
+//! the session never has a next record, so `World::oracle` is `None` and each
+//! path takes its port's own prediction where it has one, else holds the
+//! value it had; every firing is a note ([`Session::notes`]):
+//!
+//! - `flight_orientation` (`FUN_004d5bc0` in the flight): rows held;
+//!   `unported:flight orientation (FUN_004d5bc0)`.
+//! - `jump_settle` (the `0xe` settle, `FUN_004d5bc0`): rows held;
+//!   `unported:0xe settle (FUN_004d5bc0)`.
+//! - `duck_ratio` (`0x47`): the ratio's upper clamp 0.8;
+//!   `unported:0x47 ratio (no oracle; 0.8)`.
+//! - `pelvis_bone`: the posed bone (`clip_pelvis`) when it can be posed,
+//!   else the rider node; the water entry from the computed test;
+//!   `unported:pelvis bone (...)`.
+//! - `anim_offset`, `clip_finished`: the session always carries the
+//!   controller (`timers`), so the port's own values; without one, 0 and
+//!   "not finished" (`unported:clip end (no controller)`).
+//! - the query outputs (`query_point` .. `tube_refused`, `pelvis_query`,
+//!   `flight_query`): never, the session's wave always has a `wave2` region,
+//!   so the ported solve runs.
+//!
+//! A state the step does not port holds the rider (note
+//! `not ported: state 0xNN`); after 120 such ticks the ported respawn
+//! routine respawns it, as the game's wiped branch would.
+
+use std::path::Path;
+
+use super::limits::LIMIT_MARKERS;
+use super::ride::{self, Markers};
+use super::state::{Frame, Inputs, RiderState, WaveGlobals};
+use super::step::{World, ported, step_with_timers};
+use super::surface::{self, WaveSetup};
+use super::takeoff::TAKEOFF_MARKERS;
+use super::timeline::{DT, Rolls, Timeline, w2};
+use crate::Result;
+
+/// Ticks a rider may spend in a state the step does not port before the
+/// session respawns it (two seconds).
+pub const UNPORTED_RESPAWN_TICKS: u32 = 120;
+
+/// `wave2` offsets of the wave build's products the rider reads
+/// (SNAPSHOT.md).
+const W2_GRID_BOX: usize = 0x190;
+const W2_MARKERS: usize = 0x4d74;
+const W2_WAVEDATA: usize = 0x68dc;
+const W2_ITER_CAP: usize = 0x4;
+
+/// The player and body regions' sizes, as the recorder takes them.
+const PLAYER_LEN: usize = 0x2000;
+const BODY_LEN: usize = 0x100;
+
+/// How the generator is reseeded at each respawn's wave start.
+#[derive(Debug, Clone, Copy)]
+enum Reseed {
+    /// From the system clock, as the game reseeds from
+    /// `QueryPerformanceCounter` (`0x4da11b`).
+    Clock,
+    /// A fixed sequence: each reseed is the next draw of a generator
+    /// seeded with the session's seed, so a run is reproducible.
+    Fixed(u32),
+}
+
+pub struct Session {
+    /// One per `.BEACH` row.
+    setups: Vec<WaveSetup>,
+    timeline: Timeline,
+    wave: WaveGlobals,
+    rider: RiderState,
+    timers: Option<Vec<u8>>,
+    prev_buttons: u32,
+    notes: Vec<String>,
+    unported: u32,
+    reseed: Reseed,
+    seeds: Vec<u32>,
+}
+
+fn clock_seed() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0x2545_f491, |d| d.as_nanos() as u32)
+}
+
+fn load_setups(game_dir: &Path, beach: &str) -> Result<Vec<WaveSetup>> {
+    let first = WaveSetup::load(game_dir, beach, 0)?;
+    let n = first.beach_rows;
+    let mut v = vec![first];
+    for w in 1..n {
+        v.push(WaveSetup::load(game_dir, beach, w)?);
+    }
+    Ok(v)
+}
+
+fn put_f(b: &mut [u8], o: usize, v: f32) {
+    b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+fn put_u(b: &mut [u8], o: usize, v: u32) {
+    b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+fn put_v(b: &mut [u8], o: usize, v: [f32; 3]) {
+    for (i, x) in v.iter().enumerate() {
+        put_f(b, o + 4 * i, *x);
+    }
+}
+
+/// The wave build's products the rider reads, into a `wave2` region: the
+/// grid box, the marker records the ported arms read (column, row, point;
+/// `FUN_005bcda0` as `WaveSetup::marker_point` rebuilds it), and the row's
+/// `WAVEDATA.DAT` record.
+fn write_build(setup: &WaveSetup, flip: bool, e: &mut Vec<u8>) {
+    if e.len() < w2::LEN {
+        e.resize(w2::LEN, 0);
+    }
+    for (i, v) in [setup.xlo, setup.xhi, setup.zlo, setup.zhi]
+        .iter()
+        .enumerate()
+    {
+        put_f(e, W2_GRID_BOX + 4 * i, *v);
+    }
+    let records = Markers::records()
+        .into_iter()
+        .chain(LIMIT_MARKERS)
+        .chain(TAKEOFF_MARKERS)
+        .chain([(0x1d, 13.0, 9.0)]);
+    for (idx, col, row) in records {
+        let o = W2_MARKERS + 32 * idx;
+        put_f(e, o, col);
+        put_f(e, o + 4, row);
+        put_v(e, o + 8, setup.marker_point(col, row, flip));
+    }
+    if let Some(rec) = &setup.wavedata {
+        for (i, v) in rec.values.iter().enumerate() {
+            let bits = match v {
+                crate::wavedata::Value::Float(f) => f.to_bits(),
+                crate::wavedata::Value::Int(n) => *n as u32,
+                crate::wavedata::Value::Color(c) => *c,
+            };
+            put_u(e, W2_WAVEDATA + 4 * i, bits);
+        }
+    }
+}
+
+/// `FUN_004ae080` (the wave start's player hook): `M+0xa94 :=` the unit flat
+/// direction from marker `0x17` to marker `0x1d`, `M+0xaa0 := ±(a × up)`,
+/// minus when the break flag is set (SESSION_START.md section 3, AXIS).
+fn write_axes(setup: &WaveSetup, flip: bool, pl: &mut [u8]) {
+    let m17 = setup.marker_point(11.0, 9.0, flip);
+    let m1d = setup.marker_point(13.0, 9.0, flip);
+    let d = [m1d[0] - m17[0], m1d[2] - m17[2]];
+    let n = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let a = [d[0] / n, 0.0, d[1] / n];
+    // a x up = (-a.z, 0, a.x).
+    let c = if flip {
+        [a[2], 0.0, -a[0]]
+    } else {
+        [-a[2], 0.0, a[0]]
+    };
+    put_v(pl, 0xe00, a);
+    put_v(pl, 0xe0c, c);
+}
+
+/// The rider as the level load leaves it, before the session start's
+/// respawn routine: the constructors, the motion object's init, the surfer
+/// and `FUN_004cbf80`'s writes (SESSION_START.md section 2), with the
+/// account's values (`tools/compare/checks/session/account.py`, fresh
+/// column) for every word the engine reads. Everything else is 0 (the game
+/// leaves uninitialised heap there).
+fn fresh_rider() -> RiderState {
+    let mut pl = vec![0u8; PLAYER_LEN];
+    let mut bd = vec![0u8; BODY_LEN];
+    // FUN_004cbf10 in the constructor: state 5, base 0, mode 4, mode copy 0.
+    put_u(&mut pl, 0x2c, 5);
+    put_u(&mut pl, 0x30, 0);
+    put_u(&mut pl, 0x34, 4);
+    put_u(&mut pl, 0x38, 0);
+    // FUN_004cba60, surfer 3 (measured: P+0x1598 = 3 in every recording):
+    // the stand clips base 0x16a + i.
+    put_u(&mut pl, 0x1598, 3);
+    for i in 0..6 {
+        put_u(&mut pl, 0x54 + 4 * i, 0x16a + i as u32);
+    }
+    // FITTED: the stance byte 0x1dc is 0 (filled at run time; the static
+    // .data holds 0).
+    pl[0x1dc] = 0;
+    // MEASURED: 0x19f8 = 0.93 (FUN_004ca6e0 from the stats table 0x6a7460).
+    put_f(&mut pl, 0x19f8, 0.93);
+    // The constructor FUN_004c91b0: u16 0x210 = 0xff, 0x216 = 0x59, byte
+    // 0x15b0 = 1, 0x1ec = 0.2; 0x18e0, 0x19cc, 0x190c, 0x1824 zero.
+    pl[0x210..0x212].copy_from_slice(&0xffu16.to_le_bytes());
+    pl[0x216..0x218].copy_from_slice(&0x59u16.to_le_bytes());
+    pl[0x15b0] = 1;
+    put_f(&mut pl, 0x1ec, 0.2);
+    // M = P+0x36c: its constructor FUN_004ad940 (M+0xe8/0xe9 = 1,
+    // M+0xec = -1, M+0x9ac/0xa2c/0xa40/0xa70 = 1, M+0xa84 = 7) and init
+    // FUN_004adb50 (M+4 = 17, M+0xc and M+0xf8 = (0, 0, 1), M+0x18 = 0, the
+    // presets the account lists).
+    pl[0x454] = 1;
+    pl[0x455] = 1;
+    put_u(&mut pl, 0x458, u32::MAX);
+    for o in [0xd18, 0xd98, 0xdac, 0xddc] {
+        put_f(&mut pl, o, 1.0);
+    }
+    put_f(&mut pl, 0xdf0, 7.0);
+    put_f(&mut pl, 0x370, 17.0);
+    put_v(&mut pl, 0x378, [0.0, 0.0, 1.0]);
+    put_v(&mut pl, 0x464, [0.0, 0.0, 1.0]);
+    for (o, v) in [
+        (0x3a0, 45.0),
+        (0x3a4, 4.0),
+        (0x3a8, 52.0),
+        (0x3ac, 6.0),
+        (0x3c0, 3.0),
+        (0x3c4, 12.0),
+        (0x440, 20.0),
+        (0x444, 5.0),
+    ] {
+        put_f(&mut pl, o, v);
+    }
+    // FUN_004cbf80: 0x184 = 0.86, 0x188 = 4, 0x18c = 0.35, 0x18d4/0x18d8 =
+    // 0x144/0x60 (0x18d4 was 0), 0x1d8 = 0.001; the rest it writes is 0.
+    put_f(&mut pl, 0x184, 0.86);
+    put_f(&mut pl, 0x188, 4.0);
+    put_f(&mut pl, 0x18c, 0.35);
+    put_u(&mut pl, 0x18d4, 0x144);
+    put_u(&mut pl, 0x18d8, 0x60);
+    put_f(&mut pl, 0x1d8, 0.001);
+    // FITTED (no writer before the first read; uninitialised heap in the
+    // game, the commonest value in the respawn records): 0x181 = 1,
+    // 0x15b8 = 1, 0x15d4 = 9, 0x1810 = 1; 0x16c, 0x180, 0x218, 0x45c, 0x460,
+    // 0x1001, 0x15d8 = 0.
+    pl[0x181] = 1;
+    put_u(&mut pl, 0x15b8, 1);
+    put_u(&mut pl, 0x15d4, 9);
+    pl[0x1810] = 1;
+    // MEASURED: the h = 0 query's render column and row (record +0x14,
+    // +0x18), which the port does not compute: 4, 1.
+    put_u(&mut pl, 0x6b8, 4);
+    put_u(&mut pl, 0x6bc, 1);
+    // The body: mass 1 (M init), body+4 = 1.
+    put_f(&mut bd, 0x0, 1.0);
+    put_f(&mut bd, 0x4, 1.0);
+    RiderState {
+        pos: [0.0; 3],
+        rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        momentum: [0.0; 3],
+        mass: 1.0,
+        state: 5,
+        airborne: true,
+        body_pos: [0.0; 3],
+        velocity: [0.0; 3],
+        step_h: 0.0,
+        raw_player: pl,
+        raw_body: bd,
+    }
+}
+
+impl Session {
+    /// A session at `beach` (the `.BEACH` stem, e.g. `SEBASTIAN`), its rolls
+    /// seeded from the system clock as the game seeds them from
+    /// `QueryPerformanceCounter`.
+    pub fn new(game_dir: &Path, beach: &str) -> Result<Session> {
+        Session::start(game_dir, beach, clock_seed(), Reseed::Clock)
+    }
+
+    /// [`Session::new`] with a fixed seed: the rolls, and the reseed at each
+    /// respawn, are reproducible.
+    pub fn with_seed(game_dir: &Path, beach: &str, seed: u32) -> Result<Session> {
+        Session::start(game_dir, beach, seed, Reseed::Fixed(seed))
+    }
+
+    fn start(game_dir: &Path, beach: &str, seed: u32, reseed: Reseed) -> Result<Session> {
+        let setups = load_setups(game_dir, beach)?;
+        let refs: Vec<&WaveSetup> = setups.iter().collect();
+        let mut timeline = Timeline::new(&refs, Rolls::Lcg(seed))?;
+        let mut s = Session {
+            timeline: Timeline::bare(),
+            setups: Vec::new(),
+            wave: WaveGlobals {
+                clock: 0.0,
+                phase: 0.0,
+                rate: 0.0,
+                stage: 0,
+                break_right: false,
+                raw: Vec::new(),
+                extra: None,
+            },
+            rider: fresh_rider(),
+            timers: None,
+            prev_buttons: 0,
+            notes: Vec::new(),
+            unported: 0,
+            reseed,
+            seeds: vec![seed],
+        };
+        // FUN_005bdd00: rw_wave := 0 and the wave start.
+        timeline.start(0, None);
+        s.setups = setups;
+        s.timeline = timeline;
+        let mut e = vec![0u8; w2::LEN];
+        put_u(&mut e, W2_ITER_CAP, surface::ITER_CAP_START);
+        s.wave.extra = Some(e);
+        s.build_wave();
+        // The respawn routine and the h = 0 update, on the started wave.
+        let flip = s.flip();
+        let w = (s.timeline.wave as usize).min(s.setups.len() - 1);
+        write_axes(&s.setups[w], flip, &mut s.rider.raw_player);
+        s.respawn_rider();
+        let bx = s.rider.body_pos[0];
+        s.timeline.recompute_columns(Some(bx));
+        s.timeline.write(&mut s.wave);
+        s.notes.clear();
+        Ok(s)
+    }
+
+    /// A session seeded from a recorded frame (for checks against the
+    /// engine's free run and the recordings): the frame's rider, wave
+    /// (`wave2` included) and controller, the timeline rebuilt from the
+    /// frame's words (`Timeline::from_wave`), rolls from `seed`.
+    pub fn from_frame(
+        game_dir: &Path,
+        beach: &str,
+        frame: &Frame,
+        timers: Option<Vec<u8>>,
+        seed: u32,
+    ) -> Result<Session> {
+        let setups = load_setups(game_dir, beach)?;
+        let refs: Vec<&WaveSetup> = setups.iter().collect();
+        let timeline = Timeline::from_wave(&refs, &frame.wave, Rolls::Lcg(seed))?;
+        let mut wave = frame.wave.clone();
+        timeline.write(&mut wave);
+        Ok(Session {
+            setups,
+            timeline,
+            wave,
+            rider: frame.rider.clone(),
+            timers,
+            prev_buttons: frame.inputs.buttons,
+            notes: Vec::new(),
+            unported: 0,
+            reseed: Reseed::Fixed(seed),
+            seeds: vec![seed],
+        })
+    }
+
+    fn flip(&self) -> bool {
+        self.timeline.flip & 0xff != 0
+    }
+
+    /// The current wave row's tables.
+    pub fn setup(&self) -> &WaveSetup {
+        let w = self.timeline.wave as usize;
+        &self.setups[w.min(self.setups.len() - 1)]
+    }
+
+    fn build_wave(&mut self) {
+        let flip = self.flip();
+        let w = (self.timeline.wave as usize).min(self.setups.len() - 1);
+        let e = self.wave.extra.get_or_insert_with(|| vec![0u8; w2::LEN]);
+        write_build(&self.setups[w], flip, e);
+        self.timeline.write(&mut self.wave);
+    }
+
+    /// The respawn routine (`FUN_004b0110`, `FUN_004cbf80`) and the h = 0
+    /// player update (`0x4cc12b`) for the board update's outputs.
+    fn respawn_rider(&mut self) {
+        let w = (self.timeline.wave as usize).min(self.setups.len() - 1);
+        let setup = &self.setups[w];
+        let world = World {
+            setup: Some(setup),
+            wave: &self.wave,
+            oracle: None,
+            prev_buttons: self.prev_buttons,
+            prev_wave: Some(&self.wave),
+            timers: self.timers.as_deref(),
+        };
+        let Some((r, t)) = ride::respawn_routine(&self.rider, &world) else {
+            self.notes.push("not ported: respawn (no beach row)".into());
+            return;
+        };
+        let none = Inputs {
+            stick_x: 0.0,
+            stick_y: 0.0,
+            buttons: 0,
+        };
+        let world = World {
+            timers: t.as_deref(),
+            ..world
+        };
+        let (r, t) = step_with_timers(&r, &none, 0.0, &world);
+        self.rider = r;
+        self.timers = t;
+        self.collect_counts();
+        self.store_iter_cap();
+    }
+
+    fn collect_counts(&mut self) {
+        for (k, _) in ride::take_counts() {
+            if k.starts_with("oracle:") || k.starts_with("unported:") {
+                self.notes.push(k);
+            }
+        }
+    }
+
+    fn store_iter_cap(&mut self) {
+        if let Some(cap) = surface::take_iter_cap() {
+            if let Some(e) = self.wave.extra.as_mut() {
+                put_u(e, W2_ITER_CAP, cap);
+            }
+        }
+    }
+
+    /// `FUN_005bdfd0(1)` from the respawn: the next wave row from clock 0,
+    /// the rolls, the reseed after it, the wave build.
+    fn next_wave(&mut self, body_x: f32) {
+        self.timeline.next_wave(Some(body_x));
+        let seed = match &mut self.reseed {
+            Reseed::Clock => clock_seed(),
+            Reseed::Fixed(s) => {
+                let mut g = crate::breakfile::Lcg::new(*s);
+                g.next_draw();
+                *s = g.state;
+                g.state
+            }
+        };
+        self.timeline.reseed(seed);
+        self.seeds.push(seed);
+        self.build_wave();
+    }
+
+    /// One frame at 1/60: the wave tick, then the rider step with
+    /// `h = 1/60` (the step N -> N+1 sees the ticked wave, `prev_buttons`
+    /// and the wave before the tick).
+    pub fn tick(&mut self, inputs: Inputs) {
+        self.notes.clear();
+        let prev_wave = self.wave.clone();
+        self.timeline.tick(DT, Some(self.rider.body_pos[0]));
+        self.timeline.write(&mut self.wave);
+        self.notes.append(&mut self.timeline.notes);
+        let now = self.rider.clone();
+        if !ported(now.state) {
+            self.notes
+                .push(format!("not ported: state {:#x}", now.state));
+            self.unported += 1;
+            if self.unported >= UNPORTED_RESPAWN_TICKS {
+                self.unported = 0;
+                // The respawn routine restarts the wave (`0x4da110`) before
+                // its h = 0 update.
+                self.next_wave(self.rider.body_pos[0]);
+                self.respawn_rider();
+                let flip = self.flip();
+                let w = (self.timeline.wave as usize).min(self.setups.len() - 1);
+                write_axes(&self.setups[w], flip, &mut self.rider.raw_player);
+                self.timeline
+                    .recompute_columns(Some(self.rider.body_pos[0]));
+                self.timeline.write(&mut self.wave);
+            }
+            self.prev_buttons = inputs.buttons;
+            return;
+        }
+        self.unported = 0;
+        let _ = ride::take_counts();
+        let _ = surface::take_iter_cap();
+        let (mut next, mut timers) = self.step(&now, &inputs, &prev_wave);
+        if now.state == 0x54 && next.state == 4 {
+            // The respawn (`FUN_004b0110` from the wiped branch) restarts the
+            // wave (`FUN_005bdfd0(1)`) inside the board update, which goes on
+            // with the new wave: run the frame again on it.
+            self.next_wave(next.body_pos[0]);
+            let _ = ride::take_counts();
+            let _ = surface::take_iter_cap();
+            (next, timers) = self.step(&now, &inputs, &prev_wave);
+            let flip = self.flip();
+            let w = (self.timeline.wave as usize).min(self.setups.len() - 1);
+            write_axes(&self.setups[w], flip, &mut next.raw_player);
+        }
+        self.rider = next;
+        self.timers = timers;
+        self.collect_counts();
+        self.store_iter_cap();
+        self.prev_buttons = inputs.buttons;
+    }
+
+    fn step(
+        &self,
+        now: &RiderState,
+        inputs: &Inputs,
+        prev_wave: &WaveGlobals,
+    ) -> (RiderState, Option<Vec<u8>>) {
+        let world = World {
+            setup: Some(self.setup()),
+            wave: &self.wave,
+            oracle: None,
+            prev_buttons: self.prev_buttons,
+            prev_wave: Some(prev_wave),
+            timers: self.timers.as_deref(),
+        };
+        step_with_timers(now, inputs, DT, &world)
+    }
+
+    pub fn rider(&self) -> &RiderState {
+        &self.rider
+    }
+
+    pub fn wave(&self) -> &WaveGlobals {
+        &self.wave
+    }
+
+    /// The timeline behind [`Session::wave`]: the render columns, the break
+    /// state, the hidden words.
+    pub fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// The rider's animation controller (the `timers` region).
+    pub fn timers(&self) -> Option<&[u8]> {
+        self.timers.as_deref()
+    }
+
+    /// This tick's notes: unported state, and every path the port does not
+    /// follow or that a recording would have fed (`unported:...`,
+    /// `oracle:...`, `not ported: ...`).
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// The generator seeds used: the session's, then one per respawn.
+    pub fn seeds(&self) -> &[u32] {
+        &self.seeds
+    }
+}
+
+#[cfg(test)]
+mod tests;
