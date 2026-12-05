@@ -147,6 +147,37 @@ fn main() {
             let e = trans.entry((a.rider.state, b.rider.state)).or_default();
             e.0 += 1;
             e.1 += usize::from(p.state == b.rider.state);
+            if std::env::var("JUMP").is_ok() && (a.rider.state == 0xe || b.rider.state == 0xe) {
+                let (pp, bp, ap) = (&p.raw_player, &b.rider.raw_player, &a.rider.raw_player);
+                println!(
+                    "JUMP {} {:#x}->{:#x} (pred {:#x}) zone {} steer {} air {} | mom pred {:?} rec {:?} | pos pred {:?} rec {:?} | a84 N {} pred {} rec {} | axis {:?} | n {:?} | 0x1930 {} {} | sp N {:?} rec {:?} | clip {:#x} rec {:#x} | stick ({}, {}) btn {:#x}",
+                    b.frame,
+                    a.rider.state,
+                    b.rider.state,
+                    p.state,
+                    u32::from_le_bytes(bp[0xdb4..0xdb8].try_into().unwrap()),
+                    u32::from_le_bytes(ap[0xd14..0xd18].try_into().unwrap()),
+                    ap[0x454],
+                    p.momentum,
+                    b.rider.momentum,
+                    p.body_pos,
+                    b.rider.body_pos,
+                    rf(ap, 0xdf0),
+                    rf(pp, 0xdf0),
+                    rf(bp, 0xdf0),
+                    [rf(bp, 0x1934), rf(bp, 0x1938), rf(bp, 0x193c)],
+                    [rf(bp, 0xd60), rf(bp, 0xd64), rf(bp, 0xd68)],
+                    rf(pp, 0x1930),
+                    rf(bp, 0x1930),
+                    [rf(ap, 0xdf4), rf(ap, 0xdf8), rf(ap, 0xdfc)],
+                    [rf(bp, 0xdf4), rf(bp, 0xdf8), rf(bp, 0xdfc)],
+                    clip(&p),
+                    clip(&b.rider),
+                    b.inputs.stick_x,
+                    b.inputs.stick_y,
+                    b.inputs.buttons
+                );
+            }
             if miss && p.state != b.rider.state {
                 println!(
                     "MISS {} {:#x} -> predicted {:#x} recorded {:#x}",
@@ -155,7 +186,9 @@ fn main() {
             }
         }
         println!("One step (record N reloaded, no oracle):\n");
-        println!("| state | pairs | next state | position max | momentum max | lean max | clock max |");
+        println!(
+            "| state | pairs | next state | position max | momentum max | lean max | clock max |"
+        );
         println!("|---|---|---|---|---|---|---|");
         for (s, m) in &one {
             println!("{}", m.row(&format!("{s:#x}")));
@@ -224,8 +257,11 @@ fn main() {
             let (tp, tr) = (track(&timers), track(&b.timers));
             let same = match (tp, tr) {
                 (Some(x), Some(y)) => {
-                    (x.time, x.step, x.end, x.speed, x.blend, x.elapsed, x.flags, x.laps)
-                        == (y.time, y.step, y.end, y.speed, y.blend, y.elapsed, y.flags, y.laps)
+                    (
+                        x.time, x.step, x.end, x.speed, x.blend, x.elapsed, x.flags, x.laps,
+                    ) == (
+                        y.time, y.step, y.end, y.speed, y.blend, y.elapsed, y.flags, y.laps,
+                    )
                 }
                 _ => false,
             };
@@ -282,7 +318,10 @@ fn main() {
                 continue;
             };
             let restarted = tb.time < ta.time && tb.flags & 0x400 == 0;
-            if clip(&b.rider) != clip(&a.rider) || restarted {
+            // The respawn record's label is `0x144` whichever get-up clip
+            // plays (TAKEOFF.md 3.5): not a clip set of that id.
+            let respawn = a.rider.state == 0x54 && b.rider.state == 4;
+            if !respawn && (clip(&b.rider) != clip(&a.rider) || restarted) {
                 let want = lengths.get(&clip(&b.rider)).copied();
                 let e = pairs.entry(clip(&b.rider)).or_insert((tb.end, true));
                 e.1 &= want == Some(tb.end);
@@ -295,7 +334,7 @@ fn main() {
             .map(|(c, (d, _))| format!("{c:#x} ({d})"))
             .collect();
         println!(
-            "\nClip lengths from the data: {good}/{} clip ids set in the file agree (labels that disagree, e.g. the respawn's 0x144 over a playing 0x147: {})",
+            "\nClip lengths from the data: {good}/{} clip ids set in the file agree (disagreeing: [{}])",
             pairs.len(),
             bad.join(", ")
         );

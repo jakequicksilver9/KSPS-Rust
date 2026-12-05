@@ -182,6 +182,26 @@ fn worked_examples_takeoff() {
         n.momentum
     );
 
+    // The jump's board update FUN_004b50e0 (TAKEOFF.md 5.4): the speed
+    // along the axis, the pull towards the surface point across the
+    // normal, the body placed on the query point.
+    let (n, _, _) = one(&mut setups, 905477);
+    assert_eq!(n.state, 0xe);
+    assert_eq!(rf(&n.raw_player, t::JUMP_SPEED), 6.995);
+    assert!(
+        close(n.momentum, [6.995, 2.993153, 1.5480585], 1e-6),
+        "{:?}",
+        n.momentum
+    );
+    assert!(
+        close(n.body_pos, [21.518631, 1.3268973, 6.654096], 1e-6),
+        "{:?}",
+        n.body_pos
+    );
+    // The jump's handler: the stick held past 0.15 s leaves for 0x32.
+    let (n, _, _) = one(&mut setups, 905486);
+    assert_eq!(n.state, 0x32);
+
     // Example 5: the whole cycle 900370 -> 900620, carried, nothing
     // reloaded: every state on its real frame.
     let i0 = at(900370);

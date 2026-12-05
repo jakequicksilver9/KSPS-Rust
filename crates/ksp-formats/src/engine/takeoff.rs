@@ -116,6 +116,8 @@ const JUMP_DECAY: f32 = 0.6 * 0.5;
 const JUMP_CAP: f32 = 7.0;
 /// `0x633684`: `FUN_004b5ed0`'s speed factor.
 const JUMP_SPEED_K: f32 = 2.5;
+/// `0x6338fc`: how long the stick is held in `0xe` before it leaves.
+const JUMP_STICK_TIME: f32 = 0.15;
 /// `0x62e2cc`: a clip set with a blend at most this is not blended.
 const NO_BLEND: f32 = 0.01;
 
@@ -569,10 +571,7 @@ impl Sim<'_> {
             // State 0xf and its impulse `-2 (0,0,1) mass` (FUN_0040f010).
             note("unported:0xe -> 0xf");
             self.set_u(p::STATE, 0xf);
-            let m = self.mass();
-            let mut mo = self.momentum();
-            mo[2] += -2.0 * m;
-            super::ride::wv(&mut self.bd, super::ride::b::MOMENTUM, mo);
+            self.impulse(-2.0);
             self.set_u(p::STEER_MODE, 0);
             self.set_u(t::JUMP_CLIP, u32::MAX);
             return;
@@ -730,87 +729,207 @@ impl Sim<'_> {
         self.u(base + 4 * i as usize) as u16
     }
 
-    /// State `0xe` each frame (TAKEOFF.md 5.4, "from the earlier reading").
+    /// State `0xe` (`0x4d04e3`, read with capstone): the jump's handler.
+    /// `FUN_004f4570(P+0x1008, 3, h, 0)` and `FUN_004c8f00` are not read
+    /// (neither writes the rider's motion).
     pub(super) fn jump_state(&mut self) {
         self.set_u(p::BASE_STATE, 0xe);
-        self.done = true;
-        // Measured (takeoff_sebastian_1, 20 records): `0x1930` falls by `h`
-        // a frame; where it is written was not followed.
-        let left = self.f(t::JUMP_TIME) - self.h;
-        self.set_f(t::JUMP_TIME, left);
+        let sxn = self.sx != 0.0;
+        let f_held = !self.pressed(BTN_F) && self.held(BTN_F);
+        // The jump clip ends: its second clip, looped.
+        if self.clip_finished(Fallback::ClipChanged) && self.clip_id() == 0xe0 {
+            let c = self.u(t::JUMP_CLIP2) as u16;
+            self.set_clip(c, 0.3, true);
+            self.set_clip2(0);
+        }
         if self.held(BTN_J) {
+            // Chains into mode 5 (no done).
             note("unported:chain to 0x23 (jump)");
             self.set_u(p::STATE, 0x23);
             self.set_u(p::MODE, 5);
             return;
         }
-        if self.sx != 0.0 || self.sy != 0.0 {
-            let s = self.f(t::JUMP_STICK) + self.h;
-            self.set_f(t::JUMP_STICK, s);
-            if s > 0.15 {
-                note("unported:0xe stick exit");
-                self.set_u(p::STATE, if self.held(BTN_F) { 0x30 } else { 0x32 });
-                let m = self.mass();
-                let mut mo = self.momentum();
-                mo[2] += -4.0 * m;
-                super::ride::wv(&mut self.bd, super::ride::b::MOMENTUM, mo);
+        let held = self.f(t::JUMP_STICK);
+        if held > JUMP_STICK_TIME && sxn {
+            // The stick held past 0.15 s: the impulse `-4 (0,0,1) mass`
+            // (`0x6e91e0`, read live as (0,0,1); FUN_0040f010 adds it).
+            self.impulse(-4.0);
+            if f_held {
+                self.set_u(p::CLASS, 4);
+                self.set_u(p::STATE, 0x30);
+                return;
+            }
+            self.set_u(p::STATE, 0x32);
+        } else if held <= JUMP_STICK_TIME && sxn {
+            self.set_f(t::JUMP_STICK, held + self.h);
+        } else {
+            self.set_f(t::JUMP_STICK, 0.0);
+        }
+        // `0x4d0745`: the jump's end.
+        let a = rv(&self.pl, p::AXIS_A);
+        let v = mul(self.momentum(), 1.0 / self.mass());
+        let away = (v[0] * a[0] + v[2] * a[2]) + v[1] * a[1] < 0.0;
+        let d = sub(self.marker_rec(0x15), self.pos());
+        let near = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 25.0;
+        let broke = rb(&self.pl, p::BREAK_ACTIVE) != 0 && matches!(self.u(p::BREAK_MODE), 4 | 5);
+        let floor = if broke { -5.5 } else { 0.0 };
+        self.done = true;
+        if self.in_window() && (floor <= self.f(t::JUMP_TIME) || (near && away)) {
+            let left = self.f(t::JUMP_TIME) - self.h;
+            self.set_f(t::JUMP_TIME, left);
+            if !self.past_marker_d() {
                 return;
             }
         }
-        if self.clip_finished(Fallback::ClipChanged) {
-            if self.clip_id() == 0xe0 {
-                let c = self.u(t::JUMP_CLIP2) as u16;
-                self.set_clip(c, 0.3, false);
-            } else {
-                self.set_u(p::STATE, 0x4a);
-            }
-        }
-        note("unported:0xe marker-0x15 exit");
+        // State 0xf and the impulse `-2 (0,0,1) mass`.
+        note("unported:0xe -> 0xf");
+        self.set_u(p::STATE, 0xf);
+        self.impulse(-2.0);
+        self.set_u(p::STEER_MODE, 0);
+    }
+
+    /// `FUN_0040f010` on the body's momentum: `+= (k (0,0,1)) mass`.
+    fn impulse(&mut self, k: f32) {
+        let m = self.mass();
+        let mut mo = self.momentum();
+        mo[0] += (0.0 * k) * m;
+        mo[1] += (0.0 * k) * m;
+        mo[2] += (1.0 * k) * m;
+        super::ride::wv(&mut self.bd, super::ride::b::MOMENTUM, mo);
+    }
+
+    /// `FUN_004cd410`: the body is past marker `0xd` along the direction
+    /// from marker `0xd` to `0xe`.
+    fn past_marker_d(&self) -> bool {
+        let (md, me) = (self.marker_rec(0xd), self.marker_rec(0xe));
+        let a = sub(me, md);
+        let d = sub(self.pos(), md);
+        (a[2] * d[2] + a[1] * d[1]) + a[0] * d[0] > 0.0
     }
 
     /// `FUN_004b50e0(h)`: the jump's board update, grounded with steer_mode
-    /// 2 (TAKEOFF.md 5.4).
+    /// 2 (`0x4b50e0..0x4b58e3`, read with capstone; TAKEOFF.md 5.4).
     pub(super) fn jump_board(&mut self) {
+        use super::ride::{Source, b, read_record, turn_by, write_record, wv};
         let h = self.h;
         let r = self.rows();
-        let c = super::ride::turn_by(rv(&self.pl, p::FORWARD_LOCAL), &r);
-        super::ride::wv(&mut self.pl, p::HEADING, c);
-        note("unported:0xe query variant FUN_005c25d0");
-        let a = normalize(rv(&self.pl, t::JUMP_AXIS));
+        // 1. The heading `M+0xc := R M+0xf8`.
+        let c = turn_by(rv(&self.pl, p::FORWARD_LOCAL), &r);
+        wv(&mut self.pl, p::HEADING, c);
+        // 2. The query `FUN_005c25d0(request, ok, 1, ok, 0, -1, -1)` at the
+        // body position (no request offset), grounded (`M+0xe8` clear).
+        let pos = self.pos();
+        let warm = rb(&self.pl, p::OK) != 0;
+        let d1 = if warm {
+            let d = sub(pos, rv(&self.pl, p::QUERY_POINT));
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() + 1.0
+        } else {
+            1.0
+        };
+        let d2 = if warm { d1 } else { 0.0 };
+        let qp = match self.src {
+            Source::Port(setup, g) => {
+                note("query:port");
+                let req = super::surface::Request {
+                    point: pos,
+                    warm,
+                    on_water: true,
+                    verify: warm,
+                    d1,
+                    d2,
+                    prev: Some(super::surface::WarmStart::from_record(
+                        setup,
+                        &read_record(&self.pl, p::RECORD),
+                    )),
+                    iter_cap: self.iter_cap(),
+                };
+                let s = super::surface::solve(setup, &g, &req);
+                wb(&mut self.pl, p::OK, u8::from(s.ok));
+                wv(&mut self.pl, p::QUERY_POINT, s.point);
+                wv(&mut self.pl, p::NORMAL, s.hit.normal);
+                wv(&mut self.pl, p::WATER_VELOCITY, s.hit.water_velocity);
+                self.set_u(p::ZONE, s.hit.zone);
+                if s.on_grid {
+                    write_record(&mut self.pl, p::RECORD, &s);
+                }
+                // FUN_005c22b0: the surface point to `M+0xa88`.
+                wv(&mut self.pl, p::SURFACE_POINT, s.hit.surface_point);
+                s.point
+            }
+            // Record N+1's outputs (ORACLE-FED, as the main query reads them).
+            Source::Oracle(_) => self.main_query(pos, warm, d1, d2, pos),
+        };
+        // The range list `0x90cd38 + 0x80 k` (a run-time table, not
+        // recorded): with the level word not 6 the surface point replaces
+        // the query point only for an `x` inside one of its ranges. Taken
+        // as empty: `p` is the query point (*inference*; it reproduces
+        // every recorded 0xe frame, see TAKEOFF.md 5.4).
+        let at = qp;
+        let rec: Vec<u8> = self.pl[p::RECORD..p::RECORD + 0x21c].to_vec();
+        self.pl[p::RECORD2..p::RECORD2 + 0x21c].copy_from_slice(&rec);
+        let ok = rb(&self.pl, p::OK);
+        wb(&mut self.pl, p::OK2, ok);
+        // 3..5. The axis, the speed and the momentum.
+        let a = rv(&self.pl, t::JUMP_AXIS);
         let mut speed = self.f(t::JUMP_SPEED) - JUMP_DECAY * h;
         if speed > JUMP_CAP {
             speed = JUMP_CAP;
         }
         self.set_f(t::JUMP_SPEED, speed);
-        let mo = mul(a, speed * self.mass());
-        super::ride::wv(&mut self.bd, super::ride::b::MOMENTUM, mo);
-        note("unported:0xe surface correction");
-        // The orientation settle FUN_004d5bc0(1, h, 1) (unread).
+        let m = self.mass();
+        let mut mo = [a[0] * speed * m, a[1] * speed * m, a[2] * speed * m];
+        // 6. The pull towards the surface point: `e = M+0xa88 - p` less its
+        // part along the axis, times `2 * 3` (`0x66834c`), `h` and 30
+        // (`0x62f8c8`), plus the .bss vector `0x6e9768` (taken as 0); its
+        // part *across* the normal `M+0x9f4` is added to the momentum.
+        let e = sub(rv(&self.pl, p::SURFACE_POINT), at);
+        let d = (e[0] * a[0] + e[2] * a[2]) + e[1] * a[1];
+        let k6 = 3.0f32 + 3.0;
+        let mut u = [
+            (e[0] - a[0] * d) * k6,
+            (e[1] - a[1] * d) * k6,
+            (e[2] - a[2] * d) * k6,
+        ];
+        u = [u[0] * h, u[1] * h, u[2] * h];
+        u = [u[0] * 30.0, u[1] * 30.0, u[2] * 30.0];
+        let n = rv(&self.pl, p::NORMAL);
+        let kn = (u[2] * n[2] + u[1] * n[1]) + u[0] * n[0];
+        for i in 0..3 {
+            mo[i] += u[i] - kn * n[i];
+        }
+        wv(&mut self.bd, b::MOMENTUM, mo);
+        // 7. The orientation settle FUN_004d5bc0(1, h, [0x669f48]) (unread).
         if let Some(o) = self.world.oracle {
             note("oracle:jump_settle");
             let ob = &o.raw_body;
             let o_rows = [
-                rv(ob, super::ride::b::ORIENTATION), // ORACLE-FED: jump_settle
-                rv(ob, super::ride::b::ORIENTATION + 16),
-                rv(ob, super::ride::b::ORIENTATION + 32),
+                rv(ob, b::ORIENTATION), // ORACLE-FED: jump_settle
+                rv(ob, b::ORIENTATION + 16),
+                rv(ob, b::ORIENTATION + 32),
             ];
             self.set_rows(o_rows);
         } else {
             note("unported:0xe settle (FUN_004d5bc0)");
         }
-        // The lean decays to 0.
+        // The body and the board node go to `p` (`0x4b5653..`), no offset.
+        wv(&mut self.bd, b::POSITION, at);
+        self.jump_node = true;
+        // 8. The lean decays: `(-lean * rate) * h + lean`.
         let lean = self.f(p::LEAN);
-        let lean = lean - lean * self.f(p::LEAN_RATE) * h;
+        let lean = -lean * self.f(p::LEAN_RATE) * h + lean;
         self.set_f(p::LEAN, lean);
+        // 9.
         self.set_f(p::TURN_RATE, 0.0);
         self.set_u(p::ZONE, 5);
-        // FUN_005c2760: off the grid, both ok bytes clear.
-        let pos = self.pos();
+        // 10. FUN_005c2760(.., 1, 1): outside the grid box inset by 1, both
+        // ok bytes clear.
         let [xlo, xhi, zlo, zhi] = self.box_;
-        if pos[0] < xlo + 5.0 || pos[0] > xhi - 5.0 || pos[2] < zlo + 5.0 || pos[2] > zhi - 5.0 {
+        if at[0] < xlo + 1.0 || at[0] > xhi - 1.0 || at[2] < zlo + 1.0 || at[2] > zhi - 1.0 {
             wb(&mut self.pl, p::OK2, 0);
             wb(&mut self.pl, p::OK, 0);
         }
+        // 11. The collision test FUN_004ab790 (`*0x6e8d60`; a hit crashes
+        // with code 0xc) is not read.
         note("unported:0xe collision test FUN_004ab790");
     }
 }

@@ -472,6 +472,9 @@ pub(super) struct Sim<'a> {
     /// The `timers` region the step hands on (record N's, with the board
     /// controller's writes).
     pub(super) timers_out: Option<Vec<u8>>,
+    /// The jump's board update (`FUN_004b50e0`) put the board node at the
+    /// body position, with no offset.
+    pub(super) jump_node: bool,
 }
 
 /// One frame of the player update from a ported state, and the `timers`
@@ -517,11 +520,14 @@ pub(crate) fn ride_step_timers(
         crashed_now: false,
         track: world.timers.and_then(super::limits::Track::read),
         timers_out: world.timers.map(<[u8]>::to_vec),
+        jump_node: false,
     };
     s.node_from_body();
-    if s.u(p::STEER_MODE) == 8 {
-        // The flight (`FUN_004b58f0`) leaves the board node at the body
-        // position, with no offset (LIMITS.md section 3.2 item 6).
+    let steer = s.u(p::STEER_MODE);
+    if steer == 8 || (steer == 2 && !s.airborne()) {
+        // The flight (`FUN_004b58f0`) and the jump (`FUN_004b50e0`) leave
+        // the board node at the body position, with no offset (LIMITS.md
+        // section 3.2 item 6; TAKEOFF.md 5.4).
         s.node_t = s.pos();
     }
     s.frame();
@@ -1332,7 +1338,7 @@ impl Sim<'_> {
 
     /// The main query (`0x4b2b08`), the zone-16 veto and `FUN_005c22b0`, or
     /// the board update's off-grid branch. Returns the solved point.
-    fn main_query(&mut self, request: V, warm: bool, d1: f32, d2: f32, pos: V) -> V {
+    pub(super) fn main_query(&mut self, request: V, warm: bool, d1: f32, d2: f32, pos: V) -> V {
         let zone_before = self.zone();
         match self.src {
             Source::Port(setup, g) => {
@@ -1857,6 +1863,9 @@ impl Sim<'_> {
             (rv(&self.pl, super::limits::q::PELVIS_POINT), now.rot)
         } else {
             self.node_from_body();
+            if self.jump_node {
+                self.node_t = self.pos();
+            }
             let br = self.node_rows;
             let t = add(self.node_t, mul(br[1], RIDER_NODE_UP));
             (t, [mul(br[2], -1.0), br[1], br[0]])

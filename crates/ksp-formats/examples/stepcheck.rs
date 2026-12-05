@@ -20,6 +20,7 @@ use ksp_formats::engine::limits::LIMITS;
 use ksp_formats::engine::ride::{self, RIDING};
 use ksp_formats::engine::score::{Table, consecutive, respawn_pair, score_respawn, score_step};
 use ksp_formats::engine::step::ported;
+use ksp_formats::engine::takeoff::TAKEOFF;
 use ksp_formats::engine::{WaveSetup, frame_from, oracle_reads, step};
 use ksp_formats::snapshot;
 
@@ -137,6 +138,7 @@ fn main() {
         RIDING
             .iter()
             .chain(&LIMITS)
+            .chain(&TAKEOFF)
             .map(|s| format!("{s:#x}"))
             .collect::<Vec<_>>()
             .join(", "),
@@ -160,7 +162,8 @@ fn main() {
          `wave2` (the ok flags are read twice a frame, one per query); `flight_orientation` \
          (FUN_004d5bc0 unread), `duck_ratio` (table 0x90cd2c unrecorded), `clip_finished` (no \
          `timers` region), `pelvis_bone` (the pelvis bone, animation), `anim_offset` \
-         (FUN_004d7430, channels 1..9 unrecorded) whenever the step needs them:\n",
+         (FUN_004d7430, channels 1..9 unrecorded), `jump_settle` (FUN_004d5bc0 in the jump's board \
+         update) whenever the step needs them:\n",
     );
     for name in oracle_reads() {
         let n = counts.get(&format!("oracle:{name}")).copied().unwrap_or(0);
