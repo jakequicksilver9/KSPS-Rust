@@ -72,7 +72,8 @@ Flags the tick reads, all in the image: `0x6841f8, 0x6841f0, 0x6842ac,
 0x68427c, 0x6841f4, 0x6842cc, 0x6842dc, 0x6841cc, 0x684294` are 0;
 `0x6842d0, 0x6842d4, 0x6842d8` are 1. `0x6842ac` is only ever cleared. No
 code path seen sets the others; *inference*: they are debug switches, and the
-formulas below are the image's settings.
+formulas below are the image's settings. The model (`timeline_model.Image`) reads these
+flags from the image and refuses to run if any differs from these values.
 
 Constants: `[0x6841bc] = [0x6841c0] = 5` (build and close lengths),
 `[0x6840e8] = 15` (shortest life, and the stage-hold margin).
@@ -195,12 +196,41 @@ mode (u32), the time (f32), six weights (f32), one per mode. They are the
 (`breakfile.rs`). A wave row's break record is wave-table `+0x10`
 (wave2 `+0x150` words 2, 7, 12).
 
-**Rolls** (`FUN_005bddf0`, at each wave start): for every keyframe, draw
-`r = ((state >> 16) & 0x7fff) * 3.05185e-05` from the LCG at `*[0x6edea8]`,
-walk the weights in mode order accumulating `sum`, and pick the first mode
-with `sum > r`; none: 6 ("no break"). The constant is `0x38000100` =
-f32(1/32767), not 1/32768 (`breakfile.rs`'s `Lcg::next_unit` uses 1/32768;
-the draw can reach 1.0 exactly). The cursor (`0x938748`) points at keyframe 0.
+**Rolls** (`FUN_005bddf0`, called once per wave start, after the life
+phases): for each keyframe of the wave's break record, in keyframe order,
+one draw:
+
+```
+state = state * 0x41c64e6d + 0x3039          (mod 2^32; state = *[0x6edea8])
+r     = ((state >> 16) & 0x7fff) * [0x62e364]   ([0x62e364] = 0x38000100 = f32(1/32767))
+sum = 0; for m in 0..5: sum = sum + weight[m]; if sum > r: chosen = m, stop
+otherwise chosen = 6 ("no break")
+```
+
+`chosen` is written to the keyframe's `+0`. The comparison is `fcom` with
+the C0/C3 mask, so equality does not win: a keyframe whose weights sum to
+exactly 1 still rolls 6 on the one draw `r = 1.0` (32767). The scale is
+f32(1/32767), not 1/32768 (`breakfile.rs`'s `Lcg::next_unit`). Then the
+cursor (`0x938748`) is set to keyframe 0 and the first install runs.
+
+The seed is not recoverable. The respawn reseeds the generator right after
+its wave start (`0x4da11b..0x4da12f`: `*[0x6edea8] = FUN_004a33d0()`, the low
+dword of `QueryPerformanceCounter`), and so do `0x50e66a`, `0x514446` and
+`0x5169e6`; about a hundred other sites step the same generator in between.
+So the rolls at a wave start depend on the counter at the previous respawn
+and on everything that drew since. This document's checks therefore take the
+roll outcomes from the recordings (ORACLE-FED, section 7).
+
+**Policy for the engine (play).** Keep the generator and the roll exactly
+as above, so the outcome probabilities are the original's, and seed it the
+way the original does: from a high-resolution clock at session start and
+again after each respawn's wave start. A replay or test then stores the
+seed(s) it used. What that costs: no session of the engine will roll the
+same breaks as any session of the original (the original never repeats
+either); reproducing a recorded original session needs its outcomes fed in,
+as the checker does. Draws other systems take from the shared generator do
+not change the probabilities, only which outcome a seed gives, so the engine
+need not route them through the same generator.
 
 **Install** of the keyframe under the cursor:
 
@@ -218,9 +248,10 @@ FUN_005bd8d0 (install), d = time - clock:
 
 So stage 0 waits from now until the keyframe's time, then stages 1..5 run the
 mode's durations. The skip has no bound: past the record's last keyframe it
-reads the zero-filled slots, which are "Rush at time 0". *Inference*: past
-slot 7 it would read the next record's header; no recording reaches it,
-because of what happens next.
+reads the slots after it, which in every recorded session were zero, "Rush
+at time 0" (measured for these sessions only; whether a reload clears them
+is section 8). *Inference*: past slot 7 it would read the next record's
+header; no recording reaches it, because of what happens next.
 
 ### The negative `sk` (REAL_TAP.md "not understood")
 
@@ -258,25 +289,42 @@ the life end in the tick is never reached in the recordings.
 `FUN_005bdd10` (wave start), for `w = wave`:
 
 ```
-life = max(table[w].life, 15)  (stored back);  lk = 0;  ls = 0
+life = table[w].life; if life < 15: life = 15, stored back
+lk = 0;  ls = 0
 clock = 0                                  (FUN_005bafc0)
 life phases (FUN_005bdf00)                 -> wphase 0, wk 0, ps, pd
 rolls (FUN_005bddf0); cursor = keyframe 0; skip; install(time - clock)
 wave build (FUN_005bb870): slot, x knots, row cubics, markers, the mode
     curves and their column distributions (FUN_005bd140, section 5.3),
     the speeds constants (FUN_005bbb30)
-each player's vtable +0x50
+-- tail at 0x5bdd80, shared with FUN_005bdfd0(0):
+each player's vtable +0x50 (players [0x6ee5d0]+0x140, +0x144)
+if [0x6e8d60]: FUN_004ab480;  FUN_005b4ca0
+clear the first dword of 51 records of 0x24 bytes at 0x90ceb0
 FUN_005bf230, FUN_005bffb0                 (render tables for the new wave)
+FUN_004f7220 (this = 0x6e2b50);  jmp FUN_00570f00
 ```
 
-`FUN_005be040` (end of a wave): if `inf` or `T > 0`:
-`wave = (wave + 1) % [0x952a28]` (the row count, 3), then `FUN_005bdd10`,
-then `[0x684060] = 1`.
+`FUN_004ab480`, `FUN_005b4ca0`, `FUN_004f7220` and `FUN_00570f00` were not
+traced (`FUN_00570f00` bumps the counter `0x71bfec` and copies `[0x71c074]` to
+`0x71b7f8`; *inference*: frame-timing bookkeeping). None of them writes a
+timeline word.
+
+`FUN_005be040` (end of a wave): unless `inf`, it computes
+`T = [0x71c080] - [0x71c07c]` and returns doing nothing only when `T < 0`
+(`0x5be055`: `fcomp 0.0; test ah, 5; jnp ret`; `T == 0` and an unordered `T`
+both go on). Then `wave = (wave + 1) % [0x952a28]` (the row count, 3),
+`FUN_005bdd10`, and `[0x684060] = 1`.
 
 It is reached from the tick (life end) and from `FUN_005bdfd0(1)`, which the
-respawn (`0x4da110`) calls, and `0x4b2603`, `0x4e76b9`, `0x4ee061`. With
-argument 0 (`0x6842ac` path) and `life - clock >= 15` it only re-lays the life
-phases. So **each respawn advances `wave` by one, cyclically, and starts that
+respawn (`0x4da110`) calls, and `0x4b2603`, `0x4e76b9`, `0x4ee061`.
+`FUN_005bdfd0(arg)` first calls `FUN_004ec670` on `0x6e3078` and, if that
+returns 0, `FUN_004ec810`; returns if any of `0x6841f4, 0x684294, 0x6841f0`
+is set; then with `arg = 1`, or `life - clock < 15`, goes to `FUN_005be040`.
+With `arg = 0` and `life - clock >= 15` (or unordered) it re-lays the life
+phases (`FUN_005bdf00`) from the current clock and runs the wave start's tail
+at `0x5bdd80` (player hooks, render tables, ...) without a new wave, rolls or
+install. So **each respawn advances `wave` by one, cyclically, and starts that
 wave from clock 0**: measured, every `clock -> 0` in the recordings comes
 with `wave + 1 mod 3`, `wphase 0`, a fresh install, and (where the WAVEDATA
 record differs) new speeds.
@@ -489,6 +537,25 @@ Compared: the 13 words, `c`, the current mode's six stage starts, the 50
 render columns (`--no-render` skips them), and at each wave build all six
 mode distributions (knots, widths and masses, exactly).
 
+**ORACLE-FED: the rolls.** The roll outcomes cannot be computed offline
+(section 3, "Rolls"), so `File.roll` in the checker reads them back from the
+recording. At each install (a record where the current mode or its first
+two stage starts change, or a wave starts) it takes two facts: **which
+keyframe was installed** (the cursor: the keyframe whose time gives the
+recorded `S[0]`, `S[1]`) and **the mode installed**. It answers every roll
+the skip reads before that keyframe with 6 and that keyframe's with the
+mode. "Bit-exact, nothing reloaded" means: given those two facts at each
+install, plus `dt`, the respawn moments and the body x, the model carries
+every other word from the run's first record to its end. Every outcome fed
+in is checked to be one that some draw 0..32767 gives under the keyframe's
+`.BREAK` weights (none was impossible), and for break record 0 against the
+rolled modes the recording holds: break record 0 (`0x90d850`) lies inside
+the BigRush window from `+0x260`, so its count (`+0x268`) and keyframes
+`j < 4` (chosen `+0x26c + 0x20j`, time `+0x270`, weights `+0x274`) are
+recorded. The checker also requires that record's count, times and weights
+to equal the parsed row-0 `.BREAK`, and the wave table's break records
+(wave2 `+0x150`) to be the `.BEACH` rows (0, 1, 2 in every file).
+
 Results (max |diff| over everything compared; 0 means bit-exact):
 
 | file | single: pairs | free: runs / ticks / wave starts | max diff |
@@ -511,7 +578,9 @@ The recording holds the 13 words, `c` and the mode objects (starts, and the
 distributions), but not: `ls` (0: no life has ended), the life phase starts
 and lengths (laid at clock 0 for `life`: `[0, 5, 995]`, `[5, 990, 5]`),
 the keyframe cursor and `D[mode][0]` (the keyframe whose time gives the
-recorded `S[0], S[1]`: `D[0] = time - S[0]`, or 1 when that is 0), the
+recorded `S[0], S[1]`: `D[0] = time - S[0]`, or 1 when that is 0; zero
+slots all match alike, and a zero slot installed after clock 0 inside the
+build phase is the second one, so the cursor is one past the first), the
 fractions `fx, fz` (0; they reach no recorded word), and `T`, `inf`
 (*inference*: infinite in free surf; consistent with every time-0 install
 giving `D[0] = 1`, not `T + 1`).
@@ -520,11 +589,8 @@ giving `D[0] = 1`, not `T + 1`).
 
 - `dt` (`[0x71c078]`).
 - The moment of each respawn (`FUN_005bdfd0(1)` from the rider).
-- The roll outcomes: the LCG at `*[0x6edea8]` is shared with the rest of the
-  game, so the checker reads each life's outcomes back from the install the
-  recording shows (every keyframe before the installed one rolled 6). For
-  break record 0 the rolled modes are also visible in the BigRush window
-  (`+0x26c + 0x20j`), as BigRush's object sits just before `0x90d850`.
+- The roll outcomes (ORACLE-FED, above): the installed keyframe and mode at
+  each install.
 - The active player's body x (render columns only).
 - `T` and `inf` (`0x71c07c`, `0x71c080`, `0x71c084`).
 - Data: the WAVEDATA record, the grid box, the x knots, the mode curves
@@ -561,6 +627,56 @@ between consecutive records:
   next record).
 - The RNG's seed and its other consumers: the rolls are taken from the
   recordings, so the timeline is deterministic only given them.
+- The keyframe slots past a break record's count. The records are a static
+  array of 8 (`0x90d850`, stride `0x10c`; constructed by `0x41a040`, filled
+  at `0x5ba011`) and were zero in every recorded session, which is what makes
+  the skip land on "Rush at time 0". Nothing seen shows a beach reload
+  clearing the slots past the new count, so a session that loads a beach
+  with more keyframes and then one with fewer might leave old keyframes
+  there. Not reachable offline.
+
+## 8a. What Task 3's tick must produce for the rider
+
+The rider step (the wave query `FUN_005c25d0`/`FUN_005c22b0` and their direct
+calls, the ride/limits/takeoff code) against the tick's other writes.
+"Referenced" means an instruction with that absolute address anywhere in
+`.text`; reads through a pointer would not show.
+
+- The wave words and `c`: yes. WAVE_QUERY.md lists the query reading
+  `wphase, wk, phase, phase_z, rate, vel, wave, stage, sk, mode, flip` and
+  `c` (`0x948cac`); `clock` and `life` feed the next tick; the rider's own
+  break test (below) reads the stage machine.
+- Step 3, render columns `0x951088`: read by the query's record writer
+  `FUN_005c1c60` (`0x5c1d06`) for record `+0x14`, the column index of the
+  query x. No rider-step document or engine code reads `+0x14`; produce the
+  table only if the record must match.
+- Step 6, `FUN_005be9d0` lip/foam (`0x90e3d0, 0x930da8, 0x90ccb4, 0x92bcc0,
+  0x951bbc, 0x90e6a0, 0x90e0b0, 0x92bf40, 0x950ec8`): referenced only inside
+  `FUN_005be9d0`; nothing in the rider reads them. Not needed.
+- Step 7, `FUN_005bffb0` (`0x948dd0[51]`): read by `FUN_005bcfe0` (step 9)
+  and the wave build `FUN_005bc3e0`, not by the query's tree. Not needed.
+- Step 8, `FUN_005bcf70` (`0x952a55, 0x950ecc, 0x92c054`): referenced only
+  inside `FUN_005bcf70`. Not needed.
+- Step 9, `FUN_005bcfe0` (`0x90ccf0..`): read by the wave build
+  (`FUN_005bcb20`) and itself. Not needed.
+- Step 10, per-player hooks `FUN_005b6510`: gated by `[0x9529d0]` (set by
+  the wave build); their state `0x938768 + 12i`, `0x951b48 + 12i` is read
+  only by the wave's render-side functions (`FUN_005b5550` from
+  `FUN_005b2790`, `FUN_005b58c0`, `FUN_005b5cd0`). Not needed.
+- Step 12, `FUN_005c23e0(0x90e6e8)`: the copy at `0x90e6e8` is read only by
+  wave-side functions (`FUN_005bc3e0`, `FUN_005bcf70`, `FUN_005bd140`,
+  `FUN_005baea0`, `FUN_005bb650`). The rider calls `FUN_005c23e0` itself into
+  its own buffer: the zone-16 veto `FUN_004b23a0` (`0x4b253a`, `M+0x108..`),
+  and `0x454c43`, `0x4e16f1`. So Task 3 needs `FUN_005c23e0` as a function of
+  the break state (stage, `sk`, cursor's chosen mode, `D`, `S`, clock), not
+  the `0x90e6e8` copy.
+- Step 2, `0x952a18`: read by `FUN_005c44c0` (callers `0x5c2d20`,
+  `0x5c47c0`, `0x5c49d0`, `0x5c4b10`), outside the query's direct tree;
+  *inference*: a render-side counter.
+- The fractions and their sums (`0x938764`, `0x93875c`, `0x950e28`,
+  `0x950e2c`, `vz` `0x948cc4`): read by `FUN_005be9d0`, `FUN_005c0030`,
+  `FUN_005b6710` and by `FUN_005bae00`/`FUN_005baea0` (from `0x4ed290`,
+  `0x4ed3e0`), none in the query's tree.
 
 ## 9. Corrections to other files
 

@@ -17,6 +17,14 @@ For each file, two checks:
           the wave's data (WAVEDATA record, grid box, x knots, mode curves),
           read from the record where a new wave is built.
 
+The rolls are ORACLE-FED: the shared LCG is reseeded from
+QueryPerformanceCounter at every respawn, so at each install the checker
+reads which keyframe was installed and its mode back from the recording
+(File.roll). "Bit-exact with nothing reloaded" holds given those two facts
+per install; everything else is carried by the model. Each outcome is also
+checked to be possible under the .BREAK weights, and for break record 0
+against the rolled modes the recording holds.
+
 Compared: the 13 `wave` words, c (wave2 +0), the current mode's six stage
 starts, the mode distributions (exactly) and the 50 render columns (wave2
 +8, unless --no-render). Exit status 1 if anything differs by more than
@@ -171,13 +179,25 @@ class File:
     def __init__(self, path, game, image):
         self.s = Snap(path)
         self.img = image
-        lives, times = tm.beach_files(game, beach_of(path))
+        lives, kfs = tm.beach_files(game, beach_of(path))
         k0 = next(k for k in range(len(self.s)) if self.s.has(k))
         wi = self.s.wave_index(k0)
+        # Wave table rows (0x90e420 + 20w; wave2 +0x150 starts at row 0 +8):
+        # +0x10 is the row's break record. The checker takes the .BEACH
+        # row's .BREAK file as that record, so they must coincide.
         self.brk = [wi[2], wi[7], wi[12]]
+        if self.brk != list(range(len(lives))):
+            raise RuntimeError("%s: break records %r are not the .BEACH rows" % (path, self.brk))
+        for w, life_bits in ((1, wi[4]), (2, wi[9])):
+            if struct.unpack("<f", struct.pack("<I", life_bits))[0] != lives[w]:
+                raise RuntimeError("%s: wave %d life differs from the .BEACH row" % (path, w))
         self.lives = lives
-        self.times = [times[b] if b < len(times) else [] for b in self.brk]
+        self.kfs = kfs
+        self.times = [[t for t, _ in kfs[b]] for b in self.brk]
         self.nwaves = len(lives)
+        self.check_record0(k0)
+        self._possible = {}
+        self.roll_checks = {"possible": 0, "impossible": [], "record0_same": 0, "record0_diff": []}
         # Install events: a record where the current mode or its first two
         # stage starts change, or a wave starts.
         self.events = {}
@@ -200,7 +220,30 @@ class File:
         return (k > 0 and self.s.has(k) and self.s.has(k - 1)
                 and self.s.wave(k)["clock"] == 0.0 and self.s.wave(k - 1)["clock"] != 0.0)
 
-    # -- roll oracle -------------------------------------------------------
+    def check_record0(self, k):
+        """Break record 0 (0x90d850) overlaps the BigRush window from +0x260:
+        its count (+8 = window +0x268) and keyframes j < 4 (chosen +0x26c,
+        time +0x270, weights +0x274 + 0x20j) must be the parsed row-0 file."""
+        o = W2_MODE + MODE_SIZE * 1
+        n = self.s.w2(k, o + 0x268, "<I")[0]
+        kf = self.kfs[0]
+        if n != len(kf):
+            raise RuntimeError("break record 0 count %d, .BREAK row 0 has %d" % (n, len(kf)))
+        for j in range(min(n, 4)):
+            vals = self.s.w2(k, o + 0x270 + 0x20 * j, "<7f")
+            if vals[0] != kf[j][0] or list(vals[1:]) != kf[j][1]:
+                raise RuntimeError("break record 0 keyframe %d %r differs from the file %r" % (j, vals, kf[j]))
+
+    # -- roll oracle (ORACLE-FED) ---------------------------------------------
+    # The rolls draw from the game's shared LCG (*[0x6edea8]), reseeded from
+    # QueryPerformanceCounter at every respawn and stepped by other code in
+    # between, so they cannot be computed offline. The checker takes them
+    # from the recording: at each install it reads which keyframe was
+    # installed (the one whose time gives the recorded stage starts) and the
+    # mode, and answers every roll before that keyframe "none" (6). These
+    # two facts per install are the only thing fed in; every outcome is then
+    # checked to be one the keyframe's weights allow, and for break record 0
+    # against the rolled modes the recording holds (BigRush window +0x26c).
     def _match(self, w, j0, ev):
         clock, mode, s0, s1 = ev
         for j in range(j0, 8):
@@ -215,9 +258,9 @@ class File:
         return None
 
     def roll(self, w, wave, j):
-        """Outcome of keyframe j's roll, read back from the install the
-        recording shows at the current record: every keyframe before the one
-        installed rolled 'none' (6)."""
+        """ORACLE-FED. Outcome of keyframe j's roll, read back from the
+        install the recording shows at the current record: every keyframe
+        before the one installed rolled 'none' (6)."""
         ev = self.events.get(w.k)
         if ev is None:
             self.issues.append("record %d: install with no recorded install" % w.k)
@@ -226,7 +269,22 @@ class File:
         if js is None:
             self.issues.append("record %d: recorded install matches no keyframe" % w.k)
             return ev[1]
-        return 6 if j < js else ev[1]
+        out = 6 if j < js else ev[1]
+        weights = self.kfs[self.brk[wave]][j][1]
+        key = tuple(weights)
+        if key not in self._possible:
+            self._possible[key] = tm.possible_outcomes(weights, self.img.roll_scale)
+        if out in self._possible[key]:
+            self.roll_checks["possible"] += 1
+        else:
+            self.roll_checks["impossible"].append((w.k, j, out))
+        if self.brk[wave] == 0 and j <= 4:
+            rec = self.s.w2(w.k, W2_MODE + MODE_SIZE * 1 + 0x26c + 0x20 * j, "<I")[0]
+            if rec == out:
+                self.roll_checks["record0_same"] += 1
+            else:
+                self.roll_checks["record0_diff"].append((w.k, j, out, rec))
+        return out
 
     # -- state -------------------------------------------------------------
     def build(self, w, k):
@@ -256,12 +314,13 @@ class File:
         w.D = [list(d) for d in self.img.durations]
         w.S = [self.s.starts(k, m) for m in range(6)]
         w.lives = self.lives; w.times = self.times; w.nwaves = self.nwaves
+        w.build = self.img.build_time; w.close = self.img.close_time; w.min_life = self.img.min_life
         w.roll = lambda wave, j: self.roll(w, wave, j)
         w.k = k
         self.build(w, k)
         # The life began at clock 0 (lives are 1000 s: no life has ended).
         clock = w.clock; w.clock = 0.0; w.ls = 0.0
-        tm.life_phases(w, self.img.build_time, self.img.close_time)
+        tm.life_phases(w)
         w.clock = clock; w.wphase = r["wphase"]; w.wk = r["wk"]
         # The installed keyframe: the one whose time gives the recorded starts.
         m = w.mode
@@ -271,6 +330,12 @@ class File:
         t = w.times[w.wave]
         d = f((t[j] if j < len(t) else 0.0) - w.S[m][0])
         w.D[m][0] = d if d != 0.0 else 1.0
+        # Zero slots all match alike. A zero slot installed after clock 0 but
+        # inside the build phase can only follow the zero slot installed at
+        # the wave start (stage 0 ends in the build only for that 1 s stage),
+        # so the cursor is one past the first zero slot.
+        if j >= len(t) and w.S[m][0] != 0.0 and w.S[m][0] < w.ps[1]:
+            j = len(t) + 1
         w.cursor = j
         return w
 
@@ -284,7 +349,7 @@ class File:
         if ws:
             # The respawn (FUN_005bdfd0(1) -> FUN_005be040), after the tick.
             w.wave = (w.wave + 1) % w.nwaves
-            tm.wave_start(w, self.img.min_life)
+            tm.wave_start(w)
             self.build(w, k)
         if not render:
             return None
@@ -379,6 +444,14 @@ def run_file(path, game, image, render):
         print("    record", x[0], x[1])
     for x in F.issues[:5]:
         print("    roll oracle:", x)
+    rc = F.roll_checks
+    ok &= not rc["impossible"] and not rc["record0_diff"]
+    print("%s  rolls (ORACLE-FED): %d outcomes read back, %d impossible under the .BREAK weights;"
+          " break record 0: %d agree with the recorded rolled modes, %d differ" % (
+              os.path.basename(path), rc["possible"] + len(rc["impossible"]), len(rc["impossible"]),
+              rc["record0_same"], len(rc["record0_diff"])))
+    for x in (rc["impossible"] + rc["record0_diff"])[:5]:
+        print("    ", x)
     return ok
 
 

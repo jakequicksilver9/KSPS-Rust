@@ -92,6 +92,42 @@ class Tick(unittest.TestCase):
         self.assertEqual((w.cursor, w.mode, w.D[0][0]), (0, 0, 1.0))
 
 
+class Rolls(unittest.TestCase):
+    def test_lcg(self):
+        g = tm.Lcg(1)
+        st = (1 * 0x41c64e6d + 0x3039) & 0xffffffff
+        self.assertEqual(g.draw(), (st >> 16) & 0x7fff)
+        self.assertEqual(g.state, st)
+
+    def test_scale(self):
+        self.assertEqual(tm.struct.pack("<f", tm.ROLL_SCALE), tm.struct.pack("<I", 0x38000100))
+        self.assertEqual(tm.roll_keyframe([1.0, 0, 0, 0, 0, 0], 32767), 6)   # r = 1.0
+        self.assertEqual(tm.roll_keyframe([1.0, 0, 0, 0, 0, 0], 32766), 0)
+
+    def test_roll_walk(self):
+        w = [0.5, 0.0, 0.25, 0.0, 0.0, 0.0]
+        self.assertEqual(tm.roll_keyframe(w, 0), 0)
+        self.assertEqual(tm.roll_keyframe(w, 20000), 2)
+        self.assertEqual(tm.roll_keyframe(w, 30000), 6)
+        self.assertEqual(tm.possible_outcomes(w), {0, 2, 6})
+
+    def test_parse_break(self):
+        kf = tm.parse_break("break Rush 40 0.7|break Tongue 40 0.6|break Surge 70|break rush 90 1".replace("|", chr(10)))
+        self.assertEqual([k[0] for k in kf], [40.0, 70.0])
+        self.assertEqual(kf[0][1], [f(0.7), 0.0, 0.0, 0.0, f(f(0.6) - f(f(f(0.6) + f(0.7)) - 1.0)), 0.0])
+        self.assertEqual(kf[1][1], [0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+        self.assertEqual(tm.parse_break(""), [])
+
+
+class LifeEnd(unittest.TestCase):
+    def test_finite_time(self):
+        for T, advances in ((1.0, True), (0.0, True), (-1.0, False), (float("nan"), True)):
+            w = wave([40.0], [0]); w.infinite = False; w.remaining = T
+            w.clock = 3.0
+            tm.life_end(w)
+            self.assertEqual(w.wave == 1, advances, T)
+
+
 class Columns(unittest.TestCase):
     def uniform(self, n):
         x = [float(i) for i in range(n)]

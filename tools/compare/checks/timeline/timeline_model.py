@@ -34,6 +34,12 @@ F01 = f(0.1)      # 0x62e344
 F02 = f(0.2)      # 0x684540
 F1E4 = f(1e-4)    # 0x62e534
 
+# The flag values the model's code paths assume (WAVE_TIMELINE.md section 1).
+# Image raises if kspsOLD.exe holds anything else.
+EXPECTED_FLAGS = {"6841f0": 0, "6841f4": 0, "6841f8": 0, "6842cc": 0, "6842dc": 0,
+                  "68427c": 0, "6842ac": 0, "684294": 0,
+                  "6842d0": 1, "6842d4": 1, "6842d8": 1}
+
 MODES = ["Rush", "BigRush", "Surge", "BigSurge", "Tongue", "BigTongue"]
 # The six break-mode objects (WAVE_QUERY.md "The mode curve").
 MODE_OBJ = [0x92bcd8, 0x90d5f0, 0x92c370, 0x951fd0, 0x951bf8, 0x90e0d0]
@@ -76,6 +82,10 @@ class Image:
                  "6842d0": 0x6842d0, "6842d4": 0x6842d4, "6842d8": 0x6842d8, "6842dc": 0x6842dc,
                  "68427c": 0x68427c, "6842ac": 0x6842ac, "684294": 0x684294}
         self.flags = {k: self.u32(a) for k, a in flags.items()}
+        bad = {k: v for k, v in self.flags.items() if v != EXPECTED_FLAGS[k]}
+        if bad:
+            raise ValueError("image flags differ from the ones this model assumes: %r" % bad)
+        self.roll_scale = self.f32(0x62e364)      # f32(1/32767), FUN_005bddf0's draw scale
 
     def raw(self, va, n):
         for v0, rsz, raw in self._secs:
@@ -120,19 +130,80 @@ def _stash_files(game_dir, names):
 
 
 def parse_break(text):
-    """Keyframe times of a .BREAK, in the engine's order (sorted, merged by
-    time). Only `break` lines with an exactly spelled mode name count
-    (breakfile.rs). Weights are not needed: the rolls are an input."""
-    times = set()
-    for line in text.splitlines():
+    """Keyframes of a .BREAK as the engine stores them (FUN_005bd630, as
+    breakfile.rs `BreakScript::add` reads it): a list of (time, weights[6]).
+    A line goes to the first keyframe whose time is not before its own
+    (which takes the line's time), else a new one at the end; a weight that
+    would take the keyframe's total past 1.01 is cut back to a total of 1.
+    Only `break` lines with an exactly spelled mode name count."""
+    kfs = []
+    for line in text.split(chr(0))[0].splitlines():
         t = line.split("//")[0].split()
         if len(t) >= 3 and t[0] == "break" and t[1] in MODES:
-            times.add(f(float(t[2])))
-    return sorted(times)
+            time = f(float(t[2]))
+            weight = f(float(t[3])) if len(t) >= 4 else 1.0
+            at = next((i for i, k in enumerate(kfs) if time <= k[0]), len(kfs))
+            if at == len(kfs):
+                kfs.append([time, [0.0] * 6])
+            ws = kfs[at][1]
+            total = weight
+            for x in ws:
+                total = f(total + x)
+            rec = weight if not total > f(1.01) else f(weight - f(total - 1.0))
+            m = MODES.index(t[1])
+            ws[m] = f(ws[m] + rec)
+            kfs[at][0] = time
+    return [(k[0], k[1]) for k in kfs]
+
+
+# ---------------------------------------------------------------------------
+# The rolls: FUN_005bddf0
+# ---------------------------------------------------------------------------
+
+class Lcg:
+    """The game's shared generator at *[0x6edea8]: state = state * 0x41c64e6d
+    + 0x3039 (mod 2^32); a draw is bits 16..30 of the new state."""
+
+    def __init__(self, seed):
+        self.state = seed & 0xffffffff
+
+    def draw(self):
+        self.state = (self.state * 0x41c64e6d + 0x3039) & 0xffffffff
+        return (self.state >> 16) & 0x7fff
+
+
+ROLL_SCALE = f(1.0 / 32767.0)    # [0x62e364] = 0x38000100
+
+
+def roll_keyframe(weights, draw, scale=ROLL_SCALE):
+    """One keyframe's roll: r = draw * scale; the first mode whose running
+    weight sum exceeds r; 6 (no break) if none does."""
+    r = f(float(draw) * scale)
+    s = 0.0
+    for m in range(6):
+        s = f(s + weights[m])
+        if s > r:
+            return m
+    return 6
+
+
+def roll_wave(keyframes, lcg, scale=ROLL_SCALE):
+    """FUN_005bddf0: one draw per keyframe, in keyframe order."""
+    return [roll_keyframe(w, lcg.draw(), scale) for _, w in keyframes]
+
+
+def possible_outcomes(weights, scale=ROLL_SCALE):
+    """Every outcome some draw 0..32767 gives."""
+    out = set()
+    for d in range(32768):
+        out.add(roll_keyframe(weights, d, scale))
+        if len(out) == 7:
+            break
+    return out
 
 
 def beach_files(game_dir, beach):
-    """(lives, keyframe times) per .BEACH wave row."""
+    """(lives, keyframes [(time, weights)]) per .BEACH wave row."""
     b = _stash_files(game_dir, [beach + ".BEACH"]).get(beach.upper() + ".BEACH")
     if b is None:
         raise ValueError("no %s.BEACH under %s" % (beach, game_dir))
@@ -141,8 +212,8 @@ def beach_files(game_dir, beach):
     lives = [f(float(r[-1])) for r in rows]
     names = [r[3].upper() + ".BREAK" for r in rows]
     files = _stash_files(game_dir, names)
-    times = [parse_break(files[n]) if n in files else [] for n in names]
-    return lives, times
+    kfs = [parse_break(files[n]) if n in files else [] for n in names]
+    return lives, kfs
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +245,9 @@ class Wave:
         self.sx = self.sz = self.bc0 = self.bb8 = self.ex = self.ez = 0.0
         # schedule: per wave, keyframe times; break record per wave; lives
         self.times = [[], [], []]; self.brk = [0, 1, 2]; self.lives = [1000.0] * 3; self.nwaves = 3
+        self.build = 5.0       # [0x6841bc] phase 0 length
+        self.close = 5.0       # [0x6841c0] phase 2 length
+        self.min_life = 15.0   # [0x6840e8]
         self.roll = None       # roll(wave, j) -> chosen mode index for keyframe j (6 = none)
 
     WORDS = ["clock", "wphase", "wk", "phase", "phase_z", "rate", "vel", "life",
@@ -283,10 +357,10 @@ def install(w, d):
     w.stage = 0; w.sk = 0.0
 
 
-def life_phases(w, build=5.0, close=5.0):
+def life_phases(w):
     """FUN_005bdf00."""
     a = f(w.life - w.clock)
-    d0, d2 = build, close
+    d0, d2 = w.build, w.close
     d1 = f(f(a - d0) - d2)
     if d1 < 0:
         h = f(a * 0.5); d0 = d2 = h; d1 = 0.0
@@ -296,12 +370,12 @@ def life_phases(w, build=5.0, close=5.0):
     w.ps = [p0, p1, f(p1 + d1)]
 
 
-def wave_start(w, min_life=15.0):
+def wave_start(w):
     """FUN_005bdd10, timeline part (the wave build FUN_005bb870 and the
     render tables are separate)."""
     life = w.lives[w.wave]
-    if life < min_life:
-        life = min_life
+    if life < w.min_life:
+        life = w.min_life
     w.lk = 0.0; w.ls = 0.0; w.life = life
     w.clock = 0.0                                   # FUN_005bafc0
     life_phases(w)
@@ -314,7 +388,9 @@ def wave_start(w, min_life=15.0):
 def life_end(w):
     """FUN_005be040 (reached from the tick when rw_clock passes rw_life, and
     from the respawn through FUN_005bdfd0(1))."""
-    if w.infinite or not (w.remaining <= 0.0):
+    # 0x5be055: fcomp 0; test ah, 5; jnp ret -- returns only when T < 0
+    # (T == 0 and an unordered T both advance).
+    if w.infinite or not (w.remaining < 0.0):
         w.wave = (w.wave + 1) % w.nwaves
         wave_start(w)
 
