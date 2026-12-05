@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use super::state::{Frame, Inputs, RiderState};
+use super::step::World;
+use super::surface::WaveSetup;
 use crate::snapshot::{DEMO, PAUSED, WRITTEN};
 
 /// Frames a state needs before it gets a verdict.
@@ -51,13 +53,22 @@ pub fn score_pair(now: &Frame, next: &Frame, predicted: &RiderState) -> PairScor
 
 /// Predict `next` from `now` with `stepper` and score it. The step into
 /// `next` is driven by the inputs and step length recorded in `next`, not in
-/// `now`.
+/// `now`. The wave ticks before the rider, so the step also sees `next`'s
+/// wave globals, and `next`'s rider as the oracle for any value it cannot
+/// compute (see `step::oracle_reads`).
 pub fn score_step(
     now: &Frame,
     next: &Frame,
-    stepper: impl Fn(&RiderState, &Inputs, f32) -> RiderState,
+    setup: Option<&WaveSetup>,
+    stepper: impl Fn(&RiderState, &Inputs, f32, &World) -> RiderState,
 ) -> PairScore {
-    let predicted = stepper(&now.rider, &next.inputs, next.h);
+    let world = World {
+        setup,
+        wave: &next.wave,
+        oracle: Some(&next.rider),
+        prev_buttons: now.inputs.buttons,
+    };
+    let predicted = stepper(&now.rider, &next.inputs, next.h, &world);
     score_pair(now, next, &predicted)
 }
 
@@ -122,7 +133,8 @@ impl Table {
             let yaw = sorted_of(v, |s| s.yaw_err);
             let ok = v.iter().filter(|s| s.next_state_ok).count();
             let pct = 100.0 * ok as f32 / v.len() as f32;
-            let (p50, p95, sp95, yp95) = (p(&pos, 0.5), p(&pos, 0.95), p(&speed, 0.95), p(&yaw, 0.95));
+            let (p50, p95, sp95, yp95) =
+                (p(&pos, 0.5), p(&pos, 0.95), p(&speed, 0.95), p(&yaw, 0.95));
             let verdict = if v.len() < MIN_FRAMES {
                 "too few to judge"
             } else {
@@ -227,7 +239,10 @@ mod tests {
         assert!(!consecutive(&now, &n), "teleport");
         let mut n = next.clone();
         n.rider.pos[0] += 100.0;
-        assert!(consecutive(&now, &n), "node jump with the body in step is not a teleport");
+        assert!(
+            consecutive(&now, &n),
+            "node jump with the body in step is not a teleport"
+        );
         for dt in [0.0, f32::NAN, f32::INFINITY] {
             let mut n = next.clone();
             n.dt = dt;
@@ -237,13 +252,24 @@ mod tests {
 
     #[test]
     fn step_gets_the_next_records_inputs_and_h() {
-        let (now, mut next) = pair();
-        next.inputs = Inputs { stick_x: -1.0, stick_y: 0.0, buttons: 4 };
+        let (mut now, mut next) = pair();
+        next.inputs = Inputs {
+            stick_x: -1.0,
+            stick_y: 0.0,
+            buttons: 4,
+        };
+        now.inputs.buttons = 2;
         next.h = 0.03;
         assert_ne!(now.inputs, next.inputs);
         assert_ne!(now.h, next.h);
         let seen = std::cell::RefCell::new(None);
-        score_step(&now, &next, |r, i, h| {
+        score_step(&now, &next, None, |r, i, h, w| {
+            assert!(std::ptr::eq(w.wave, &next.wave), "the next record's wave");
+            assert!(
+                std::ptr::eq(w.oracle.unwrap(), &next.rider),
+                "the next record's rider"
+            );
+            assert_eq!(w.prev_buttons, now.inputs.buttons, "this record's buttons");
             *seen.borrow_mut() = Some((i.clone(), h));
             r.clone()
         });
@@ -313,7 +339,10 @@ mod tests {
         }
         let md = t.render();
         // index round(99*0.5)=50 -> 0.051; round(99*0.95)=94 -> 0.095
-        assert!(md.contains("| 100 | 100.0 | 0.0510 | 0.0950 | 0.0950 |"), "{md}");
+        assert!(
+            md.contains("| 100 | 100.0 | 0.0510 | 0.0950 | 0.0950 |"),
+            "{md}"
+        );
     }
 
     #[test]

@@ -308,6 +308,10 @@ pub struct WaveSetup {
     pub osc: [f32; 4],
     /// Slots 6..9: SpeedX, SpeedZ and their eases.
     pub speeds: [f32; 4],
+    /// The beach's `BEACHDATA.DAT` row (SYSTEM.ST2), when [`WaveSetup::load`]
+    /// found it: the rider's per-beach constants (`FUN_004add10`) and the
+    /// break direction. `None` from [`WaveSetup::build`].
+    pub beach_row: Option<crate::beachdata::Beach>,
 }
 
 /// Marker column parameters for records 15, 17 and 40 (WAVE_QUERY.md).
@@ -331,6 +335,7 @@ impl WaveSetup {
         });
         let mut beach_text: Option<Vec<u8>> = None;
         let mut wavedata_text: Option<Vec<u8>> = None;
+        let mut beachdata_text: Option<Vec<u8>> = None;
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         for path in &stashes {
             let Ok(bytes) = std::fs::read(path) else {
@@ -352,13 +357,15 @@ impl WaveSetup {
                     beach_text = stash.payload(e).ok().map(<[u8]>::to_vec);
                 } else if base == "WAVEDATA.DAT" && wavedata_text.is_none() {
                     wavedata_text = stash.payload(e).ok().map(<[u8]>::to_vec);
+                } else if base == "BEACHDATA.DAT" && beachdata_text.is_none() {
+                    beachdata_text = stash.payload(e).ok().map(<[u8]>::to_vec);
                 } else if keep {
                     if let Ok(p) = stash.payload(e) {
                         files.push((base, p.to_vec()));
                     }
                 }
             }
-            if beach_text.is_some() && wavedata_text.is_some() {
+            if beach_text.is_some() && wavedata_text.is_some() && beachdata_text.is_some() {
                 break;
             }
         }
@@ -394,9 +401,12 @@ impl WaveSetup {
         let f = |s: usize| rec.float(s).unwrap_or(0.0);
         let osc = [f(10), f(11), f(12), f(13)];
         let speeds = [f(6), f(7), f(8), f(9)];
-        Ok(WaveSetup::build(
-            want, wave_slot, row, grid, breaks, osc, speeds,
-        ))
+        let beach_row = beachdata_text
+            .and_then(|t| crate::beachdata::parse(&t).ok())
+            .and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
+        let mut setup = WaveSetup::build(want, wave_slot, row, grid, breaks, osc, speeds);
+        setup.beach_row = beach_row;
+        Ok(setup)
     }
 
     /// Build every table from a parsed grid and its `.BEACH` row.
@@ -505,7 +515,29 @@ impl WaveSetup {
             modes,
             osc,
             speeds,
+            beach_row: None,
         }
+    }
+
+    /// The world point of a marker record, as `FUN_005bcda0` builds the
+    /// table at `0x952268` when the wave loads (and `FUN_005c2470` hands out
+    /// at record `+8`). `column` and `row` are the record's static
+    /// parameters (initialiser `0x5b9a00..`). The x is `index_to_x(column)`,
+    /// mirrored through `xlo + xhi` when the break flag is set; y and z are
+    /// the cross-section at that (unmirrored) grid x, built with the
+    /// oscillators off (`FUN_005be520` with flag 0: scale 1, offset
+    /// `[0x62e2b0]` = 0), at row parameter `row`.
+    pub fn marker_point(&self, column: f32, row: f32, flip: bool) -> [f32; 3] {
+        let col_knots: Vec<f32> = (0..self.cols).map(|c| c as f32).collect();
+        let x = self.index_to_x.eval(map_index(&col_knots, column));
+        let stored = if flip { (self.xhi + self.xlo) - x } else { x };
+        let s = section_scaled(self, x, 1.0, 0.0);
+        let (k, n) = (&self.row_knots, self.rows);
+        [
+            stored,
+            sec_val(&s, k, n, Y3, row),
+            sec_val(&s, k, n, Z3, row),
+        ]
     }
 
     /// The marker x `FUN_005c2510` returns: the stored x is mirrored at build
@@ -776,6 +808,11 @@ const TAU: f32 = 6.283_185_5;
 pub fn cross_section(setup: &WaveSetup, g: &Globals, x: f32, line: f32) -> Section {
     let scale = scale_at(setup, g, x);
     let offset = offset_at(setup, g, x);
+    section_scaled(setup, line, scale, offset)
+}
+
+/// The body of `FUN_005be520` once the scale and offset are chosen.
+fn section_scaled(setup: &WaveSetup, line: f32, scale: f32, offset: f32) -> Section {
     let col = seg(&setup.x_knots, setup.cols, line);
     let u = line - setup.x_knots[col];
     let n = setup.rows;

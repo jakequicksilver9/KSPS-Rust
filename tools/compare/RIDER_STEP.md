@@ -102,11 +102,18 @@ In order:
   `0x5f`). State `0x47` with trick `0x15` goes to `0x48`.
 - `FUN_004cdc80`: when not airborne and zone `0xdb4` is one of 7, `0x10`, 8,
   2, `0xf`: state `0x57`, mode 2.
-- Upside down (board node forward `y < 0` and normal `0xd64 < 0`): in zones 1,
+- Upside down (the board node's up axis `y < 0` — `(0,1,0)` through the
+  node's world matrix at `0x4cfd4e`, not its forward axis — and normal
+  `0xd64 < 0`; corrected in Task 5): in zones 1,
   `0xf`, 9, `0x10` a crash with code `FUN_004b1830(0)` through
   `FUN_004b0520`; elsewhere, unless the state is `0xe`, `0x57`, 2 or the
   `0x35`/`0x14` flag is set, state `0x58`, mode 6.
 - `0x1a04` set: state `0x24`, mode 2.
+- **Jump test** (`0x4cf7b7`, `0x4cf9e8`; read in Task 5, not ported): on an
+  F release (F changed and F not held), with G and J not held,
+  `0x15d8 == 0` and the state not 2 or `0x57`, plus flags not decoded
+  (`bl`, `cl`, `[esp+0x1b]`), the state becomes `0xe`. Seen on 26
+  `0x4a` pairs of the coverage trials.
 - `FUN_004d9790` (zone 9).
 - `rw_life - rw_clock < 2.5`: crash, code `0xc` (the wave ends).
 - `0x1848 += h` on every pass, reset to 0 while `stick_y < -0.85`. Measured:
@@ -134,6 +141,16 @@ In order:
      J edge, or stick and J -> `0xe`; `0x1913` -> 7; C edge, or stick and C ->
      `0xf`; F edge, or stick and F -> 4; `stick_x != 0` -> 1; otherwise
      unchanged. ("stick" means `stick_x != 0`.) Then `0x1913 := 0`.
+     - **"Edge" is a change, not a press** (Task 5). `FUN_004c8ca0(id)`
+       calls `FUN_005974f0` -> `FUN_00597640`, which thresholds the
+       device's current value (vtable `+0x14`) and its previous poll
+       (`+0x18`) at 0.75 and returns the sign of the difference; the caller
+       tests it for nonzero. So a release counts too. Measured: with
+       press-only edges, 52 `0x1c`/`0x3d` pairs of the coverage trials go
+       to `0x32` on the frame C is released; with change edges, none.
+     - The value read `FUN_004c8c80` is the current poll; record N+1's
+       buttons are the current poll and record N's the previous one (a
+       one-frame lag made 0x1c/0x3d/0x4a worse, not better).
   3. *Left zone `0xe`* means `0x15d0 == 0xe`, `0x15d4 != 0xe`, not is-trick,
      and class not 4 or 5. If the class equals `0x15bc` and the rider has not
      left zone `0xe`: `0x15c0 := 0`. Otherwise (**class changed**):
@@ -207,13 +224,32 @@ The two pick states that `fm_ride` reaches:
 - **`0x33`** (`0x4d18cf`), class 0: the same, with maneuver 0, lean_max
   `M+0x34`, turn_scale `M+0x38`, and `0x15c4` not refreshed.
 
+The other pick states (read in Task 5; the class comes from buttons). All
+first test `stick_x`: 0 -> `0x4a` (`0x4d43f0`, chains). Then they set
+maneuver `0xdd4`, lean_max `0x448` and turn_scale `0x44c` from their own
+pair, `0x15c8 := clamp(stick_x)`, choose a clip, and pick by
+bucket(`0x15c8`) < 0:
+
+| state | handler | class | maneuver | lean_max, turn_scale | lean step `0x15c4` | left / right |
+|---|---|---|---|---|---|---|
+| `0x26` | `0x4d101f` | 2 (G) | 2 | `M+0x44`, `M+0x48` | written | `0x1c` / `0x3d` |
+| `0x27` | `0x4d1ad3` | `0xf` (C) | `0xf` | `M+0xac`, `M+0xb0` | written | `0x1c` / `0x3d` |
+| `0x30` | `0x4d11a7` | 4 (F) | 4 | `M+0x54`, `M+0x58` | not written | `0x29` / `0x2a` |
+| `0x31` | `0x4d10c4` | 5 (G+F) | 5 | `M+0x5c`, `M+0x60` | not written | `0x2b` / `0x2c` |
+
+`0x2e` (`0x4d1c50`, any other class) was not read. `0x2f`, `0x23`, `0x1d`,
+`0x3e`, `0x4c` and `0x4e` have no arm in this table (they fall to the
+return at `0x4d30ce`): they belong to the other mode's handler.
+
 ### States `0x1c` (`0x4d3c94`) and `0x3d` (`0x4d3b92`): turning
 
 `0x1c` is stick left (turn direction 5), `0x3d` stick right (direction 4).
 base_state `:=` the state. Transitions, in order:
 
 1. J held: -> `0x1d` (from `0x1c`) / `0x3e` (from `0x3d`), mode 5.
-2. Class 2 and G held: class `:= 0`, -> `0x32`.
+2. Class 2 and G **not** held (released): class `:= 0`, -> `0x32`
+   (`jp` at `0x4d3be1`/`0x4d3ce3` skips the arm when G is nonzero;
+   corrected in Task 5).
 3. With `b = bucket(0x15c8)`, **the previous frame's cached stick**:
    `0x1c` with `b >= 0`, or `0x3d` with `b <= 0`: -> `0x32`.
 4. Else, if `FUN_004cd220()` differs from the stored lean step `0x15c4`:
@@ -290,7 +326,10 @@ runs them.
    The part in the tangent plane is at most 3.7e-6. The part along `n`
    has median 5.5e-3 and max 9.0e-2.
 3. `height = request.y - solved.y` (`0x4b2c9e`). If `height >= 0.05` the
-   board is airborne (`M+0xe8 := 1`) and is not placed.
+   board is airborne (`M+0xe8 := 1`) and the lift does not apply. It is
+   still placed, and airborne reset to 0, unless the state is `0x58`,
+   `0x59`, 1, `0x12`, `0x25`, `0xb` or `0xc` (`0x4b300c..0x4b30d2`;
+   corrected in Task 5: it read "and is not placed").
 4. **Lip routine `FUN_004b1ed0`** (`0x4b2cdc`).
    - **Gate.** The routine runs only when all of these hold:
      - zone is 5, `0xc` or 0;
@@ -378,6 +417,12 @@ The force has these terms, all on the riding path (grounded, mode 2):
      58127..58135).
    - *Inference* (fitted): box z-min -13.55, which is the beach grid's own
      value, and `dmz` = 6.885. Both are ORACLE-FED in the game.
+   - Task 5 read the whole routine: box inset 1 on both axes; push
+     magnitude `25 - d` where `d` is the distance of the marker's side
+     (`0x38`/`0x39` give min/max x and z) from the inset box; x-min, else
+     x-max (negative); z-min, else z-max (negative). The markers come from
+     the grid (below), so `dmz = |-5.6625 - (zlo + 1)|` = 6.8875 at
+     Sebastian, matching the fit.
 5. **Relative velocity** `vr = v - w`, then `vr.x += 0.5 * w.x` (mode not 4).
 6. **Keel** `-K * L74 * (vr - (vr.c) c)`.
    - `K` is 7.2.
@@ -396,7 +441,9 @@ The force has these terms, all on the riding path (grounded, mode 2):
      (`P+0x474`) is set with `break_mode` (`P+0x478`) 4 or 5.
    - Clamped to `L60 <= 0.95 / (D h)`.
    - *Inference* (fitted): `marker[0x1b] . A = -3.7259`, `Delta . A =
-     27.785`.
+     27.785`. Task 5: the markers are built at level load by
+     `FUN_005bcda0` (called from `0x5bbabb`) from the `.WAVE` grid, and
+     the rebuild reproduces the fitted values (section 4).
    - Measured: the ramp is active on 3309 riding pairs.
 8. **Pump** `-pump * sign(stick_y) * c` when `c.y <= 0`, `stick_y != 0`
    and the mode is not 4. Pump is 0.5. Not exercised: `stick_y` is 0 on
@@ -405,8 +452,11 @@ The force has these terms, all on the riding path (grounded, mode 2):
    Otherwise, when `R'` row 1 `. y > 0.966` and the mode is not 4, `+z`.
    - Measured: the `+5` case fires on 1499 pairs, the `+1` case on 2648.
 10. `+ M+0x1c..0x24` (zero in every record).
-11. If the lip routine returned 1: `F.z := min(F.z, 0)`.
-12. **Scale** `F *= stat * S` (`0x4b3c79`).
+11. If the lip routine returned 1: `F.z := min(F.z, 0)` (`0x4b3c40`).
+12. **Scale** `F *= stat * S` (`0x4b3c79`). `F` is the single accumulator
+    `esp+0x10` that gravity (`0x4b286e`), the lift and the push started, so
+    all terms are scaled. An airborne board jumps from `0x4b30de` past the
+    scale to `0x4b3cb2`: its gravity is not scaled.
     - `stat = FUN_004c8d20(1)`, which returns `P+0x19f8` (0.93 in the
       snapshot).
     - The routine adds `(1 - 0.85) * 0.1` when `FUN_004f6e00(P+0x1568)` is
@@ -510,7 +560,7 @@ per-level data.
 | break-direction flag | `0x6e9910[level]` | `0x4a`'s `-> 0x47` test | shipped (SYSTEM.ST2) |
 | level index | `*(0x71bff4) + 0x268` | indexes the level table | 0 (Sebastian) |
 | wave extent and level box | `0x6840b4..0x6840c0`, read by `FUN_005c2760` | flat-water test (3.1); placement clamp (margin 5); boundary push (margin 1) | static image ±2; rewritten at runtime (3.1). *Inference*: x [-38, 77.38], z [-13.55, 19.71] from the beach grid; the boundary-push fit agrees on z-min |
-| markers | `0x952270 + 32 i` (`FUN_005c2470(i)`) | world points derived from the wave: `0x1b`/`0x1d` drag ramp, `0x28` (`FUN_004da5c0`), `0x38`/`0x39` boundary push, `0x2f` crash check | runtime values, not in the snapshot. *Inference* (fitted, 3.2): `marker[0x1b] . A = -3.7259`, `Delta . A = 27.785`, `marker[0x28].z = 2.42`, `dmz = 6.885` |
+| markers | `0x952270 + 32 i` (`FUN_005c2470(i)`) | world points derived from the wave: `0x1b`/`0x1d` drag ramp, `0x28` (`FUN_004da5c0`), `0x38`/`0x39` boundary push, `0x2f` crash check | **Built at level load by `FUN_005bcda0`** (from `0x5bbabb`; Task 5). A record is `(column, row)` then the point at `+8`. `x = index_to_x(map_index(column))`, mirrored through `xlo + xhi` when the wave is flipped; `y`, `z` = the cross-section of the unmirrored line (scale 1, offset 0) at `row`. Records: `0x1b` (11.8, 9), `0x1d` (13, 9), `0x28` (4.6, 9), `0x2f` (3, 3), `0x38` (1.5, 1.25), `0x39` (13.5, 13), the same at every beach. The rebuild equals the recorded `wave2` markers (`ride::tests::markers_match_the_recorded_ones`) and the earlier fits (`marker[0x1b] . A = -3.726`, `Delta . A = 27.786`, `marker[0x28].z = 2.415`, `dmz = 6.8875`) |
 | board node world matrix | `*(*(P+0xd24) + 0x4c)` | the lift's up axis `u`, `node` in the lip routine, `0x4a`'s `row2.x` test, the upside-down test | see below |
 | globals | `0x6ee590`, `0x6ecee4`, `0x6ecfdc` | `0x6ee590`: the 0.5 push flag of `0x1c`/`0x3d` (it also stores `0x669f30` = 0.5 to `0x6ecf1c`); `0x6ecee4`: the lip routine's `0x15d8` gate | 0 in the static image |
 | stat | `FUN_004c8d20(1)`: `P+0x19f8`, plus a bonus when `FUN_004f6e00(P+0x1568)` | the force scale | `P+0x19f8` is in the snapshot (0.93); the bonus was not observed |
@@ -552,7 +602,8 @@ many writers; only the initializer stores to it by address.)
   zone, `surface_point`, `s2`.
 - The constants and markers of section 4.
 
-The frame assumes no buttons and `stick_y <= 0.85`.
+The frame assumes no buttons and `stick_y <= 0.85`. (Task 5 ports the
+button paths of section 2 too; see "Buttons and the pick states".)
 
 1. Run the state chain of section 2 from state(N). It ends in state(N+1)
    and leaves:
@@ -576,9 +627,8 @@ The frame assumes no buttons and `stick_y <= 0.85`.
 **Not found or not covered.**
 - The writer of the wave extent / level box (*inference*: a block copy at
   level load).
-- The marker values. They are fitted, not read.
-- The bodies of `FUN_004b4e50` (only the z-min branch was fitted) and
-  `FUN_004f6e00`.
+- ~~The marker values.~~ Read in Task 5 (section 4).
+- `FUN_004f6e00`. (`FUN_004b4e50` was read in Task 5, 3.2 step 4.)
 - These were read but never exercised, so they are unverified: the
   airborne path (`height >= 0.05`), landing, the orientation fallback, a
   blend weight `t > 0.5`, and the pump.
@@ -873,7 +923,11 @@ Step:
   - `q = (-0.0462742, -0.0673671, 0.0589824)`, and `q.z <= 4`.
   - So `momentum.z := -10 * 0.0589824 = -0.5898237`, before any force.
 - **Position.**
-  - `p_rk4 = (23.9396425, 2.6889236, 6.5474283)`. It uses the rewritten
+  - `p_rk4 = (23.9396425, 2.6889236, 6.5474283)`. (Task 5: the body's
+    RK4 runs before the board update and uses `momentum(N)`; velocity(N+1)
+    equals `momentum(N) / m` on all 6056 riding pairs of
+    `query_sebastian_1`, and the port that does so matches this example and
+    the corpus. The figure here only feeds the oracle-fed request.) It uses the rewritten
     momentum.
   - `pos(N+1) = (23.9396411, 2.6900906, 6.5621176)`.
   - Recorded: `(23.939642, 2.6900907, 6.5621176)`.

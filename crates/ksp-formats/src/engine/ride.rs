@@ -1,0 +1,2189 @@
+//! The rider update for standing, turning and coasting: states `0x4a`,
+//! `0x1c`, `0x3d` and `0x32`, as `tools/compare/RIDER_STEP.md` reads them
+//! out of `kspsOLD.exe`.
+//!
+//! One call is one game frame of the player update (`FUN_004cc3d0`): the
+//! state machine (`FUN_004d6f30`, chaining handlers until one finishes the
+//! frame), the body's integration (`FUN_004eff90`) and the board update
+//! (`FUN_004b2480`): the surface query, the lip routine and crash test, the
+//! force and momentum, the placement on the wave, the orientation rebuilt
+//! from a second query, the node mirror and the lean.
+//!
+//! The query runs through [`surface::solve`] whenever the record carries the
+//! `wave2` region. Files recorded before it fall back to reading the query
+//! outputs from the next record; every such read is marked `ORACLE-FED` and
+//! counted ([`take_counts`]).
+//!
+//! Arithmetic is f32 in the binary's order where that order was read; the
+//! game runs the x87 at 24-bit precision (WAVE_QUERY.md).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use super::state::{Inputs, RiderState};
+use super::step::World;
+use super::surface::{self, Globals, PrevRecord, Request, Section, Solved, WarmStart, WaveSetup};
+
+/// The states this module steps.
+pub const RIDING: [u32; 4] = [0x4a, 0x1c, 0x3d, 0x32];
+
+/// Every field read from record N+1 instead of computed. Each read in this
+/// file is marked with an `ORACLE-FED:` comment naming one of these.
+pub const ORACLE_READS: &[&str] = &[
+    "query_point",
+    "surface_normal",
+    "water_velocity",
+    "zone",
+    "surface_point",
+    "query2_point",
+    "query_ok_flags",
+    "tube_refused",
+];
+
+thread_local! {
+    static COUNTS: RefCell<BTreeMap<String, usize>> = RefCell::new(BTreeMap::new());
+}
+
+/// Count one use of `key` in the current step.
+fn note(key: &str) {
+    COUNTS.with(|c| *c.borrow_mut().entry(key.to_string()).or_default() += 1);
+}
+
+/// The counts since the last call, then reset: `oracle:<field>` for every
+/// `ORACLE-FED` read, `unported:<what>` for a path the port does not follow
+/// (it then keeps the value the record had), `query:port` for a step whose
+/// queries ran through the ported solve.
+pub fn take_counts() -> BTreeMap<String, usize> {
+    COUNTS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+// ---------------------------------------------------------------------------
+// Offsets
+// ---------------------------------------------------------------------------
+
+/// Player-object offsets (`P`); `M = P + 0x36c` is the motion object.
+mod p {
+    pub const STATE: usize = 0x2c;
+    pub const BASE_STATE: usize = 0x30;
+    pub const MODE: usize = 0x34;
+    pub const MODE_COPY: usize = 0x38;
+    /// `M+4`: the push scale (17).
+    pub const M4: usize = 0x370;
+    /// `M+0xc`: the heading `c`.
+    pub const HEADING: usize = 0x378;
+    /// `M+0x18`: the handler's push.
+    pub const THRUST: usize = 0x384;
+    /// `M+0x1c..0x24`: an extra force, zeroed on every pass.
+    pub const EXTRA_FORCE: usize = 0x388;
+    /// `M+0x34`, `M+0x38`, `M+0x3c`, `M+0x40`: lean_max / turn_scale pairs.
+    pub const M34: usize = 0x3a0;
+    pub const M38: usize = 0x3a4;
+    pub const M3C: usize = 0x3a8;
+    pub const M40: usize = 0x3ac;
+    pub const LEAN_MAX: usize = 0x448;
+    pub const TURN_SCALE: usize = 0x44c;
+    pub const AIRBORNE: usize = 0x454;
+    pub const AIRBORNE_PREV: usize = 0x455;
+    /// `M+0xec`: the orientation-fallback counter.
+    pub const FALLBACK: usize = 0x458;
+    /// `M+0xf8`: the board's forward in its own frame, `(0, 0, 1)`.
+    pub const FORWARD_LOCAL: usize = 0x464;
+    pub const TUBE_REFUSED: usize = 0x470;
+    pub const BREAK_ACTIVE: usize = 0x474;
+    pub const BREAK_MODE: usize = 0x478;
+    pub const BREAK_STAGE: usize = 0x480;
+    pub const BREAK_STAGE_K: usize = 0x484;
+    /// `M+0x11c`: the second query's record.
+    pub const RECORD2: usize = 0x488;
+    /// `M+0x338`: the main query's record.
+    pub const RECORD: usize = 0x6a4;
+    /// `M+0x98c` (second query) and `M+0x98d` (main query) result bytes.
+    pub const OK2: usize = 0xcf8;
+    pub const OK: usize = 0xcf9;
+    pub const QUERY_POINT: usize = 0xcfc;
+    pub const QUERY2_POINT: usize = 0xd08;
+    pub const STEER_MODE: usize = 0xd14;
+    pub const STEER_AMOUNT: usize = 0xd18;
+    pub const LEAN_RATE: usize = 0xd1c;
+    pub const LEAN: usize = 0xd20;
+    pub const WATER_VELOCITY: usize = 0xd54;
+    pub const NORMAL: usize = 0xd60;
+    /// `M+0xa08`.
+    pub const WIPED: usize = 0xd74;
+    /// `M+0xa10`: when set, `FUN_004ae810` can end the board update early.
+    pub const A10: usize = 0xd7c;
+    pub const CRASH_CODE: usize = 0xda0;
+    pub const BACKWARD_TIMER: usize = 0xda4;
+    pub const RESPAWN_CLOCK: usize = 0xdb0;
+    pub const ZONE: usize = 0xdb4;
+    pub const ZONE_PREV: usize = 0xdb8;
+    pub const TURNED_ABS: usize = 0xdc0;
+    pub const TURNED: usize = 0xdc4;
+    pub const MANEUVER: usize = 0xdd4;
+    pub const TURN_RATE: usize = 0xdd8;
+    pub const LEAN_INTEGRAL: usize = 0xddc;
+    pub const SURFACE_POINT: usize = 0xdf4;
+    /// `M+0xa94`: the drag ramp's axis `A`.
+    pub const AXIS_A: usize = 0xe00;
+    pub const CLASS: usize = 0x15b8;
+    pub const CLASS_PREV: usize = 0x15bc;
+    pub const CLASS_CHANGED: usize = 0x15c0;
+    pub const LEAN_STEP: usize = 0x15c4;
+    pub const STEER_CACHED: usize = 0x15c8;
+    pub const STEER_ABS: usize = 0x15cc;
+    pub const CLASS_ZONE_PREV: usize = 0x15d0;
+    pub const CLASS_ZONE: usize = 0x15d4;
+    pub const B15D8: usize = 0x15d8;
+    pub const SM_CLOCK: usize = 0x15dc;
+    pub const SOLVED_COPY: usize = 0x182c;
+    pub const SOLVED_COPY_PREV: usize = 0x1838;
+    pub const SM_DONE: usize = 0x1844;
+    pub const SM_PASS_TIMER: usize = 0x1848;
+    pub const IDLE_TIMER: usize = 0x18e0;
+    pub const B1913: usize = 0x1913;
+    pub const STAT: usize = 0x19f8;
+    pub const ZONE_EXIT: usize = 0x1a04;
+}
+
+/// Body offsets.
+mod b {
+    pub const MASS: usize = 0x0;
+    pub const VELOCITY: usize = 0x14;
+    pub const POSITION: usize = 0x20;
+    pub const ORIENTATION: usize = 0x2c;
+    pub const MOMENTUM: usize = 0x6c;
+    pub const STEP: usize = 0x80;
+}
+
+/// Words of the `wave` region (SNAPSHOT.md order).
+const W_CLOCK: usize = 0;
+const W_LIFE: usize = 7;
+const W_STAGE: usize = 9;
+const W_STAGE_K: usize = 10;
+const W_MODE: usize = 11;
+const W_FLIP: usize = 12;
+
+// ---------------------------------------------------------------------------
+// Constants of the image
+// ---------------------------------------------------------------------------
+
+/// `0x6330e4 * 0x62e41c`: degrees to radians as the game forms it.
+fn deg() -> f32 {
+    std::f32::consts::PI * 0.005_555_555_7
+}
+/// `0x62e5ac`: the airborne height.
+const AIR_HEIGHT: f32 = 0.05;
+
+/// `Inputs::buttons` bits (`tap_real.BUTTON_CONTROLS`) of the controls the
+/// riding states read: F (`0xce`/`0xcf`), J (`0xcd`), G (`0xc9`), C (`0xd1`).
+const BTN_F: u32 = 1 << 0;
+const BTN_J: u32 = 1 << 1;
+const BTN_G: u32 = 1 << 2;
+const BTN_C: u32 = 1 << 3;
+/// `0x6e2b28`: the request offset, turned by the body orientation.
+const REQUEST_OFFSET: f32 = 0.2;
+/// The second query's request offset (immediate at `0x4b437a`).
+const REQUEST2_OFFSET: f32 = 0.5;
+/// `0x633674`: the keel and drag clamp factor.
+const CLAMP_FACTOR: f32 = 0.95;
+/// `0x6682b4`: the drag ramp's slope.
+const RAMP_SLOPE: f32 = 15.0;
+/// `0x62e3b4`: the share of the along-wave water speed the keel ignores, and
+/// the blend weight's floor.
+const HALF: f32 = 0.5;
+/// `0x633670`: forward assist on an upright board.
+const UPRIGHT: f32 = 0.966;
+/// `0x668330`: forward assist in zones 4 and `0xe`.
+const ASSIST: f32 = 5.0;
+/// `0x668348`: the boundary push.
+const BOUNDARY: f32 = 25.0;
+/// `0x633664`, `0x633660`: the orientation fallback's thresholds.
+const FALLBACK_DOT: f32 = 0.866;
+const FALLBACK_NORMAL: f32 = 0.99;
+/// `0x668340`.
+const FALLBACK_FRAMES: i32 = 15;
+/// `0x62f8e8`: the lean integral's time constant.
+const LEAN_TAU: f32 = 0.4;
+/// `0x6330e0`: the normalisation guard.
+const TINY: f32 = 1.0e-5;
+/// `0x66a26c`: the backward timer's scale (1.0 in the image; only a
+/// registration at `0x4e8f98` references it, no store).
+const BACKWARD_SCALE: f32 = 1.0;
+/// The rider node sits this far up the board node's up axis (measured: the
+/// `node` region against `node2` on every riding record of
+/// `query_sebastian_1`, 6038 of 6056; the other 18 read 0.6152).
+const RIDER_NODE_UP: f32 = 0.61922;
+
+/// Marker records the board update reads (`FUN_005c2470(i)`): the record
+/// index and its static column and row parameters (initialiser
+/// `0x5b9a00..`; the same on every beach and wave recorded).
+const M_RAMP_FROM: (usize, f32, f32) = (0x1b, 11.8, 9.0);
+const M_RAMP_TO: (usize, f32, f32) = (0x1d, 13.0, 9.0);
+const M_LIP28: (usize, f32, f32) = (0x28, 4.6, 9.0);
+const M_BEHIND: (usize, f32, f32) = (0x2f, 3.0, 3.0);
+const M_BOX_A: (usize, f32, f32) = (0x38, 1.5, 1.25);
+const M_BOX_B: (usize, f32, f32) = (0x39, 13.5, 13.0);
+
+// ---------------------------------------------------------------------------
+// The beach
+// ---------------------------------------------------------------------------
+
+/// The per-beach constants `FUN_004add10` copies out of the level's
+/// `BEACHDATA.DAT` record (`0x6e9910 + level * 0x214`, which starts at
+/// column 7): `+0x0c..+0x20` are columns 10..15.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Beach {
+    /// Column 10, `0x6682a4`: drag `D`.
+    pub drag: f32,
+    /// Column 11, `0x6682a8`: keel `K`.
+    pub keel: f32,
+    /// Column 12, `0x6682ac`: pump.
+    pub pump: f32,
+    /// Column 13, record `+0x18` (`0x6e9928`): gravity.
+    pub gravity: f32,
+    /// Column 14, `0x66a270`: the force scale `S`.
+    pub scale: f32,
+    /// Column 15, `0x66a274`: the snap-turn factor `B`.
+    pub snap: f32,
+    /// Column 7, record `+0`: the break direction (`0x4a`'s `-> 0x47` test).
+    pub breaks_right: bool,
+}
+
+impl Beach {
+    pub fn from_row(row: &crate::beachdata::Beach) -> Option<Beach> {
+        Some(Beach {
+            drag: row.float(10)?,
+            keel: row.float(11)?,
+            pump: row.float(12)?,
+            gravity: row.float(13)?,
+            scale: row.float(14)?,
+            snap: row.float(15)?,
+            breaks_right: row.breaks_right(),
+        })
+    }
+}
+
+/// The marker points the board update reads, built from the setup.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Markers {
+    pub ramp_from: [f32; 3],
+    pub ramp_to: [f32; 3],
+    pub lip28: [f32; 3],
+    pub behind: [f32; 3],
+    pub box_a: [f32; 3],
+    pub box_b: [f32; 3],
+}
+
+impl Markers {
+    pub fn build(setup: &WaveSetup, flip: bool) -> Markers {
+        let m = |(_, c, r): (usize, f32, f32)| setup.marker_point(c, r, flip);
+        Markers {
+            ramp_from: m(M_RAMP_FROM),
+            ramp_to: m(M_RAMP_TO),
+            lip28: m(M_LIP28),
+            behind: m(M_BEHIND),
+            box_a: m(M_BOX_A),
+            box_b: m(M_BOX_B),
+        }
+    }
+
+    /// The marker records these come from, for checks against `wave2`.
+    pub fn records() -> [(usize, f32, f32); 6] {
+        [M_RAMP_FROM, M_RAMP_TO, M_LIP28, M_BEHIND, M_BOX_A, M_BOX_B]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bytes and vectors
+// ---------------------------------------------------------------------------
+
+type V = [f32; 3];
+
+fn rf(b: &[u8], o: usize) -> f32 {
+    b.get(o..o + 4)
+        .map_or(0.0, |s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+fn ru(b: &[u8], o: usize) -> u32 {
+    b.get(o..o + 4)
+        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+fn rb(b: &[u8], o: usize) -> u8 {
+    b.get(o).copied().unwrap_or(0)
+}
+fn rv(b: &[u8], o: usize) -> V {
+    [rf(b, o), rf(b, o + 4), rf(b, o + 8)]
+}
+fn wf(b: &mut [u8], o: usize, v: f32) {
+    if let Some(s) = b.get_mut(o..o + 4) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
+}
+fn wu(b: &mut [u8], o: usize, v: u32) {
+    if let Some(s) = b.get_mut(o..o + 4) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
+}
+fn wb(b: &mut [u8], o: usize, v: u8) {
+    if let Some(s) = b.get_mut(o) {
+        *s = v;
+    }
+}
+fn wv(b: &mut [u8], o: usize, v: V) {
+    for (i, x) in v.iter().enumerate() {
+        wf(b, o + 4 * i, *x);
+    }
+}
+
+fn add(a: V, c: V) -> V {
+    [a[0] + c[0], a[1] + c[1], a[2] + c[2]]
+}
+fn sub(a: V, c: V) -> V {
+    [a[0] - c[0], a[1] - c[1], a[2] - c[2]]
+}
+fn mul(a: V, s: f32) -> V {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+/// `x*y + ...` in the order the board update forms it: `(z + y) + x`.
+fn dot(a: V, c: V) -> f32 {
+    a[2] * c[2] + a[1] * c[1] + a[0] * c[0]
+}
+fn cross(a: V, c: V) -> V {
+    [
+        a[1] * c[2] - a[2] * c[1],
+        a[2] * c[0] - a[0] * c[2],
+        a[0] * c[1] - a[1] * c[0],
+    ]
+}
+/// `FUN_004025e0` / `FUN_004025b0`: scale to unit length unless the length
+/// is at most `1e-5`.
+fn normalize(v: V) -> V {
+    let l2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if l2 > TINY * TINY {
+        mul(v, 1.0 / l2.sqrt())
+    } else {
+        v
+    }
+}
+/// A row vector times the rows of `r`: `v0 r0 + v1 r1 + v2 r2`.
+fn turn_by(v: V, r: &[V; 3]) -> V {
+    [
+        v[0] * r[0][0] + v[1] * r[1][0] + v[2] * r[2][0],
+        v[0] * r[0][1] + v[1] * r[1][1] + v[2] * r[2][1],
+        v[0] * r[0][2] + v[1] * r[1][2] + v[2] * r[2][2],
+    ]
+}
+
+fn read_record(pl: &[u8], base: usize) -> PrevRecord {
+    let mut section: Section = [0.0; 128];
+    for (i, v) in section.iter_mut().enumerate() {
+        *v = rf(pl, base + 0x1c + 4 * i);
+    }
+    PrevRecord {
+        t: rf(pl, base + 4),
+        section,
+    }
+}
+
+/// `FUN_005c1c60`'s fields that the port reproduces (the two render-table
+/// indices are left as they were).
+fn write_record(pl: &mut [u8], base: usize, s: &Solved) {
+    wf(pl, base, s.point[0]);
+    wf(pl, base + 4, s.t);
+    wf(pl, base + 8, s.line);
+    wu(pl, base + 0xc, s.cell_a);
+    wu(pl, base + 0x10, s.cell_b);
+    for (i, v) in s.section.iter().enumerate() {
+        wf(pl, base + 0x1c + 4 * i, *v);
+    }
+}
+
+fn wave_word(raw: &[u8], i: usize) -> u32 {
+    ru(raw, 4 * i)
+}
+
+// ---------------------------------------------------------------------------
+// The step
+// ---------------------------------------------------------------------------
+
+/// How the step gets its query outputs.
+enum Source<'a> {
+    /// The ported solve on the recorded wave.
+    Port(&'a WaveSetup, Globals),
+    /// Record N+1's outputs.
+    Oracle(&'a RiderState),
+}
+
+struct Sim<'a> {
+    pl: Vec<u8>,
+    bd: Vec<u8>,
+    sx: f32,
+    sy: f32,
+    /// This frame's and the previous frame's buttons (`Inputs::buttons`).
+    buttons: u32,
+    prev_buttons: u32,
+    h: f32,
+    beach: Beach,
+    markers: Markers,
+    box_: [f32; 4],
+    world: &'a World<'a>,
+    src: Source<'a>,
+    /// The board node's world matrix at the start of the frame (record N):
+    /// rows and translation.
+    node_rows: [V; 3],
+    node_t: V,
+    done: bool,
+}
+
+/// One frame of the player update from a riding state. `None` when the
+/// world lacks what the step needs (no setup, no beach row, or neither a
+/// `wave2` region nor an oracle).
+pub(crate) fn ride_step(
+    now: &RiderState,
+    inputs: &Inputs,
+    h: f32,
+    world: &World,
+) -> Option<RiderState> {
+    let setup = world.setup?;
+    let beach = Beach::from_row(setup.beach_row.as_ref()?)?;
+    let flip = wave_word(&world.wave.raw, W_FLIP) & 0xff != 0;
+    let src = if world.wave.extra.is_some() {
+        Source::Port(setup, Globals::from_wave(setup, world.wave))
+    } else {
+        Source::Oracle(world.oracle?)
+    };
+    let mut s = Sim {
+        pl: now.raw_player.clone(),
+        bd: now.raw_body.clone(),
+        sx: inputs.stick_x,
+        sy: inputs.stick_y,
+        buttons: inputs.buttons,
+        prev_buttons: world.prev_buttons,
+        h,
+        beach,
+        markers: Markers::build(setup, flip),
+        box_: [setup.xlo, setup.xhi, setup.zlo, setup.zhi],
+        world,
+        src,
+        node_rows: [[0.0; 3]; 3],
+        node_t: [0.0; 3],
+        done: false,
+    };
+    s.node_from_body();
+    s.frame();
+    Some(s.finish(now))
+}
+
+impl Sim<'_> {
+    fn f(&self, o: usize) -> f32 {
+        rf(&self.pl, o)
+    }
+    fn u(&self, o: usize) -> u32 {
+        ru(&self.pl, o)
+    }
+    fn set_f(&mut self, o: usize, v: f32) {
+        wf(&mut self.pl, o, v);
+    }
+    fn set_u(&mut self, o: usize, v: u32) {
+        wu(&mut self.pl, o, v);
+    }
+    fn state(&self) -> u32 {
+        self.u(p::STATE)
+    }
+    fn mode(&self) -> u32 {
+        self.u(p::MODE)
+    }
+    fn zone(&self) -> u32 {
+        self.u(p::ZONE)
+    }
+    fn airborne(&self) -> bool {
+        rb(&self.pl, p::AIRBORNE) != 0
+    }
+    fn wiped(&self) -> bool {
+        rb(&self.pl, p::WIPED) != 0
+    }
+    fn maneuver(&self) -> u32 {
+        self.u(p::MANEUVER)
+    }
+    fn mass(&self) -> f32 {
+        rf(&self.bd, b::MASS)
+    }
+    fn pos(&self) -> V {
+        rv(&self.bd, b::POSITION)
+    }
+    fn momentum(&self) -> V {
+        rv(&self.bd, b::MOMENTUM)
+    }
+    fn rows(&self) -> [V; 3] {
+        let o = b::ORIENTATION;
+        [rv(&self.bd, o), rv(&self.bd, o + 16), rv(&self.bd, o + 32)]
+    }
+    fn set_rows(&mut self, r: [V; 3]) {
+        let o = b::ORIENTATION;
+        wv(&mut self.bd, o, r[0]);
+        wv(&mut self.bd, o + 16, r[1]);
+        wv(&mut self.bd, o + 32, r[2]);
+    }
+    fn wave_f(&self, i: usize) -> f32 {
+        f32::from_bits(wave_word(&self.world.wave.raw, i))
+    }
+    fn is_trick(&self) -> bool {
+        (7..=0xd).contains(&self.maneuver())
+    }
+
+    /// The board node (`node2`) as the previous frame's mirror left it:
+    /// `Rz(lean) R` and `pos + (0, 0.1, 0.2) R` (RIDER_STEP.md 3.5).
+    fn node_from_body(&mut self) {
+        let r = self.rows();
+        let l = self.f(p::LEAN);
+        let (sn, cs) = (l.sin(), l.cos());
+        self.node_rows = [
+            sub(mul(r[0], cs), mul(r[1], sn)),
+            add(mul(r[0], sn), mul(r[1], cs)),
+            r[2],
+        ];
+        self.node_t = add(add(self.pos(), mul(r[1], 0.1)), mul(r[2], 0.2));
+    }
+
+    fn frame(&mut self) {
+        let h = self.h;
+        // FUN_004cc3d0: the idle timer, then the state machine.
+        let idle = self.f(p::IDLE_TIMER) + h;
+        self.set_f(p::IDLE_TIMER, idle);
+        self.state_machine();
+        // FUN_004eff90: the body's step. For the free body this is
+        // `pos += h * momentum / mass`; the velocity it leaves is
+        // `momentum / mass` (measured: velocity(N+1) == momentum(N) / mass
+        // on all 6056 riding pairs of query_sebastian_1).
+        let m = self.mass();
+        let inv = 1.0 / m;
+        let v = mul(self.momentum(), inv);
+        let pos = add(self.pos(), mul(v, h));
+        wv(&mut self.bd, b::POSITION, pos);
+        wv(&mut self.bd, b::VELOCITY, v);
+        wf(&mut self.bd, b::STEP, h);
+        // FUN_004d78b0: the board update unless steer_mode is 6.
+        if self.u(p::STEER_MODE) != 6 {
+            self.board_update();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The state machine
+    // -----------------------------------------------------------------------
+
+    fn state_machine(&mut self) {
+        let h = self.h;
+        let clock = self.f(p::SM_CLOCK) + h;
+        self.set_f(p::SM_CLOCK, clock);
+        self.set_u(p::SM_DONE, 0);
+        wb(&mut self.pl, p::B1913, 0);
+        self.done = false;
+        if self.pressed(BTN_F) && !self.held(BTN_F) {
+            // `0x4cf7b7` / `0x4cf9e8`: an F release can start the jump
+            // (state `0xe`) before the handlers run. Not ported.
+            note("unported:F release (jump test 0x4cf9e8)");
+        }
+        for _ in 0..16 {
+            self.set_f(p::THRUST, 0.0);
+            wv(&mut self.pl, p::EXTRA_FORCE, [0.0; 3]);
+            if self.prologue() {
+                break;
+            }
+            match self.state() {
+                0x4a => self.stand(),
+                0x32 => self.repick(),
+                0x2d | 0x33 | 0x26 | 0x27 | 0x30 | 0x31 => self.pick(),
+                0x1c => self.turning(5),
+                0x3d => self.turning(4),
+                other => {
+                    // A state this port does not step: the chain ends in it.
+                    note(&format!("unported:chain to {other:#x}"));
+                    self.done = true;
+                }
+            }
+            if self.done {
+                break;
+            }
+        }
+        self.set_u(p::SM_DONE, 1);
+    }
+
+    /// The prologue of `FUN_004cf580`. True when it ends the chain in a
+    /// state this port does not step.
+    fn prologue(&mut self) -> bool {
+        let mode = self.mode();
+        self.set_u(p::MODE_COPY, mode);
+        // FUN_004cdc80: a grounded rider in zones 7, 0x10, 8, 2, 0xf.
+        let zone = self.zone();
+        if !self.airborne() && matches!(zone, 7 | 0x10 | 8 | 2 | 0xf) {
+            let broke =
+                rb(&self.pl, p::BREAK_ACTIVE) != 0 && matches!(self.u(p::BREAK_MODE), 4 | 5);
+            if !(broke && self.state() == 0xe) {
+                self.set_u(p::STATE, 0x57);
+                self.set_u(p::MODE, 2);
+                note("unported:chain to 0x57");
+                return true;
+            }
+        }
+        // Upside down: the board node's up axis (`(0,1,0)` through the node,
+        // `0x4cfd4e`) and the surface normal both point down.
+        if self.node_rows[1][1] < 0.0 && self.f(p::NORMAL + 4) < 0.0 {
+            if matches!(zone, 1 | 0xf | 9 | 0x10) {
+                // FUN_004b1830's code, then FUN_004b0520.
+                note("unported:upside-down crash code");
+                self.crash(0);
+                return true;
+            }
+            if !matches!(self.state(), 0xe | 0x57 | 2) {
+                self.set_u(p::STATE, 0x58);
+                self.set_u(p::MODE, 6);
+                note("unported:chain to 0x58");
+                return true;
+            }
+        }
+        if rb(&self.pl, p::ZONE_EXIT) != 0 {
+            self.set_u(p::STATE, 0x24);
+            self.set_u(p::MODE, 2);
+            note("unported:chain to 0x24");
+            return true;
+        }
+        // FUN_005c25b0: rw_life - rw_clock < 2.5 ends the wave.
+        if self.wave_f(W_LIFE) - self.wave_f(W_CLOCK) < 2.5 {
+            self.crash(0xc);
+            return true;
+        }
+        let t = if self.sy < -0.85 {
+            0.0
+        } else {
+            self.f(p::SM_PASS_TIMER) + self.h
+        };
+        self.set_f(p::SM_PASS_TIMER, t);
+        false
+    }
+
+    /// `FUN_004b0520` / `FUN_004d8db0`: the crash.
+    fn crash(&mut self, code: u32) {
+        self.set_u(p::CRASH_CODE, code);
+        wb(&mut self.pl, p::WIPED, 1);
+        self.set_u(p::STATE, 0x54);
+        self.set_u(p::MODE, 3);
+        self.set_u(p::STEER_MODE, 8);
+        wb(&mut self.pl, p::AIRBORNE, 1);
+        self.done = true;
+    }
+
+    fn clamp_stick(&self) -> f32 {
+        self.sx.clamp(-1.0, 1.0)
+    }
+
+    /// `FUN_004cd180`.
+    fn bucket(x: f32) -> i32 {
+        if x > 0.0 {
+            if x < 0.25 {
+                1
+            } else if x < 0.75 {
+                2
+            } else {
+                3
+            }
+        } else if !(x < 0.0) {
+            0
+        } else if x > -0.25 {
+            -1
+        } else if x > -0.75 {
+            -2
+        } else {
+            -3
+        }
+    }
+
+    /// `FUN_004cd220`: the lean step.
+    fn lean_step(&self) -> i32 {
+        let v = self.f(p::LEAN) / (deg() * self.f(p::LEAN_MAX)) * 9.0;
+        let v = if v > 0.0 { v + 1.0 } else { v - 1.0 };
+        let i = if v.is_finite() {
+            v.trunc() as i32
+        } else {
+            i32::MIN
+        };
+        i.clamp(-9, 9)
+    }
+
+    /// `FUN_004cd270`.
+    fn can_duck(&self) -> bool {
+        match self.zone() {
+            0xa | 4 => false,
+            9 => self.marker28_below(),
+            _ => true,
+        }
+    }
+
+    /// `FUN_004da5c0`: marker `0x28`'s z is at most the board node's z.
+    fn marker28_below(&self) -> bool {
+        self.markers.lip28[2] <= self.node_t[2]
+    }
+
+    /// `FUN_004c8c80(id)` for a button control: held this frame.
+    fn held(&self, bit: u32) -> bool {
+        self.buttons & bit != 0
+    }
+
+    /// `FUN_004c8ca0(id)`: the control changed since the previous poll.
+    /// `FUN_00597640` returns the sign of `cur - prev` (each thresholded at
+    /// 0.75) and the caller tests it for nonzero, so a release counts as
+    /// well as a press.
+    fn pressed(&self, bit: u32) -> bool {
+        (self.buttons ^ self.prev_buttons) & bit != 0
+    }
+
+    /// `FUN_004cd8c0`: classify the input (`0x4cd8c0..0x4cdb26`).
+    fn classify(&mut self) {
+        let zone_now = self.u(p::CLASS_ZONE);
+        self.set_u(p::CLASS_ZONE_PREV, zone_now);
+        let zone = self.zone();
+        self.set_u(p::CLASS_ZONE, zone);
+        let class_prev = self.u(p::CLASS);
+        self.set_u(p::CLASS_PREV, class_prev);
+        let stick = self.sx != 0.0;
+        let class = if self.held(BTN_G) && (self.pressed(BTN_F) || (stick && self.held(BTN_F))) {
+            5
+        } else if self.held(BTN_G) {
+            2
+        } else if self.pressed(BTN_J) || (stick && self.held(BTN_J)) {
+            0xe
+        } else if rb(&self.pl, p::B1913) != 0 {
+            7
+        } else if self.pressed(BTN_C) || (stick && self.held(BTN_C)) {
+            0xf
+        } else if self.pressed(BTN_F) || (stick && self.held(BTN_F)) {
+            4
+        } else if stick {
+            1
+        } else {
+            class_prev
+        };
+        self.set_u(p::CLASS, class);
+        wb(&mut self.pl, p::B1913, 0);
+        let left = zone_now == 0xe && zone != 0xe && !self.is_trick() && !matches!(class, 4 | 5);
+        if class == class_prev && !left {
+            self.set_u(p::CLASS_CHANGED, 0);
+        } else {
+            self.set_u(p::MANEUVER, 0);
+            let (a, c) = (self.f(p::M34), self.f(p::M38));
+            self.set_f(p::LEAN_MAX, a);
+            self.set_f(p::TURN_SCALE, c);
+            self.set_u(p::CLASS_CHANGED, 1);
+        }
+    }
+
+    /// State `0x4a` (`0x4d00c7`): stand / coast.
+    fn stand(&mut self) {
+        self.set_u(p::MANEUVER, 1);
+        let (a, c) = (self.f(p::M3C), self.f(p::M40));
+        self.set_f(p::LEAN_MAX, a);
+        self.set_f(p::TURN_SCALE, c);
+        self.set_u(p::BASE_STATE, 0x4a);
+        // `0x4d0253`: C held pushes `0.05 * M+4` (`0x62e5ac`).
+        if self.held(BTN_C) {
+            let push = 0.05 * self.f(p::M4);
+            self.set_f(p::THRUST, push);
+        }
+        // `0x4d027b..0x4d02d1`: the board faces the break the right way.
+        let x_neg = self.node_rows[2][0] < 0.0;
+        let facing = if self.beach.breaks_right {
+            x_neg
+        } else {
+            !x_neg
+        };
+        if facing && self.can_duck() && self.sy > 0.85 {
+            self.set_u(p::STATE, 0x47);
+            note("unported:chain to 0x47");
+            self.done = true;
+            return;
+        }
+        // `0x4d02fb`: J held -> `0x23`, mode 5; chains.
+        if self.held(BTN_J) {
+            self.set_u(p::STATE, 0x23);
+            self.set_u(p::MODE, 5);
+            note("unported:chain to 0x23");
+            self.done = true;
+            return;
+        }
+        if rb(&self.pl, p::B1913) == 0 && self.sx == 0.0 {
+            self.turn(4, 0.0, 4.5);
+            self.done = true;
+        } else {
+            self.set_u(p::STATE, 0x32);
+        }
+    }
+
+    /// State `0x32` (`0x4d0f8b`): the re-pick.
+    fn repick(&mut self) {
+        self.classify();
+        self.set_u(p::BASE_STATE, 0x32);
+        let next = match self.u(p::CLASS) {
+            0 => 0x33,
+            1 => 0x2d,
+            2 => 0x26,
+            5 => 0x31,
+            4 => 0x30,
+            0xe => 0x2f,
+            0xf => 0x27,
+            _ => 0x2e,
+        };
+        if next == 0x2f {
+            self.set_u(p::MODE, 5);
+        }
+        self.set_u(p::STATE, next);
+    }
+
+    /// The pick states `0x32` chains into: `0x2d` (class 1, `0x4d1954`),
+    /// `0x33` (class 0, `0x4d18cf`), `0x26` (class 2, `0x4d101f`), `0x27`
+    /// (class `0xf`, `0x4d1ad3`), `0x30` (class 4, `0x4d11a7`) and `0x31`
+    /// (class 5, `0x4d10c4`). Each sets the maneuver and its lean/turn pair
+    /// (`M+0x34..`, `P+0x3a0..`), caches the stick and picks a direction by
+    /// its bucket; all chain. The animation clip calls are left out.
+    fn pick(&mut self) {
+        let me = self.state();
+        self.set_u(p::BASE_STATE, me);
+        if self.sx == 0.0 {
+            // `0x4d43f0`.
+            self.set_u(p::STATE, 0x4a);
+            return;
+        }
+        // (maneuver, lean_max, turn_scale, lean step written, left, right)
+        let (man, lm, ts, step, left, right) = match me {
+            0x2d => (1, p::M3C, p::M40, true, 0x1c, 0x3d),
+            0x33 => (0, p::M34, p::M38, false, 0x1c, 0x3d),
+            0x26 => (2, 0x3b0, 0x3b4, true, 0x1c, 0x3d),
+            0x27 => (0xf, 0x418, 0x41c, true, 0x1c, 0x3d),
+            0x30 => (4, 0x3c0, 0x3c4, false, 0x29, 0x2a),
+            _ => (5, 0x3c8, 0x3cc, false, 0x2b, 0x2c),
+        };
+        self.set_u(p::MANEUVER, man);
+        let (a, c) = (self.f(lm), self.f(ts));
+        self.set_f(p::LEAN_MAX, a);
+        self.set_f(p::TURN_SCALE, c);
+        let st = self.clamp_stick();
+        self.set_f(p::STEER_CACHED, st);
+        if step {
+            let ls = self.lean_step();
+            self.set_u(p::LEAN_STEP, ls as u32);
+        }
+        let next = if Self::bucket(st) < 0 { left } else { right };
+        self.set_u(p::STATE, next);
+    }
+
+    /// States `0x1c` (`dir` 5, stick left) and `0x3d` (`dir` 4).
+    fn turning(&mut self, dir: u32) {
+        let me = self.state();
+        self.set_u(p::BASE_STATE, me);
+        let b = Self::bucket(self.f(p::STEER_CACHED));
+        if self.held(BTN_J) {
+            // `0x4d3b92` / `0x4d3c94`: -> `0x3e` / `0x1d`, mode 5, and the
+            // frame ends with the turn below.
+            self.set_u(p::STATE, if me == 0x1c { 0x1d } else { 0x3e });
+            self.set_u(p::MODE, 5);
+        } else if self.u(p::CLASS) == 2 && !self.held(BTN_G) {
+            // `0x4d3bc1` / `0x4d3cc3`: G released after class 2.
+            self.set_u(p::CLASS, 0);
+            self.set_u(p::STATE, 0x32);
+        } else if (me == 0x1c && b >= 0) || (me == 0x3d && b <= 0) {
+            self.set_u(p::STATE, 0x32);
+        } else if self.lean_step() != self.u(p::LEAN_STEP) as i32 {
+            self.set_u(p::STATE, 0x32);
+        } else {
+            self.classify();
+            // `0x6ee590` is 0 in the image; constants `0x669f2c`/`0x669f34`.
+            if matches!(self.u(p::CLASS), 0xf | 1) {
+                let push = 0.5 * self.f(p::M4);
+                self.set_f(p::THRUST, push);
+            }
+            if self.u(p::CLASS_CHANGED) != 0 {
+                self.set_u(p::STATE, 0x32);
+            }
+        }
+        // FUN_004cd8a0, then the turn, whatever the outcome.
+        let st = self.clamp_stick();
+        self.set_f(p::STEER_CACHED, st);
+        self.set_f(p::STEER_ABS, st.abs());
+        self.turn(dir, st.abs(), 4.5);
+        self.done = true;
+    }
+
+    /// `FUN_004aefb0(dir, amount, h, rate_k)`.
+    fn turn(&mut self, dir: u32, amount: f32, rate_k: f32) {
+        if self.wiped() {
+            return;
+        }
+        if self.mode() == 7 {
+            note("unported:mode-7 turn");
+            return;
+        }
+        let h = self.h;
+        let stored = if self.airborne() { 0.0 } else { amount };
+        self.set_f(p::STEER_AMOUNT, stored);
+        self.set_f(p::LEAN_RATE, rate_k);
+        let old = self.u(p::STEER_MODE);
+        if old != dir {
+            self.set_f(p::TURNED, 0.0);
+            self.set_f(p::TURNED_ABS, 0.0);
+        }
+        if amount == 0.0 {
+            self.set_u(p::STEER_MODE, 0);
+            self.set_f(p::TURN_RATE, 0.0);
+            return;
+        }
+        let trick = self.is_trick();
+        let v = mul(self.momentum(), 1.0 / self.mass());
+        let speed = (v[2] * v[2] + v[0] * v[0] + v[1] * v[1]).sqrt();
+        let mut k = if 0.3 * speed <= 1.5 { 1.0f32 } else { 1.5 };
+        if trick {
+            k = 1.0;
+        }
+        let man = self.maneuver();
+        if matches!(man, 4 | 5) {
+            k = 1.35;
+        }
+        if man == 0x12 {
+            note("unported:maneuver-0x12 turn");
+            return;
+        }
+        let e0 = self.f(p::TURN_SCALE);
+        let tabs = self.f(p::TURNED).abs();
+        let zone = self.zone();
+        let mut rate = self.f(p::TURN_RATE);
+        let angle;
+        if !trick && rate.abs() < 50.0 {
+            // The ramp.
+            let mut amt = amount;
+            if dir == 4 {
+                if old == 5 {
+                    rate = 0.0;
+                }
+                amt = -amt;
+            } else if old == 4 {
+                rate = 0.0;
+            }
+            rate = if tabs <= 8.2 || rate == 0.0 {
+                300.0 * amt * h + rate
+            } else {
+                rate / rate.abs() * 100.0
+            };
+            let ke = k * e0;
+            let hi = 21.0 * ke;
+            if hi < rate {
+                rate = hi;
+            }
+            let lo = ke * -21.0;
+            if !(lo <= rate) {
+                rate = lo;
+            }
+            if tabs < 8.2 && matches!(zone, 5 | 0xb | 0xc) {
+                rate *= 1.3;
+            }
+            self.set_f(p::TURN_RATE, rate);
+            angle = h * rate * deg();
+        } else {
+            // The snap.
+            rate = 2000.0 * e0 * self.beach.snap * k * amount * 0.016_666_668;
+            if tabs > 8.2 && !matches!(man, 4 | 5) && !trick {
+                rate = 100.0;
+            }
+            if dir == 4 {
+                rate = -rate;
+            }
+            self.set_f(p::TURN_RATE, rate);
+            let mut a = h * rate;
+            if !trick && matches!(zone, 5 | 0xb | 0xc) {
+                a *= 1.3;
+            }
+            angle = deg() * a;
+        }
+        let r = self.rows();
+        let (c, s) = (angle.cos(), angle.sin());
+        self.set_rows([
+            add(mul(r[0], c), mul(r[2], s)),
+            r[1],
+            sub(mul(r[2], c), mul(r[0], s)),
+        ]);
+        self.set_u(p::STEER_MODE, dir);
+        let ta = angle.abs() + self.f(p::TURNED_ABS);
+        self.set_f(p::TURNED_ABS, ta);
+        let t = angle + self.f(p::TURNED);
+        self.set_f(p::TURNED, t);
+    }
+
+    // -----------------------------------------------------------------------
+    // The board update, FUN_004b2480
+    // -----------------------------------------------------------------------
+
+    fn board_update(&mut self) {
+        let h = self.h;
+        let r = self.rows();
+        let off = turn_by([0.0, 0.0, REQUEST_OFFSET], &r);
+        let pos = self.pos();
+        // zone_prev := zone.
+        let z0 = self.zone();
+        self.set_u(p::ZONE_PREV, z0);
+        // FUN_005c23e0: the break-state copy, from the wave globals.
+        let stage = wave_word(&self.world.wave.raw, W_STAGE);
+        wb(&mut self.pl, p::BREAK_ACTIVE, u8::from(stage != 0));
+        let bmode = wave_word(&self.world.wave.raw, W_MODE);
+        self.set_u(p::BREAK_MODE, bmode);
+        self.set_u(p::BREAK_STAGE, stage);
+        let sk = self.wave_f(W_STAGE_K);
+        self.set_f(p::BREAK_STAGE_K, sk);
+        if self.u(p::A10) != 0 {
+            note("unported:FUN_004ae810");
+        }
+        if self.wiped() {
+            note("unported:wiped board update");
+            return;
+        }
+        let steer = self.u(p::STEER_MODE);
+        if (steer == 2 && !self.airborne()) || steer == 8 {
+            // FUN_004b50e0 / FUN_004b58f0.
+            note(&format!("unported:board update steer_mode {steer}"));
+            return;
+        }
+
+        // The request block.
+        let request = add(off, pos);
+        let request = if request.iter().all(|v| *v > -1.0e30 && *v < 1.0e30) {
+            request
+        } else {
+            [0.0; 3]
+        };
+        let warm = rb(&self.pl, p::OK) != 0;
+        let d1 = if warm {
+            let q = rv(&self.pl, p::QUERY_POINT);
+            let d = sub(pos, q);
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() + 1.0
+        } else {
+            1.0
+        };
+        let d2 = if warm { d1 } else { 0.0 };
+
+        // Gravity.
+        let m = self.mass();
+        let state = self.state();
+        let mode = self.mode();
+        let mut g = 1.0 * self.beach.gravity;
+        if self.airborne() {
+            g = 20.0 * 0.72;
+        } else if state == 7 {
+            g = 0.0;
+        } else if mode == 4 {
+            g = 5.0;
+        }
+        let gy = -(g * m);
+        let mut force: V = [0.0, gy, 0.0];
+
+        // `bl`: zone 0xa, or zone 9 with marker 0x28 ahead of the node.
+        let bl = z0 == 0xa || (z0 == 9 && !self.marker28_below());
+        // The heading and the push.
+        let fl = rv(&self.pl, p::FORWARD_LOCAL);
+        let c = turn_by(fl, &r);
+        wv(&mut self.pl, p::HEADING, c);
+        let mut k_push = 1.0f32;
+        if mode != 4 && bl {
+            k_push = if self.maneuver() == 0xf { 4.5 } else { 3.0 };
+        }
+        let push = mul(c, k_push * self.f(p::THRUST));
+        force = add(force, push);
+
+        // The query.
+        let mut height = 1.05f32;
+        let mut solved = pos;
+        let mut lip = false;
+        if matches!(state, 0x58 | 0x12 | 0x25) {
+            wb(&mut self.pl, p::OK2, 0);
+        } else {
+            solved = self.main_query(request, warm, d1, d2, pos);
+            let prev = rv(&self.pl, p::SOLVED_COPY);
+            wv(&mut self.pl, p::SOLVED_COPY_PREV, prev);
+            wv(&mut self.pl, p::SOLVED_COPY, solved);
+            height = (off[1] + pos[1]) - solved[1];
+            if !self.wiped() && self.state() != 7 {
+                lip = self.lip_routine();
+                if !lip {
+                    if let Some(code) = self.crash_test() {
+                        // FUN_004b0520, then the board update returns
+                        // (steer_mode 8) before the momentum and placement.
+                        self.crash(code);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Lift and landing.
+        let n = rv(&self.pl, p::NORMAL);
+        let u = self.node_rows[1];
+        if height < AIR_HEIGHT {
+            let lift = (u[2] + u[0]) * 0.0 + u[1] * gy;
+            let lift = if lift < 0.0 { -lift } else { lift };
+            if n[2] * 0.0 + n[1] * 1.0 + n[0] * 0.0 > 0.0 {
+                force = add(force, mul(u, lift));
+            }
+            if rv(&self.bd, b::VELOCITY)[1] < 0.0 {
+                if self.airborne() {
+                    self.set_f(p::LEAN_INTEGRAL, 1.0);
+                }
+                if matches!(self.state(), 0xc | 0xb | 0x59 | 1) {
+                    note("unported:landing");
+                }
+                wb(&mut self.pl, p::AIRBORNE, 0);
+            }
+        } else {
+            wb(&mut self.pl, p::AIRBORNE, 1);
+        }
+        // The placement point.
+        let mut local = self.pos();
+        if height < AIR_HEIGHT {
+            local = sub(solved, off);
+        } else if !matches!(self.state(), 0x58 | 0x59 | 1 | 0x12 | 0x25 | 0xb | 0xc) {
+            local = sub(solved, off);
+            wb(&mut self.pl, p::AIRBORNE, 0);
+        }
+
+        if !self.airborne() {
+            force = self.forces(force, local, c, &r, lip);
+        }
+
+        // Integrate.
+        let state = self.state();
+        let mode = self.mode();
+        if !self.airborne() && matches!(state, 0x47 | 0x48 | 0x4e) {
+            note("unported:0x47 momentum");
+        } else if mode == 7 {
+            note("unported:mode-7 momentum");
+        } else if state != 7 {
+            let mo = add(self.momentum(), mul(force, h));
+            wv(&mut self.bd, b::MOMENTUM, mo);
+        }
+
+        if !self.airborne() && state != 7 {
+            // Project onto the surface, keeping the speed.
+            let inv = 1.0 / self.mass();
+            let v = mul(self.momentum(), inv);
+            let speed = (v[2] * v[2] + v[1] * v[1] + v[0] * v[0]).sqrt();
+            let vn = v[2] * n[2] + v[1] * n[1] + v[0] * n[0];
+            let t = normalize(sub(v, mul(n, vn)));
+            wv(&mut self.bd, b::MOMENTUM, mul(t, speed));
+
+            // The arena clamp: the grid box inset by 5.
+            let [xlo, xhi, zlo, zhi] = self.box_;
+            let (minx, maxx, minz, maxz) = (xlo + 5.0, xhi - 5.0, zlo + 5.0, zhi - 5.0);
+            let mut clamped = false;
+            if local[0] < minx {
+                local[0] = minx;
+                clamped = true;
+            } else if local[0] > maxx {
+                local[0] = maxx;
+                clamped = true;
+            }
+            if local[2] < minz {
+                local[2] = minz;
+                clamped = true;
+            } else if local[2] > maxz {
+                local[2] = maxz;
+                clamped = true;
+            }
+            if clamped {
+                wb(&mut self.pl, p::OK2, 0);
+                wb(&mut self.pl, p::OK, 0);
+            }
+            if let Some(rn) = self.orientation(local, &r, n) {
+                if !matches!(self.state(), 0x57 | 7) && self.zone() != 7 {
+                    self.set_rows(rn);
+                }
+            }
+        } else {
+            wb(&mut self.pl, p::OK2, 0);
+        }
+
+        // The node mirror (the board node is rebuilt from the body below),
+        // the direct position write, then the lean.
+        wv(&mut self.bd, b::POSITION, local);
+        let lm = self.f(p::LEAN_MAX);
+        let amt = self.f(p::STEER_AMOUNT);
+        let target = match self.u(p::STEER_MODE) {
+            5 => -(amt * lm) * deg(),
+            4 => amt * lm * deg(),
+            _ => 0.0,
+        };
+        let lean = self.f(p::LEAN);
+        let lean = (target - lean) * self.f(p::LEAN_RATE) * h + lean;
+        self.set_f(p::LEAN, lean);
+        let air = rb(&self.pl, p::AIRBORNE);
+        wb(&mut self.pl, p::AIRBORNE_PREV, air);
+    }
+
+    /// The main query (`0x4b2b08`), the zone-16 veto and `FUN_005c22b0`, or
+    /// the board update's off-grid branch. Returns the solved point.
+    fn main_query(&mut self, request: V, warm: bool, d1: f32, d2: f32, pos: V) -> V {
+        let zone_before = self.zone();
+        match self.src {
+            Source::Port(setup, g) => {
+                note("query:port");
+                let inside = |v: f32, lo: f32, hi: f32| v < hi && v > lo;
+                if !(inside(pos[0], setup.xlo, setup.xhi) && inside(pos[2], setup.zlo, setup.zhi)) {
+                    // Off the grid: no query.
+                    wv(&mut self.pl, p::NORMAL, [0.0, 1.0, 0.0]);
+                    wb(&mut self.pl, p::OK, 0);
+                    self.set_u(p::ZONE, 2);
+                    return [request[0], 0.0, request[2]];
+                }
+                let on_water = !self.airborne() && self.state() != 7;
+                let req = Request {
+                    point: request,
+                    warm,
+                    on_water,
+                    verify: true,
+                    d1,
+                    d2,
+                    prev: Some(WarmStart::from_record(
+                        setup,
+                        &read_record(&self.pl, p::RECORD),
+                    )),
+                    iter_cap: self.iter_cap(),
+                };
+                let s = surface::solve(setup, &g, &req);
+                wb(&mut self.pl, p::OK, u8::from(s.ok));
+                wv(&mut self.pl, p::QUERY_POINT, s.point);
+                wv(&mut self.pl, p::NORMAL, s.hit.normal);
+                wv(&mut self.pl, p::WATER_VELOCITY, s.hit.water_velocity);
+                self.set_u(p::ZONE, s.hit.zone);
+                if s.on_grid {
+                    write_record(&mut self.pl, p::RECORD, &s);
+                }
+                // The zone-16 veto (0x4b2b46..0x4b2bba).
+                let flag71 =
+                    self.veto_word() == 0 && self.state() != 0x57 && matches!(self.mode(), 2 | 5);
+                if flag71 && s.hit.zone == 16 && self.break_allows_veto() {
+                    self.set_u(p::ZONE, zone_before);
+                    wb(&mut self.pl, p::TUBE_REFUSED, 1);
+                } else if rb(&self.pl, p::TUBE_REFUSED) != 0 {
+                    wb(&mut self.pl, p::ZONE_EXIT, 1);
+                    wb(&mut self.pl, p::TUBE_REFUSED, 0);
+                }
+                wv(&mut self.pl, p::SURFACE_POINT, s.hit.surface_point);
+                if self.airborne() {
+                    note("unported:FUN_004b5d40");
+                }
+                s.point
+            }
+            Source::Oracle(o) => {
+                let op = &o.raw_player;
+                let point = rv(op, p::QUERY_POINT); // ORACLE-FED: query_point
+                let normal = rv(op, p::NORMAL); // ORACLE-FED: surface_normal
+                let wvel = rv(op, p::WATER_VELOCITY); // ORACLE-FED: water_velocity
+                let zone = ru(op, p::ZONE); // ORACLE-FED: zone
+                let sp = rv(op, p::SURFACE_POINT); // ORACLE-FED: surface_point
+                let ok = rb(op, p::OK); // ORACLE-FED: query_ok_flags
+                let refused = rb(op, p::TUBE_REFUSED); // ORACLE-FED: tube_refused
+                for k in [
+                    "query_point",
+                    "surface_normal",
+                    "water_velocity",
+                    "zone",
+                    "surface_point",
+                    "query_ok_flags",
+                    "tube_refused",
+                ] {
+                    note(&format!("oracle:{k}"));
+                }
+                wb(&mut self.pl, p::OK, ok);
+                wv(&mut self.pl, p::QUERY_POINT, point);
+                wv(&mut self.pl, p::NORMAL, normal);
+                wv(&mut self.pl, p::WATER_VELOCITY, wvel);
+                self.set_u(p::ZONE, zone);
+                wv(&mut self.pl, p::SURFACE_POINT, sp);
+                if refused == 0 && rb(&self.pl, p::TUBE_REFUSED) != 0 {
+                    wb(&mut self.pl, p::ZONE_EXIT, 1);
+                }
+                wb(&mut self.pl, p::TUBE_REFUSED, refused);
+                if ok == 0 && zone == 2 {
+                    [request[0], 0.0, request[2]]
+                } else {
+                    point
+                }
+            }
+        }
+    }
+
+    /// The global iteration cap (`0x68455c`), from the recorded `wave2`.
+    fn iter_cap(&self) -> u32 {
+        self.world
+            .wave
+            .extra
+            .as_deref()
+            .map_or(surface::ITER_CAP_START, |e| ru(e, surface::wave2::ITER_CAP))
+    }
+
+    /// The per-player word of the veto (`0x6e9998`), from `wave2`.
+    fn veto_word(&self) -> u32 {
+        self.world
+            .wave
+            .extra
+            .as_deref()
+            .map_or(0, |e| ru(e, surface::wave2::VETO_FLAG))
+    }
+
+    /// `FUN_004b23a0` on the break-state copy.
+    fn break_allows_veto(&self) -> bool {
+        let active = rb(&self.pl, p::BREAK_ACTIVE) != 0;
+        let mode = self.u(p::BREAK_MODE);
+        let stage = self.u(p::BREAK_STAGE);
+        let k = self.f(p::BREAK_STAGE_K);
+        if !active || mode <= 1 {
+            return true;
+        }
+        match mode {
+            2 | 3 => (stage == 1 && k > 0.3) || matches!(stage, 2 | 3) || (stage == 5 && k < 0.5),
+            4 | 5 => (stage == 1 && k > 0.5) || matches!(stage, 2..=4) || (stage == 5 && k < 0.2),
+            _ => false,
+        }
+    }
+
+    /// `FUN_004b1ed0`: the lip routine. True when it acted (the crash test
+    /// is then skipped).
+    fn lip_routine(&mut self) -> bool {
+        if self.airborne()
+            || matches!(self.mode(), 4 | 3 | 1)
+            || matches!(self.state(), 0xe | 7 | 0x57 | 2)
+        {
+            return false;
+        }
+        let zone = self.zone();
+        if !matches!(zone, 5 | 0xc | 0) {
+            return false;
+        }
+        let n = rv(&self.pl, p::NORMAL);
+        let zn = n[2] * 1.0 + n[1] * 0.0 + n[0] * 0.0;
+        let dz = normalize(sub([0.0, 0.0, 1.0], mul(n, zn)));
+        let sp = rv(&self.pl, p::SURFACE_POINT);
+        let node = self.node_t;
+        let dproj = dot(sub(node, sp), dz);
+        let cl = dproj > -0.2;
+        let dl = zone == 0;
+        // `0x6ecee4` is 0 in the image, so `P+0x15d8` is not consulted.
+        if !(cl || dl) {
+            return false;
+        }
+        let mut q = sub(sp, node);
+        if !(q[2] <= 4.0) {
+            return false;
+        }
+        if dproj > 0.0 && dl {
+            q = mul(q, 4.0 * 0.15);
+            let moved = add(node, q);
+            self.node_t = moved;
+            wv(&mut self.bd, b::POSITION, moved);
+        }
+        let mut mo = self.momentum();
+        mo[2] = q[2].abs() * -10.0;
+        wv(&mut self.bd, b::MOMENTUM, mo);
+        if zone == 0 {
+            let zp = self.u(p::ZONE_PREV);
+            self.set_u(p::ZONE, zp);
+        }
+        true
+    }
+
+    /// `FUN_004b0dd0`: the crash test. `Some(code)` for a crash. Also the
+    /// riding-backwards timer and its `0x53` state.
+    fn crash_test(&mut self) -> Option<u32> {
+        let h = self.h;
+        let mode = self.mode();
+        // `0x6ecfdc` is 0 in the image.
+        if mode == 1 {
+            return None;
+        }
+        if self.airborne() {
+            note("unported:FUN_004ab790");
+            return None;
+        }
+        let state = self.state();
+        let zone = self.zone();
+        let case = match zone {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 | 5..=0xd => 3,
+            4 | 0xe => 4,
+            0xf | 0x10 => 5,
+            _ => 6,
+        };
+        match case {
+            0 if state != 0x57 => return Some(0xc),
+            1 => {
+                note("unported:FUN_004b1830");
+                return Some(0);
+            }
+            2 if state != 0x57 => return Some(0),
+            5 if state != 0x57 => return Some(8),
+            6 => return Some(0),
+            3 => {
+                if state == 0x55 {
+                    note("unported:state 0x55");
+                }
+                let t = self.f(p::RESPAWN_CLOCK) - h;
+                self.set_f(p::RESPAWN_CLOCK, t);
+            }
+            _ => {}
+        }
+        let c = rv(&self.pl, p::HEADING);
+        let backwards =
+            matches!(mode, 2 | 5) && dot(self.momentum(), c) < -0.96 && rb(&self.pl, p::B15D8) == 0;
+        let x = BACKWARD_SCALE;
+        if backwards && dot(rv(&self.pl, p::WATER_VELOCITY), c) > 0.0 {
+            let t = h + self.f(p::BACKWARD_TIMER);
+            self.set_f(p::BACKWARD_TIMER, t);
+            if !(t <= x * 1.3) {
+                return Some(9);
+            }
+            if !(t <= x * 0.65) {
+                let st = self.state();
+                self.set_u(p::BASE_STATE, st);
+                self.set_u(p::STATE, 0x53);
+                let md = self.mode();
+                self.set_u(p::MODE_COPY, md);
+                self.set_u(p::MODE, 2);
+            }
+        } else {
+            let t = self.f(p::BACKWARD_TIMER) - h;
+            if t < 0.0 {
+                self.set_f(p::BACKWARD_TIMER, 0.0);
+            } else {
+                self.set_f(p::BACKWARD_TIMER, t);
+                if self.state() == 0x53 && t < x * 0.65 {
+                    self.set_u(p::BASE_STATE, 0x53);
+                    self.set_u(p::STATE, 0x4a);
+                    let md = self.mode();
+                    self.set_u(p::MODE_COPY, md);
+                    self.set_u(p::MODE, 2);
+                }
+            }
+        }
+        if matches!(self.mode(), 2 | 5) {
+            let a = rv(&self.pl, p::AXIS_A);
+            if dot(sub(self.pos(), self.markers.behind), a) < 0.0 {
+                return Some(0xc);
+            }
+        }
+        // FUN_004ab790 (a collision test against the level's objects) is not
+        // ported: no hit.
+        None
+    }
+
+    /// `FUN_004b4e50`: the boundary push near the level box (inset 1), with
+    /// distances from markers `0x38` and `0x39`.
+    fn boundary_push(&self, at: V) -> V {
+        let mut out = [0.0f32; 3];
+        if self.mode() == 4 {
+            return out;
+        }
+        let (a, c) = (self.markers.box_a, self.markers.box_b);
+        let (xmin, xmax) = if c[0] <= a[0] {
+            (c[0], a[0])
+        } else {
+            (a[0], c[0])
+        };
+        let (zmin, zmax) = if c[2] <= a[2] {
+            (c[2], a[2])
+        } else {
+            (a[2], c[2])
+        };
+        let [xlo, xhi, zlo, zhi] = self.box_;
+        let (bx0, bx1, bz0, bz1) = (xlo + 1.0, xhi - 1.0, zlo + 1.0, zhi - 1.0);
+        let d = (xmin - bx0).abs();
+        if (at[0] - bx0).abs() < d {
+            out[0] += BOUNDARY - d;
+        } else {
+            let d = (xmax - bx1).abs();
+            if (at[0] - bx1).abs() < d {
+                out[0] += -(BOUNDARY - d);
+            }
+        }
+        let d = (zmin - bz0).abs();
+        if (at[2] - bz0).abs() < d {
+            out[2] += BOUNDARY - d;
+        } else {
+            let d = (zmax - bz1).abs();
+            if (at[2] - bz1).abs() < d {
+                out[2] += -(BOUNDARY - d);
+            }
+        }
+        out
+    }
+
+    /// The grounded force (`0x4b30e4..0x4b3cb0`): adds the remaining terms to
+    /// `f0` (gravity, lift and push, the one accumulator at `esp+0x10`) and
+    /// scales the whole. The airborne path jumps past it (`0x4b30de`), so
+    /// an airborne force is not scaled.
+    fn forces(&mut self, f0: V, local: V, c: V, r: &[V; 3], lip: bool) -> V {
+        let h = self.h;
+        let mode = self.mode();
+        let state = self.state();
+        let zone = self.zone();
+        let mut f = add(f0, self.boundary_push(local));
+        let w = rv(&self.pl, p::WATER_VELOCITY);
+        let inv = 1.0 / self.mass();
+        let v = mul(self.momentum(), inv);
+        let mut vr = sub(v, w);
+        // The pump's sign.
+        let s = if !self.wiped() && !(c[2] * 0.0 + c[1] * 1.0 + c[0] * 0.0 > 0.0) && mode != 4 {
+            if self.sy < 0.0 {
+                -1.0
+            } else if self.sy > 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        if state == 0xf {
+            note("unported:state 0xf force");
+            return f0;
+        }
+        if mode == 4 {
+            note("unported:mode-4 force");
+        }
+        vr[0] += w[0] * HALF;
+        let d = dot(vr, c);
+        let keel = mul(sub(vr, mul(c, d)), -self.beach.keel);
+        let mut l74 = 1.0f32;
+        let mut l60 = 1.0f32;
+        let bl = zone == 0xa || (zone == 9 && !self.marker28_below());
+        if state == 7 || mode == 4 {
+            note("unported:state-7 / mode-4 keel");
+        } else if state == 0x57 || zone == 7 {
+            note("unported:zone-7 keel");
+        } else if bl {
+            l74 = 0.22;
+            l60 = 0.22;
+        } else if matches!(self.maneuver(), 4 | 5) {
+            l74 = 0.22;
+        } else if rb(&self.pl, p::BREAK_ACTIVE) != 0 && matches!(self.u(p::BREAK_MODE), 4 | 5) {
+        } else {
+            // The marker ramp.
+            let a = rv(&self.pl, p::AXIS_A);
+            let m1 = self.markers.ramp_from;
+            let delta = sub(self.markers.ramp_to, m1);
+            let ra = dot(sub(self.pos(), m1), a);
+            if ra > 0.0 {
+                l60 = ra / dot(delta, a) * RAMP_SLOPE + 1.0;
+            }
+        }
+        let cd = if h > 0.0 {
+            1.0 / (self.beach.drag * h)
+        } else {
+            1.0
+        } * CLAMP_FACTOR;
+        let ck = if h > 0.0 {
+            1.0 / (self.beach.keel * h)
+        } else {
+            1.0
+        } * CLAMP_FACTOR;
+        if l60 > cd {
+            l60 = cd;
+        }
+        if l74 > ck {
+            l74 = ck;
+        }
+        f = add(f, mul(keel, l74));
+        f = add(f, mul(mul(vr, l60), -self.beach.drag));
+        f = add(f, mul(c, -(s * self.beach.pump)));
+        // Forward assist.
+        if matches!(zone, 4 | 0xe) && matches!(mode, 2 | 5) {
+            f = add(f, [0.0, 0.0, ASSIST]);
+        } else if r[1][2] * 0.0 + r[1][1] * 1.0 + r[1][0] * 0.0 > UPRIGHT && mode != 4 {
+            f = add(f, [0.0, 0.0, 1.0]);
+        }
+        if self.maneuver() == 7 {
+            note("unported:maneuver-7 force");
+        }
+        f = add(f, rv(&self.pl, p::EXTRA_FORCE));
+        // `0x4b3c40`: after the lip routine acted, no forward force.
+        if lip && f[2] > 0.0 {
+            f[2] = 0.0;
+        }
+        // FUN_004c8d20(1): the stat; `0x668328` is 1.
+        let k = self.f(p::STAT) * 1.0 * self.beach.scale;
+        mul(f, k)
+    }
+
+    /// The orientation rebuild (`0x4b4323..0x4b4b18`): the lean integral,
+    /// the second query and the basis. Returns the rows `[X, Y, F]`.
+    fn orientation(&mut self, local: V, r: &[V; 3], n: V) -> Option<[V; 3]> {
+        let h = self.h;
+        let req2 = add(turn_by([0.0, 0.0, REQUEST2_OFFSET], r), local);
+        // The lean integral.
+        let a = self.f(p::STEER_AMOUNT) * self.f(p::LEAN_MAX) * deg();
+        let kk = if h != 0.0 { LEAN_TAU / h } else { 1.0 };
+        let li = (kk * self.f(p::LEAN_INTEGRAL) + a) / kk;
+        self.set_f(p::LEAN_INTEGRAL, li);
+        let mut t = if li != 0.0 {
+            self.f(p::LEAN).abs() / li
+        } else {
+            li
+        };
+        if t < HALF {
+            t = HALF;
+        }
+        let up = add(mul(n, t), mul([0.0, 1.0, 0.0], 1.0 - t));
+        // The second query (0x4b4595): warm on M+0x98c.
+        let s2 = match self.src {
+            Source::Port(setup, g) => {
+                let warm = rb(&self.pl, p::OK2) != 0;
+                let d1 = if warm {
+                    let q = rv(&self.pl, p::QUERY2_POINT);
+                    let d = sub(self.pos(), q);
+                    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() + 1.0
+                } else {
+                    1.0
+                };
+                let req = Request {
+                    point: req2,
+                    warm,
+                    on_water: true,
+                    verify: true,
+                    d1,
+                    d2: if warm { d1 } else { 0.0 },
+                    prev: Some(WarmStart::from_record(
+                        setup,
+                        &read_record(&self.pl, p::RECORD2),
+                    )),
+                    iter_cap: self.iter_cap(),
+                };
+                let s = surface::solve(setup, &g, &req);
+                wb(&mut self.pl, p::OK2, u8::from(s.ok));
+                wv(&mut self.pl, p::QUERY2_POINT, s.point);
+                if s.on_grid {
+                    write_record(&mut self.pl, p::RECORD2, &s);
+                }
+                s.point
+            }
+            Source::Oracle(o) => {
+                let s2 = rv(&o.raw_player, p::QUERY2_POINT); // ORACLE-FED: query2_point
+                let ok2 = rb(&o.raw_player, p::OK2); // ORACLE-FED: query_ok_flags
+                note("oracle:query2_point");
+                note("oracle:query_ok_flags");
+                wb(&mut self.pl, p::OK2, ok2);
+                wv(&mut self.pl, p::QUERY2_POINT, s2);
+                s2
+            }
+        };
+        let mut fwd = normalize(sub(s2, local));
+        if rb(&self.pl, p::AIRBORNE_PREV) != 0 {
+            self.set_u(p::FALLBACK, 0);
+        }
+        let ctr = self.u(p::FALLBACK) as i32;
+        let r2 = r[2];
+        let fallback = normalize(sub(add(local, turn_by([0.0, 0.0, 1.0], r)), local));
+        if ctr >= 0
+            && dot(fwd, r2) < FALLBACK_DOT
+            && r2[1] < 0.0
+            && fwd[2] > 0.0
+            && self.zone() != 7
+        {
+            fwd = fallback;
+            wb(&mut self.pl, p::OK2, 0);
+            note("orientation:fallback");
+        }
+        if dot(fwd, n).abs() > FALLBACK_NORMAL {
+            fwd = fallback;
+            wb(&mut self.pl, p::OK2, 0);
+            note("orientation:fallback");
+        }
+        if ctr >= 0 {
+            let c = ctr + 1;
+            self.set_u(
+                p::FALLBACK,
+                if c > FALLBACK_FRAMES {
+                    u32::MAX
+                } else {
+                    c as u32
+                },
+            );
+        }
+        let x = normalize(cross(up, fwd));
+        let y = cross(fwd, x);
+        Some([x, y, fwd])
+    }
+
+    /// Package the frame's result.
+    fn finish(mut self, now: &RiderState) -> RiderState {
+        let crashed = self.u(p::STEER_MODE) == 8 && self.state() == 0x54 && now.state != 0x54;
+        let (pos, rot) = if crashed {
+            // The board update returned before the node mirror.
+            (now.pos, now.rot)
+        } else {
+            self.node_from_body();
+            let br = self.node_rows;
+            let t = add(self.node_t, mul(br[1], RIDER_NODE_UP));
+            (t, [mul(br[2], -1.0), br[1], br[0]])
+        };
+        RiderState {
+            pos,
+            rot,
+            momentum: self.momentum(),
+            mass: self.mass(),
+            state: self.state(),
+            airborne: self.airborne(),
+            body_pos: self.pos(),
+            velocity: rv(&self.bd, b::VELOCITY),
+            step_h: rf(&self.bd, b::STEP),
+            raw_player: std::mem::take(&mut self.pl),
+            raw_body: std::mem::take(&mut self.bd),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::engine::state::{Inputs, WaveGlobals};
+    use crate::engine::step::{World, step};
+    use std::path::{Path, PathBuf};
+
+    fn install() -> Option<PathBuf> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
+        p.exists().then_some(p)
+    }
+
+    /// One of RIDER_STEP.md's worked examples (fm_ride.snap, Sebastian wave
+    /// 0): the record-N fields the step reads, the record-N+1 query outputs
+    /// (ORACLE-FED, the recording has no `wave2`) and the recorded results.
+    struct Example {
+        frame: u32,
+        state: u32,
+        stick_x: f32,
+        h: f32,
+        pos: V,
+        rows: [V; 3],
+        momentum: V,
+        lean: f32,
+        lean_integral: f32,
+        steer_mode: u32,
+        turn_rate: f32,
+        turned: f32,
+        zone: u32,
+        /// `0x15c8` and `0x15c4`, the cached stick and lean step.
+        steer_cached: f32,
+        lean_step: i32,
+        wave: [u32; 13],
+        // Oracle-fed.
+        solved: V,
+        normal: V,
+        water: V,
+        surface_point: V,
+        query2: V,
+        // Recorded in N+1: the body position, momentum, the rider node's
+        // rows (the `node` region) and the lean.
+        next_pos: V,
+        next_momentum: V,
+        next_rot: [V; 3],
+        next_lean: f32,
+    }
+
+    /// Record N's player and body regions from the example's fields. Every
+    /// example shares `M+0x34..0x40 = (45, 4, 52, 6)`, class 1, maneuver 1,
+    /// mode 2, `lean_max`/`turn_scale` 52/6, `M+4 = 17`, `stat = 0.93`, `A`,
+    /// and the forward axis `(0, 0, 1)`.
+    fn regions(e: &Example) -> RiderState {
+        let mut pl = vec![0u8; 0x2000];
+        let mut bd = vec![0u8; 0x100];
+        wu(&mut pl, p::STATE, e.state);
+        wu(&mut pl, p::MODE, 2);
+        wu(&mut pl, p::CLASS, 1);
+        wu(&mut pl, p::MANEUVER, 1);
+        wf(&mut pl, p::M34, 45.0);
+        wf(&mut pl, p::M38, 4.0);
+        wf(&mut pl, p::M3C, 52.0);
+        wf(&mut pl, p::M40, 6.0);
+        wf(&mut pl, p::LEAN_MAX, 52.0);
+        wf(&mut pl, p::TURN_SCALE, 6.0);
+        wf(&mut pl, p::M4, 17.0);
+        wf(&mut pl, p::STAT, 0.93);
+        wv(&mut pl, p::AXIS_A, [-0.9991229, 0.0, 0.0418733]);
+        wv(&mut pl, p::FORWARD_LOCAL, [0.0, 0.0, 1.0]);
+        wf(&mut pl, p::LEAN, e.lean);
+        wf(&mut pl, p::LEAN_INTEGRAL, e.lean_integral);
+        wu(&mut pl, p::STEER_MODE, e.steer_mode);
+        wf(&mut pl, p::TURN_RATE, e.turn_rate);
+        wf(&mut pl, p::TURNED, e.turned);
+        wu(&mut pl, p::ZONE, e.zone);
+        wf(&mut pl, p::STEER_CACHED, e.steer_cached);
+        wu(&mut pl, p::LEAN_STEP, e.lean_step as u32);
+        wf(&mut bd, b::MASS, 1.0);
+        wv(&mut bd, b::POSITION, e.pos);
+        for (i, r) in e.rows.iter().enumerate() {
+            wv(&mut bd, b::ORIENTATION + 16 * i, *r);
+        }
+        wv(&mut bd, b::MOMENTUM, e.momentum);
+        RiderState {
+            pos: [0.0; 3],
+            rot: [[0.0; 3]; 3],
+            momentum: e.momentum,
+            mass: 1.0,
+            state: e.state,
+            airborne: false,
+            body_pos: e.pos,
+            velocity: [0.0; 3],
+            step_h: 0.0,
+            raw_player: pl,
+            raw_body: bd,
+        }
+    }
+
+    /// Record N+1's query outputs, the only fields read from the oracle.
+    fn oracle(e: &Example) -> RiderState {
+        let mut r = regions(e);
+        let pl = &mut r.raw_player;
+        pl.iter_mut().for_each(|b| *b = 0);
+        wb(pl, p::OK2, 1);
+        wb(pl, p::OK, 1);
+        wv(pl, p::QUERY_POINT, e.solved);
+        wv(pl, p::QUERY2_POINT, e.query2);
+        wv(pl, p::WATER_VELOCITY, e.water);
+        wv(pl, p::NORMAL, e.normal);
+        wu(pl, p::ZONE, e.zone);
+        wv(pl, p::SURFACE_POINT, e.surface_point);
+        r
+    }
+
+    fn wave(words: &[u32; 13]) -> WaveGlobals {
+        let raw: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        WaveGlobals {
+            clock: f32::from_bits(words[0]),
+            phase: 0.0,
+            rate: 0.0,
+            stage: words[9],
+            break_right: words[12] != 0,
+            raw,
+            extra: None,
+        }
+    }
+
+    fn close(a: V, b: V, tol: f32) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() <= tol)
+    }
+
+    /// RIDER_STEP.md's worked examples with full inputs: coast 51264, snap
+    /// turn 51529, drag ramp 50950, lip write 51574. That is four; the
+    /// document has no other example with every input listed. The fields
+    /// the document does not list (the shared constants above, the cached
+    /// stick and lean step, the wave words, the surface point) were read
+    /// from the same records.
+    #[test]
+    fn worked_examples_step() {
+        let Some(dir) = install() else {
+            eprintln!("SKIP: no game install");
+            return;
+        };
+        let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
+        let examples = [
+            Example {
+                frame: 51264,
+                state: 0x4a,
+                stick_x: 0.0,
+                h: 0.019257817,
+                pos: [13.520279, 0.8546557, 6.7062664],
+                rows: [
+                    [-0.16956627, 0.40693164, 0.89758235],
+                    [-0.11623007, 0.89615756, -0.42824325],
+                    [-0.9786408, -0.17694165, -0.10466041],
+                ],
+                momentum: [-10.590218, -1.2311434, -1.078708],
+                lean: -0.27142343,
+                lean_integral: 14.417536,
+                steer_mode: 0,
+                turn_rate: 0.0,
+                turned: 0.0,
+                zone: 0xb,
+                steer_cached: -1.0,
+                lean_step: -4,
+                wave: [
+                    0x4122aabc, 1, 0x3bab0312, 0xc4adfe02, 0xc4d02e23, 0xc0b00001, 0xbf126f63,
+                    0x447a0000, 0, 0, 0x3e822230, 0, 1,
+                ],
+                solved: [13.120606, 0.7889613, 6.6718693],
+                normal: [0.0, 0.67007, -0.742298],
+                water: [5.5000005, 3.3589022, 3.03207],
+                surface_point: [13.120606, 2.4109426, 7.6385946],
+                query2: [12.827014, 0.73685175, 6.6394534],
+                next_pos: [13.3163347, 0.8243496, 6.6928015],
+                next_momentum: [-10.6416864, -1.3401608, -1.2097588],
+                next_rot: [
+                    [0.97876537, 0.17501791, 0.10670959],
+                    [-0.06973338, 0.7738195, -0.6295558],
+                    [-0.1927575, 0.6087463, 0.7695923],
+                ],
+                next_lean: -0.2479018,
+            },
+            Example {
+                frame: 51529,
+                state: 0x3d,
+                stick_x: 1.0,
+                h: 0.022524275,
+                pos: [27.59228, -0.35724473, 0.550733],
+                rows: [
+                    [0.29168436, -0.021782074, 0.95626664],
+                    [7.1123708e-5, 0.99974126, 0.022750655],
+                    [-0.95651466, -0.0065679965, 0.29161042],
+                ],
+                momentum: [-6.794183, -0.24557136, 5.3876867],
+                lean: 0.90300745,
+                lean_integral: 21.524197,
+                steer_mode: 4,
+                turn_rate: -180.00003,
+                turned: -3.1762738,
+                zone: 0xe,
+                steer_cached: 1.0,
+                lean_step: 9,
+                wave: [
+                    0x41695520, 1, 0x3c1e9936, 0xc4b10769, 0xc4d2f126, 0xc0b00001, 0xbf126f63,
+                    0x447a0000, 0, 0, 0x3ebaaa80, 0, 1,
+                ],
+                solved: [27.252546, -0.36308235, 0.7438427],
+                normal: [0.0, 0.9990211, 0.04423488],
+                water: [5.5000005, -0.19831516, 4.478843],
+                surface_point: [27.252546, 2.6713276, 6.856702],
+                query2: [26.972496, -0.365834, 0.8513762],
+                next_pos: [27.4392452, -0.361464, 0.6721444],
+                next_momentum: [-6.6751833, -0.2720532, 6.1441751],
+                next_rot: [
+                    [0.93350226, 0.008739993, -0.35846505],
+                    [0.2811833, 0.6025109, 0.7469381],
+                    [0.22250733, -0.7980628, 0.5599878],
+                ],
+                next_lean: 0.9034700,
+            },
+            Example {
+                frame: 50950,
+                state: 0x4a,
+                stick_x: 0.0,
+                h: 0.019736575,
+                pos: [3.3232586, 0.5426604, 6.3488688],
+                rows: [
+                    [-0.3000875, 0.2862486, 0.90995],
+                    [-0.09055647, 0.9410577, -0.32589847],
+                    [-0.9496036, -0.18019995, -0.256478],
+                ],
+                momentum: [-12.184253, 0.33293605, 0.476815],
+                lean: 0.16622132,
+                lean_integral: 4.355638,
+                steer_mode: 0,
+                turn_rate: 0.0,
+                turned: 0.0,
+                zone: 0xb,
+                steer_cached: 0.0,
+                lean_step: 5,
+                wave: [
+                    0x409dddf1, 0, 0x3f7c964e, 0xc4aa64e9, 0xc4cce83c, 0xc0ae8252, 0xbf1131d2,
+                    0x447a0000, 0, 0, 0x3dfc964e, 0, 1,
+                ],
+                solved: [2.8928626, 0.516315, 6.304794],
+                normal: [0.0, 0.8187478, -0.5741533],
+                water: [5.4534082, 2.5760171, 3.6734424],
+                surface_point: [2.8928626, 1.6463869, 7.683069],
+                query2: [2.6079814, 0.4597129, 6.2295485],
+                next_pos: [3.0827832, 0.5523551, 6.3560896],
+                next_momentum: [-12.1905918, 0.2300047, 0.3279887],
+                next_rot: [
+                    [0.9495429, 0.18527246, 0.25306612],
+                    [-0.13986605, 0.9723401, -0.1870619],
+                    [-0.28072375, 0.14222795, 0.949192],
+                ],
+                next_lean: 0.1514584,
+            },
+            Example {
+                frame: 51574,
+                state: 0x1c,
+                stick_x: -1.0,
+                h: 0.019907523,
+                pos: [23.963718, 2.6563342, 6.5591702],
+                rows: [
+                    [0.3231348, 0.5865958, 0.7426233],
+                    [0.2066701, 0.7220385, -0.6602635],
+                    [-0.9235103, 0.3668321, 0.11208397],
+                ],
+                momentum: [-1.2093881, 1.6370406, 0.38969043],
+                lean: -0.36480373,
+                lean_integral: 22.541525,
+                steer_mode: 5,
+                turn_rate: 48.37424,
+                turned: 0.036843695,
+                zone: 5,
+                steer_cached: -1.0,
+                lean_step: -4,
+                wave: [
+                    0x41755514, 1, 0x3c2b02ab, 0xc4b18b6c, 0xc4d36935, 0xc0b00001, 0xbf126f63,
+                    0x447a0000, 0, 0, 0x3ec44410, 0, 1,
+                ],
+                solved: [23.753408, 2.7605553, 6.580882],
+                normal: [0.0, 0.23577538, -0.9718076],
+                water: [5.5000005, 3.0774336, 0.74653965],
+                surface_point: [23.753408, 2.7345374, 6.574543],
+                query2: [23.47406, 2.8528602, 6.627196],
+                next_pos: [23.939642, 2.6900907, 6.5621176],
+                next_momentum: [-1.3867848, 1.2783644, 0.3101507],
+                next_rot: [
+                    [0.93586314, -0.32718205, -0.1308134],
+                    [0.029000804, 0.4415061, -0.8967895],
+                    [0.3511683, 0.8354785, 0.4226778],
+                ],
+                next_lean: -0.41342694,
+            },
+        ];
+        for e in &examples {
+            let now = regions(e);
+            let orc = oracle(e);
+            let wave = wave(&e.wave);
+            let w = World {
+                setup: Some(&setup),
+                wave: &wave,
+                oracle: Some(&orc),
+                prev_buttons: 0,
+            };
+            let inputs = Inputs {
+                stick_x: e.stick_x,
+                stick_y: 0.0,
+                buttons: 0,
+            };
+            let next = step(&now, &inputs, e.h, &w);
+            let f = e.frame;
+            assert_eq!(next.state, e.state, "{f}: state");
+            assert!(
+                close(next.body_pos, e.next_pos, 1e-4),
+                "{f}: pos {:?}",
+                next.body_pos
+            );
+            assert!(
+                close(next.momentum, e.next_momentum, 1e-4),
+                "{f}: momentum {:?}",
+                next.momentum
+            );
+            for i in 0..3 {
+                assert!(
+                    close(next.rot[i], e.next_rot[i], 1e-4),
+                    "{f}: rot {i} {:?}",
+                    next.rot[i]
+                );
+            }
+            let lean = rf(&next.raw_player, p::LEAN);
+            assert!((lean - e.next_lean).abs() < 1e-4, "{f}: lean {lean}");
+        }
+    }
+
+    /// States this port does not step come back unchanged, with a full
+    /// world as well as without one.
+    #[test]
+    fn unported_states_are_identity() {
+        let Some(dir) = install() else {
+            eprintln!("SKIP: no game install");
+            return;
+        };
+        let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
+        let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
+        for state in [0x6, 0x54, 0x12] {
+            let mut now = crate::engine::state::tests::sample_frame().rider;
+            now.state = state;
+            wu(&mut now.raw_player, p::STATE, state);
+            let orc = now.clone();
+            let w = World {
+                setup: Some(&setup),
+                wave: &wave,
+                oracle: Some(&orc),
+                prev_buttons: 0,
+            };
+            let inputs = Inputs {
+                stick_x: -1.0,
+                stick_y: -1.0,
+                buttons: 0xff,
+            };
+            assert_eq!(step(&now, &inputs, 1.0 / 60.0, &w), now, "state {state:#x}");
+        }
+    }
+
+    /// The marker points rebuilt from the `.WAVE` grid (`FUN_005bcda0`'s
+    /// arithmetic) match the ones the game wrote, in every recorded wave of
+    /// the `wave2` corpus that is present.
+    #[test]
+    fn markers_match_the_recorded_ones() {
+        let Some(dir) = install() else {
+            eprintln!("SKIP: no game install");
+            return;
+        };
+        let snap = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../captures/compare/snap/query_sebastian_1.snap");
+        let Ok((header, records)) = crate::snapshot::open(&snap) else {
+            eprintln!("SKIP: no query recording");
+            return;
+        };
+        let mut checked = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        for r in records {
+            let Some(f) = crate::engine::frame_from(&header, &r) else {
+                continue;
+            };
+            let Some(extra) = &f.wave.extra else { continue };
+            let rw = u32::from_le_bytes(f.wave.raw[32..36].try_into().unwrap());
+            let flip = wave_word(&f.wave.raw, W_FLIP) & 0xff != 0;
+            if !seen.insert((rw, flip)) {
+                continue;
+            }
+            let setup = WaveSetup::load(&dir, &header.beach.to_ascii_uppercase(), rw).unwrap();
+            for (idx, c, row) in Markers::records() {
+                let got = setup.marker_point(c, row, flip);
+                let rec = surface::wave2::MARKERS + 32 * idx;
+                // A record is the column and row, then the point.
+                assert_eq!(
+                    (rf(extra, rec), rf(extra, rec + 4)),
+                    (c, row),
+                    "marker {idx:#x} params"
+                );
+                let want = rv(extra, rec + 8);
+                assert!(
+                    close(got, want, 1e-3),
+                    "wave {rw} flip {flip} marker {idx:#x}: {got:?} vs {want:?}"
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn oracle_fed_reads_are_listed() {
+        let src = include_str!("ride.rs");
+        let tag = concat!("ORACLE", "-FED: ");
+        let mut seen = Vec::new();
+        for line in src.lines() {
+            if let Some(i) = line.find(tag) {
+                let name: String = line[i + tag.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    ORACLE_READS.contains(&name.as_str()),
+                    "{name} is read ORACLE-FED but not listed"
+                );
+                seen.push(name);
+            }
+        }
+        for name in ORACLE_READS {
+            assert!(
+                seen.iter().any(|s| s == name),
+                "{name} listed but never read"
+            );
+        }
+        assert_eq!(crate::engine::step::oracle_reads(), ORACLE_READS);
+    }
+}
