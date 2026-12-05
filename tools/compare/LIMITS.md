@@ -10,7 +10,7 @@ around the edges of a ride:
 | `0x55` | the respawn-clock state (unreachable in this build, *inference*) |
 | `0x24` | the zone-exit recovery |
 | `0x47` | the duck dive |
-| `0x4e`, `0x4c`, `0x4f` | the tube |
+| `0x4e`, `0x4c`, `0x4f` | the tube (out of scope for this task; section 2.6 records what was read) |
 
 It also covers the crash that leads into `0x54` and the respawn that leads
 out of it into state 4, the paddle (TAKEOFF.md covers paddling and the
@@ -19,7 +19,24 @@ take-off).
 Read out of `kspsOLD.exe` (PE timestamp `0x3f40da1b`) with capstone, and
 checked against `captures/compare/snap/query_sebastian_1.snap` (15360
 records) and `query_wavehouse_1.snap` (8582 records), both at a fixed
-`h = 1/60`.
+`h = 1/60`. The end-to-end chains, the respawn and the launch checks also
+use `takeoff_sebastian_1.snap` and `takeoff_wavehouse_1.snap`, whose
+`timers` region (TAKEOFF.md) records the animation controller.
+
+**The checks are scripts** in `tools/compare/checks/`. Each documents its
+inputs and what is oracle-fed at the top:
+
+| script | checks | section |
+|---|---|---|
+| `limits_model.py` | the model the others share: one frame N -> N+1 | all |
+| `check_launch.py` | the crash frame: launches and the codes without one | 3.1 |
+| `check_respawn.py` | the respawn position and the exit frame | 4.1, 4.4 |
+| `check_duck.py` | the `0x47` momentum, predicted | 2.3 |
+| `check_chains.py` | crash -> flight -> landing -> wiped ride -> respawn, end to end; and the section 6 segment table (`--segments`) | 6 |
+
+Run them from that folder, for example
+`python check_chains.py --feed-flight-R`. With no file named they read the
+four files above from `captures/compare/snap/`.
 
 This document has the same shape and conventions as RIDER_STEP.md:
 - `P` is the player object. `M = P+0x36c` is the motion object.
@@ -122,7 +139,7 @@ when the rider entered `0x53`. The board update is the general path.
 |---|---|---|
 | `backward_timer > 1.3 X` | `0x4b0f16` | crash, code 9 -> `0x54` |
 | the timer decays below `0.65 X` while still in `0x53` | `0x4b10e4..0x4b1103` | `0x4a` (base `0x53`, mode 2) |
-| F held and `stick_x != 0` while backwards | `0x4b0fb3` | `0x30` (base `0x53`), timer := 0 |
+| input channels `0xce` and `0xcb` both nonzero (`FUN_004c8c80`) while backwards | write at `0x4b0fff` | `0x30` (base `0x53`), timer := 0 |
 | any other crash-test code (zones, marker `0x2f`) | | `0x54` |
 
 Measured runs:
@@ -139,7 +156,7 @@ it.
 **Reads:**
 - momentum and the heading `c = M+0xc`;
 - `water_velocity`, `zone`, `P+0x15d8`, `backward_timer`;
-- the F button and `stick_x`;
+- input channels `0xce` and `0xcb` (through `FUN_004c8c80`);
 - the clip controller (section 3.4).
 
 **Writes:** `state`, `base_state`, `mode`, `mode_copy`, `backward_timer`,
@@ -174,7 +191,10 @@ The board update sets `zone_exit_pending` when the tube refusal
 
 **Duration.** The clip sets it: 30 frames on all three runs (two in
 query_sebastian_1, entered from `0x4a` and `0x3d`; one in
-query_wavehouse_1, entered from `0x1c`).
+query_wavehouse_1, entered from `0x1c`). The exit frame needs the animation
+controller (section 4.4). The query files have no `timers` region, so the
+checks take this exit from the recorded state; Task 2's `timers` region
+must be recorded through a `0x24` run to predict it.
 
 **Reads:**
 - `stick_x` (through the steer cache);
@@ -232,13 +252,59 @@ momentum / m.
   1. `momentum := (vx, vy, vz) m`.
   2. The usual projection onto the surface normal, keeping speed:
      `v' = |v| · normalize(v - (v·n)n)`.
-- `FUN_004d9ad0` reads the break-segment table (section 5). It is
-  oracle-fed here.
 
-**Measured** on 308 `0x47 -> 0x47` pairs of query_sebastian_1:
-- `vx` and `vy` are exact.
-- With one free `vz`, the maximum error is 5e-6.
-- The implied `vz / dz` is 0.6 = 3 (1 - 0.8) on every behind pair.
+**`FUN_004d9ad0(flag_out, point_out, x)`**, called here as `(0, 0, 1e6)`
+(`0x4d9ad0..0x4d9d90`):
+1. `x = 1e6` means "the rider": `x :=` the world `x` of node `P+0xe18`
+   (matrix `+0x4c`, translation `+0x30`).
+2. The span `S = 2.1 · |p(0xc) - p(0x16)|`, with `p(i)` the float that
+   `FUN_005c2470(i)` returns (`0x66a020` = 2.1; *inference*: two tuning
+   values, not identified).
+3. The list: `c = 2` if `[0x90ce5c]` is nonzero, else 1. The list starts at
+   `0x90cd2c + 0x80 c`; its count is the dword at `0x90cd5c + 0x80 c`. Each
+   entry is `0x18` bytes: two points `(x, y, z)`, the segment's ends
+   `a` (`+0`) and `b` (`+0xc`).
+4. For each segment in order:
+   - if `a.x ≤ x ≤ b.x` (`0x4d9b7f..0x4d9b9b`), with
+     `f = (x - a.x) / (b.x - a.x)`, return `-f` if the dword at
+     `0x6e9910 + 0x214 · level` is nonzero (`level = [[0x71bff4] + 0x268]`;
+     the level table whose `+0x84` section 2.6 reads), else `f - 1`. Both
+     are ≤ 0, so the caller's clamp makes `r = 0` inside a segment;
+   - else keep `r := min(r, |a.x - x| / S, |x - b.x| / S)`, starting from
+     `r = 1`.
+5. Return `r` (with the `flag_out`/`point_out` outputs unused here).
+
+So the ratio is the rider's distance along `x` to the nearest end of a
+break segment, in units of `S`: 1 far from every segment, 0 inside one. The
+caller clamps it to `[0, 0.8]`, so `vz = 3 dz (1 - r)` is `0.6 dz` far from
+the segments and grows to `3 dz` at and inside a segment.
+
+**The table at `0x90cd2c` is built at run time.** It lies in the
+executable's uninitialised data (`.bss`); the file holds no values for it.
+The writes to it are in `FUN_004f7300`, `FUN_004f9880` and `FUN_004f89d0`
+(the stores from `0x4fb44a` on) and at `0x5b4460`: the wave's breaking
+code. It is not in the snapshot. **Task 2 should record
+`0x90cd2c..0x90ce60`** (both lists and their counts) per frame, or at least
+whenever it changes; then `check_duck.py` can feed it and the ratio becomes
+a prediction.
+
+**Measured by `checks/check_duck.py`**, which predicts with no free
+parameter and `r = 0.8` (its value far from every segment):
+
+| file | `0x47 -> 0x47` pairs | within 1e-4 | missed |
+|---|---|---|---|
+| query_sebastian_1 | 308 | 104 | 204 |
+| query_wavehouse_1 | 160 | 66 | 94 |
+
+- `vx` and `vy` are exact on every pair.
+- Every pair is on the behind side (`3 dz (1 - r)`). **There are no
+  "ahead" pairs** (`6 dz`) in the recordings.
+- Each miss is explained by a different `r` alone: the script fits `r` per
+  pair, and the fit leaves at most 3.6e-3 (the grid step). The implied `r`
+  runs from 0.051 to 0.797, median 0.365. It moves smoothly as the rider
+  moves along `x` (for example 0.235 -> 0.130 over 15 frames at Wave House
+  k = 6407..6421), as a distance to a segment end would. *Inference:* these
+  are the frames near a break segment; this needs the table to confirm.
 
 **Reads:**
 - `stick_x`, `stick_y`;
@@ -298,9 +364,16 @@ build. A rebuild can port the handler and leave it unentered.
   rider into state 4 (section 4).
 
 Measured: every `0x54` run in both files ends with `0x54 -> 4`. That is 16
-in query_sebastian_1 and 9 in query_wavehouse_1.
+in query_sebastian_1 and 9 in query_wavehouse_1. In the takeoff files, the
+exit frame follows from the `timers` region on all 44 respawns: the clip-5
+track of record N is finished (`FUN_004cd070`) and that of N-1 is not
+(`checks/check_respawn.py`).
 
 ### 2.6 The tube: states `0x4e`, `0x4c`, `0x4f` (mode 7, `FUN_004da5f0`)
+
+**Out of scope for this task** (the ledger's ruling). What was read is
+recorded here, but none of it is checked, and the checks skip chains that
+start in mode 7.
 
 **Entry.** `FUN_004da400`, from `0x47`:
 - mode := 7;
@@ -386,6 +459,8 @@ cases):
 | `0xc` | crash test zone 0, the wave's end (`rw_life - rw_clock < 2.5`), or behind marker `0x2f` | from `0x4a`, `0x3d` in zone `0xa` |
 | `0xd`, `0xe`, `0xf` | `FUN_004b1830` (zone 1, upside down in zones 1/`0xf`/9/`0x10`) | from `0x1c`, `0x32` in zones 1 and 9 |
 | `0x11`, `0x12` | tube balance and tube normal | `0x12` from `0x4e`/`0x4c` |
+| `0xb` | not traced | once, from the paddle (mode 4) in takeoff_sebastian_1 |
+| `0x13`, `0x14` | not traced | never |
 
 **Every code leads to state `0x54`, mode 3.** After the wipe-out every code
 leads to state 4 (section 4).
@@ -402,18 +477,32 @@ leads to state 4 (section 4).
    session clock's ten-second crash penalty (*inference* from the name of
    the clock; section 4.3).
 
-**`FUN_004d8db0`, the pelvis setup:**
+**`FUN_004d8db0`, the pelvis setup** (`0x4d8db0..0x4d9600`), in order:
 - `wipe_code` (`P+0x18cc`) := code.
-- `wipe_normal` (`P+0x18b8`) := the surface normal.
+- `wipe_normal` (`P+0x18b8`) := the surface normal `P+0xd60` (through
+  `0x406ba0`).
 - `pelvis_point` (`P+0x18a0`) := the world position of the bone
   `BIP01 PELVIS` of the rider node `*(P+8)`.
-- `pelvis_velocity` (`P+0x1894`) := the table's world impulse, plus:
-  - node-axis terms times `k1`, selected by flags1 bits 2, 4 and `0x40`;
-    their sign comes from `P+0x1dc` (stance, *inference*);
-  - the momentum, if flags1 has 8.
-  - If flags1 has `0x10`, the impulse is added to the board momentum
-    instead.
-  - A dot test of the impulse with `n` against 0.3.
+- The impulse `I`, from flags1 (`+0x24`), with `s = -1` if `P+0x1dc` is
+  set, else `+1` (stance, *inference*), and the board node's world axes
+  `X`, `Z` (node `P+0xd24`, matrix at `+0x4c`):
+  1. flags1 bit 1: `I := (x, y, z)` from `+0x28..+0x30`. Then, if
+     `mode_copy` (`P+0x38`) is 6 (upside down) and `P+0x45c` is 0:
+     `I.z := 0` and **the board momentum is multiplied by 0.4**
+     (`0x62f8e8`, `0x4d8fcf..0x4d9009`). This is the only write to the
+     board momentum here.
+  2. One node-axis term, the first that applies, each times `k1` (`+0x34`):
+     - bits 2 and 4: `k1 · normalize(s Z + X)`;
+     - bits `0x40` and 4: `k1 · normalize(s Z - X)`;
+     - bit 2: `k1 · X`;
+     - bit 4: `k1 · s Z`.
+  3. flags1 bit 8: `+ k1 · normalize(momentum)`.
+- `pelvis_velocity` (`P+0x1894`) := `momentum + I` if flags1 has `0x10`,
+  else `I`. Then `pelvis_velocity.y := I.y` (`0x4d9522`). **Flags1 `0x10`
+  does not change the board momentum**: it carries the board's `x`/`z`
+  momentum into the pelvis.
+- If `pelvis_velocity · wipe_normal ≤ 0.3` (`0x62fc18`), the normal part is
+  raised to 0.3 with `FUN_004b0be0`, the launch's helper.
 - state := `0x54`, mode := 3.
 - The nine clip ids are copied.
 - `settle_time` (`P+0x1964`) := 0.3; `settle_clock` (`P+0x1960`) := 0.
@@ -423,8 +512,15 @@ leads to state 4 (section 4).
 - `P+0x1810` := 0.
 - `wipe_water_velocity` (`P+0x18ac`) := the water velocity.
 
-Measured: for code 9 at the crash record,
+**It writes neither steer_mode nor airborne.**
+
+Measured: for code 9 at the crash record (flags1 `0x13`: bits 1, 2 with
+`k1 = 0`, and `0x10`),
 `pelvis_velocity = (old momentum x, 3, old momentum z)`.
+
+Codes `0x13` and `0x14` have flags1 `0x15` (bits 1, 4, `0x10`) and
+`k1 = -3`: `pelvis_velocity = momentum + (0, 4, 0) - 3 s Z`, with `y`
+from the impulse. Neither is recorded.
 
 **The launch `FUN_004b07c0`.** It returns at once when `wipe_clip_7`'s
 table entry is -1, which is codes `0xd..0x14`. Otherwise, with `m` the mass:
@@ -445,23 +541,49 @@ table entry is -1, which is codes `0xd..0x14`. Otherwise, with `m` the mass:
    (`FUN_004b0be0`).
 6. airborne (`M+0xe8`) := 1; steer_mode := 8.
 
-**Measured: exact on all 17 launches** in the two files (codes 8, 9, `0xc`),
-max error 4e-7. The inputs are:
-- record N's momentum and node2 rows;
-- record N+1's normal;
-- the table.
+**Measured by `checks/check_launch.py`: exact on all 19 launches** in the
+four files (codes 6, 8, 9, `0xc`), max error 4.0e-7. The inputs are:
+- record N's momentum and mass;
+- record N's node2 rows (the board node's world axes);
+- record N+1's surface normal (`P+0xd60`);
+- the crash-table row of the code read from record N+1.
 
-**Correction to RIDER_STEP.md section 3.2.** Steer_mode 8 is set by the
-launch, not by `FUN_004d8db0`. A code without a launch (`0xd..0x14`) keeps
-its steer_mode. Recorded: steer_mode 5 after `0x1c` codes `0xd`/`0xf`, 4
-after `0x32` codes `0xe`/`0xf`, and 0 after the tube's `0x12`. The board
-stays on the general path, wiped.
+**The codes without a launch, `0xd..0x14`.** Steer_mode 8 and airborne 1
+are set only by the launch (`0x4b0bc3`); RIDER_STEP.md section 3.2 is
+corrected. A code without a launch keeps the steer_mode it had and leaves
+airborne alone. Recorded: steer_mode 5 after `0x1c` codes `0xd`/`0xf`, 4
+after `0x32` codes `0xe`/`0xf`, and 0 after the tube's `0x12`; airborne 0
+in every one.
+
+What follows in the same frame depends on where the code came from:
+- **The prologue's upside-down test** (mode 2, `FUN_004b1830`): the crash
+  happens before the state machine. The mode-3 handler then runs, and the
+  board update takes the wiped general path (section 3.3).
+- **The crash test inside the board update** (`FUN_004b0dd0`): after a
+  crash the board update returns only if steer_mode is 8 (`0x4b2d56`).
+  Without a launch it continues on the general path, now wiped.
+
+`check_launch.py` runs these frames whole with `limits_model.step` from
+record N, and predicts the code (`FUN_004b1830`'s rules). Measured:
+- the 6 prologue crashes (code `0xd` once, `0xf` five times; query files):
+  code, state, steer_mode, airborne exact; position and momentum to
+  3.4e-6;
+- the crash test's code `0xe` at query_wavehouse_1 k = 2164 (zone 1):
+  code, state, steer_mode and airborne exact; momentum misses by 6.3e-2.
+  **Not explained.** It is the one board-update crash without a launch in
+  the recordings;
+- not checked: the tube's `0x12` (two, out of scope) and the paddle's
+  `0xb` (mode 4, TAKEOFF.md).
 
 ### 3.2 The flight: steer_mode 8, `FUN_004b58f0`
 
 Per frame, after the RK4 position step:
-1. The query at the body position (oracle-fed). Its normal goes to a local,
-   not to `surface_normal`.
+1. The query at the body position (oracle-fed). Its normal `Vn` goes to a
+   stack local, not to `surface_normal`, so **`Vn` is not recorded**. Its
+   solved point is: `(query_x, Y(query_t), Z(query_t))` from the flight
+   query's record in N+1 (`query_x` `P+0x6a4`, `query_t` `P+0x6a8`, and the
+   `y`/`z` sections at `P+0x6c0`/`P+0x7c0`: 16 cubic segments on integer
+   knots each), not `P+0xcfc`.
 2. `momentum.y -= h · 15 · m` (`0x62e338` = 15).
 3. `H = pos.y - solved.y`. In zones 1 and 8, `H := 2` and the query's ok
    byte is cleared.
@@ -477,13 +599,24 @@ Per frame, after the RK4 position step:
      - steer_mode := 0;
      - airborne := 0;
      - pos := solved, with `y := marker[0x30].y` if `H > 0`.
-6. node2's local rows := the body rows; its translation := pos.
+6. node2's local rows := the body rows turned by the lean about the body's
+   `z`-axis (as the general path's node mirror); its translation := pos.
 7. `lean := lean (1 - lean_rate h)`. `lean_rate` is `M+0x9b0` (`P+0xd1c`),
    4.5 in every wipe-out recorded. The lean then rotates the node about
    `M+0xf8`.
 8. `FUN_004d5bc0(P, 0, h, 1)`: the orientation settle over
    `settle_clock`/`settle_time` (0.3 s). **Not read in full.** It is why the
    body orientation keeps changing for the first ~18 frames after a crash.
+
+**The landing, measured** (`checks/check_chains.py`, inside the
+end-to-end chains, nothing reloaded since the crash): all 16 landings in the
+query files fall on the recorded frame, with steer_mode 0, airborne 0 and
+the position exact (error 0). The test is run with `Vn.y > 0` and
+`Vn · momentum < 0` assumed true, because `Vn` is not recorded; no landing
+came early or late with that assumption. The bounce needs `Vn`, so it is
+not modelled. It needs zone 7, and the chains stop before a zone-7 frame
+(the zone-7 keel is not ported; 4 of 68 chains stop there), so it is not
+tested either.
 
 **The position sum is float32.** `pos := f32(pos + f32(h · f32(momentum /
 m)))`. Measured: float64 sums drift to 1.5e-4 over a 66-frame flight.
@@ -560,14 +693,29 @@ The first single frame still shows the clip of the riding state.
 Clip lengths from the ANMX files (`tools/anmx.py`), through manifest 0 of
 the `.RPL` names:
 - 309/310 (the `TUM` clips): 2.4667 s, 148 frames + 1.
-- 325 (`ALL_W_1_BAL_B_DIS`): 0.5 s, 30 frames. Yet phase 5 lasts 45.
-- 322 (`L_SWIM`): 0.733 s, 44 frames. Yet phase 5 lasts 51.
-- Phase 3 is 18 frames whatever the clip. *Inference:* that is the 0.3 s
-  blend (`+0x58`) holding the "finished" test.
+- 325 (`ALL_W_1_BAL_B_DIS`): 0.5 s in the ANMX file.
+- 322 (`L_SWIM`): 0.733 s in the ANMX file.
 
-So clip lengths explain phase 4, but not phase 5 or the 2.4 s `U_TUM` clip
-that also gives 149. **The delay is the animation controller's to report.**
-TAKEOFF.md's `timers` region records it.
+**The ANMX lengths are not what the game uses for 325 and 322.** The
+`timers` region of takeoff_sebastian_1 and takeoff_wavehouse_1 records the
+track's end (`+0x50`) for every clip played in `0x54`:
+
+| clip | track end | finished after | phase |
+|---|---|---|---|
+| 325 | 0.7333 s | 44 frames, so 45 | 5 |
+| 322 | 0.8333 s | 50 frames, so 51 | 5 |
+| 330 | 0.1667 s, blend 0.3 s, flag `0x800` | 18 frames (the blend) | 3 |
+| 300 / 279 | 0.3333 s | | 0 |
+| 301 | 0.6333 s | | 2 |
+| 328 | 0.5 s | | 0 |
+
+So phase 5 is the track's end, and phase 3 is the 0.3 s blend
+(`+0x58`/`+0x5c` with flag `0x800`) holding the "finished" test. Phase 4's
+clips (309, 310) are cut out of the takeoff files (only the last 30 stops
+of each `0x54` are kept), so the 149 frames still rest on the ANMX length.
+**A rebuild should take the durations from the animation controller**
+(section 4.4), as the checks do: `check_respawn.py` finds every exit frame
+from the `timers` region (44 of 44).
 
 ### 3.5 The pelvis point `FUN_004d7f70` and the rider node
 
@@ -629,7 +777,9 @@ query_sebastian_1:
 
 ### 4.1 `FUN_004b0110`: where it puts the rider
 
-Verified on 16 respawns in query_sebastian_1 and 9 in query_wavehouse_1.
+Verified by `checks/check_respawn.py` on all 69 respawns: 16 in
+query_sebastian_1, 9 in query_wavehouse_1, and 44 in the two takeoff files.
+The largest error in `x`/`z` is 9.5e-7.
 
 1. `zone` (`M+0xa48`) := 4.
 2. Position:
@@ -687,7 +837,17 @@ Then:
 - The recorded `R` is ≈ `Ry(π)` (rows `(-1,0,0)`, `(0,0.99997,-0.0083)`,
   `(0,-0.0083,-0.99997)`).
 
-Wave House: x 26.4216, z -15.7923, both exact.
+**Example**, Wave House (takeoff_wavehouse_1, every respawn, e.g. k = 4753,
+frame 15768):
+- Inputs:
+  - marker `0x33` = (66.421593, -0.455642, 8.707668);
+  - `wd.f10` = 10, `wd.f14` = -7, flag 1;
+  - grid box `x` -31.6136..114.3538, `z` -24.0388..27.1573.
+- Computed:
+  - `x = 66.421593 - 3.5 · 10 - 5 = 26.421593`, inside the box;
+  - `z = 8.707668 + 3.5 · (-7) = -15.792332`, inside the box.
+- Recorded: (26.421593, ·, -15.792332), exact. The same in
+  query_wavehouse_1.
 
 ### 4.2 Which wave it starts: `FUN_005bdfd0(1)`
 
@@ -739,8 +899,13 @@ gives the clip ids' names.
 
 So the delay between the crash and the respawn lives in this heap object.
 Path: `*(P+0x08)` -> `+0xdc` -> `+0x48`/`+0x50`/`+0x58`/`+0x5c`.
-It is not in the player object. TAKEOFF.md's new `timers` region records
-it.
+It is not in the player object. TAKEOFF.md's `timers` region records it
+(commit `fbce45e`).
+
+Measured on the takeoff files: the "finished" test on record N's track,
+with the current clip (`P+0x210`) equal to `wipe_clip_5`, gives the
+`0x54 -> 4` frame on 44 of 44 respawns. The track ends of section 3.4 come
+from the same region.
 
 ## 5. Reads outside the snapshot (ORACLE-FED)
 
@@ -749,11 +914,13 @@ These are in addition to RIDER_STEP.md section 4.
 | read | where | used by | status |
 |---|---|---|---|
 | crash table | `0x66fa38 + code·0x4c` | crash, launch, clips | shipped constant (section 3.1) |
-| animation controller ch. 0 | `*(*(P+8)+0xdc)` `+0x48..0x64` | every clip-finished test: `0x53`, `0x24`, `0x54` phases, respawn | TAKEOFF.md `timers` region |
+| animation controller ch. 0 | `*(*(P+8)+0xdc)` `+0x48..0x64` | every clip-finished test: `0x53`, `0x24`, `0x54` phases, respawn | `timers` region (takeoff files); the query files lack it |
 | clip table | `*(0x669f24) + clip·8` | clip length | shipped ANMX through the `.RPL` manifest |
 | `BIP01 PELVIS` bone world position | the rider node's skeleton | `pelvis_point` at the crash | oracle (the recorded `pelvis_point` at the crash record) |
 | board node world matrix | `node2 + 0x4c` | launch, `0x47` facing tests | as RIDER_STEP.md (equals node2 local in these files) |
-| break-segment table | `0x90cd2c`, stride `0x18`, count `0x90cd5c + 0x80k`, global `0x90ce5c` | `FUN_004d9ad0`: the `0x47` `vz` ratio | oracle; clamped at 0.8 on every recorded behind pair |
+| break-segment table | `0x90cd2c + 0x80 c`, stride `0x18`, count `0x90cd5c + 0x80 c`, selector `0x90ce5c` | `FUN_004d9ad0`: the `0x47` `vz` ratio | `.bss`, built at run time by the wave's breaking code (section 2.3); not in the snapshot. **Task 2 should record `0x90cd2c..0x90ce60`** |
+| `FUN_005c2470(0xc)`, `(0x16)` | | `FUN_004d9ad0`'s span `S` | not read |
+| flight query record | `P+0x6a4`, `0x6a8`, `0x6c0`, `0x7c0` | the flight's solved point | in the snapshot |
 | WAVEDATA `+0x10`, `+0x14`, `+0x1d0`, `+0x1dc` | `wavedata` region | respawn position, `0x47` `vz` | in the snapshot |
 | marker `0x11`, `0x28`, `0x30`, `0x33`/`0x34` | `wave` markers | `0x47`, flight landing, pelvis, respawn | in the snapshot |
 | respawn base matrix | `0x6e6668` | respawn `R` | constant (*inference*; `R` measured `≈ Ry(π)`) |
@@ -766,53 +933,114 @@ These are in addition to RIDER_STEP.md section 4.
 
 ## 6. Verification and worked examples
 
+All the checks below are the scripts in `tools/compare/checks/` (see the
+table at the top). `limits_model.py` is the model they share.
+
 **What is fed and what is predicted.** The same rule as RIDER_STEP.md
-section 6:
-- Each step N -> N+1 uses record N+1's stick, `h` and wave globals.
-- It also uses record N+1's oracle-fed query outputs:
-  - solved point, `n`, `w`, zone, surface point, `s2`;
-  - `tube_refused`.
-- The beach constants come from BEACHDATA.DAT in SYSTEM.ST2:
+section 6. Each step N -> N+1 uses:
+- record N+1's stick, `h` and wave globals (markers, grid box, WAVEDATA);
+- record N+1's oracle-fed query outputs:
+  - solved point `P+0xcfc`, `n` `P+0xd60`, `w` `P+0xd54`, zone `P+0xdb4`,
+    surface point `P+0xdf4`, `s2` `P+0xd08`;
+  - `tube_refused` `P+0x470`;
+  - `break_45` and `break_active` (`P+0x474`, `P+0x478`);
+  - during the flight, the flight query's record instead of `P+0xcfc`
+    (section 3.2);
+- record N's normal and node2 rows, for the prologue's upside-down test;
+- record N's animation controller (the `timers` region, where the file has
+  it) and the current clip id (`P+0x210`, low 16 bits), for the clip-timed
+  exits (`0x54 -> 4`, `0x24 -> 0x4a`; `FUN_004cd070` on record N's track).
+  The query files have no `timers` region; there these exits are taken
+  from the recorded state and counted as `exit:oracle`;
+- the beach constants from BEACHDATA.DAT in SYSTEM.ST2:
 
-  | beach | `D` | `K` | pump | `g` | `S` | snap |
-  |---|---|---|---|---|---|---|
-  | `SEBASTIAN` | .25 | 7.2 | .5 | 61 | .65 | .6 |
-  | `INDOOR` (Wave House) | .4 | 7 | .4 | 54 | .72 | .6 |
+  | beach | `D` | `K` | pump | `g` | `S` | snap | breaks right |
+  |---|---|---|---|---|---|---|---|
+  | `SEBASTIAN` | .25 | 7.2 | .5 | 61 | .65 | .6 | 1 |
+  | `INDOOR` (Wave House) | .4 | 7 | .4 | 54 | .72 | .6 | 1 |
 
-The scratch model ports:
-- the prologue's `0x1a04` test;
-- the `0x53`/`0x24`/`0x47` handlers;
-- the turn;
-- the general path with section 3.3's wiped differences;
-- the launch;
-- the flight.
+`limits_model.py` ports:
+- the prologue's upside-down crash (`FUN_004b1830`'s codes) and the
+  `0x1a04` test;
+- the `0x53`/`0x24`/`0x47` handlers and the turn;
+- the general path with section 3.3's wiped differences, and the crash
+  test with its codes;
+- the crash, the launch, the flight with its landing;
+- the clip-timed exits from the `timers` region;
+- the respawn.
 
-### Multi-frame check
+### End-to-end chains
 
-The chains carry everything from the prediction:
+`python check_chains.py --feed-flight-R`. Each chain starts at one record:
+the entry of a `0x53` run that ends in a crash, or else the record before a
+crash; in the takeoff files, whose `0x54` runs are cut, also the first
+record of each cut run. From there it carries everything from its own
+prediction:
+- state, mode, steer_mode, airborne, `airborne_prev`, wiped;
 - position, momentum, `R`, lean, `lean_integral`;
-- the node rows and translation;
-- the handler fields, state, steer_mode and airborne;
-- `airborne_prev`, `fallback_counter` and `backward_timer`.
+- node2's rows and translation;
+- `backward_timer`, `wipe_timer`, `wipe_limit`, the turn's fields, the
+  crash code and the crash-table clips.
 
-Nothing is reloaded from the recording except the inputs above. No value of
-N+1 is copied into the state. A chain ends when the recorded state leaves
-the set, or after the length cap. Zone-7 frames are excluded, because the
-zone-7 keel and orientation skip are not ported.
+It runs crash -> flight -> landing -> wiped ride -> respawn, scores every
+frame including the transition frames, and stops after the respawn frame,
+at a frame gap, or before a zone-7 frame. The respawn frame's momentum and
+`R` are not scored (the momentum is one paddle step, TAKEOFF.md and
+Task 2).
 
-| run | chains | frames | state mismatches | pos max | mom max | R max | lean max |
+`--feed-flight-R`: in the launch frame and during the flight, `R` is
+scored and then replaced by record N+1's, standing in for the unported
+settle `FUN_004d5bc0` (section 3.2 item 8). Nothing else is fed.
+
+| file | chains | frames | discrete mismatches | pos max | mom max | `R` max (not flight) |
+|---|---|---|---|---|---|---|
+| query_sebastian_1 | 15 | 3845 | 0 | 1.3e-4 | 1.5e-4 | 1.3e-3 |
+| query_wavehouse_1 | 8 | 1663 | 0 | 1.0e-2 (\*) | 6.3e-2 (\*) | 3.1e-2 (\*) |
+| takeoff_sebastian_1 | 21 | 656 | 0 | 3.7e-6 | 1.8e-5 | 4.4e-6 |
+| takeoff_wavehouse_1 | 24 | 688 | 0 | 5.2e-6 | 2.7e-5 | 1.0e-5 |
+| all | 68 | 6852 | 0 | | | |
+
+- "Discrete" is state, mode, steer_mode, airborne, wiped and
+  `airborne_prev`, on every frame.
+- The events: 19 crash-test crashes with a launch (codes 8, 9, `0xc`),
+  6 prologue crashes (`0xd`, `0xf`), 1 crash-test crash without a launch
+  (`0xe`), 16 landings, 62 respawns. Every chain that reaches a respawn
+  respawns on the recorded frame: 42 exits from the `timers` region (the
+  takeoff files, all on time), 22 from the recorded state (the query
+  files). `wipe_timer` is exact throughout.
+- (\*) The chain through query_wavehouse_1 k = 2164, the crash test's code
+  `0xe` without a launch (section 3.1); it carries that frame's error to
+  its respawn. The file's other 6 chains stay within 5.7e-6 (pos), 1.0e-4
+  (mom) and 1.4e-4 (`R`).
+- Without `--feed-flight-R` the orientation after the landing inherits the
+  settle's error: `R` during the flight is off by up to 0.60, and the
+  wiped ride after it by up to 0.42 in momentum (query_sebastian_1
+  k = 1590). The position stays within 1.1e-2. **The settle is the one
+  piece the chains need that is not ported.**
+- The flight's `R` against the recording, with the feed, is one settle step
+  each: max 8.0e-2 (query_sebastian_1 k = 13232, two frames after a
+  launch).
+
+### Segments (the section 6 table of the first version)
+
+`python check_chains.py FILE --segments STATES [--sm LIST] --cap N`: chains
+that start at any record in the set, carry as above, and stop when the
+recorded state leaves the set or after the cap. The frame that leaves is
+scored for its state only.
+
+| run | chains | frames | discrete mismatches | pos max | mom max | R max | lean max |
 |---|---|---|---|---|---|---|---|
 | `0x53`, Sebastian, cap 30 | 19 | 391 | 0 | 2.0e-6 | 1.9e-5 | 2.7e-6 | 2.7e-8 |
-| `0x53`+`0x24`, Sebastian, cap 60 | 12 | 451 | 2 (\*) | 2.0e-6 | 2.5e-5 | 3.5e-6 | 2.7e-8 |
-| `0x53`+`0x24`, Wave House, cap 60 | 2 | 70 | 1 (\*) | 4.3e-6 | 3.0e-5 | 7.8e-6 | 8.6e-10 |
-| `0x54` sm 0 (wiped ride), Sebastian | 25 | 2687 | 14 (†) | 2.9e-6 | 5.5e-5 | 5.5e-6 | 4.0e-8 |
-| `0x54` sm 0, Wave House | 4 | 796 | 4 (†) | 4.4e-6 | 3.8e-5 | 5.3e-6 | 1.7e-10 |
+| `0x53`, Wave House, cap 30 | 2 | 40 | 0 | 1.3e-6 | 3.0e-5 | 2.6e-6 | 8.6e-10 |
+| `0x53`+`0x24`, Sebastian, cap 60 | 12 | 451 | 0 | 2.0e-6 | 2.5e-5 | 3.5e-6 | 2.7e-8 |
+| `0x53`+`0x24`, Wave House, cap 60 | 2 | 70 | 0 | 4.3e-6 | 3.0e-5 | 7.8e-6 | 8.6e-10 |
+| `0x54` sm 0 (wiped ride), Sebastian, cap 300 | 25 | 2687 | 0 | 2.9e-6 | 5.5e-5 | 5.5e-6 | 4.0e-8 |
+| `0x54` sm 0, Wave House, cap 300 | 4 | 796 | 0 | 4.4e-6 | 3.8e-5 | 5.3e-6 | 1.7e-10 |
 | `0x54` sm 8 (flight), Sebastian | 13 | 590 | 0 | 4.2e-7 | 8.7e-7 | **0.60** (‡) | 6.9e-8 |
 | `0x54` sm 8, Wave House | 3 | 175 | 0 | 8.3e-7 | 8.2e-7 | **0.053** (‡) | 2.8e-8 |
 
-- (\*) `0x24 -> 0x4a` comes one clip early: the clip end is animation-timed
-  (section 4.4).
-- (†) `0x54 -> 4` is the respawn, timed by the clip chain.
+- The exits `0x24 -> 0x4a` and `0x54 -> 4` in these (query) files are
+  `exit:oracle`: the query files have no `timers` region.
 - (‡) The flight orientation settle `FUN_004d5bc0` is not ported.
 
 `0x53`'s own exits, in the order of RIDER_STEP.md's crash test, are all
@@ -821,17 +1049,26 @@ predicted:
 - the code-8 crash (1 of 1);
 - the decay to `0x4a` (1 of 1).
 
-The launch is checked separately (17 of 17, max 4e-7, section 3.1). The
-pelvis phases are checked single-step (section 3.5).
-
 The error does not grow along the chains. It stays at float32 level after
 66 frames of flight and 300 frames of wiped riding.
 
-**Not covered by chains:**
-- `0x47`: its `vz` needs the oracle ratio. It is checked single-step, 308
-  pairs, max 5e-6 with one free `vz`.
-- The tube states: the mode-7 board is not ported.
-- `0x55` and `0x4f`: not in the recordings.
+### Single-frame checks
+
+- **The crash frame**, `python check_launch.py`: 19 of 19 launches to
+  4.0e-7; the 6 prologue crashes without a launch exact in code and the
+  discrete fields, position and momentum to 3.4e-6; the board crash `0xe`
+  at query_wavehouse_1 k = 2164 misses by 6.3e-2 (section 3.1).
+- **The respawn**, `python check_respawn.py`: 69 of 69 respawns (25 in the
+  query files, 44 in the takeoff files) to 9.5e-7; record N's wave gives
+  the same as N+1's. The exit frame agrees with the `timers` region on 44
+  of 44 (section 4.4).
+- **The duck dive**, `python check_duck.py`: section 2.3.
+- **The pelvis phases**: single step, section 3.5 (not a script).
+
+**Not covered:**
+- the tube states `0x4e`, `0x4c`, `0x4f` (out of scope; section 2.6);
+- `0x55` and `0x4f`: not in the recordings;
+- the paddle's crash `0xb` (mode 4) and the upside-down mode 6: TAKEOFF.md.
 
 ### Worked examples
 
@@ -964,7 +1201,7 @@ Inputs:
 Result: (1.929205, 5.879961, 4.611264), recorded the same to 6e-8.
 steer_mode 8, airborne 1.
 
-The other 16 launches agree to 4e-7. Two of them use row 8 (flags2 `0x3`,
+The other 18 launches agree to 4.0e-7 (`check_launch.py`). Some use row 8 (flags2 `0x3`,
 `V0 = (0, 8, -4)`, `k2 = 4`), at k = 1518 from `0x4a` and k = 5544.
 
 **Example 4: the flight, `0x54` sm 8, frames 33933 -> 33934 -> 33935**
@@ -1062,8 +1299,9 @@ Placement and `vz`:
 - Box `x` -38.0003815..77.3817902, so `frac = 0.4418732`.
 - `wd+0x1d0 = 6`, `wd+0x1dc = 4`, so the lerp is 5.1162535.
 - `dz = min(5.1162535 - 3.7378607, 1.9) = 1.3783929`.
-- `vz = 3 · 1.3783929 · (1 - 0.8) = 0.8270357`. The 0.8 is the oracle
-  ratio, at its clamp.
+- `vz = 3 · 1.3783929 · (1 - 0.8) = 0.8270357`. `r = 0.8`, its clamp:
+  this pair is one of those `check_duck.py` predicts with no free
+  parameter.
 
 Velocity and projection:
 - `vx = -2.6713524 + 12 h = -2.4713524`;
@@ -1104,16 +1342,23 @@ over two frames, single step.
 
 ## 7. Not settled
 
-- **The wipe-out's length**, phase 5 and the `U_TUM` 149, from clip lengths.
-  TAKEOFF.md's `timers` region records the controller. A rebuild should
-  read the duration from it rather than derive it.
+- **The wipe-out's length** from shipped data. The `timers` region gives
+  every track end (section 3.4), and the exits follow from it, but the
+  track ends of 325 and 322 differ from their ANMX lengths, and phase 4's
+  149 frames are not in a `timers` recording yet. A rebuild should read the
+  durations from the controller rather than derive them.
 - **`FUN_004d5bc0`**, the flight orientation settle, ~18 frames after each
-  launch.
-- **The tube's board motion** (mode 7).
+  launch. The end-to-end chains feed its output (`--feed-flight-R`).
+- **The tube's board motion** (mode 7): out of scope.
 - **The zone-7 keel and orientation skip** (as in `ride.rs`).
-- **`FUN_004d9ad0`'s ratio**: the break-segment table is oracle-fed.
-- **The crash records of the codes without a launch**, `0xd..0x14`. Their
-  momentum changes in the crash frame, and that change is not checked.
+- **`FUN_004d9ad0`'s ratio**: the break-segment table is built at run time
+  and not recorded. 298 of 468 `0x47` pairs need an `r` below 0.8.
+- **The crash test's code `0xe` without a launch** at query_wavehouse_1
+  k = 2164: momentum off by 6.3e-2 in the crash frame. The prologue's
+  crashes without a launch are exact.
+- **The bounce** in the flight: its normal `Vn` is not recorded.
+- **The J skip** (phases 4/5) is not modelled. No respawn in the takeoff
+  files came before its clip finished.
 - **The momentum in the respawn record.** It is one mode-4 step after the
-  respawn, and belongs to TAKEOFF.md.
+  respawn, and belongs to Task 2 (TAKEOFF.md).
 - **`0x55`** appears unreachable; **`0x4f`** is not recorded.
