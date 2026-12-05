@@ -455,9 +455,17 @@ menu's J.
 | `takeoff_sebastian_1.snap` | 7457 | 19 | 18 | 274 MB |
 | `takeoff_wavehouse_1.snap` | 8175 | 25 | 24 | 300 MB (cap) |
 | `takeoff_trestles_1.snap` | 8181 | 26 | 24 | 300 MB (cap) |
+| `takeoff_sebastian_2.snap` | 8179 | 26 | 25 | 300 MB (cap) |
 
-Sebastian's run was cut short (the machine restarted under it) at 18 cycles,
-below the 20 asked. Every record has `wave2` and `timers`.
+The first Sebastian run was cut short (the machine restarted under it) at
+18 cycles, below the 20 asked; `takeoff_sebastian_2` (seed 4) has 25. Every
+record has `wave2` and `timers`. The tables below are the first three files;
+`takeoff_sebastian_2` gives the same picture: one step, all 6542 pairs on
+the right state (position max 2.9e-6, momentum 1.7e-6, controller exact),
+`0x168` 25/25, the jump 38/38 (2 jumps); chains of 60, 119 chains, 6535
+steps, no state mismatch, momentum max 3.7e-5; whole cycles 25/25 to `0x4a`
+on the real frame, 24 with momentum under 1e-4 (one paddling cycle reaches
+9.0e-4); respawn momentum within 2.5e-2.
 
 ### What is predicted, and what is fed
 
