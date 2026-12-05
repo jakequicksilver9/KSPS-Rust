@@ -819,6 +819,12 @@ Then:
   - `wipe_phase` := 0;
   - `P+0x1d8` := 0.001;
   - `sm_clock` and `P+0x208` := 0.
+- Measured: the respawn record's body velocity (`B+0x14`) and step length
+  (`B+0x80`) are 0 on all 146 respawns of the query and takeoff files,
+  though `FUN_004b0110` writes neither. *Inference*: the wave restart
+  `FUN_005bdfd0(1)` resets the body; the write is not located. So record
+  N+1's `h` is 0 on a respawn pair, and the frame ran with the step length
+  of the frames around it.
 - The board update goes on to the steer_mode dispatch, now with steer_mode
   0 and mode 4. *Inference:* that explains the nonzero momentum in the
   respawn record (Sebastian `(2.064, 0, 0.064)`). One general-path step from
