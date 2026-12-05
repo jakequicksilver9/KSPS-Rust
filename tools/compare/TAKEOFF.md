@@ -15,8 +15,8 @@ Plus the hidden timer that ends `0x4` and `0x2`: the animation controller.
 It also times the respawn (LIMITS.md section 4.4).
 
 Read out of `kspsOLD.exe` (PE timestamp `0x3f40da1b`) with capstone. Checked
-against `captures/compare/snap/takeoff_<beach>_1.snap` (section 8), which were
-recorded with the new `timers` region (section 3). Prose and formulas only.
+against the four `captures/compare/snap/takeoff_*.snap` files (section 8),
+which were recorded with the new `timers` region (section 3). Prose and formulas only.
 
 Every statement is **measured** (read in the binary, and where it says so,
 checked against the recordings) unless it is marked *inference*. Offsets are
@@ -321,8 +321,8 @@ step:
      and sets `0x30 := 4`. Then come the body step and the board update, both
      with `h = 0`. The body's `+0x80` (the record's `h`) is 0 in every
      respawn record for this reason;
-   - `0x40bd20(0)` on the rider's controller (`0x4cc142`) and on the
-     board's (`0x4cc17a`; blend argument 0.3 when the state is 5, else 0).
+   - `0x40bd20` with step 0 on the rider's controller (`0x4cc142`), and on
+     the board's (`0x4cc17a`) with step 0.3 when the state is 5, else 0.
 3. `FUN_005bdfd0(1)` (`0x4b2603`, single player). Its gate is three words
    (`0x6841f4`, `0x684294`, `0x6841f0`) at 0 and the byte `0x71c084` set,
    read live as 0, 0, 0 and 1. Through `0x5be040` and `0x5bdd10` it calls
@@ -524,7 +524,50 @@ House 35, Trestles 33), the test predicts `0xe` on every pair that goes to
 `0xe` (3, 1, 1) and on no other. A small sample: the steering taps F while
 riding, and most releases fail `cl` or `b1b`.
 
-### 5.4 State `0xe` (read in part; not ported)
+### 5.4 State `0xe` (entry read; the board path read in part; not ported)
+
+**The entry**, from the jump test (5.3) when steer_mode `0xd14` is not
+already 2: `0x1924 := -1`, then:
+
+`FUN_004cd4a0(P, (1,0,0))` (`ret 0xc`; the vector argument is not read):
+
+- `v` = momentum / mass; `0x1914..0x191c := w` (the water velocity,
+  `P+0xd54`); `d = v - 0.28 w` (`0x669f44`).
+- The axis `A` (`0x1934..0x193c`) `:= X` if `d · X >= 0`, else `-X`, with
+  `X` the `.bss` vector `0x6e6814`, read live as `(1, 0, 0)`.
+- `fwd` = the `.bss` vector `0x6e91e0` (read live: `(0, 0, 1)`) through
+  the matrix of `*(P+0xd24)+0x4c` (`FUN_0059a1c0`), `y := 0`, normalised
+  when its squared length is above `1e-10`.
+- `B` (`0x1940..0x1948`) := `normalise(up × A)`, `up` = `0x6e7030`
+  (`(0, 1, 0)` live), so `B = (0, 0, -A.x)`.
+- `FUN_004c8ec0(0x40)` (not read); `0x1814 := 0x40`.
+- Since `0x1924` is -1, the jump clip pair by `a = fwd · A` and
+  `b = fwd · B` (0.707 is `0x633658`, -0.707 `0x633654`):
+
+  | test | `0x1924` | `0x1928` |
+  |---|---|---|
+  | `a > 0.707` | `0x43` | `0xa3` |
+  | `a < -0.707` | `0x44` | `0xa2` |
+  | else `b > 0.707` | `0x41` | `0xa4` if byte `0x1dc`, else `0xa5` |
+  | else | `0x42` | `0xa5` if byte `0x1dc`, else `0xa4` |
+
+- `0x1930 := min(2, 0.2 · |d| + 0.5)` (`0.5 · 2 · 0.2` from `0x669f8c`,
+  `0x669f88`, `0x62e47c`; the cap 2 is `0x669f88`).
+- State `0xe`, mode 2, steer_mode 2; bytes `0x1827`, `0x15d8 := 0`.
+- Clip `0xe0` (blend 0.3, not looped), clip2 `0x3a` (blend 0.3).
+- `0x1954 := 0`, `0x1960 := 0`, `0x1964 := 1.0`, byte `0x15b0 := 1`; a
+  sound (`0x25`), its handle to `0x159c`.
+
+Then `FUN_004f10a0(P+0xe2c)` (not read), then `FUN_004b5ed0(M, 0)`:
+
+- with a nonzero argument, `M+0xa84 := 7.0`;
+- with 0, as here: `M+0xa84 := 2.5 · |(m.x - 0.28 w.x, m.z - 0.28 w.z)|`,
+  where `m` is the body's momentum (not divided by the mass) and `w` is
+  `M+0x9e8`/`M+0x9f0` (= `P+0xd54`/`P+0xd5c`). 2.5 is `0x633684`.
+
+Then `0x194c := 0` and `0xd14 := 2` (5.3).
+
+**Each frame in `0xe`**, the state handler (from the earlier reading):
 
 - J -> state `0x23`, mode 5.
 - `0x1954` accumulates `h` while the stick is held; past 0.15 s, state
@@ -533,9 +576,50 @@ riding, and most releases fail `cl` or `b1b`.
 - Clip ended (`0x4d0b6b`) -> `0x4a`.
 - A marker-`0x15` distance test (25) -> `0xf` through `FUN_004cd410`.
 
-`0xe` runs with steer_mode 2, so the board update takes
-`FUN_004b50e0` instead of the general path (LIMITS.md section 1). That path
-is not read. So `0xe` is ported up to its entry only.
+**The board update with steer_mode 2: `FUN_004b50e0(h)`** (`0x4b50e0..
+0x4b58e3`), taken instead of the general path while grounded (LIMITS.md
+section 1). In order:
+
+1. `M+0xc..0x14 := R · M+0xf8` (`FUN_0059a1c0`).
+2. The query: `FUN_005c25d0` at the body position, with the previous point
+   `M+0x990..0x998` as the warm start when the ok byte `M+0x98d` is set; it
+   writes `M+0x98d` and `M+0x990..`. A range list decides whether the surface
+   point (`FUN_005c22b0`) goes to `M+0xa88` and back into `M+0x990..`. The
+   list is at `0x90cd38 + 0x80 k` (`k` = 0 when the session word `+0x268` is
+   6, else 2; items of `0x18` bytes; the count at `+0x24`), tested against
+   one value from the query (which one was not followed). With 6 the point
+   is used unless the value is inside a range; otherwise only when it is
+   inside one. The query record `M+0x338` is copied to `M+0x11c` (`0x87`
+   words); `M+0x98c := M+0x98d`.
+3. `A := normalise(P+0x1934)`.
+4. **The speed**: `M+0xa84 -= 0.6 · 0.5 · h` (`0x6682c0`, `0x6682c4`);
+   if it is then above 7 (`0x63367c`), `:= 7`.
+5. **The momentum** `:= M+0xa84 · A · mass`, replacing what was there.
+6. A correction towards the surface point. `e = M+0xa88 - p`, with `p`
+   from step 2. The part of `e` along `A` is removed, then it is scaled by
+   `2 · 3` (`0x66834c`), by `h` and by 30 (`0x62f8c8`), and has the
+   `.bss` vector `0x6e9768` added. Its part along the normal `M+0x9f4` is
+   added to the momentum. *Not decoded in full*: the exact stack operands
+   of this step were not followed.
+7. The orientation settle `FUN_004d5bc0(1, h, 1)` (LIMITS.md section 3.5),
+   the node from the body, and the node translation.
+8. The lean: `M+0x9b4 := M+0x9b4 - M+0x9b4 · M+0x9b0 · h`, then a rotation
+   about the body axis `M+0xf8` by it (`FUN_0059a5d0`) into the node.
+9. `M+0xa6c := 0`; **zone `M+0xa48 := 5`**.
+10. `FUN_005c2760` bounds test: outside, both query ok bytes `M+0x98c`,
+    `M+0x98d := 0`.
+11. A collision test `FUN_004ab790` (`*0x6e8d60`): on a hit, crash `0xc`
+    (`FUN_004b0520(0xc, 0)`).
+
+Measured, on the 0xe records of `takeoff_sebastian_1` (two jumps, 20
+records): the axis is `(1, 0, 0)`, `momentum.x` equals `M+0xa84` exactly,
+`M+0xa84` falls by 0.005 a frame (0.3 h), the zone is 5, the first jump
+starts at the cap 7.0, and `0x1930` falls by `h` a frame.
+
+So a port of `0xe` needs steps 5 and 6 of `FUN_004b50e0`, the settle, and
+the handler above. The correction (step 6), the query variant
+`FUN_005c25d0`, the range list and the collision test are not decoded
+here.
 
 ## 6. Fields read and written
 
@@ -553,7 +637,9 @@ is not read. So `0xe` is ported up to its entry only.
 | what | where | holds | here |
 |---|---|---|---|
 | the animation controller | `*(*(P+8)+0xdc)` | the stand-up timer and the respawn delay | **now recorded** (`timers` region) |
-| clip lengths | `*(0x669f24) + id·8` | `dur` on every clip set | measured table (3.2); not found in the shipped data |
+| clip lengths | `*(0x669f24) + id·8` | `dur` on every clip set | **from the shipped data** (3.2): manifest 0 of `REPLAY8.RPL`, then the `.ANMX` header |
+| `0x6e6668`, `0x6e6814`, `0x6e91e0`, `0x6e7030` | `.bss` | the respawn matrix; the `0xe` axes | read live: identity, `(1,0,0)`, `(0,0,1)`, `(0,1,0)` |
+| the respawn gate | `0x6841f4`, `0x684294`, `0x6841f0`, byte `0x71c084` | the second `FUN_004cbf80` (3.5) | read live: 0, 0, 0, 1 |
 | marker `0x11`, `0x2b`, `0x14`, `0x17`, `0x1c` | `wave2` `markers` | the ratio, `bl`, `cl` | in the snapshot |
 | session words | `*0x71bff4 + 0xe0`, `+0xe4` | state 7's gate | single player: not read |
 | `[0x6ecee8]`, `[0x6ecfdc]` | `.bss` | mode-4 `vr.x`; state 6's tail | 0 |
@@ -582,7 +668,8 @@ menu's J.
 
 The first Sebastian run was cut short (the machine restarted under it) at
 18 cycles, below the 20 asked; `takeoff_sebastian_2` (seed 4) has 25. Every
-record has `wave2` and `timers`. The tables below are the first three files;
+record has `wave2` and `timers`. The one-step and chain tables below are the
+first three files;
 `takeoff_sebastian_2` gives the same picture: one step, all 6542 pairs on
 the right state (position max 2.9e-6, momentum 1.7e-6, controller exact),
 `0x168` 25/25, the jump 38/38 (2 jumps); chains of 60, 119 chains, 6535
@@ -592,15 +679,16 @@ on the real frame, 24 with momentum under 1e-4 (one paddling cycle reaches
 
 ### What is predicted, and what is fed
 
-The scratch port (`ride.rs` plus this document's handlers; not committed,
-section 9) steps record N to N+1 with:
+The scratch port steps record N to N+1. It is `ride.rs` plus this document's
+handlers, kept as `checks/takeoff/ride_takeoff.patch` (below), not in
+`crates/`. It reads:
 
 - record N: the player, body and node regions, and the controller from
   `timers`;
 - record N+1: inputs, `h`, the wave globals (`wave`, `wave2`);
 - N's buttons as the previous buttons;
 - the wave query run by the port (`surface.rs`) from `wave2`, **no oracle**;
-- the clip lengths of 3.2's table.
+- the clip lengths from the shipped data (3.2).
 
 Nothing else is read from N+1. Pairs: consecutive frames, state(N) in 2, 4,
 5, 6.
@@ -629,7 +717,7 @@ frame), `0x4 -> 0x2` (4, 5, then F), `0x5 -> 0x2`, `0x5 -> 0x6`, `0x6 ->
 
 **Multi-frame.** Everything is carried from the prediction: the player,
 body and node fields and the controller (time, end, blend, elapsed, flags,
-laps; a new clip takes 3.2's length). Only N+1's inputs, `h` and wave
+laps; a new clip takes its length from the data). Only N+1's inputs, `h` and wave
 globals are read.
 
 - Chains of 60 (disjoint, from every record in 2, 4, 5, 6, ending when the
@@ -654,10 +742,67 @@ globals are read.
   | stand-up (2): position / momentum max | 6.0e-5 / 1.7e-4 | 7.1e-5 / 2.2e-4 | 8.1e-4 / 8.6e-3 |
 
   The error grows in the stand-up (mode 2, `g = 61`, 80 frames on the face
-  with no steering), not in the prone part. One-step it is exact, so this is
-  the amplification of float rounding along the face; one Trestles cycle
-  (respawn at frame 7724) reaches 1e-4 at its 213th step and 8.6e-3 by the
-  `0x4a` exit, with the state still right.
+  with no steering), not in the prone part. The large Trestles figure is
+  **one step of one cycle** (respawn at frame 7724), found with
+  `takeoff_trace` `V=1`. Up to frame 8006 the error grows smoothly (position
+  1.99e-4, momentum 8.2e-5). The step to 8007 jumps to position 8.07e-4,
+  momentum 8.55e-3, and the next step falls back to 2.1e-3. That step is
+  where the rider enters zone 5 (zone 11 at 8006), in both the prediction
+  and the recording. It is a **discontinuity of the wave query**, not a
+  missing term:
+  - from the *recorded* 8006 the port's step is exact (0 error);
+  - moving that record's `x` by the chain's own error (-1.98e-4) gives the
+    same jump (8.68e-3);
+  - the jump is a threshold, not a slope. Shifts of `x` by -0.5e-4 and -0.9e-4
+    give momentum errors of 3.2e-5 and 6.1e-5; -1e-4 and -2e-4 give 8.7e-3. The
+    shifts +1e-4 and +2e-4, and the same shifts at 8005, stay below 4e-5;
+  - between -0.9e-4 and -1e-4 the query's surface point moves by 9.3e-4 in
+    `z` for 1e-5 in `x`. *Inference*: the solve (`surface.rs`) changes
+    branch there, for example an iteration count or a cell;
+  - so a chain whose position is 1e-4 off at that point jumps with it.
+
+  Every other cycle to `0x4a` of the first three files stays under 2.2e-4.
+- **Whole cycles from the respawn itself** (`RESPAWN=1`). The chain starts
+  from the respawn record with its momentum replaced by the prediction of
+  3.5 and its controller built from the rule of 3.5. Nothing of `timers` is
+  read, and the recorded momentum is not read. The position and the other
+  fields are the record's; LIMITS.md section 4.1 predicts the position.
+  The chain then goes on through state 4, paddling and the stand-up to
+  `0x4a`. The crash exits are LIMITS.md's.
+
+  | | Sebastian | Wave House | Trestles | Sebastian 2 |
+  |---|---|---|---|---|
+  | respawns: controller exact | 19 / 19 | 25 / 25 | 25 / 25 | 25 / 25 |
+  | respawns: momentum error max | 2.45e-2 | 2.80e-2 | 2.90e-2 | 2.52e-2 |
+  | cycles: ends | 17 `0x4a`, 1 `0x53`, 1 `0x54` | 24 `0x4a`, 1 file end | 22 `0x4a`, 3 `0x54` | 25 `0x4a` |
+  | states on the real frame | all | all | all | all |
+  | to `0x4a`: position / momentum max | 3.1e-2 / 3.2e-2 | 2.0e-2 / 3.7e-2 | 3.1e-2 / 2.1e-1 | 3.1e-2 / 8.8e-2 |
+  | median of the per-cycle momentum maxima | 8.0e-3 | 4.7e-3 | 1.6e-3 | 3.3e-3 |
+
+  The respawn's momentum residual (3.5) is carried through the cycle. It
+  does not move any state change off its frame: the hidden timer, the
+  take-off and the stand-up exit are all on time. The Trestles 2.1e-1 is the
+  cycle from 7724 again: the query discontinuity above, met with a larger
+  offset. The next largest, 1.5e-1 (Trestles, respawn 6667), was not
+  examined.
+
+### The checkers (`tools/compare/checks/takeoff/`)
+
+`bash build.sh [WORKDIR]` builds them. It takes `crates/ksp-formats/src` at
+commit `f7b6a61` (`BASE=` to change it) into WORKDIR and applies
+`ride_takeoff.patch` to its `ride.rs`. The patch holds this document's
+handlers and the data clip lengths (`load_clip_durs`). Then it builds the
+examples. Nothing under `crates/` changes. The examples read the game data
+from the install path.
+
+| file | does |
+|---|---|
+| `examples/takeoff_onestep.rs` | one step from every record in 2, 4, 5, 6 (`CHAIN=60` for the chains; `JUMP=1` the jump test) |
+| `examples/takeoff_trace.rs` | `FILE FRAME [STEPS]`: one chain, carried (`V=1` every step, `SUM=1` the summary, `RESPAWN=1` from the predicted respawn, `PERT=` a start offset) |
+| `examples/takeoff_respawn.rs` | the respawn momentum (`RY=1` `R := Ry(π)`, `PRE=k` h = 0 passes, `SCAN=1` the field scan) |
+| `examples/takeoff_clips.rs` | the data clip lengths against every clip set recorded |
+| `takeoff_respawns.py` | the respawn frames of a file |
+| `takeoff_cycles.sh`, `takeoff_cycsum.py` | every cycle of a file, and the summary of the tables above |
 
 ### Worked examples
 
@@ -668,8 +813,9 @@ recorded float32 values. Every output below equals the recorded one exactly.
 **Example 1: the hidden timer ends, `0x4 -> 0x6`, frames 900510 -> 900511.**
 
 Record N (900510): state 4, `0x30 = 4`, mode 4; the controller
-`t = 2.3499985`, `dur = 2.3333335` (clip `0x146`), flags `0x1211`, laps -1
-(not looped, so laps is not read). N+1's input: stick `(1, -1)` (Right+Up),
+`t = 2.3499985`, `dur = 2.3333335` (the get-up clip `0x147`
+`ALL_W_1_L_GOB`, held in `0x18d4`; the label `0x210` says `0x144`, section
+2), flags `0x1211`, laps -1 (not looped, so laps is not read). N+1's input: stick `(1, -1)` (Right+Up),
 no buttons. The previous record had `t = 2.3333318 < dur`, so state 4 held
 there.
 
@@ -745,7 +891,7 @@ Record N: state 2, `0x16c = 1`, `0x19cc = 0`, zone 6; the controller clip
 
 **Example 5: one whole cycle, frames 900370 -> 900620 (250 steps).**
 
-From the respawn record 900370 (state 4, clip `0x146` at
+From the respawn record 900370 (state 4, the get-up clip `0x147` at
 `t = 0.016666668`), carried forward with nothing reloaded:
 
 - 140 steps in state 4 (the controller runs from 0.0167 to 2.3499985);
@@ -759,17 +905,24 @@ momentum max 1.6e-6; lean and the controller's time exact.
 
 ## 9. Not covered
 
-- **`0xe` after its entry**: the steer_mode-2 board path `FUN_004b50e0` is
-  not read. The `0xe -> 0xf` exit and `0xf` are not ported.
+- **`0xe` after its entry.** The entry and the shape of `FUN_004b50e0` are
+  in 5.4. Not decoded: its correction towards the surface point (step 6),
+  the query variant `FUN_005c25d0`, the range list and the collision test.
+  The `0xe -> 0xf` exit and `0xf` are not ported.
 - **States `0x3`, `0x7`, `0x56`**: read (`0x3`, `0x7`) or only named
   (`0x56`); none occurs in the recordings.
-- **The clip lengths** are a measured table, not read from the shipped
-  data. A rebuild that meets a clip outside the table has no length.
-- **The respawn step** (`0x54 -> 0x4`) is LIMITS.md's (section 4). The
-  chains here start at the respawn record. Its momentum is explained to
-  within 2.9e-2 (section 3.5), not exactly.
+- **The clip length source**: header or per-track. The loader reads
+  `anim+0x10`. The 53 `.ANMX` files whose two lengths differ include none of
+  the recorded clips (3.2).
+- **The respawn momentum** is predicted to within 2.9e-2, not exactly. The
+  missing input changes between respawns and is not in the player or body
+  regions (3.5). The respawn position is LIMITS.md's (section 4.1).
+- **The respawn's second `FUN_004cbf80`**: the call path is read and its
+  gate words were read live once. That the gate holds at every respawn is
+  *inference*, though it agrees with all 96 records.
+- **The wave query's discontinuity** at Trestles frame 8006 (section 8) is
+  located but not explained inside `surface.rs`.
 - **The session gate** of state 7 (two players) is not read.
 - **The zone-9 stand clip** (session table) is not ported.
-- The scratch port is not committed: this task's deliverable is the
-  account, the `timers` region and the recordings. The port is step 3 of
-  the plan.
+- **The port is a patch**, `checks/takeoff/ride_takeoff.patch`, not part of
+  `crates/`. Porting into the engine is step 3 of the plan.
