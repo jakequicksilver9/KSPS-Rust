@@ -2,11 +2,12 @@
 
     cd tools/compare/checks/session && python3 -m unittest test_session
 
-The axis and recording tests need numpy; the recording test also needs
-captures/compare/snap/nullrider.snap (recordings are not committed).
+The recording test needs captures/compare/snap/nullrider.snap (recordings
+are not committed) and the session_wave example (build.sh; $SESSION_WAVE).
 """
 import io
 import os
+import re
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -15,12 +16,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import account  # noqa: E402
 
-try:  # the checker needs numpy (limits_model); the account does not
-    import numpy as np
+try:
     import check_session as cs
 except ImportError:
-    np = cs = None
-HAVE_SNAP = cs is not None and os.path.exists(os.path.join(cs.lm.SNAPS, "nullrider.snap"))
+    cs = None
+HAVE_SNAP = (cs is not None and os.path.exists(os.path.join(cs.SNAPS, "nullrider.snap"))
+             and cs.default_example() is not None)
 
 WIDTH = {"f32": 4, "u32": 4, "u16": 2, "u8": 1}
 
@@ -39,9 +40,25 @@ class AccountTest(unittest.TestCase):
             self.assertTrue(f.source, f)
 
     def test_every_fitted_value_is_labelled(self):
+        """A value labelled BINARY or SHIPPED must cite where it was read (a
+        function or an address); a value with no writer before its read
+        (LEFTOVER) must cite its writer or be labelled FITTED or MEASURED."""
+        cite = re.compile(r"FUN_[0-9a-f]{8}|0x[0-9a-f]{6}")
         for f in account.FIELDS:
-            if f.kind == "LEFTOVER" and "no writer" in f.source:
-                self.assertEqual(f.label, "FITTED", f)
+            if f.label in ("BINARY", "SHIPPED"):
+                self.assertRegex(f.source, cite, f)
+            if f.kind == "LEFTOVER" and not cite.search(f.source):
+                self.assertIn(f.label, ("FITTED", "MEASURED"), f)
+
+    def test_fitted_check_catches_an_unlabelled_value(self):
+        bad = account.F("player", 0x16c, "u8", "LEFTOVER", 0, source="written at the take-off")
+        saved = account.FIELDS
+        account.FIELDS = saved + [bad]
+        try:
+            with self.assertRaises(AssertionError):
+                self.test_every_fitted_value_is_labelled()
+        finally:
+            account.FIELDS = saved
 
     def test_state_words(self):
         by = {(f.region, f.off): f for f in account.FIELDS}
@@ -53,36 +70,29 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(rule(bytes(0x1001) + b"\x01" + bytes(0x1a54 - 0x1002)), 0)
 
 
-@unittest.skipIf(cs is None, "numpy not installed")
+@unittest.skipIf(cs is None, "check_session not importable")
 class AxisTest(unittest.TestCase):
-    class FakeRec:
-        def __init__(self, m17, m1d):
-            self.m = {0x17: np.array(m17, float), 0x1d: np.array(m1d, float)}
-
-        def marker(self, i, k):
-            return self.m[i]
-
     def test_axis_drops_up_part_and_sign(self):
-        rec = self.FakeRec([10.0, 3.0, 0.0], [0.0, -2.0, 0.0])
-        a, c = cs.axis(rec, 0, breaks=False)
-        np.testing.assert_allclose(a, [-1.0, 0.0, 0.0])
-        np.testing.assert_allclose(c, [0.0, 0.0, -1.0])
-        _, c2 = cs.axis(rec, 0, breaks=True)
-        np.testing.assert_allclose(c2, -c)
+        a, c = cs.axis([10.0, 3.0, 0.0], [0.0, -2.0, 0.0], breaks=False)
+        self.assertEqual(a, [-1.0, 0.0, 0.0])
+        self.assertEqual(c, [0.0, 0.0, -1.0])
+        _, c2 = cs.axis([10.0, 3.0, 0.0], [0.0, -2.0, 0.0], breaks=True)
+        self.assertEqual(c2, [-x for x in c])
 
 
-@unittest.skipUnless(HAVE_SNAP, "numpy or nullrider.snap not present")
+@unittest.skipUnless(HAVE_SNAP, "nullrider.snap or the session_wave example (build.sh) not present")
 class RecordingTest(unittest.TestCase):
     def test_nullrider_session_start(self):
         argv = ["nullrider"]
-        if os.path.exists(os.path.join(cs.lm.SNAPS, "takeoff_sebastian_1.snap")):
+        if os.path.exists(os.path.join(cs.SNAPS, "takeoff_sebastian_1.snap")):
             argv.append("takeoff_sebastian_1")
         out = io.StringIO()
         with redirect_stdout(out):
             status = cs.main(argv)
         text = out.getvalue()
         self.assertEqual(status, 0, text)
-        self.assertIn("session starts: 4/4 records match", text)
+        self.assertIn("distinct session starts: 1 (rw_wave at the start: [0])", text)
+        self.assertIn("session starts: independent fields (BINARY/SHIPPED) match in 1/1", text)
 
 
 if __name__ == "__main__":

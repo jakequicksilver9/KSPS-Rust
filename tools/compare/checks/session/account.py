@@ -41,15 +41,16 @@ CBF80 = "FUN_004cbf80"
 MINIT = "M init FUN_004adb50 (M = P+0x36c)"
 CTOR = "constructor FUN_004c91b0"
 H0 = "h = 0 player update in FUN_004cbf80 (0x4cc12b)"
-SURFER = "FUN_004cba60, surfer table 0x66a4a4 (stride 0x28c), surfer 3"
+SURFER = ("FUN_004cba60, surfer table cursor 0x66a4c4 + 0x28c*i (names at cursor-0x20 and cursor), "
+          "surfer i = 3 (MEASURED: P+0x1598 = 3 in every recording)")
 
 FIELDS = [
     # ---- body
     F(B, 0x00, "f32", "EXACT", 1.0, source=MINIT + ": body+0 := 1"),
-    F(B, 0x20, "f32", "POS", None, source=RESPAWN + ": marker 0x33, WAVEDATA +0x10/+0x14, grid box, BEACHDATA col 7"),
+    F(B, 0x20, "f32", "POS", None, label="SHIPPED", source=RESPAWN + ": marker 0x33, WAVEDATA +0x10/+0x14, grid box, BEACHDATA col 7"),
     F(B, 0x24, "f32", "STEP", 0.0, tol=1e-4, label="MEASURED",
       source=RESPAWN + " keeps marker 0x33's y; the board update solves the surface"),
-    F(B, 0x28, "f32", "POS", None, source=RESPAWN),
+    F(B, 0x28, "f32", "POS", None, label="SHIPPED", source=RESPAWN + ": as x"),
     # Orientation rows 1 and 2 (row 0 is not read): R = Ry(pi) times the
     # matrix at 0x6e6668 (the identity, read live; TAKEOFF.md 3.5).
     F(B, 0x3c, "f32", "STEP", 0.0, tol=1e-5, source=RESPAWN + ": R := Ry(pi)"),
@@ -69,14 +70,14 @@ FIELDS = [
     F(P, 0x34, "u32", "EXACT", 4, source="FUN_004cbf10: mode := 4"),
     F(P, 0x38, "u32", "EXACT", 4, source="FUN_004cbf10 := 0, then the prone handler's 0x38 := mode (" + H0 + ")"),
     # ---- the surfer
-    F(P, 0x54, "u32", "EXACT", 0x16a, source=SURFER + ": clip base (+-0x18c) + 0"),
+    F(P, 0x54, "u32", "EXACT", 0x16a, source=SURFER + ": clip base [cursor-0x18c] + 0"),
     F(P, 0x58, "u32", "EXACT", 0x16b, source=SURFER + ": base + 1"),
     F(P, 0x5c, "u32", "EXACT", 0x16c, source=SURFER + ": base + 2"),
     F(P, 0x60, "u32", "EXACT", 0x16d, source=SURFER + ": base + 3"),
     F(P, 0x64, "u32", "EXACT", 0x16e, source=SURFER + ": base + 4"),
     F(P, 0x68, "u32", "EXACT", 0x16f, source=SURFER + ": base + 5"),
     F(P, 0x1dc, "u8", "EXACT", 0, label="FITTED",
-      source=SURFER + ": stance := table+0x94 != 0; that column is filled at run time (static .data is 0)"),
+      source=SURFER + ": stance := [cursor+0x94] != 0; that column holds 0 in the static .data and is filled at run time (inference)"),
     F(P, 0x19f8, "f32", "EXACT", 0.93, label="MEASURED", source="FUN_004ca6e0: 0.85 + 0.15*(a+b)/30 from the stats table 0x6a7460 "
       "(static initialiser FUN_0042e670, constants in the binary)"),
     # ---- M (P+0x36c) presets
@@ -117,10 +118,11 @@ FIELDS = [
     F(P, 0x19cc, "u32", "LEFTOVER", 0, source=CTOR + " (0x4ca228) := 0; the stand clip cycles, not reset by the respawn"),
     # ---- the h = 0 update (the state entry, the prone handler, the query)
     F(P, 0x210, "u16", "EXACT", 0xff, 0x144,
-      source="fresh: the state-5 entry's clip 0xff (" + H0 + "); respawn: " + CBF80 + "'s label 0x144 after the state-4 entry"),
+      source=CBF80 + " writes the label 0x144 (0x4cc0a4) before its h = 0 update (0x4cc12b); fresh: that update's "
+      "state-5 entry sets clip 0xff; respawn: the last " + CBF80 + " call's update finds 0x30 = 4 and leaves 0x144"),
     F(P, 0x15b0, "u8", "EXACT", 0, source="the state-4/5 entry: 0x15b0 := 0 (" + H0 + ")"),
     F(P, 0x18e4, "u8", "EXACT", 1, lambda prev: 1 - (prev[0x1001] != 0),
-      source="the prone handler's mode change (0x38 = 0 != 4) sets it in the h = 0 update, and clears it "
+      source="the prone handler FUN_004cdd00: its mode change (0x38 = 0 != 4) sets it in the h = 0 update, and clears it "
       "when byte 0x1001 is set: fresh 1; respawn 1 - (0x1001 of the last 0x54 record)"),
     F(P, 0xcf8, "u8", "STEP", 1, label="MEASURED", source=RESPAWN + " := 0, then the h = 0 board update's query succeeds"),
     F(P, 0xcf9, "u8", "STEP", 1, label="MEASURED", source=RESPAWN + " := 0, then the h = 0 board update's query succeeds"),
@@ -130,8 +132,8 @@ FIELDS = [
     F(P, 0x6b8, "u32", "STEP", 4, label="MEASURED", source="render column of the h = 0 query"),
     F(P, 0x6bc, "u32", "STEP", 1, label="MEASURED", source="render row of the h = 0 query"),
     # ---- per beach
-    F(P, 0xe00, "f32", "AXIS", None, source="FUN_004ae080 (wave start): M+0xa94 := unit(m1d - m17, minus its up part), x"),
-    F(P, 0xe14, "f32", "AXIS", None, source="FUN_004ae080: M+0xaa0 := +-(M+0xa94 x up), z; sign from the beach row 0x6e9910"),
+    F(P, 0xe00, "f32", "AXIS", None, label="SHIPPED", source="FUN_004ae080 (wave start): M+0xa94 := unit(m1d - m17, minus its up part), x"),
+    F(P, 0xe14, "f32", "AXIS", None, label="SHIPPED", source="FUN_004ae080: M+0xaa0 := +-(M+0xa94 x up), z; sign from the beach row 0x6e9910"),
     # ---- no writer before the first read: uninitialised heap in the game
     F(P, 0x16c, "u8", "LEFTOVER", 0, label="FITTED", source="takeoff_late: written at the take-off before the stand-up reads it"),
     F(P, 0x180, "u8", "LEFTOVER", 0, label="FITTED", source="written by the take-off prologue (:= 1) and the mode change"),
