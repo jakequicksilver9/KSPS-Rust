@@ -400,3 +400,28 @@ in ~10 s.
 - Held-turn speeds are mostly 6–15 u/s; few clean trials below 4 u/s.
 - Goofy stance and other surfers: not tested. Other beaches: Trestles and
   Wave House in the census only (above); Bells and the rest locked.
+
+## Free run, plan 2
+
+`freerun` (`crates/ksp-formats/examples/freerun.rs`, logic in
+`engine/freerun.rs`): from each record in state 0x4a the rebuild is seeded
+once, then carries its own prediction forward through consecutive records that
+stay in 0x4a/0x1c/0x3d/0x32, driven by each next record's inputs, `h`, wave
+globals and the previous record's buttons, with the ported query (no oracle).
+Output `captures/compare/freerun.md` (gitignored). Body position, rebuild vs
+real; runs that never part count at their length (censored).
+
+| recordings | runs | length p50 | reached 0.01 | 0.1 | 1 | 5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5 `query_*` files (Sebastian 2, Trestles, Wave House 2) | 79 | 3.97 s | 8 | 6 | 2 | 2 |
+| `query_sebastian_long_1` alone | 8 | 24.92 s | 5 (p50 12.83 s) | 5 (18.08 s) | 2 | 2 |
+
+- The median run never parts: the rebuild stays within 0.01 of the real body
+  for the whole of a typical 3-5 s run. Where it does part, in the longest
+  recording (Sebastian, 25 s runs), the median is 12.83 s to 0.01 and 18.08 s
+  to 0.1, against the real game's own 11.27 s (coast) and 17.82 s (steered)
+  to every distance.
+- What ends runs: the real rider leaves the ported states (75 of 79), the
+  rebuilt rider leaves them first (2), the recording ends (2). No run was cut
+  by a skipped pair or a missing setup.
+- `fm_ride.snap` has no `wave2` region and is skipped.
