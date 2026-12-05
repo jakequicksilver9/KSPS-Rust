@@ -1,0 +1,631 @@
+--- a/crates/ksp-formats/src/engine/ride.rs
++++ b/crates/ksp-formats/src/engine/ride.rs
+@@ -18,14 +18,14 @@
+ //! game runs the x87 at 24-bit precision (WAVE_QUERY.md).
+ 
+ use std::cell::RefCell;
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, HashMap};
+ 
+ use super::state::{Inputs, RiderState};
+ use super::step::World;
+ use super::surface::{self, Globals, PrevRecord, Request, Section, Solved, WarmStart, WaveSetup};
+ 
+ /// The states this module steps.
+-pub const RIDING: [u32; 4] = [0x4a, 0x1c, 0x3d, 0x32];
++pub const RIDING: [u32; 8] = [0x4a, 0x1c, 0x3d, 0x32, 2, 4, 5, 6];
+ 
+ /// Every field read from record N+1 instead of computed. Each read in this
+ /// file is marked with an `ORACLE-FED:` comment naming one of these.
+@@ -42,6 +42,138 @@
+ 
+ thread_local! {
+     static COUNTS: RefCell<BTreeMap<String, usize>> = RefCell::new(BTreeMap::new());
++    /// SCRATCH: record N's and record N+1's `timers` regions.
++    pub static TIMERS: RefCell<(Option<Vec<u8>>, Option<Vec<u8>>)> = RefCell::new((None, None));
++    /// SCRATCH: the predicted track after the step.
++    pub static TRACK_OUT: RefCell<Option<Track>> = RefCell::new(None);
++    /// SCRATCH: debug values.
++    pub static DBG: RefCell<BTreeMap<String, f32>> = RefCell::new(BTreeMap::new());
++}
++
++thread_local! {
++    /// SCRATCH: clip id -> the ANMX header duration (+0x10) of the clip's
++    /// animation, filled by the checker from REPLAY8.RPL manifest 0 and the
++    /// ST2 archives (TAKEOFF.md 3.2).
++    pub static CLIP_DURS: RefCell<HashMap<u16, f32>> = RefCell::new(HashMap::new());
++    /// SCRATCH: animation name -> its per-node track durations (for the check only).
++    pub static TRACK_DURS: RefCell<HashMap<String, Vec<f32>>> = RefCell::new(HashMap::new());
++}
++
++/// SCRATCH (TAKEOFF.md 3.2): fill `CLIP_DURS` from the shipped data. A clip
++/// id names an animation in manifest 0 of `DEMOS/REPLAY8.RPL`; the animation
++/// is `<name>.ANMX` in the ST2 archives under `Data`; the length the
++/// controller takes is the ANMX header's `duration` at `+0x10`
++/// (`FUN_0040b280`, `0x40b2cf`). Returns how many ids got a length.
++pub fn load_clip_durs(data_dir: &std::path::Path) -> usize {
++    fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
++        if let Ok(rd) = std::fs::read_dir(d) {
++            for e in rd.flatten() {
++                let p = e.path();
++                if p.is_dir() {
++                    walk(&p, out)
++                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
++                    out.push(p)
++                }
++            }
++        }
++    }
++    let Ok(bytes) = std::fs::read(data_dir.join("DEMOS/REPLAY8.RPL")) else { return 0 };
++    let Ok(rpl) = crate::replay::parse(&bytes) else { return 0 };
++    let mut files = vec![];
++    walk(data_dir, &mut files);
++    let mut anmx: HashMap<String, f32> = HashMap::new();
++    for f in &files {
++        let Ok(b) = std::fs::read(f) else { continue };
++        let Ok(st) = crate::st2::Stash::parse(&b) else { continue };
++        for e in &st.entries {
++            let Ok(n) = e.name() else { continue };
++            let n = n.to_ascii_uppercase();
++            let Some(stem) = n.strip_suffix(".ANMX") else { continue };
++            let Ok(pl) = st.payload(e) else { continue };
++            if pl.len() >= 0x14 {
++                anmx.entry(stem.to_string()).or_insert(f32::from_le_bytes(pl[0x10..0x14].try_into().unwrap()));
++                if let Ok(a) = crate::anmx::Animation::parse(pl) {
++                    let td: Vec<f32> = a.nodes.iter().filter_map(|n| n.track.as_ref().map(|t| t.duration)).collect();
++                    TRACK_DURS.with(|c| { c.borrow_mut().entry(stem.to_string()).or_insert(td); });
++                }
++            }
++        }
++    }
++    let mut n = 0;
++    CLIP_DURS.with(|c| {
++        let mut c = c.borrow_mut();
++        for id in 0..0x400u16 {
++            if let Some(name) = rpl.clip_name(id) {
++                if let Some(d) = anmx.get(&name.to_ascii_uppercase()) {
++                    c.insert(id, *d);
++                    n += 1;
++                }
++            }
++        }
++    });
++    n
++}
++
++pub fn dbgv(k: &str, v: [f32; 3]) {
++    for (i, x) in v.iter().enumerate() {
++        dbg(&format!("{k}.{i}"), *x);
++    }
++}
++
++pub fn dbg(k: &str, v: f32) {
++    DBG.with(|d| { d.borrow_mut().insert(k.to_string(), v); });
++}
++
++/// SCRATCH: an animation track (timers region).
++#[derive(Debug, Clone, Copy, Default, PartialEq)]
++pub struct Track {
++    pub t: f32,
++    pub dt: f32,
++    pub dur: f32,
++    pub speed: f32,
++    pub blend: f32,
++    pub elapsed: f32,
++    pub flags: u32,
++    pub lc: i16,
++    pub active: bool,
++}
++
++impl Track {
++    pub fn from(b: &[u8], at: usize) -> Track {
++        let f = |o: usize| f32::from_le_bytes(b[at + o..at + o + 4].try_into().unwrap());
++        Track {
++            t: f(0x48),
++            dt: f(0x4c),
++            dur: f(0x50),
++            speed: f(0x54),
++            blend: f(0x58),
++            elapsed: f(0x5c),
++            flags: u32::from_le_bytes(b[at + 0x60..at + 0x64].try_into().unwrap()),
++            lc: i16::from_le_bytes(b[at + 0x64..at + 0x66].try_into().unwrap()),
++            active: (b[at + 4] >> 4) & 1 != 0,
++        }
++    }
++    /// `FUN_004cd070`.
++    pub fn done(&self) -> bool {
++        if !self.active {
++            return true;
++        }
++        // 0x4cd083..0x4cd098: a looped clip with laps left (or -1, endless) is never done.
++        if self.flags & 4 != 0 && (self.lc == -1 || self.lc > 0) {
++            return false;
++        }
++        if self.flags & 2 != 0 {
++            if self.t > 0.0 {
++                return false;
++            }
++        } else if self.t < self.dur {
++            return false;
++        }
++        if self.flags & 0x800 != 0 && self.elapsed < self.blend {
++            return false;
++        }
++        true
++    }
+ }
+ 
+ /// Count one use of `key` in the current step.
+@@ -451,12 +583,15 @@
+     node_rows: [V; 3],
+     node_t: V,
+     done: bool,
++    track: Option<Track>,
++    next_track: Option<Track>,
++    clip_set: bool,
+ }
+ 
+ /// One frame of the player update from a riding state. `None` when the
+ /// world lacks what the step needs (no setup, no beach row, or neither a
+ /// `wave2` region nor an oracle).
+-pub(crate) fn ride_step(
++pub fn ride_step(
+     now: &RiderState,
+     inputs: &Inputs,
+     h: f32,
+@@ -486,9 +621,42 @@
+         node_rows: [[0.0; 3]; 3],
+         node_t: [0.0; 3],
+         done: false,
++        track: None,
++        next_track: None,
++        clip_set: false,
+     };
++    TIMERS.with(|t| {
++        let t = t.borrow();
++        s.track = t.0.as_ref().map(|b| Track::from(b, 8));
++        s.next_track = t.1.as_ref().map(|b| Track::from(b, 8));
++    });
+     s.node_from_body();
+     s.frame();
++    // The world update advances the track after the player update (0x5283d0).
++    if let Some(mut tr) = s.track {
++        tr.dt = h;
++        tr.elapsed += h;
++        tr.flags &= !0x400;
++        if tr.flags & 0x40 == 0 && tr.dur > 0.01 {
++            if tr.flags & 2 != 0 {
++                note("unported:reverse track");
++            }
++            tr.t += h * tr.speed;
++            // 0x40be1a..0x40be79: a looped clip wraps
++            if tr.flags & 4 != 0 && tr.t > tr.dur && (tr.lc == -1 || tr.lc > 0) {
++                while tr.t > tr.dur {
++                    tr.t -= tr.dur;
++                }
++                tr.flags |= 0x400;
++                if tr.lc > 0 {
++                    tr.lc -= 1;
++                }
++            }
++        }
++        TRACK_OUT.with(|o| *o.borrow_mut() = Some(tr));
++    } else {
++        TRACK_OUT.with(|o| *o.borrow_mut() = None);
++    }
+     Some(s.finish(now))
+ }
+ 
+@@ -597,18 +765,26 @@
+         self.set_u(p::SM_DONE, 0);
+         wb(&mut self.pl, p::B1913, 0);
+         self.done = false;
+-        if self.pressed(BTN_F) && !self.held(BTN_F) {
+-            // `0x4cf7b7` / `0x4cf9e8`: an F release can start the jump
+-            // (state `0xe`) before the handlers run. Not ported.
+-            note("unported:F release (jump test 0x4cf9e8)");
+-        }
++
+         for _ in 0..16 {
+             self.set_f(p::THRUST, 0.0);
+             wv(&mut self.pl, p::EXTRA_FORCE, [0.0; 3]);
++            if self.mode() == 4 {
++                self.prone();
++                if self.done {
++                    break;
++                }
++                continue;
++            }
++            if self.mode() != 2 {
++                note(&format!("unported:mode {}", self.mode()));
++                break;
++            }
+             if self.prologue() {
+                 break;
+             }
+             match self.state() {
++                2 => self.standup(),
+                 0x4a => self.stand(),
+                 0x32 => self.repick(),
+                 0x2d | 0x33 | 0x26 | 0x27 | 0x30 | 0x31 => self.pick(),
+@@ -631,7 +807,26 @@
+     /// state this port does not step.
+     fn prologue(&mut self) -> bool {
+         let mode = self.mode();
++        if self.u(p::MODE_COPY) != mode {
++            // 0x4cf5c2..0x4cf638: the mode changed.
++            if self.u(p::BASE_STATE) != 0x11 {
++                wb(&mut self.pl, p::B15D8, 0);
++                wb(&mut self.pl, 0x1827, 0);
++            }
++            wb(&mut self.pl, 0x180, 1);
++            wb(&mut self.pl, 0x181, 1);
++            self.set_f(0x17c, 1.0);
++            self.set_f(p::SM_PASS_TIMER, 10.0);
++            if !matches!(self.state(), 0xe | 0xd) {
++                self.set_u(p::STEER_MODE, 0);
++            }
++            self.set_u(0x18dc, 0);
++            wb(&mut self.pl, 0x18e4, 0);
++            wb(&mut self.pl, 0x218, 0);
++        }
+         self.set_u(p::MODE_COPY, mode);
++        wb(&mut self.pl, 0x15b0, 1);
++        self.jump_test();
+         // FUN_004cdc80: a grounded rider in zones 7, 0x10, 8, 2, 0xf.
+         let zone = self.zone();
+         if !self.airborne() && matches!(zone, 7 | 0x10 | 8 | 2 | 0xf) {
+@@ -701,6 +896,326 @@
+         self.done = true;
+     }
+ 
++    fn marker(&self, i: usize) -> V {
++        match self.world.wave.extra.as_deref() {
++            Some(e) => rv(e, 0x4d74 + 32 * i + 8),
++            None => {
++                note("scratch:no wave2 marker");
++                [0.0; 3]
++            }
++        }
++    }
++
++    /// SCRATCH: `0x4cf6bd..0x4cfab6`, the F-release jump test.
++    fn jump_test(&mut self) {
++        let j = self.held(BTN_J);
++        let f = self.held(BTN_F);
++        let fe = self.pressed(BTN_F);
++        let g = self.held(BTN_G);
++        let cl = self.in_window();
++        let v = mul(self.momentum(), 1.0 / self.mass());
++        let e = rv(&self.pl, 0xe0c);
++        let bl = dot(v, e) > -1.1;
++        let st = self.state();
++        let mut b1b = false;
++        if fe && !f {
++            let u = self.node_rows[1];
++            let d = dot(u, e);
++            let w = sub(e, mul(u, d));
++            let n = normalize(w);
++            let sp = rv(&self.pl, p::SURFACE_POINT);
++            // the board node's world translation
++            let dd = dot(sub(self.node_t, sp), n);
++            b1b = dd > -2.5 && matches!(self.zone(), 5 | 0xc | 0xb | 3 | 0);
++            dbg("jump.dd", dd);
++        }
++        dbg("jump.vdot", dot(v, e));
++        if st == 0xe && !cl {
++            note("unported:0xe -> 0xf");
++            self.set_u(p::STATE, 0xf);
++            return;
++        }
++        if bl && b1b && cl && !f && !g && !j && rb(&self.pl, p::B15D8) == 0 && fe
++            && st != 2 && st != 0x57
++        {
++            self.set_u(p::STATE, 0xe);
++            if self.u(p::STEER_MODE) != 2 {
++                note("scratch:0xe entry side effects (0x4cd4a0, 0x4b5ed0)");
++            }
++            self.set_u(p::STEER_MODE, 2);
++            return;
++        }
++        let t = if !matches!(st, 0x35 | 0x14) && b1b && cl && !f && !g && !j {
++            self.f(0x1958) + self.h
++        } else {
++            0.0
++        };
++        self.set_f(0x1958, t);
++    }
++
++    /// `FUN_004b2250`.
++    fn in_window(&self) -> bool {
++        let m17 = self.marker(0x17);
++        let m1c = self.marker(0x1c);
++        let m14 = self.marker(0x14);
++        let pnt = add(m17, mul(sub(m1c, m17), 1.0));
++        let a = rv(&self.pl, p::AXIS_A);
++        let node = self.node_t;
++        dot(sub(node, pnt), a) < 0.0 && dot(sub(node, m14), a) > 0.0
++    }
++
++    fn anim_done(&self) -> bool {
++        match self.track {
++            Some(t) => t.done(),
++            None => {
++                note("scratch:no timers");
++                false
++            }
++        }
++    }
++
++    /// `FUN_004ccc70`: a new clip on track 0 (time and elapsed restart).
++    /// MEASURED (scratch): clip id -> duration, as the track holds it right
++    /// after `0x4ccc70` set it. The game reads it from the clip table
++    /// `[0x669f24] + id*8` (an animation resource); not located in the data.
++    fn clip_dur(id: u16) -> Option<f32> {
++        CLIP_DURS.with(|c| c.borrow().get(&id).copied())
++    }
++
++    /// `FUN_004ccc70(id, blend, looped, 0, 0)`.
++    fn set_clip(&mut self, id: u16, blend: f32, looped: bool) {
++        let b = &mut self.pl;
++        b[0x210..0x212].copy_from_slice(&id.to_le_bytes());
++        self.clip_set = true;
++        if let Some(tr) = self.track.as_mut() {
++            tr.t = 0.0;
++            tr.elapsed = 0.0;
++            tr.blend = blend;
++            // MEASURED: flags 0x1211 | 4 (looped) | 0x800 (blend > 0); lc -1 when looped.
++            tr.flags = 0x1211 | if looped { 4 } else { 0 } | if blend > 0.0 { 0x800 } else { 0 };
++            tr.lc = if looped { -1 } else { 0 };
++            tr.active = true;
++            match Self::clip_dur(id) {
++                Some(d) => tr.dur = d,
++                None => {
++                    if let Some(n) = self.next_track {
++                        tr.dur = n.dur;
++                    }
++                    note(&format!("scratch:clip {id:#x} duration from N+1"));
++                }
++            }
++        }
++    }
++
++    /// `FUN_004db360`: the stand clip after the take-off.
++    fn stand_clip(&mut self) -> u16 {
++        let mut i = self.u(0x19cc) + 1;
++        if i as i32 > 2 {
++            i = 0;
++        }
++        self.set_u(0x19cc, i);
++        let z = self.zone();
++        if z == 9 && self.marker28_below() {
++            note("unported:stand clip zone 9 (session table)");
++            return self.u(0x68) as u16;
++        }
++        let base = if matches!(z, 5 | 0xc | 0xb | 3 | 0) { 0x60 } else { 0x54 };
++        self.u(base + 4 * i as usize) as u16
++    }
++
++    /// `FUN_004cdc10`: the take-off ratio.
++    fn takeoff_ratio(&self) -> f32 {
++        let sz = self.f(p::SURFACE_POINT + 8);
++        let m = self.marker(0x11);
++        let v = sz - m[2];
++        // level 6 doubles v: not at these beaches (TODO check level)
++        let nz = self.node_t[2];
++        let mut d = sz - nz;
++        if d < 0.0 {
++            d = 0.0;
++        }
++        dbg("ratio.v", v);
++        dbg("ratio.d", d);
++        d / v
++    }
++
++    fn to_standup(&mut self) {
++        self.set_u(p::STATE, 2);
++        self.set_u(p::MODE, 2);
++        let r = self.takeoff_ratio();
++        let q = (r * 3.0) as i32;
++        dbg("ratio", r);
++        self.set_u(0x168, q as u32);
++        wb(&mut self.pl, 0x16c, u8::from(q >= 5));
++    }
++
++    /// SCRATCH: mode 4, `FUN_004cdd00` (states 3..7).
++    fn prone(&mut self) {
++        let mode = self.mode();
++        if self.u(p::MODE_COPY) != mode {
++            wb(&mut self.pl, 0x18e4, 1);
++            wb(&mut self.pl, 0x1878, 0);
++            self.set_u(0x184c, 0);
++        }
++        self.set_u(p::MODE_COPY, mode);
++        wb(&mut self.pl, 0x45f, 0);
++        wb(&mut self.pl, 0x461, 0);
++        let upside = self.node_rows[1][1] < 0.34;
++        self.set_u(p::MANEUVER, 0x14);
++        let (a, c) = (self.f(0x440), self.f(0x444));
++        self.set_f(p::LEAN_MAX, a);
++        self.set_f(p::TURN_SCALE, c);
++        if rb(&self.pl, 0x1001) != 0 {
++            wb(&mut self.pl, 0x18e4, 0);
++            self.set_u(0x18dc, 0);
++        }
++        self.set_f(p::SM_CLOCK, 0.0);
++        let st = self.state();
++        let entry = st != self.u(p::BASE_STATE);
++        match st {
++            3 | 4 => {
++                if entry {
++                    let clip = if st == 3 { 0xa } else { self.u(0x18d4) as u16 };
++                    self.set_clip(clip, if st == 3 { 0.3 } else { 0.0 }, false);
++                    wb(&mut self.pl, 0x15b0, 0);
++                }
++                self.set_u(p::BASE_STATE, st);
++                if self.anim_done() {
++                    self.set_u(p::STATE, 5);
++                    return; // chains
++                }
++                self.done = true;
++            }
++            5 | 6 => {
++                if entry {
++                    if st == 5 {
++                        wb(&mut self.pl, 0x15b0, 0);
++                        self.set_clip(0xff, 0.0, true);
++                    } else {
++                        let clip = if self.sy.clamp(-1.0, 1.0) < 0.0 { 0x100 } else { 0x101 };
++                        self.set_clip(clip, 0.3, true);
++                    }
++                }
++                self.set_u(p::BASE_STATE, st);
++                let fwd = {
++                    let r2 = self.node_rows[2];
++                    let mut v = [r2[0], 0.0, r2[2]];
++                    let l2 = v[0] * v[0] + v[2] * v[2];
++                    if l2 > 1e-10 {
++                        let k = 1.0 / l2.sqrt();
++                        v = [v[0] * k, 0.0, v[2] * k];
++                    }
++                    v
++                };
++                let bl = self.marker(0x2b)[2] < self.pos()[2];
++                let mut skip_turn = false;
++                if self.held(BTN_F) {
++                    self.to_standup();
++                    if st == 6 {
++                        self.set_f(p::THRUST, 0.0);
++                    }
++                    skip_turn = true;
++                } else if bl && self.held(BTN_G) && fwd[2] > 0.707 {
++                    note("scratch:state 7 (session gate not checked)");
++                    self.set_u(p::STATE, 7);
++                    skip_turn = true;
++                }
++                if !skip_turn {
++                    if self.sx != 0.0 {
++                        let stc = self.clamp_stick();
++                        self.set_f(p::STEER_CACHED, stc);
++                        self.set_f(p::STEER_ABS, stc.abs());
++                        self.set_u(p::MANEUVER, 0x14);
++                        let (a, c) = (self.f(0x440), self.f(0x444));
++                        self.set_f(p::LEAN_MAX, a);
++                        self.set_f(p::TURN_SCALE, c);
++                        let cur = u16::from_le_bytes(self.pl[0x210..0x212].try_into().unwrap());
++                        let alt = self.u(0x190c) != 0;
++                        let (first, other) = if stc > 0.0 { (0x103, 0x102) } else { (0x102, 0x103) };
++                        if st == 5 && cur != first {
++                            self.set_clip(if alt { other } else { first }, 0.3, true);
++                        }
++                        let dir = if stc > 0.0 { 4 } else { 5 };
++                        self.turn(dir, stc.abs(), 4.5);
++                    } else {
++                        let cur = u16::from_le_bytes(self.pl[0x210..0x212].try_into().unwrap());
++                        if st == 5 && cur != 0xff {
++                            self.set_clip(0xff, 0.3, true);
++                        }
++                        self.turn(4, 0.0, 4.5);
++                    }
++                    if st == 5 {
++                        if self.sy != 0.0 {
++                            self.set_u(p::STATE, 6);
++                        }
++                    } else if self.sy != 0.0 {
++                        let y = self.sy.clamp(-1.0, 1.0);
++                        self.set_f(p::STEER_CACHED, y);
++                        let k = if y < 0.0 { 0.25 } else { -0.25 };
++                        let push = k * self.f(p::M4);
++                        self.set_f(p::THRUST, push);
++                    } else {
++                        let push = -0.25 * self.f(p::M4);
++                        self.set_f(p::THRUST, push);
++                        self.set_clip(0xff, 0.3, true);
++                        wb(&mut self.pl, 0x15b0, 0);
++                        self.set_u(p::STATE, 5);
++                        self.set_u(p::BASE_STATE, 5);
++                    }
++                }
++                // the tail: 0x6ecfdc (state 6 only) is 0 in the image
++                if upside {
++                    self.crash(0xa);
++                } else if matches!(self.zone(), 5 | 0xc) {
++                    self.crash(0xb);
++                }
++                self.done = true;
++            }
++            _ => {
++                note(&format!("unported:prone state {st:#x}"));
++                self.done = true;
++            }
++        }
++    }
++
++    /// SCRATCH: state 2 (`0x4cfe88`).
++    fn standup(&mut self) {
++        let st = self.state();
++        if st != self.u(p::BASE_STATE) {
++            let q = self.u(0x168) as i32;
++            let clip = if q >= 3 {
++                0x106
++            } else if q == 2 {
++                0x107
++            } else if self.node_rows[2][2] >= 0.0 {
++                0x109
++            } else {
++                0x108
++            };
++            self.set_clip(clip, 0.3, false);
++        }
++        self.set_u(p::BASE_STATE, st);
++        self.turn(4, 0.0, 4.5);
++        let push = 0.05 * self.f(p::M4);
++        self.set_f(p::THRUST, push);
++        self.done = true;
++        if self.anim_done() {
++            if rb(&self.pl, 0x16c) != 0 {
++                let q = (self.takeoff_ratio() * 3.0) as i32;
++                if q >= 5 {
++                    self.set_u(p::STATE, 0x56);
++                    note("unported:chain to 0x56");
++                    return;
++                }
++            }
++            self.set_u(p::STATE, 0x4a);
++            self.set_u(p::MODE, 2);
++            wb(&mut self.pl, 0x15b0, 1);
++            let c = self.stand_clip();
++            self.set_clip(c, 0.3, true);
++        }
++    }
++
+     fn clamp_stick(&self) -> f32 {
+         self.sx.clamp(-1.0, 1.0)
+     }
+@@ -1598,17 +2113,20 @@
+             note("unported:state 0xf force");
+             return f0;
+         }
+-        if mode == 4 {
+-            note("unported:mode-4 force");
+-        }
+-        vr[0] += w[0] * HALF;
++        // 0x4b3271: mode 4 takes [0x6ecee8] (0 in the image) instead of 0.5.
++        vr[0] += w[0] * if mode == 4 { 0.0 } else { HALF };
+         let d = dot(vr, c);
+         let keel = mul(sub(vr, mul(c, d)), -self.beach.keel);
+         let mut l74 = 1.0f32;
+         let mut l60 = 1.0f32;
+         let bl = zone == 0xa || (zone == 9 && !self.marker28_below());
+-        if state == 7 || mode == 4 {
+-            note("unported:state-7 / mode-4 keel");
++        if state == 7 {
++            note("unported:state-7 keel");
++        } else if mode == 4 {
++            // 0x4b347c: 5 (0x668310 / 0x668314), twice that when `bl`.
++            let k = if bl { 2.0 } else { 1.0 };
++            l60 = 5.0 * k;
++            l74 = k * 5.0;
+         } else if state == 0x57 || zone == 7 {
+             note("unported:zone-7 keel");
+         } else if bl {
