@@ -1,8 +1,13 @@
 //! TAKEOFF.md section 8: trace a step or a chain from FRAME, carrying everything
 //! forward (only N+1's inputs, h and wave globals are read).
 //!   takeoff_trace FILE FRAME [STEPS]   (V=1 prints every step, SUM=1 only the summary)
+//! RESPAWN=1, when FRAME is a respawn record (the record before is in 0x54):
+//! replace the record's momentum and controller by their predictions from
+//! TAKEOFF.md section 3.5 (one mode-4 step from zero momentum with R = Ry(pi))
+//! and section 2 (clip 0x144 after wipe clip 0x142, else 0x147, at t = dt,
+//! blend 0, flags 0x1211), so the chain starts from the respawn itself.
 use std::path::Path;
-use ksp_formats::engine::ride::{self, DBG, TIMERS, TRACK_OUT, Track};
+use ksp_formats::engine::ride::{self, CLIP_DURS, DBG, TIMERS, TRACK_OUT, Track};
 use ksp_formats::engine::step::World;
 use ksp_formats::engine::{Frame, WaveSetup, frame_from};
 use ksp_formats::snapshot;
@@ -39,7 +44,54 @@ fn main() {
     }
     let n = n.min(frames.len() - 1 - i0);
     let setup = WaveSetup::load(game, &beach, ru(&frames[i0 + 1].0.wave.raw, 32)).ok();
-    let (mut cur, mut track) = (frames[i0].0.rider.clone(), frames[i0].1.clone());
+    let (mut cur, mut track): (_, Option<Vec<u8>>) = (frames[i0].0.rider.clone(), frames[i0].1.clone());
+    if std::env::var("RESPAWN").is_ok() && i0 > 0 && frames[i0 - 1].0.rider.state == 0x54 && frames[i0].0.rider.state == 4 {
+        let (p, r) = (&frames[i0 - 1].0, &frames[i0].0);
+        // The momentum: one mode-4 board update from zero momentum, R = Ry(pi).
+        let mut c0 = r.rider.clone();
+        c0.raw_body[0x6c..0x78].fill(0);
+        let rows: [f32; 12] = [-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0];
+        for (k, v) in rows.iter().enumerate() { c0.raw_body[0x2c + 4 * k..0x30 + 4 * k].copy_from_slice(&v.to_le_bytes()); }
+        let world = World { setup: setup.as_ref(), wave: &r.wave, oracle: None, prev_buttons: p.inputs.buttons, prev_wave: Some(&p.wave) };
+        TIMERS.with(|t| *t.borrow_mut() = (track.clone(), None));
+        let o = ride::ride_step(&c0, &r.inputs, r.dt, &world).expect("respawn step");
+        ride::take_counts();
+        let m = o.momentum;
+        for (k, v) in m.iter().enumerate() { cur.raw_body[0x6c + 4 * k..0x70 + 4 * k].copy_from_slice(&v.to_le_bytes()); }
+        cur.momentum = m;
+        // The controller: the state-4 entry's clip (0x18d4, set by the
+        // wipe-out handler from the last wipe clip 0x18fc), advanced by dt.
+        let clip: u16 = if ru(&p.rider.raw_player, 0x18fc) == 0x142 { 0x144 } else { 0x147 };
+        let dur = CLIP_DURS.with(|c| c.borrow().get(&clip).copied()).expect("clip length");
+        // Built from zeros: nothing of the record's `timers` region is read,
+        // so this is also how to run without it (section 3.6).
+        let mut z = vec![0u8; track.as_ref().map_or(0xd0, |t| t.len())];
+        z[8 + 4] = 0x10; // FUN_00422af0's "present" bit
+        track = Some(z);
+        if let Some(buf) = track.as_mut() {
+            let h = r.dt;
+            for (o, v) in [(0x48, h), (0x4c, h), (0x50, dur), (0x54, 1.0f32), (0x58, 0.0), (0x5c, h)] { buf[8 + o..12 + o].copy_from_slice(&v.to_le_bytes()); }
+            buf[8 + 0x60..8 + 0x64].copy_from_slice(&0x1211u32.to_le_bytes());
+            buf[8 + 0x64..8 + 0x66].copy_from_slice(&(-1i16).to_le_bytes());
+        }
+        let (tp, tr) = (Track::from(track.as_ref().unwrap(), 8), Track::from(frames[i0].1.as_ref().unwrap(), 8));
+        let dm = ((m[0]-r.rider.momentum[0]).powi(2)+(m[1]-r.rider.momentum[1]).powi(2)+(m[2]-r.rider.momentum[2]).powi(2)).sqrt();
+        println!("RESPAWN {} clip {clip:#x} controller {} momentum err {dm:.2e}", r.frame, if tp == tr { "exact" } else { "DIFFERS" });
+        if tp != tr { println!("  pred {tp:?}
+  real {tr:?}"); }
+    }
+    // PERT="dx dy dz mx my mz": add to the start record's position and
+    // momentum (a sensitivity test: section 8, the Trestles stand-up).
+    if let Ok(v) = std::env::var("PERT") {
+        let d: Vec<f32> = v.split_whitespace().map(|x| x.parse().unwrap()).collect();
+        for k in 0..6 {
+            let o = if k < 3 { 0x20 + 4 * k } else { 0x6c + 4 * (k - 3) };
+            let x = rf(&cur.raw_body, o) + d[k];
+            cur.raw_body[o..o + 4].copy_from_slice(&x.to_le_bytes());
+        }
+        cur.body_pos = rv(&cur.raw_body, 0x20);
+        cur.momentum = rv(&cur.raw_body, 0x6c);
+    }
     if std::env::var("SUM").is_err() { show("N", &frames[i0].0, &frames[i0].1); }
     let mut mx = (0usize, 0f32, 0f32, 0f32, 0f32, 0u32);
     let (mut prone_m, mut stand_m, mut prone_p, mut stand_p) = (0f32, 0f32, 0f32, 0f32);

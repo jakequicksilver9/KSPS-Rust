@@ -3,7 +3,9 @@
 # not in crates/ksp-formats yet (plan step 3 ports them), so this copies the
 # crate's sources to a work directory, applies ride_takeoff.patch to its
 # ride.rs, adds the examples and builds them there. Nothing under crates/
-# is changed.
+# is changed. The sources are taken from commit $BASE (default below, the
+# tree the patch was made against), not the working copy, so work in
+# progress under crates/ does not break the patch.
 #
 #   bash tools/compare/checks/takeoff/build.sh [WORKDIR]
 #   WORKDIR/target/release/examples/takeoff_onestep FILE.snap ...
@@ -13,7 +15,8 @@ root="$(cd "$here/../../../.." && pwd)"
 work="${1:-${TMPDIR:-/tmp}/ksp-takeoff-checks}"
 rm -rf "$work/src" "$work/examples"
 mkdir -p "$work"
-cp -r "$root/crates/ksp-formats/src" "$work/src"
+base="${BASE:-f7b6a61}"
+git -C "$root" archive "$base" crates/ksp-formats/src | tar -x -C "$work" --strip-components=2
 cat > "$work/Cargo.toml" <<'TOML'
 [package]
 name = "ksp-formats"

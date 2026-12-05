@@ -69,25 +69,35 @@ Every pass, in order:
 
 ### State `0x4` (`0x4ce7dd`): waiting for the clip
 
-- Entry: a sound unless `FUN_004db4b0`; clip `0x18d4` (blend 0, not
-  looped), clip2 `0x18d8`; `0x15b0 := 0`.
+- Entry: a sound unless `FUN_004db4b0`; the clip **held in** `P+0x18d4`
+  (`prone_clip`; blend 0, not looped), clip2 the one held in `0x18d8`;
+  `0x15b0 := 0`.
 - `0x30 := state`.
 - **If the clip has ended** (`FUN_004cd070`, section 3.3): state 5, and the
   handler returns *without* setting done, so state 5 runs in the same frame.
 - Otherwise done.
 
-It reads no input and runs no crash test. After a respawn the entry does
-not run: the respawn leaves `0x30 = 4` (measured: the first state-4 record
-of each respawn has `0x30 = 4`, clip id `0x210 = 0x144`, and the controller
-already playing). The clip playing is the one the wipe-out handler started
-when its last clip ended (`0x4d6dbb..0x4d6e07`): **`0x143`** (and
-`0x18d4 := 0x144`, `0x18d8 := 0x60`) after wipe clip `0x142`, else
-**`0x146`** (`0x18d4 := 0x147`, `0x18d8 := 0x5f`). The respawn's
-`FUN_004cbf80` writes the label `0x210 := 0x144` (`0x4cc0a4`) without
-touching the controller. So state 4 lasts until `0x143` (2.6 s) or `0x146`
-(2.3333 s) ends: **this is the hidden stand-up timer**. Measured: every
-`0x4 -> 0x5/0x6/0x2` exit (68 in the three files) is in the step after the
-record whose controller time first reaches the clip's end.
+It reads no input and runs no crash test.
+
+**The clip of state 4 is the get-up clip.** The wipe-out handler, when its
+clip `0x18fc` ends (`0x4d6dbb..0x4d6e07`), starts the end-of-wipe clip
+(`0x143` after wipe clip `0x142`, else `0x146`; blend 0.3, looped; both
+`ALL_W_1_*_EOS`, 0.1333 s) and stores the get-up clip for later:
+`0x18d4 := 0x144` (`ALL_W_1_R_GOB`, 2.6 s), `0x18d8 := 0x60` after `0x142`;
+else `0x18d4 := 0x147` (`ALL_W_1_L_GOB`, 2.3333 s), `0x18d8 := 0x5f`. The
+respawn frame then runs the state-4 entry, which starts the get-up clip
+(section 3.5 gives the order). So state 4 lasts until `0x144` or `0x147`
+ends: **this is the hidden stand-up timer**. Measured: every
+`0x4 -> 0x5/0x6/0x2` exit (68 in the first three files) is in the step after
+the record whose controller time first reaches the clip's end.
+
+What the respawn record shows (measured, all 96 respawns in the four files):
+`0x30 = 4`, the label `0x210 = 0x144` and `0x216 = 0x60` whichever clip
+plays, the controller playing the clip of `0x18d4` (identified by the
+controller's `+0x3c`, the clip-table entry's second word) at `t = dt`, blend
+0, flags `0x1211`, laps -1, and byte `0x215 = 1`. In the `0x147` case
+(75 of 96) the label and `0x216` do not name the clip playing: a later
+`FUN_004cbf80` call wrote them (section 3.5).
 
 ### State `0x5` (`0x4cde20`): lying still
 
@@ -220,25 +230,47 @@ controller. Both counters are in the player region.
 Measured, after every set in the recordings:
 
 - flags = `0x1211`, `| 4` when looped, `| 0x800` when `blend > 0`;
-- laps -1 when looped, else 0.
+- laps -1, looped or not (every record of the four files has laps -1);
+- byte `0x215 = 1` when `blend <= 0.01` (`0x62e2cc`), or when there is no
+  controller, or when the byte `0x6ecef9` is set.
 
-**The durations come from the clip data**, not the code. The clip table
-`*(0x669f24)` is filled at load time. The rebuild has not located the
-lengths in the shipped files (LIMITS.md: manifest 0 of the `.RPL` files
-names the clip ids). Measured in the recordings (bit-exact f32, the same on
-every set at all three beaches):
+**The durations come from the shipped clip data.** The chain is:
 
-| clip | dur | where |
-|---|---|---|
-| `0x143` | 2.6 (`0x40266667`) | state 4 after wipe clip `0x142` |
-| `0x146` | 2.3333 (`0x40155556`) | state 4 otherwise |
-| `0xff` | 7.0 | state 5 (looped) |
-| `0x100` | 2.3333 | paddling Up (looped) |
-| `0x101` | 1.1667 (`0x3f955556`) | paddling Down (looped) |
-| `0x102`, `0x103` | 1.0 | state 5 steering (looped) |
-| `0x106` | 1.3333 (`0x3faaaaab`) | stand-up, `0x168 >= 3` |
-| `0x107`, `0x108`, `0x109` | 1.0 | stand-up, `0x168` 2 / below 2 |
-| `0x16a`..`0x16f` | 1.0, except `0x16d` 2.3333 | the stand clips after the take-off (looped) |
+1. The clip id indexes the clip table `*(0x669f24)` (`0x6e7078` live), 8
+   bytes per id. The entry's second word is what the controller keeps at
+   `+0x3c` (measured live: it tells the clips apart, section 2).
+2. `FUN_00422850` creates the controller for that clip through `FUN_0040b280`,
+   which takes `dur` from the animation: `fld [eax+0x10]` at `0x40b2cf`. It
+   also sets speed 1.0 and the default blend 0.3.
+3. The id names the clip through manifest 0 of `REPLAY8.RPL`
+   (`replay::clip_name`, LIMITS.md), e.g. `0x144` `ALL_W_1_R_GOB`.
+4. That name is an `.ANMX` file in the `.ST2` archives; its header word at
+   `+0x10` is the length (docs/anmx-format.md).
+
+Measured: the `.ANMX` header `+0x10` equals the recorded `dur` bit for bit on
+every clip set in the recordings: 79 (id, length) pairs over the four files,
+the 37 ids of Wave House among them (`checks/takeoff`, `takeoff_clips`). 885
+ids of manifest 0 get a length this way.
+
+docs/anmx-format.md notes that the header length and the per-track lengths
+differ in 53 files. None of the recorded clips is one of them, so the
+recordings cannot tell which one the loader reads. *Inference*: it reads the
+header, since `anim+0x10` is read directly with no loop over tracks.
+
+The clips of this document (from the data; each also seen in the
+recordings):
+
+| clip | name | dur | where |
+|---|---|---|---|
+| `0x144` | `ALL_W_1_R_GOB` | 2.6 (`0x40266667`) | state 4 after wipe clip `0x142` |
+| `0x147` | `ALL_W_1_L_GOB` | 2.3333 (`0x40155556`) | state 4 otherwise |
+| `0xff` | | 7.0 | state 5 (looped) |
+| `0x100` | | 2.3333 | paddling Up (looped) |
+| `0x101` | | 1.1667 (`0x3f955556`) | paddling Down (looped) |
+| `0x102`, `0x103` | | 1.0 | state 5 steering (looped) |
+| `0x106` | | 1.3333 (`0x3faaaaab`) | stand-up, `0x168 >= 3` |
+| `0x107`, `0x108`, `0x109` | | 1.0 | stand-up, `0x168` 2 / below 2 |
+| `0x16a`..`0x16f` | | 1.0, except `0x16d` 2.3333 | the stand clips after the take-off (looped) |
 
 ### 3.3 What advances it: `0x40bd20(dt)`
 
@@ -251,6 +283,10 @@ player update:
     and laps is -1 or above 0: `t -= dur` while `t > dur`; `flags |= 0x400`;
     laps `-= 1` when above 0;
   - reverse: `t -= h · speed`, wrapping at 0 (not seen).
+- When `+0x70` is not null, a second track at `+0x88` (the same layout:
+  `t` `+0x88`, `dt` `+0x8c`, `dur` `+0x90`, speed `+0x94`, elapsed `+0x9c`,
+  flags `+0xa0`) is advanced the same way (`0x40be7d..`). *Inference*: the
+  clip being blended. `+0x70` is null in every record of the four files.
 
 The step is scaled by the node's time-scale object at node`+0xc4`. It was
 null when probed live, so the factor is 1 (*inference* for the recordings:
@@ -265,22 +301,68 @@ On channel 0 (`FUN_00422af0(P+8, 0)`):
 - forward: ended when `t >= dur`; reverse: when `t <= 0`;
 - with `0x800`: also needs `elapsed >= blend`.
 
-### 3.5 The momentum in the respawn record
+### 3.5 The respawn frame: the controller and the momentum
 
-LIMITS.md section 4.1 leaves open why the respawn record has momentum
-(Sebastian `(2.064, 0, 0.064)`) when the respawn `FUN_004b0110` sets it to 0.
-It is **one mode-4 force step from zero momentum, in the respawn frame
-itself**:
+**The order of calls.** The respawn runs inside the wiped board update
+(LIMITS.md section 1, item 3), after the frame's state machine and body
+step:
 
-1. The respawn runs inside the wiped board update (LIMITS.md section 1,
-   item 3). It zeroes the momentum, sets mode 4, state 4 and steer_mode 0,
-   and puts the rider at the respawn point with `R = Ry(π)`.
-2. The same board update then goes on to the general path with mode 4:
-   the query at the new point gives the water velocity `w`, and section 4's
+1. `FUN_004b0110` (LIMITS.md section 4.1): the respawn point, `momentum :=
+   0`, `R := Ry(π)` times the matrix at `0x6e6668`, and `FUN_004cbf10`:
+   `0x30 := 0`, clip 0 on both channels, state 4, mode 4, `0x38 := 0`.
+2. `FUN_004cbf80(P)` (`0x4b25cb`):
+   - `0x18d4`/`0x18d8 := 0x144`/`0x60` only if `0x18d4` is 0 (never in the
+     recordings: the wipe-out handler set them);
+   - the label `0x210 := 0x144` and `0x216 := 0x60`, always (`0x4cc0a4`,
+     `0x4cc0cd`);
+   - the player update, vtable slot 1 (`0x4cc3d0`), **with `h = 0`**
+     (`0x4cc12b`). It runs the state machine, so the state-4 entry starts the
+     get-up clip of `0x18d4` (blend 0, so byte `0x215 := 1`) and its clip2,
+     and sets `0x30 := 4`. Then come the body step and the board update, both
+     with `h = 0`. The body's `+0x80` (the record's `h`) is 0 in every
+     respawn record for this reason;
+   - `0x40bd20(0)` on the rider's controller (`0x4cc142`) and on the
+     board's (`0x4cc17a`; blend argument 0.3 when the state is 5, else 0).
+3. `FUN_005bdfd0(1)` (`0x4b2603`, single player). Its gate is three words
+   (`0x6841f4`, `0x684294`, `0x6841f0`) at 0 and the byte `0x71c084` set,
+   read live as 0, 0, 0 and 1. Through `0x5be040` and `0x5bdd10` it calls
+   each player's vtable slot 20 (`+0x50`, `0x5bdd91`). That is `0x4ca590`:
+   the motion object's slot 5 (`0x4ae080`), which sets `M+0xa94`/`M+0xaa0`
+   from markers `0x17` and `0x1d` and calls `FUN_004b0110` and
+   `FUN_004cbf80`, then `FUN_004cbf80` again (`jmp` at `0x4ca5a5`). The
+   second `FUN_004b0110` gives the same point; its `FUN_004cbf10` zeroes
+   `0x30`, so the h = 0 update runs the state-4 entry once more. The last
+   `FUN_004cbf80` writes the label `0x144`/`0x60` after it, and its h = 0
+   update finds `0x30 = 4` and starts nothing.
+4. The board update goes on to the steer_mode dispatch with steer_mode 0 and
+   mode 4: the general path with the frame's `h` (the momentum, below).
+5. The world update advances the controller by `h` (section 1): `t = dt`.
+
+Measured, on all 96 respawns of the four files: the clip playing is the one
+`0x18d4` holds (`0x144` after wipe clip `0x142`, else `0x147`), at `t = dt`,
+`elapsed = dt`, blend 0, flags `0x1211`, laps -1; `0x30 = 4`;
+`0x210 = 0x144`; `0x216 = 0x60`. In the 75 `0x147` respawns, `0x18d8` is
+`0x5f` but `0x216` is `0x60`. Only `FUN_004cbf80` writes `0x60` there (the
+writers of `0x216` are `0x4c9459`, `0x4cc0cd` and clip2 `0x4ccdff`), so a
+`FUN_004cbf80` call follows the state-4 entry. The call path in item 3 is
+read in the binary and its gate words are read live. *Inference*: the gate
+holds at every respawn; the recordings agree with that on all 96.
+
+**The controller is predicted** from the last `0x54` record: the clip is
+`0x144` if that record's `0x18fc` is `0x142`, else `0x147`. Its length comes
+from the data (3.2). `t = elapsed = dt = h`, speed 1, blend 0, flags
+`0x1211`, laps -1. This is exact on all 94 respawns with a next record
+(`takeoff_trace` with `RESPAWN=1`).
+
+**The momentum.** LIMITS.md section 4.1 leaves open why the respawn record
+has momentum (Sebastian `(2.064, 0, 0.064)`) when the respawn sets it to 0.
+It is **one mode-4 force step from zero momentum**, item 4 above:
+
+1. The query at the new point gives the water velocity `w`, and section 4's
    mode-4 force applies with `v = 0`, so `vr = -w`, **without** the
    `+0.5 w.x` of mode 2 (`[0x6ecee8]` is 0), and with keel and drag factors
    **5**.
-3. The momentum is `h · 0.6045 · F`, then projected on the surface.
+2. The momentum is `h · 0.6045 · F`, then projected on the surface.
 
 With `R` exactly `Ry(π)` the heading is `c = (0, 0, -1)`. Then:
 
@@ -296,14 +378,55 @@ Sebastian, `w = (5.5, 0, 5.0)`: `mom = (2.0641, 0, 0.0630)`. Recorded
 `(4.1292, 0, 0.1562)` and `(4.1036, 0, 0.1058)`, recorded `(4.12919, 0,
 0.16174)` (frame 3826) and `(4.10403, 0, 0.10579)` (frame 4781).
 
-Measured: running the port's mode-4 board update from the respawn record
-with the momentum zeroed and `R := Ry(π)` gives the recorded momentum to
-within 2.9e-2 on all 70 respawns (19, 25, 26). Task 1's
-estimate, ten times too small, matches leaving out the factor 5 on keel and
-drag. The residual is not explained. *Inference*: the respawn matrix is
-`Ry(π)` applied to the matrix at `0x6e6668`, which is not the identity (the
-recorded `R` after the frame is tilted by about 0.014 rad). That changes `c`
-and so the split between keel and drag.
+Measured: the port's frame from the respawn record, with the momentum
+zeroed, `R := Ry(π)` and the record's `dt` as the step, gives the recorded
+momentum to within 2.9e-2 on all 70 respawns of the first three files
+(Sebastian 2.45e-2, Wave House 2.80e-2, Trestles 2.90e-2;
+`takeoff_respawn`, `RY=1`). The record's own `h` cannot be used: it is
+0 (item 2). Task 1's estimate, ten times too small, matches leaving out the
+factor 5 on keel and drag.
+
+The residual is not explained. What was ruled out:
+
+- **The matrix at `0x6e6668`.** Read live (read-only, after
+  `gamectl.check_build`): the identity. So `R` is exactly `Ry(π)` when the
+  force is computed.
+- **The h = 0 passes.** Running one or three port frames with `h = 0` first
+  (`PRE=1`, `PRE=3`) changes nothing with `R = Ry(π)`.
+- **State left over from the wipe-out.** Each player and body word of the
+  last `0x54` record that differs from the respawn record was put in, one at
+  a time, on all 25 Wave House respawns (`SCAN=1`). None lowers the
+  total error by more than 5e-8.
+
+The prediction is the same at every respawn of a beach (Wave House
+`(4.1292, 0, 0.15624)`), and the recorded momentum is not: Wave House
+`(4.12919, 0, 0.16174)`, `(4.12851, 0, 0.16007)`, `(4.14923, 0, 0.13783)`.
+So the missing input changes from one respawn to the next. *Inference*: it
+is outside the player and body regions.
+
+### 3.6 Running without the `timers` region
+
+Only states 4 and 2 (and `0xe`, 3) read whether their clip has ended. States
+5 and 6 play looped clips, which never end (3.4); they only compare the label
+`0x210` (in the player region). So the controller needs a seed only where
+a clip's end will be read, and the seed follows from the last clip set:
+
+- **From a respawn**: the rule of 3.5 (the get-up clip from the last `0x54`
+  record, `t = dt`). `takeoff_trace` with `RESPAWN=1` builds the controller
+  from zeros and reads nothing of `timers`. On 94 respawns (Sebastian 19,
+  Wave House 25, Trestles 25, `takeoff_sebastian_2` 25) the seed is exact.
+  Every cycle then lands each state on its real frame (section 8).
+- **From any record after a clip set**: if the start is `k` frames after the
+  frame that set the clip (`t := 0`, then advanced by `h` in the same frame),
+  `t` and `elapsed` are `h` added `k + 1` times in f32, as 3.3 does; the
+  rest is from 3.2.
+  The recording itself shows where the set was: the label `0x210` changes or
+  the state enters 2, 4 or 5.
+- **From a record inside state 4 or 2 with no clip set in view**: `t` is not
+  in the player or body regions. It must come from an oracle, here the
+  `timers` region. In the one-step pairs of section 8 that is every pair in
+  state 4 (2759, 3562, 3621) and in state 2 (1453, 1868, 1882). In
+  states 5 and 6 it is none.
 
 ## 4. The board update in mode 4
 

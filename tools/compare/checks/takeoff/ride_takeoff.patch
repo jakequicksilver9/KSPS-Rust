@@ -374,9 +374,9 @@
 +            tr.t = 0.0;
 +            tr.elapsed = 0.0;
 +            tr.blend = blend;
-+            // MEASURED: flags 0x1211 | 4 (looped) | 0x800 (blend > 0); lc -1 when looped.
++            // MEASURED: flags 0x1211 | 4 (looped) | 0x800 (blend > 0); laps -1 on every set.
 +            tr.flags = 0x1211 | if looped { 4 } else { 0 } | if blend > 0.0 { 0x800 } else { 0 };
-+            tr.lc = if looped { -1 } else { 0 };
++            tr.lc = -1;
 +            tr.active = true;
 +            match Self::clip_dur(id) {
 +                Some(d) => tr.dur = d,
