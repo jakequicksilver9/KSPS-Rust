@@ -40,6 +40,7 @@ tap's default, the session's active player); a record is
 | `wave` | globals `0x949840, 0x949698, 0x948ec0, 0x938758, 0x938754, 0x948cc8, 0x948cc0, 0x952a38, 0x952a2c, 0x90e3d4, 0x90e0b8, 0x684310, 0x952a20`, 4 bytes each, in this order | `52` | The `rw_*` wave globals (REAL_TAP.md, "The real wave"); `0x952a20` is the flag that negates the wave velocity. |
 | `view` | `0x953ff0` | `0x80` | The projection at `0x953ff0` and the view matrix at `0x954030` (REAL_TAP.md, "Is the picture mirrored?", found by a memory scan in a free surf). Measured here: the recorded projection reads m00 1.376, m11 1.835, as there. |
 | `wave2` | the entries below, in this order | `0x6b78` | What the surface query reads beyond `wave`: the ranges of WAVE_QUERY.md "Missing from the snapshot", in its order, then the query tap's copy of the request. Files recorded before it have no `wave2` region; readers must treat it as optional (`WaveGlobals::extra`). |
+| `timers` | the entries below, in this order | `0x190` | The animation controllers of channel 0 of the rider node and of the board node (TAKEOFF.md section 3): the stand-up timer and the respawn delay. Heap objects reached through pointers. Files recorded before it have no `timers` region; readers must treat it as optional (`Frame::timers`). |
 
 ### The `wave2` region
 
@@ -156,6 +157,27 @@ Never changed in those runs: `iter_cap`, both counts, `render_rows`,
 `wave_index`, `ripple_enable`, `grid_box`, the knots and splines,
 `ride_*`, `t_star`, `ripple`, `mode_ptrs`, `mode_4`, `mode_5`,
 `mode_enables`, `wavedata`, `veto_flag`. `rw_stage` stayed 0 in both runs.
+
+### The `timers` region
+
+| offset | name | base | size | what |
+|--------|------|------|------|------|
+| `0x0` | `node_ptr` | `*(player+0x08)` | 4 | the rider node |
+| `0x4` | `track_ptr` | `*(node+0xdc)` | 4 | its channel-0 animation controller (0 if `node_ptr` is 0) |
+| `0x8` | `track` | `[track_ptr]` | `0xc0` | the controller: `+0x48` time, `+0x4c` step, `+0x50` end, `+0x54` speed, `+0x58` blend duration, `+0x5c` elapsed, `+0x60` flags, `+0x64` laps (TAKEOFF.md 3.1). Zeros when the pointer is 0 |
+| `0xc8` | `board_ptr` | `*(player+0xe1c)` | 4 | the board node |
+| `0xcc` | `board_track_ptr` | `*(board+0xdc)` | 4 | its channel-0 controller |
+| `0xd0` | `board_track` | `[board_track_ptr]` | `0xc0` | as `track` |
+
+The controller is what `FUN_004cd070` ("the clip has ended") reads, so it
+times state 4, the stand-up, the wipe-out phases and the respawn (TAKEOFF.md,
+LIMITS.md section 4.4). The world update advances it after the player update
+(`0x40bd20` from `0x5283d0`), so a record holds the time after the frame's
+advance. Measured on the three `takeoff_*_1.snap`: both pointers non-null and
+the rider controller active on every record; a port that carries the
+controller forward from one record predicts the next record's time exactly
+on every take-off pair (TAKEOFF.md section 8). The `0xc0` size covers the
+fields read (to `+0x65`) with margin; the bytes past them are not used.
 
 ### What a record means (`snap_real.py`)
 

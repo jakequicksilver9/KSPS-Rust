@@ -1,0 +1,644 @@
+# The take-off: prone, paddling, the stand-up and the F-release jump
+
+What one game frame does to the rider from the respawn to the first riding
+state:
+
+| state | mode | what |
+|---|---|---|
+| `0x4` | 4 | prone, just respawned: waits for its clip |
+| `0x5` | 4 | prone, lying still (steers; F stands up) |
+| `0x6` | 4 | paddling (steers, pushes; F stands up) |
+| `0x2` | 2 | the stand-up (the take-off) |
+| `0xe` | 2 | the F-release jump (entry only; see section 5) |
+
+Plus the hidden timer that ends `0x4` and `0x2`: the animation controller.
+It also times the respawn (LIMITS.md section 4.4).
+
+Read out of `kspsOLD.exe` (PE timestamp `0x3f40da1b`) with capstone. Checked
+against `captures/compare/snap/takeoff_<beach>_1.snap` (section 8), which were
+recorded with the new `timers` region (section 3). Prose and formulas only.
+
+Every statement is **measured** (read in the binary, and where it says so,
+checked against the recordings) unless it is marked *inference*. Offsets are
+into the player object `P` unless another base is named; `M = P+0x36c` is the
+motion object, as in RIDER_STEP.md. The control ids are RIDER_STEP.md's:
+`0xcb` stick_x, `0xcc` stick_y (Up = -1), `0xba`/`0xce`/`0xcf` F, `0xc9` G,
+`0xcd` J.
+
+## 1. Frame order
+
+The frame order is RIDER_STEP.md section 1: input, the wave tick, the state
+machine `FUN_004d6f30(h)`, the body's RK4 step, the board update
+`FUN_004b2480`, then `FUN_004d7500`. Two things are added here.
+
+1. **The state machine dispatches on the mode** `0x34` through the jump
+   table `0x4d740c` (index mode - 1). Mode 2 is the riding handler
+   `FUN_004cf580`; **mode 4 is the prone handler `FUN_004cdd00`**. The table
+   is not in address order: 1 `0x4d9e40`, 2 `0x4cf580`, 3 `0x4d6ae0`
+   (wipe-out, LIMITS.md), 4 `0x4cdd00`, 5 `0x4ce8a0`, 6 `0x4d48d0`, 7
+   `0x4da5f0`, 8 `0x4d61a0`. The loop chains handlers until one sets the
+   done byte `0x1844`, so a frame can run mode 4 and then mode 2 (section 2).
+2. **The animation controller advances after the player update.** The world
+   update calls `0x40bd20` on every scene node's controller at `0x5283d0`,
+   after the player's vtable call (`0x52832e`). So a handler sees the
+   controller's time of record N: a clip that ends at frame N+1 is seen as
+   ended one frame later (example 4).
+
+The step from N to N+1 uses N+1's inputs, `h` and wave globals, and N's
+buttons as the previous buttons, as in RIDER_STEP.md.
+
+## 2. The prone handler `FUN_004cdd00` (mode 4)
+
+Every pass, in order:
+
+- If `0x38` (mode_copy) differs from the mode: `0x18e4 := 1`, `0x1878 := 0`,
+  `0x184c := 0`, the second clip channel reset, byte `*(P+8)+0x94 := 1`.
+- `0x38 := mode`; bytes `0x45f`, `0x461 := 0`.
+- **upside** := the board node's world row 1, `y < 0.34` (`0x669fa4`).
+- maneuver `0xdd4 := 0x14`; `lean_max 0x448 := P+0x440`;
+  `turn_scale 0x44c := P+0x444` (the prone lean set).
+- If byte `0x1001`: `0x18e4 := 0`, `0x18dc := 0`.
+- sm_clock `0x15dc := 0`.
+- Dispatch on the state through the jump table at `0x4ce88c`: 3 at
+  `0x4ce847`, 4 at `0x4ce7dd`, 5 at `0x4cde20`, 6 at `0x4ce1ff`, 7 at
+  `0x4ce5c7`.
+
+"Entry" below means `state != 0x30` (base_state). "Clip `c`" is
+`FUN_004ccc70(c, blend, looped, 0, 0)` (section 3.2); "clip2" is
+`FUN_004ccdf0`, the second channel, which nothing here reads back.
+
+### State `0x4` (`0x4ce7dd`): waiting for the clip
+
+- Entry: a sound unless `FUN_004db4b0`; clip `0x18d4` (blend 0, not
+  looped), clip2 `0x18d8`; `0x15b0 := 0`.
+- `0x30 := state`.
+- **If the clip has ended** (`FUN_004cd070`, section 3.3): state 5, and the
+  handler returns *without* setting done, so state 5 runs in the same frame.
+- Otherwise done.
+
+It reads no input and runs no crash test. After a respawn the entry does
+not run: the respawn leaves `0x30 = 4` (measured: the first state-4 record
+of each respawn has `0x30 = 4`, clip id `0x210 = 0x144`, and the controller
+already playing). The clip playing is the one the wipe-out handler started
+when its last clip ended (`0x4d6dbb..0x4d6e07`): **`0x143`** (and
+`0x18d4 := 0x144`, `0x18d8 := 0x60`) after wipe clip `0x142`, else
+**`0x146`** (`0x18d4 := 0x147`, `0x18d8 := 0x5f`). The respawn's
+`FUN_004cbf80` writes the label `0x210 := 0x144` (`0x4cc0a4`) without
+touching the controller. So state 4 lasts until `0x143` (2.6 s) or `0x146`
+(2.3333 s) ends: **this is the hidden stand-up timer**. Measured: every
+`0x4 -> 0x5/0x6/0x2` exit (68 in the three files) is in the step after the
+record whose controller time first reaches the clip's end.
+
+### State `0x5` (`0x4cde20`): lying still
+
+- Entry: `0x15b0 := 0`; clip `0xff` (blend 0, looped), clip2 `0x59`; the
+  board node's controller `+0x58 := 0` (`*(P+0xe1c)` channel 0).
+- `0x30 := state`.
+- `fwd` = `(0,0,1)` through the board node's world matrix, `y := 0`,
+  normalised (when its length is above 1e-5).
+- `bl` := marker `0x2b`'s z < the body's z.
+- **F held** (`0xba`): **the take-off** (section 2.1); skip to the tail.
+- Else, if `bl`, G held, `fwd.z > 0.707` and the session gate
+  (`[*0x71bff4 + 0xe4] <= 1` or `[*0x71bff4 + 0xe0] != 0`): state 7; skip
+  to the tail.
+- Else, if `stick_x != 0`:
+  - `FUN_004cd8a0`: `0x15c8 := clamp(stick_x)`, `0x15cc := |0x15c8|`;
+  - `M+0xa68 := 0x14`; `M+0xdc := M+0xd4`, `M+0xe0 := M+0xd8`;
+  - the stick clip: if `0x15c8 > 0` and `0x210 != 0x103`, clip `0x103`
+    (`0x102` when `0x190c != 0`), clip2 `0x5d` (`0x5c`); if `0x15c8 <= 0` and
+    `0x210 != 0x102`, clip `0x102` (`0x103` when `0x190c != 0`), clip2 `0x5c`
+    (`0x5d`). Blend 0.3, looped;
+  - turn(4 if `0x15c8 > 0` else 5, `0x15cc`, h, 4.5) (RIDER_STEP.md's turn,
+    with the prone lean set).
+- Else: clip `0xff` (blend 0.3, looped) unless `0x210` is already `0xff`;
+  turn(4, 0, h, 4.5).
+- After either turn: **`stick_y != 0` -> state 6** (no chain: state 6 runs
+  next frame).
+- Tail (`0x4ce169`): if upside, crash `0xa` (`FUN_004b0520`); else if the
+  zone is 5 or `0xc`, crash `0xb`. Done.
+
+### State `0x6` (`0x4ce1ff`): paddling
+
+- Entry: clip `0x100`, clip2 `0x5a` if `clamp(stick_y) < 0` (Up); else clip
+  `0x101`, clip2 `0x5b`. Blend 0.3, looped.
+- `0x30 := state`.
+- **F held**: the take-off (section 2.1), and `M+0x18 := 0`; skip to the
+  tail.
+- Else the G branch of state 5 (state 7).
+- Else the turn of state 5 **without the stick clips** (state 6 sets no clip
+  here).
+- Then:
+  - `stick_y != 0`: `0x15c8 := clamp(stick_y)`; the push
+    `M+0x18 := +0.25 · M+4` for Up (`stick_y < 0`), `-0.25 · M+4` for Down.
+    `M+4 = 17`, so ±4.25.
+  - `stick_y == 0`: `M+0x18 := -0.25 · M+4` (-4.25), clip `0xff` (blend 0.3,
+    looped), clip2 `0x59`, `0x15b0 := 0`, state 5, `0x30 := 5`.
+- Tail (`0x4ce525`): if `[0x6ecfdc] != 0`, done (0 in the image); else the
+  tail of state 5.
+
+The push goes through the board update (section 4) as `c · M+0x18`, `c` the
+heading.
+
+### States `0x3` and `0x7` (read, not recorded)
+
+- **`0x3`** (`0x4ce847`): entry clip `0xa` (blend 0.3); when it ends, state
+  5. Not seen in the recordings.
+- **`0x7`** (`0x4ce5c7`, from the G branch): timer `0x195c` and clips
+  `0xf7`, `0xf8`, `0xf9`, then back to 5 with clip `0xff`. Not ported; not
+  seen in the recordings (the steering never holds G prone).
+
+### 2.1 The take-off (`0x4cde9f..`, `0x4ce25f..`)
+
+On F held in state 5 or 6:
+
+- `0x2c := 2`, `0x34 := 2`;
+- `0x168 := trunc(3 · ratio)` (`FUN_004cdc10`), `0x16c := (0x168 >= 5)`
+  (`0x669fa0` = 5);
+- if `0x168 < 5`, the score call `FUN_004cd2a0(0)`.
+
+The handler then sets done. The stand-up handler first runs in the next
+frame; this frame's board update already runs in mode 2 (example 3).
+
+**The ratio** `FUN_004cdc10`:
+
+```
+sp   = surface_point (P+0xdf4..0xdfc)
+d    = max(0, sp.z - node.z)            node = the board node's world translation
+v    = sp.z - marker[0x11].z            (doubled when the level index is 6)
+ratio = d / v
+```
+
+Measured: `0x168` predicted on 67/67 take-offs (Sebastian 19, Wave House 24,
+Trestles 24), values 0..6.
+
+## 3. The hidden timer: the animation controller
+
+### 3.1 Where it lives
+
+Channel 0 of the rider node's animation:
+
+```
+node       = *(P+0x08)
+controller = *(node + 0xdc)              FUN_00422af0(node, 0)
+```
+
+`FUN_00422af0` returns null unless bit 4 of byte `controller+4` is set. Fields
+(LIMITS.md section 4.4 has the same list):
+
+| offset | meaning |
+|---|---|
+| `+0x48` | time `t` |
+| `+0x4c` | the last step `dt` |
+| `+0x50` | the clip's end `dur` |
+| `+0x54` | speed (1.0 in every record) |
+| `+0x58` | blend duration |
+| `+0x5c` | elapsed |
+| `+0x60` | flags: 4 looped, 2 reverse, `0x400` wrapped this step, `0x800` blend check, `0x40` frozen |
+| `+0x64` | laps left (i16, -1 = endless) |
+
+The board has its own node `*(P+0xe1c)`, with a controller at the same
+place; state 5 writes its `+0x58`.
+
+It is on the heap, outside every earlier region. **The `timers` region**
+(SNAPSHOT.md) records both controllers at each stop: `node_ptr`,
+`track_ptr`, the controller's `0xc0` bytes, then the same for the board.
+
+**The respawn delay** is not a separate timer. `wipe_timer` (`P+0xda8`)
+counts up while wiped, and `wipe_limit` (`P+0xdac`) is 50 from the crash
+until `FUN_004b04f0` zeroes it when the last wipe clip ends (LIMITS.md
+section 4). So the delay is the wipe-out clip chain on this same
+controller. Both counters are in the player region.
+
+### 3.2 What sets it: `FUN_004ccc70(id, blend, looped, a4, a5)`
+
+- `P+0x210 := id` (the clip id; u16), byte `0x214 := 1` (`-1` when `a5`),
+  byte `0x215`;
+- `FUN_00422850` loads clip `*(0x669f24) + id·8` into channel 0. That sets
+  `t := 0`, `elapsed := 0`, `dur` from the clip, and the flags.
+- The blend duration `+0x58` (measured: equal to `blend` after every set).
+
+Measured, after every set in the recordings:
+
+- flags = `0x1211`, `| 4` when looped, `| 0x800` when `blend > 0`;
+- laps -1 when looped, else 0.
+
+**The durations come from the clip data**, not the code. The clip table
+`*(0x669f24)` is filled at load time. The rebuild has not located the
+lengths in the shipped files (LIMITS.md: manifest 0 of the `.RPL` files
+names the clip ids). Measured in the recordings (bit-exact f32, the same on
+every set at all three beaches):
+
+| clip | dur | where |
+|---|---|---|
+| `0x143` | 2.6 (`0x40266667`) | state 4 after wipe clip `0x142` |
+| `0x146` | 2.3333 (`0x40155556`) | state 4 otherwise |
+| `0xff` | 7.0 | state 5 (looped) |
+| `0x100` | 2.3333 | paddling Up (looped) |
+| `0x101` | 1.1667 (`0x3f955556`) | paddling Down (looped) |
+| `0x102`, `0x103` | 1.0 | state 5 steering (looped) |
+| `0x106` | 1.3333 (`0x3faaaaab`) | stand-up, `0x168 >= 3` |
+| `0x107`, `0x108`, `0x109` | 1.0 | stand-up, `0x168` 2 / below 2 |
+| `0x16a`..`0x16f` | 1.0, except `0x16d` 2.3333 | the stand clips after the take-off (looped) |
+
+### 3.3 What advances it: `0x40bd20(dt)`
+
+Called from the world update (`0x5283d0`) once per frame with `h`, after the
+player update:
+
+- `dt := h` (`+0x4c`); `elapsed += h`; flags `&= ~0x400`.
+- Unless `flags & 0x40`, or `FUN_0040c7d0`, or `dur <= 0.01`:
+  - forward (`flags & 2` clear): `t += h · speed`. If looped and `t > dur`
+    and laps is -1 or above 0: `t -= dur` while `t > dur`; `flags |= 0x400`;
+    laps `-= 1` when above 0;
+  - reverse: `t -= h · speed`, wrapping at 0 (not seen).
+
+The step is scaled by the node's time-scale object at node`+0xc4`. It was
+null when probed live, so the factor is 1 (*inference* for the recordings:
+the controller's time is predicted exactly on every pair with factor 1).
+
+### 3.4 "The clip has ended": `FUN_004cd070`
+
+On channel 0 (`FUN_00422af0(P+8, 0)`):
+
+- no controller: ended;
+- looped and laps -1 or above 0: **not** ended (an endless loop never ends);
+- forward: ended when `t >= dur`; reverse: when `t <= 0`;
+- with `0x800`: also needs `elapsed >= blend`.
+
+### 3.5 The momentum in the respawn record
+
+LIMITS.md section 4.1 leaves open why the respawn record has momentum
+(Sebastian `(2.064, 0, 0.064)`) when the respawn `FUN_004b0110` sets it to 0.
+It is **one mode-4 force step from zero momentum, in the respawn frame
+itself**:
+
+1. The respawn runs inside the wiped board update (LIMITS.md section 1,
+   item 3). It zeroes the momentum, sets mode 4, state 4 and steer_mode 0,
+   and puts the rider at the respawn point with `R = Ry(π)`.
+2. The same board update then goes on to the general path with mode 4:
+   the query at the new point gives the water velocity `w`, and section 4's
+   mode-4 force applies with `v = 0`, so `vr = -w`, **without** the
+   `+0.5 w.x` of mode 2 (`[0x6ecee8]` is 0), and with keel and drag factors
+   **5**.
+3. The momentum is `h · 0.6045 · F`, then projected on the surface.
+
+With `R` exactly `Ry(π)` the heading is `c = (0, 0, -1)`. Then:
+
+```
+keel  = 7.2 · 5 · (w.x, 0, 0)          (vr minus its part along c)
+drag  = 0.25 · 5 · w
+F.x   = (36 + 1.25) · w.x,   F.z = 1.25 · w.z
+mom   = F · 0.6045 / 60
+```
+
+Sebastian, `w = (5.5, 0, 5.0)`: `mom = (2.0641, 0, 0.0630)`. Recorded
+(frame 896026): `(2.064725, 0, 0.06298178)`. Wave House and Trestles:
+`(4.1292, 0, 0.1562)` and `(4.1036, 0, 0.1058)`, recorded `(4.12919, 0,
+0.16174)` (frame 3826) and `(4.10403, 0, 0.10579)` (frame 4781).
+
+Measured: running the port's mode-4 board update from the respawn record
+with the momentum zeroed and `R := Ry(π)` gives the recorded momentum to
+within 2.9e-2 on all 70 respawns (19, 25, 26). Task 1's
+estimate, ten times too small, matches leaving out the factor 5 on keel and
+drag. The residual is not explained. *Inference*: the respawn matrix is
+`Ry(π)` applied to the matrix at `0x6e6668`, which is not the identity (the
+recorded `R` after the frame is tilted by about 0.014 rad). That changes `c`
+and so the split between keel and drag.
+
+## 4. The board update in mode 4
+
+The board update is RIDER_STEP.md section 3, with these differences when the
+mode is 4 (each read in `FUN_004b2480` and checked by the one-step results
+of section 8):
+
+| term | mode 2 | mode 4 |
+|---|---|---|
+| gravity `g` | beach row (61 at Sebastian) | **5** (`0x62e410`); the lift `|u.y| · g` uses it too |
+| push factor `k_push` | 3 / 4.5 when `bl` | 1 |
+| boundary push | yes | none |
+| `vr.x += k · w.x` | `k = 0.5` | `k = [0x6ecee8]`, 0 in the image (bss) |
+| keel `L74`, drag `L60` | ramp / 0.22 | **5** (`0x668310`, `0x668314`), doubled when `bl` (zone `0xa`, or zone 9 with marker `0x28` ahead) |
+| clamps on `L60`, `L74` | yes | the same |
+| pump | yes | none |
+| forward assist | zones 4, `0xe` / upright | none |
+| the lip routine | yes | gated off (also in states 2 and `0xe`) |
+
+The query, the placement, the orientation rebuild, the node mirror and the
+lean are unchanged. The lean target uses the prone lean set (`0x440`,
+`0x444`) that the handler copied.
+
+## 5. Mode 2 on the way up
+
+### 5.1 The prologue's resets when the mode changes (`0x4cf5c2..0x4cf638`)
+
+On the first mode-2 pass after mode 4 (`0x38 != 2`):
+
+- `FUN_004f1c80(P+0x120c)`;
+- if `0x30 != 0x11`: `FUN_004f10a0(P+0xe2c)`, `0x15d8 := 0`, `0x1827 := 0`;
+- bytes `0x180`, `0x181 := 1`; `0x17c := 1.0`; `0x1848 := 10.0`;
+- steer_mode `0xd14 := 0` unless the state is `0xe` or `0xd`;
+- `0x18dc := 0`, byte `0x18e4 := 0`, byte `0x218 := 0`.
+
+Then, on every pass: `0x15b0 := 1`; bytes `0x45f`, `0x460`, `0x461 := 0`;
+the jump test (5.3); the rest of RIDER_STEP.md's prologue.
+
+### 5.2 State `0x2` (`0x4cfe88`): the stand-up
+
+- Entry: a sound; the clip by `0x168`: `>= 3` -> `0x106` (clip2 `0x62`); 2 ->
+  `0x107` (`0x63`); else `0x109` (`0x65`) when the board node's world row
+  2 `z >= 0`, `0x108` (`0x64`) otherwise. Blend 0.3, not looped.
+- Every frame: `0x30 := state`; turn(4, 0, h, 4.5);
+  push `M+0x18 := 0.05 · M+4` (0.85); done.
+- **When the clip has ended**:
+  - if `0x16c` and `trunc(3 · ratio) >= 5` (ratio recomputed now): state
+    `0x56`, done cleared, chain. Not seen; `0x56` is not read.
+  - else, if `0x16c`, the score call `FUN_004cd2a0(1)`;
+  - `FUN_004f10a0(P+0xe2c)`; state `0x4a`, mode 2, `0x15b0 := 1`;
+  - **the stand clip** `FUN_004db360` (blend 0.3, looped), clip2 0.
+
+**The stand clip `FUN_004db360`**: `0x19cc := 0x19cc + 1`, wrapping to 0
+past 2. Then:
+
+- zone 9 with marker `0x28` at or below the node: a per-beach choice through
+  the session table `0x6e9994 + 0x214·level` (`0x6d` or `0x74`, else
+  `P+0x68`). Not seen; not ported;
+- zone 5, `0xc`, `0xb`, 3 or 0: `P[0x60 + 4·i]`;
+- else `P[0x54 + 4·i]`.
+
+`i` is the new `0x19cc`. `P+0x54..0x68` hold `0x16a..0x16f` in every record.
+
+The stand-up exits seen, all predicted: `0x2 -> 0x4a` (64), `0x2 -> 0x53`
+(1, Sebastian) and `0x2 -> 0x54` (2, Trestles), the last two from the board
+update's crash test (LIMITS.md).
+
+### 5.3 The jump test (`0x4cf6bd..0x4cfab6`)
+
+Locals, from N+1's buttons and N's buttons:
+
+- `J`, `F`, `G` held; `Fc` = F changed (`FUN_004c8ca0`);
+- `cl` = `FUN_004b2250`: `(node - (m17 + 1.0·(m1c - m17))) · A < 0` and
+  `(node - m14) · A > 0`. `A` = `P+0xe00`, `m*` the markers `0x17`, `0x1c`,
+  `0x14`; the 1.0 is `[0x668304]`;
+- `bl` = `(momentum / mass) · e > -1.1`, with `e` = `P+0xe0c..0xe14`;
+- `b1b`, only on an F release (`Fc` and not `F`): with `u` the board node's
+  world row 1, `n = normalise(e - (u·e) u)`; true when
+  `(node - surface_point) · n > -2.5` and the zone is 0, 3, 5, `0xb` or
+  `0xc`.
+
+Then:
+
+1. State `0xe` and not `cl`: state `0xf`, an impulse `-2 · (0,0,1) · mass`
+   (`FUN_0040f010`), `0xd14 := 0`, `0x1924 := -1`.
+2. Else, if `bl`, `b1b`, `cl`, not F, not G, not J, `0x15d8 == 0`, `Fc`,
+   and the state is not 2 or `0x57`: **state `0xe`**. If `0xd14 != 2`:
+   `0x1924 := -1`, `FUN_004cd4a0(P, (1,0,0))`, `FUN_004f10a0`,
+   `FUN_004b5ed0(M, 0)`, `0x194c := 0`. Then `0xd14 := 2`.
+3. Else `0x1958 += h` when the state is not `0x35`/`0x14` and `b1b`, `cl`,
+   and none of F, G, J; otherwise `0x1958 := 0`.
+
+Measured: over the F releases outside the prone states (Sebastian 35, Wave
+House 35, Trestles 33), the test predicts `0xe` on every pair that goes to
+`0xe` (3, 1, 1) and on no other. A small sample: the steering taps F while
+riding, and most releases fail `cl` or `b1b`.
+
+### 5.4 State `0xe` (read in part; not ported)
+
+- J -> state `0x23`, mode 5.
+- `0x1954` accumulates `h` while the stick is held; past 0.15 s, state
+  `0x30` (F held) or `0x32`, with an impulse `-4 · (0,0,1) · mass`.
+- Clip `0xe0` ended -> clip `0x1928`.
+- Clip ended (`0x4d0b6b`) -> `0x4a`.
+- A marker-`0x15` distance test (25) -> `0xf` through `FUN_004cd410`.
+
+`0xe` runs with steer_mode 2, so the board update takes
+`FUN_004b50e0` instead of the general path (LIMITS.md section 1). That path
+is not read. So `0xe` is ported up to its entry only.
+
+## 6. Fields read and written
+
+| state | reads | writes |
+|---|---|---|
+| mode-4 pass | `0x34`, `0x38`, `0x1001`, `0x440`, `0x444`, the board node's world rows | `0x38`, `0x45f`, `0x461`, `0xdd4`, `0x448`, `0x44c`, `0x15dc`; on a mode change `0x18e4`, `0x1878`, `0x184c` |
+| `0x4` | `0x30`, `0x18d4`, `0x18d8`, the controller | `0x30`, `0x2c`, `0x15b0`, `0x210`, the controller |
+| `0x5` | F, G, stick, `0x30`, `0x190c`, `0x210`, marker `0x2b`, body z, the board node | `0x30`, `0x2c`, `0x34`, `0x15b0`, `0x15c8`, `0x15cc`, `M+0xa68`, `M+0xdc`, `M+0xe0`, `0x210`, `0x168`, `0x16c`, the controllers, turn's writes |
+| `0x6` | as `0x5`, plus `M+4` | as `0x5`, plus `M+0x18` |
+| `0x2` | `0x30`, `0x168`, `0x16c`, `0x19cc`, `P+0x54..0x68`, zone, the controller, `M+4` | `0x30`, `0x2c`, `0x34`, `0x15b0`, `0x19cc`, `0x210`, `M+0x18`, turn's writes |
+| jump test | J, F, G, `0xe0c..0xe14`, `0xe00`, `0x15d8`, markers `0x14`, `0x17`, `0x1c`, zone, `surface_point` | `0x2c`, `0xd14`, `0x1924`, `0x194c`, `0x1958` |
+
+## 7. Reads outside the snapshot (ORACLE-FED)
+
+| what | where | holds | here |
+|---|---|---|---|
+| the animation controller | `*(*(P+8)+0xdc)` | the stand-up timer and the respawn delay | **now recorded** (`timers` region) |
+| clip lengths | `*(0x669f24) + id·8` | `dur` on every clip set | measured table (3.2); not found in the shipped data |
+| marker `0x11`, `0x2b`, `0x14`, `0x17`, `0x1c` | `wave2` `markers` | the ratio, `bl`, `cl` | in the snapshot |
+| session words | `*0x71bff4 + 0xe0`, `+0xe4` | state 7's gate | single player: not read |
+| `[0x6ecee8]`, `[0x6ecfdc]` | `.bss` | mode-4 `vr.x`; state 6's tail | 0 |
+| the score `FUN_004cd2a0` | | the take-off score | no effect on the rider |
+
+## 8. Verification and worked examples
+
+### The recordings
+
+`coverage_real.py --takeoff` drives the rider round respawn -> prone ->
+stand-up -> riding -> wipe-out with `TakeoffSteer`. Prone, it draws a random
+plan of one or two segments, each 10..90 frames of nothing, Up, Up+Left/Right,
+Left, Right or Down, then F for 1..30 frames. Standing, it holds random keys
+(nothing, Left, Right, Up, J, F). Riding, it holds random arrows with F taps,
+then Down with a turn until the wipe-out. It records every stop in the
+take-off states, the 20 stops after them and the last 30 of each wipe-out.
+Nothing is placed or written apart from the idle-timer reset and the pause
+menu's J.
+
+| file | records | respawns | respawn -> stand-up cycles | size (NTFS-compressed after) |
+|---|---|---|---|---|
+| `takeoff_sebastian_1.snap` | 7457 | 19 | 18 | 274 MB |
+| `takeoff_wavehouse_1.snap` | 8175 | 25 | 24 | 300 MB (cap) |
+| `takeoff_trestles_1.snap` | 8181 | 26 | 24 | 300 MB (cap) |
+
+Sebastian's run was cut short (the machine restarted under it) at 18 cycles,
+below the 20 asked. Every record has `wave2` and `timers`.
+
+### What is predicted, and what is fed
+
+The scratch port (`ride.rs` plus this document's handlers; not committed,
+section 9) steps record N to N+1 with:
+
+- record N: the player, body and node regions, and the controller from
+  `timers`;
+- record N+1: inputs, `h`, the wave globals (`wave`, `wave2`);
+- N's buttons as the previous buttons;
+- the wave query run by the port (`surface.rs`) from `wave2`, **no oracle**;
+- the clip lengths of 3.2's table.
+
+Nothing else is read from N+1. Pairs: consecutive frames, state(N) in 2, 4,
+5, 6.
+
+**One step** (record N reloaded at every step):
+
+| beach | state | pairs | next state | position max | momentum max | orientation max | lean | controller `t` |
+|---|---|---|---|---|---|---|---|---|
+| Sebastian | `0x2` | 1453 | 1453 | 1.9e-6 | 2.1e-6 | 8.8e-7 | exact | exact |
+| | `0x4` | 2759 | 2759 | 1.4e-6 | 4.4e-16 | 5.5e-12 | exact | exact |
+| | `0x5` | 521 | 521 | 1.2e-6 | 1.5e-6 | 1.4e-8 | exact | exact |
+| | `0x6` | 685 | 685 | 9.5e-7 | 1.7e-6 | 1.9e-6 | exact | exact |
+| Wave House | `0x2` | 1868 | 1868 | 3.8e-6 | 2.1e-6 | 4.2e-7 | exact | exact |
+| | `0x4` | 3562 | 3562 | 1.9e-6 | 2.3e-13 | 7.3e-12 | exact | exact |
+| | `0x5` | 646 | 646 | 1.4e-6 | 1.4e-6 | 6.7e-8 | exact | exact |
+| | `0x6` | 733 | 733 | 3.8e-6 | 1.4e-6 | 8.4e-8 | exact | exact |
+| Trestles | `0x2` | 1882 | 1882 | 3.1e-6 | 2.2e-6 | 1.6e-6 | exact | exact |
+| | `0x4` | 3621 | 3621 | 3.8e-6 | 1.7e-13 | 1.5e-11 | exact | exact |
+| | `0x5` | 160 | 160 | 1.9e-6 | 6.7e-7 | 6.2e-9 | exact | exact |
+| | `0x6` | 998 | 998 | 2.9e-6 | 2.1e-6 | 1.9e-6 | exact | exact |
+
+Transitions, all predicted: `0x4 -> 0x5`, `0x4 -> 0x6` (4, 5 and 6 in one
+frame), `0x4 -> 0x2` (4, 5, then F), `0x5 -> 0x2`, `0x5 -> 0x6`, `0x6 ->
+0x2`, `0x6 -> 0x5`, `0x6 -> 0x54` (the tail's crash), `0x2 -> 0x4a`, `0x2
+-> 0x53`, `0x2 -> 0x54`. `0x168` at the take-off: 67/67.
+
+**Multi-frame.** Everything is carried from the prediction: the player,
+body and node fields and the controller (time, end, blend, elapsed, flags,
+laps; a new clip takes 3.2's length). Only N+1's inputs, `h` and wave
+globals are read.
+
+- Chains of 60 (disjoint, from every record in 2, 4, 5, 6, ending when the
+  real rider leaves those states): Sebastian 101 chains, 5417 steps; Wave
+  House 123 chains, 6753 steps; Trestles 122 chains, 6654 steps. **No state
+  mismatch.** Sebastian and Wave House: position max 1.5e-5, momentum max
+  5.7e-5. Trestles: position max 9.0e-4, momentum max 6.6e-3, from the one
+  stand-up below (p95 2.7e-6 and 3.8e-6).
+- **Whole cycles**, from the respawn record (state 4) to the first `0x4a`
+  record, 98..374 steps each, 68 cycles. Every state is on the real frame
+  in every cycle. Sebastian: 17 reach `0x4a`, 1 `0x53`, 1 crashes `0x6 ->
+  0x54`. Wave House: 24 reach `0x4a` (the 25th runs off the file's end).
+  Trestles: 22 reach `0x4a`, 3 crash to `0x54` (the crash step itself is
+  LIMITS.md's and is not scored). Lean and the controller's time are exact
+  throughout.
+
+  | | Sebastian | Wave House | Trestles |
+  |---|---|---|---|
+  | cycles to `0x4a` with momentum max < 1e-4 | 15 / 17 | 19 / 24 | 20 / 22 |
+  | median of the per-cycle momentum maxima | 9.6e-6 | 1.1e-5 | 7.7e-6 |
+  | prone part (4, 5, 6): position / momentum max | 2.2e-5 / 2.4e-5 | 1.1e-5 / 1.9e-5 | 2.4e-5 / 5.3e-5 |
+  | stand-up (2): position / momentum max | 6.0e-5 / 1.7e-4 | 7.1e-5 / 2.2e-4 | 8.1e-4 / 8.6e-3 |
+
+  The error grows in the stand-up (mode 2, `g = 61`, 80 frames on the face
+  with no steering), not in the prone part. One-step it is exact, so this is
+  the amplification of float rounding along the face; one Trestles cycle
+  (respawn at frame 7724) reaches 1e-4 at its 213th step and 8.6e-3 by the
+  `0x4a` exit, with the state still right.
+
+### Worked examples
+
+All from `takeoff_sebastian_1.snap`; `h = 0.016666668` (the fixed step);
+`m = 1`; `stat · S = 0.93 · 0.65 = 0.6045`; `M+4 = 17`. Numbers are the
+recorded float32 values. Every output below equals the recorded one exactly.
+
+**Example 1: the hidden timer ends, `0x4 -> 0x6`, frames 900510 -> 900511.**
+
+Record N (900510): state 4, `0x30 = 4`, mode 4; the controller
+`t = 2.3499985`, `dur = 2.3333335` (clip `0x146`), flags `0x1211`, laps -1
+(not looped, so laps is not read). N+1's input: stick `(1, -1)` (Right+Up),
+no buttons. The previous record had `t = 2.3333318 < dur`, so state 4 held
+there.
+
+- State 4: the clip has ended (`2.3499985 >= 2.3333335`) -> state 5, no
+  done.
+- State 5, entry: clip `0xff` (blend 0, looped), `0x15b0 := 0`.
+  `stick_x = 1`: `0x15c8 := 1`, so the stick clip: `0x210 = 0xff != 0x103`,
+  `0x190c = 0` -> clip `0x103` (blend 0.3, looped). Turn(4, 1).
+  `stick_y = -1 != 0` -> state 6. Not upside, zone 14: done.
+- The controller after the frame: clip `0x103`, `t = 0.016666668`,
+  `dur = 1.0`, blend 0.3, flags `0x1a15`. Recorded: the same.
+- Board update, mode 4: push 0 (state 6 has not run yet);
+  `g = 5` and `lift = 5` cancel; `vr = (-0.0508399, 0, -2.3725502)`;
+  keel `(-0.6547656, 0, 0.0190544)` and drag `(0.0635499, 0, 2.9656878)`,
+  both with `L = 5`. Sum `(-0.5912157, 0, 2.9847422)`, times 0.6045 =
+  `(-0.3573899, 0, 1.8042766)`.
+- Momentum `(3.2002697, 0, 3.569669)` + h F = `(3.1943133, 0, 3.5997403)`.
+  Recorded: `(3.1943133, -7.65e-9, 3.5997403)`.
+- Lean `0 -> 0.026179943` (the turn's first step); `0x30 = 5`, state 6.
+  Recorded: the same.
+
+**Example 2: paddling, `0x6 -> 0x6`, frames 900520 -> 900521.**
+
+Record N: state 6, stick `(1, -1)`. `pos = (11.552128, -6.79e-9,
+-4.506298)`, `momentum = (2.7449389, -7.68e-9, 3.5801225)`, `R2 =
+(-0.28680784, 0, -0.95798814)`, lean 0.18899046, `0x15c8 = -1`, clip `0x100`
+at `t = 0.15`.
+
+- State 6: no F, no G. Turn(4, 1) with the prone lean set.
+  `stick_y = -1`: `0x15c8 := -1`; push `M+0x18 := 0.25 · 17 = 4.25`.
+- Board update: the heading `c = (-0.3145493, 0, -0.9492411)`; push
+  `c · 4.25 = (-1.3368345, 0, -4.0342746)`; `vr = (-0.6925597, 0,
+  -2.5448747)`; keel `(-4.8895082, 0, 1.6202344)`; drag `(0.8656996, 0,
+  3.1810932)`. Sum, with gravity and lift, `(-6.244494, -0.1764708,
+  1.0316653)`; times 0.6045 = `(-3.7747965, -0.1066766, 0.6236417)`.
+- Momentum after integration `(2.6820257, -0.001778, 3.5905166)`, projected
+  on `n = (0, 1, 0)` keeping the speed: `(2.6820261, -7.68e-9, 3.590517)`.
+  Recorded: `(2.6820261, -7.683412e-9, 3.590517)`.
+- Position `(11.597877, -6.92e-9, -4.4466295)`, lean 0.20099612, controller
+  `t = 0.16666667`. Recorded: the same.
+
+**Example 3: the take-off, `0x5 -> 0x2`, frames 897050 -> 897051.**
+
+Record N: state 5, `0x168 = 1`, `0x16c = 0`, clip `0x103` at `t = 0.05`;
+N+1's input: F, stick 0.
+
+- State 5: F held -> the take-off. `ratio = d / v` with
+  `d = 14.2847013`, `v = 6.8386269`: `2.0888259`; `0x168 := trunc(6.2665)
+  = 6`; `0x16c := 1`; no score call (`0x168 >= 5`). State 2, mode 2. The
+  tail: no crash. Done.
+- The board update runs in **mode 2**: `g = 61`, `L60 = L74 = 1`, push 0.
+  Force `(-9.8681698, -0.1950586, 3.3338974)`; momentum
+  `(3.0965192, 4.66e-10, 3.7176356)`. Recorded: the same.
+- `0x30` stays 5 (state 2's handler has not run); the controller keeps clip
+  `0x103` (`t = 0.06666667`). Recorded: the same.
+
+**Example 4: the stand-up ends, `0x2 -> 0x4a`, frames 900619 -> 900620.**
+
+Record N: state 2, `0x16c = 1`, `0x19cc = 0`, zone 6; the controller clip
+`0x106`, `t = 1.3499994`, `dur = 1.3333334`. The record before had
+`t = 1.3333328`, just short of the end.
+
+- Prologue (mode 2): no jump (no F release).
+- State 2: turn(4, 0); push 0.85; done. The clip has ended: `0x16c` set, the
+  ratio again `3.2518845 / 5.8697586 = 0.554`, `trunc(1.66) = 1 < 5`, so the
+  score call and state `0x4a`, mode 2, `0x15b0 := 1`. Stand clip:
+  `0x19cc := 1`; zone 6 is not in {5, `0xc`, `0xb`, 3, 0}, so
+  `P[0x54 + 4] = 0x16b`; clip `0x16b`, blend 0.3, looped.
+- Recorded N+1: state `0x4a`, clip `0x16b`, `0x19cc = 1`, the controller
+  `t = 0.016666668`, `dur = 1.0`, flags `0x1a15`; position
+  `(13.93449, -0.10942386, 5.2088)`, momentum `(1.8098433, 1.006239,
+  5.733081)`: all equal to the prediction.
+
+**Example 5: one whole cycle, frames 900370 -> 900620 (250 steps).**
+
+From the respawn record 900370 (state 4, clip `0x146` at
+`t = 0.016666668`), carried forward with nothing reloaded:
+
+- 140 steps in state 4 (the controller runs from 0.0167 to 2.3499985);
+- the exit to 6 at 900511 (example 1);
+- 27 steps paddling (Up+Right), F at 900538 (`0x168 = 5`, `0x16c = 1`);
+- 82 steps of stand-up, clip `0x106` from 900539;
+- `0x4a` at 900620 (example 4).
+
+Every state is on its real frame. Position error 0 on all 250 steps;
+momentum max 1.6e-6; lean and the controller's time exact.
+
+## 9. Not covered
+
+- **`0xe` after its entry**: the steer_mode-2 board path `FUN_004b50e0` is
+  not read. The `0xe -> 0xf` exit and `0xf` are not ported.
+- **States `0x3`, `0x7`, `0x56`**: read (`0x3`, `0x7`) or only named
+  (`0x56`); none occurs in the recordings.
+- **The clip lengths** are a measured table, not read from the shipped
+  data. A rebuild that meets a clip outside the table has no length.
+- **The respawn step** (`0x54 -> 0x4`) is LIMITS.md's (section 4). The
+  chains here start at the respawn record. Its momentum is explained to
+  within 2.9e-2 (section 3.5), not exactly.
+- **The session gate** of state 7 (two players) is not read.
+- **The zone-9 stand clip** (session table) is not ported.
+- The scratch port is not committed: this task's deliverable is the
+  account, the `timers` region and the recordings. The port is step 3 of
+  the plan.
