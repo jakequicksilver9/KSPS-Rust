@@ -75,6 +75,7 @@ fn main() {
                 wave: &next.wave,
                 oracle: None,
                 prev_buttons: prev.inputs.buttons,
+                prev_wave: Some(&prev.wave),
             };
             Some(step(pred, &next.inputs, next.h, &world))
         });

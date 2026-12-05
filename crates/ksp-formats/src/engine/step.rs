@@ -25,6 +25,12 @@ pub struct World<'a> {
     /// value with its previous poll (`FUN_00597640`, vtable `+0x14`/`+0x18`),
     /// and the recorder polls once per frame.
     pub prev_buttons: u32,
+    /// Record N's wave globals: the state the step starts from. The query
+    /// reads the global iteration cap `0x68455c` as it stands when the
+    /// query runs, which is record N's value (the query itself may change
+    /// it before record N+1 is taken); `surface::check_frame` does the same.
+    /// `None` falls back to `wave` (counted as `iter_cap:next-record`).
+    pub prev_wave: Option<&'a WaveGlobals>,
 }
 
 /// The rider state one step after `now`.
@@ -66,6 +72,7 @@ mod tests {
             wave: &f.wave,
             oracle: None,
             prev_buttons: 0,
+            prev_wave: None,
         };
         assert_eq!(step(&f.rider, &f.inputs, f.h, &w), f.rider);
     }

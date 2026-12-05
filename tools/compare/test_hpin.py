@@ -191,6 +191,28 @@ class HPinTest(unittest.TestCase):
         self.assertEqual(out[2], 3)
         self.assertEqual(code(m), ORIG)
 
+    def test_recover_detaches_when_threads_stall(self):
+        g, m = game(list(cr.H_PATCH))
+        log = []
+
+        class Tracer:
+            mem = m
+
+            def stop_all(self, deadline):
+                log.append(("stop",))
+                raise gamectl.GameStalled("stuck")
+
+            def peek(self, a):
+                return m.get(a, 1)[0]
+
+            def detach(self):
+                log.append(("detach",))
+                raise gamectl.GameStalled("still stuck")
+        with self.assertRaises(gamectl.GameStalled):
+            gamectl.recover_held(Tracer())
+        self.assertEqual(log, [("stop",), ("detach",)])
+        self.assertEqual(code(m), NEW, "nothing written")
+
     def test_unpin_h(self):
         g, m = game(list(cr.H_PATCH))
         self.assertEqual(cr.unpin_h(g), 3)

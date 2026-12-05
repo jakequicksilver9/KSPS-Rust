@@ -206,13 +206,32 @@ const FALLBACK_FRAMES: i32 = 15;
 const LEAN_TAU: f32 = 0.4;
 /// `0x6330e0`: the normalisation guard.
 const TINY: f32 = 1.0e-5;
-/// `0x66a26c`: the backward timer's scale (1.0 in the image; only a
-/// registration at `0x4e8f98` references it, no store).
+/// `0x66a26c`: the backward timer's scale, 1.0 in the image. Read only at
+/// `0x4b0efd`, `0x4b0f83` and `0x4b10ee`; no instruction stores to it. The
+/// one other reference, `push 0x66a26c` at `0x4e8f98`, registers it with a
+/// tuning slider (`FUN_004eebf0`, range 0..3, step 0.01), not a write.
+/// `FUN_004add10` does not touch it. Data agree: `0x53` starts at 0.65 s.
 const BACKWARD_SCALE: f32 = 1.0;
-/// The rider node sits this far up the board node's up axis (measured: the
-/// `node` region against `node2` on every riding record of
-/// `query_sebastian_1`, 6038 of 6056; the other 18 read 0.6152).
+/// `0x63363c`: riding backwards means `momentum . c < -0.96`.
+const BACKWARD_DOT: f32 = -0.96;
+/// `0x633610`, `0x633020`: the timer's crash (code 9) and `0x53` thresholds.
+const BACKWARD_CRASH: f32 = 1.3;
+const BACKWARD_TURN: f32 = 0.65;
+// FITTED: the rider node sits this far up the board node's up axis. It
+// stands in for the rider node's own local transform (a child of the board
+// node, set by the animation/skeleton system, not by the rider update; the
+// value is in neither the executable nor the update's code). Measured: the
+// `node` region against `node2` on every riding record of
+// `query_sebastian_1`, 6038 of 6056; the other 18 read 0.6152, which
+// suggests an animation-driven pose.
 const RIDER_NODE_UP: f32 = 0.61922;
+/// The board node's offset in the body frame, from the binary: `(0, 0.1, 0)`
+/// built on the stack at `0x4b24ca..0x4b24e0` and `(0, 0, 0.2)` in the
+/// global `0x6e2b28` (set by `0x4ad920`), each turned by the body rows
+/// (`0x4b4b65`, `0x4b4b97`) and added to the position (`FUN_004b4d30`) for
+/// `FUN_004b4d60` at `0x4b4c02`.
+const NODE_UP: f32 = 0.1;
+const NODE_FORWARD: f32 = 0.2;
 
 /// Marker records the board update reads (`FUN_005c2470(i)`): the record
 /// index and its static column and row parameters (initialiser
@@ -541,7 +560,7 @@ impl Sim<'_> {
             add(mul(r[0], sn), mul(r[1], cs)),
             r[2],
         ];
-        self.node_t = add(add(self.pos(), mul(r[1], 0.1)), mul(r[2], 0.2));
+        self.node_t = add(add(self.pos(), mul(r[1], NODE_UP)), mul(r[2], NODE_FORWARD));
     }
 
     fn frame(&mut self) {
@@ -659,6 +678,16 @@ impl Sim<'_> {
         };
         self.set_f(p::SM_PASS_TIMER, t);
         false
+    }
+
+    /// A transition as the crash test writes it: base_state := the old
+    /// state, state, mode_copy := the old mode, mode.
+    fn set_state_mode(&mut self, state: u32, mode: u32) {
+        let (st, md) = (self.state(), self.mode());
+        self.set_u(p::BASE_STATE, st);
+        self.set_u(p::STATE, state);
+        self.set_u(p::MODE_COPY, md);
+        self.set_u(p::MODE, mode);
     }
 
     /// `FUN_004b0520` / `FUN_004d8db0`: the crash.
@@ -1173,7 +1202,9 @@ impl Sim<'_> {
             let t = normalize(sub(v, mul(n, vn)));
             wv(&mut self.bd, b::MOMENTUM, mul(t, speed));
 
-            // The arena clamp: the grid box inset by 5.
+            // The arena clamp (`0x4b4231..0x4b4323`): `FUN_005c2760` gives the
+            // grid box inset by 5; a clamp on x (`0x4b42d0`) or z
+            // (`0x4b431c`) clears both ok bytes `M+0x98c`/`M+0x98d`.
             let [xlo, xhi, zlo, zhi] = self.box_;
             let (minx, maxx, minz, maxz) = (xlo + 5.0, xhi - 5.0, zlo + 5.0, zhi - 5.0);
             let mut clamped = false;
@@ -1227,15 +1258,16 @@ impl Sim<'_> {
         let zone_before = self.zone();
         match self.src {
             Source::Port(setup, g) => {
-                note("query:port");
                 let inside = |v: f32, lo: f32, hi: f32| v < hi && v > lo;
                 if !(inside(pos[0], setup.xlo, setup.xhi) && inside(pos[2], setup.zlo, setup.zhi)) {
                     // Off the grid: no query.
                     wv(&mut self.pl, p::NORMAL, [0.0, 1.0, 0.0]);
                     wb(&mut self.pl, p::OK, 0);
                     self.set_u(p::ZONE, 2);
+                    note("query:off-grid");
                     return [request[0], 0.0, request[2]];
                 }
+                note("query:port");
                 let on_water = !self.airborne() && self.state() != 7;
                 let req = Request {
                     point: request,
@@ -1314,13 +1346,18 @@ impl Sim<'_> {
         }
     }
 
-    /// The global iteration cap (`0x68455c`), from the recorded `wave2`.
+    /// The global iteration cap (`0x68455c`) as the query finds it: record
+    /// N's `wave2` (see `World::prev_wave`), else record N+1's.
     fn iter_cap(&self) -> u32 {
-        self.world
-            .wave
-            .extra
-            .as_deref()
-            .map_or(surface::ITER_CAP_START, |e| ru(e, surface::wave2::ITER_CAP))
+        let prev = self.world.prev_wave.and_then(|w| w.extra.as_deref());
+        let extra = match prev {
+            Some(e) => Some(e),
+            None => {
+                note("iter_cap:next-record");
+                self.world.wave.extra.as_deref()
+            }
+        };
+        extra.map_or(surface::ITER_CAP_START, |e| ru(e, surface::wave2::ITER_CAP))
     }
 
     /// The per-player word of the veto (`0x6e9998`), from `wave2`.
@@ -1378,6 +1415,10 @@ impl Sim<'_> {
             return false;
         }
         if dproj > 0.0 && dl {
+            // `0x4b2120..0x4b21f8`: in zone 0 the factor is 4 (`0x62e328`,
+            // else 1 `0x62e2a8`) times 0.15 (`0x6682fc`); the board node and
+            // the body move by `q`, and the scaled `q.z` feeds the momentum.
+            note("lip:zone-0 move");
             q = mul(q, 4.0 * 0.15);
             let moved = add(node, q);
             self.node_t = moved;
@@ -1427,31 +1468,39 @@ impl Sim<'_> {
             5 if state != 0x57 => return Some(8),
             6 => return Some(0),
             3 => {
-                if state == 0x55 {
-                    note("unported:state 0x55");
+                // `0x4b0e31`: zones 3, 5..0xd. A respawned rider (`0x55`)
+                // whose clock has run out stands up: `0x4a`, mode 2.
+                let clock = self.f(p::RESPAWN_CLOCK);
+                if state == 0x55 && clock < 0.0 {
+                    self.set_state_mode(0x4a, 2);
                 }
-                let t = self.f(p::RESPAWN_CLOCK) - h;
-                self.set_f(p::RESPAWN_CLOCK, t);
+                self.set_f(p::RESPAWN_CLOCK, clock - h);
             }
+            // Zones 4 and 0xe (`0x4b0e71`), and 0, 2, 0xf, 0x10 in `0x57`.
             _ => {}
         }
+        // The riding-backwards timer (`0x4b0e71..0x4b1051`, decay
+        // `0x4b10bd`/`0x4b1024`). `c` is the heading `M+0xc`; the momentum is
+        // not normalised.
         let c = rv(&self.pl, p::HEADING);
-        let backwards =
-            matches!(mode, 2 | 5) && dot(self.momentum(), c) < -0.96 && rb(&self.pl, p::B15D8) == 0;
+        let backwards = matches!(mode, 2 | 5)
+            && dot(self.momentum(), c) < BACKWARD_DOT
+            && rb(&self.pl, p::B15D8) == 0;
         let x = BACKWARD_SCALE;
         if backwards && dot(rv(&self.pl, p::WATER_VELOCITY), c) > 0.0 {
             let t = h + self.f(p::BACKWARD_TIMER);
             self.set_f(p::BACKWARD_TIMER, t);
-            if !(t <= x * 1.3) {
+            if !(t <= x * BACKWARD_CRASH) {
                 return Some(9);
             }
-            if !(t <= x * 0.65) {
-                let st = self.state();
-                self.set_u(p::BASE_STATE, st);
-                self.set_u(p::STATE, 0x53);
-                let md = self.mode();
-                self.set_u(p::MODE_COPY, md);
-                self.set_u(p::MODE, 2);
+            if !(t <= x * BACKWARD_TURN) {
+                // `0x4b0fa0`: the turn-around state.
+                self.set_state_mode(0x53, 2);
+                // `0x4b0fb3..0x4b1018`: F held with the stick -> `0x30`.
+                if self.held(BTN_F) && self.sx != 0.0 {
+                    self.set_state_mode(0x30, 2);
+                    self.set_f(p::BACKWARD_TIMER, 0.0);
+                }
             }
         } else {
             let t = self.f(p::BACKWARD_TIMER) - h;
@@ -1459,16 +1508,15 @@ impl Sim<'_> {
                 self.set_f(p::BACKWARD_TIMER, 0.0);
             } else {
                 self.set_f(p::BACKWARD_TIMER, t);
-                if self.state() == 0x53 && t < x * 0.65 {
-                    self.set_u(p::BASE_STATE, 0x53);
-                    self.set_u(p::STATE, 0x4a);
-                    let md = self.mode();
-                    self.set_u(p::MODE_COPY, md);
-                    self.set_u(p::MODE, 2);
+                // `0x4b10e4`: out of `0x53` below the threshold.
+                if self.state() == 0x53 && t < x * BACKWARD_TURN {
+                    self.set_state_mode(0x4a, 2);
                 }
             }
         }
-        if matches!(self.mode(), 2 | 5) {
+        // `0x4b1051..0x4b10a9`: behind marker `0x2f` along `A` (`M+0xa94`),
+        // gated on the mode at entry (`ebx`).
+        if matches!(mode, 2 | 5) {
             let a = rv(&self.pl, p::AXIS_A);
             if dot(sub(self.pos(), self.markers.behind), a) < 0.0 {
                 return Some(0xc);
@@ -2051,6 +2099,7 @@ mod tests {
                 wave: &wave,
                 oracle: Some(&orc),
                 prev_buttons: 0,
+                prev_wave: None,
             };
             let inputs = Inputs {
                 stick_x: e.stick_x,
@@ -2102,6 +2151,7 @@ mod tests {
                 wave: &wave,
                 oracle: Some(&orc),
                 prev_buttons: 0,
+                prev_wave: None,
             };
             let inputs = Inputs {
                 stick_x: -1.0,

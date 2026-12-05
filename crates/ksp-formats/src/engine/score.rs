@@ -67,6 +67,7 @@ pub fn score_step(
         wave: &next.wave,
         oracle: Some(&next.rider),
         prev_buttons: now.inputs.buttons,
+        prev_wave: Some(&now.wave),
     };
     let predicted = stepper(&now.rider, &next.inputs, next.h, &world);
     score_pair(now, next, &predicted)
@@ -270,6 +271,10 @@ mod tests {
                 "the next record's rider"
             );
             assert_eq!(w.prev_buttons, now.inputs.buttons, "this record's buttons");
+            assert!(
+                std::ptr::eq(w.prev_wave.unwrap(), &now.wave),
+                "this record's wave"
+            );
             *seen.borrow_mut() = Some((i.clone(), h));
             r.clone()
         });

@@ -549,7 +549,17 @@ def recover_held(tr):
     patched under a running thread, then undo the fixed-step bit, the step pin
     and the query tap, and let go (tr.detach() takes the breakpoint out).
     Returns (breakpoint byte, fixed-step byte, pin patches undone, tap undone)."""
-    tr.stop_all(time.monotonic() + STALL_S)
+    try:
+        tr.stop_all(time.monotonic() + STALL_S)
+    except GameStalled:
+        # Some thread would not stop: write nothing, but do not leave the
+        # int3 in place either. detach() restores the breakpoint byte and
+        # lets every thread go even when its own stop_all stalls again.
+        try:
+            tr.detach()
+        except GameStalled:
+            pass
+        raise
     had = tr.peek(BP_ADDR)
     fixed = tr.peek(G_FIXED)
     if fixed & 1:                 # left on by the killed run; live play has it clear

@@ -349,10 +349,15 @@ runs them.
      `P+0x15d8`. That byte is 0 in all 18000 records, and `0x6ecee4` is 0
      in the static image.
    - **What it does when it proceeds:**
-     - In zone 0 with `dproj > 0` only: writes the body position at
-       `0x4b21e8` (zone 0 never occurs in `fm_ride`).
+     - In zone 0 with `dproj > 0` only (`0x4b2120..0x4b21f8`):
+       `q *= 4 * 0.15 = 0.6` — the factor is 4 (`0x62e328`) in zone 0, else
+       1 (`0x62e2a8`), times 0.15 (`0x6682fc`) — then the board node's local
+       translation (`FUN_00416880` on node`+0xc`) and the body position
+       (`0x4b21e8`) become `node + q`. Zone 0 does not occur in `fm_ride`;
+       it does in the newer corpus (32 such moves in the Task 5 scoreboard
+       run).
      - Always: **writes `momentum.z := -10 * |q.z|`** (`0x631e98`,
-       `0x4b2229`), before any force.
+       `0x4b2229`), before any force, with `q` as scaled above.
      - If the zone is 0, restores it from `zone_prev`.
      - Returns 1, and **the crash test below is skipped**.
    - Measured: the momentum write fires on 44 of the 13712 riding pairs
@@ -362,12 +367,39 @@ runs them.
 
    | zone | outcome |
    |---|---|
-   | 0 | code `0xc` |
-   | 1 | `FUN_004b1830` |
-   | 2 | code 0 |
-   | `0xf`, `0x10` | code 8 (unless the state is `0x57`) |
-   | 3..`0xe` | the riding-backwards timer `backward_timer` `M+0xa38` (code 9, state `0x53`), and a marker-`0x2f` check (`0xc`) |
+   | 0 | code `0xc` (`0x4b0f35`) unless the state is `0x57` |
+   | 1 | `FUN_004b1830` (`0x4b1126`), always a crash with its code |
+   | 2 | code 0 (`0x4b0f6f`) unless the state is `0x57` |
+   | `0xf`, `0x10` | code 8 (`0x4b0f52`) unless the state is `0x57` |
+   | above `0x10` | code 0 (`ja 0x4b0f6f` at `0x4b0e10`) |
+   | 3, 5..`0xd` | `0x4b0e31`: respawn clock, then the timer and the marker check below |
+   | 4, `0xe`, and 0/2/`0xf`/`0x10` in state `0x57` | `0x4b0e71`: the timer and the marker check below |
    | airborne | `FUN_004ab790` (`0xc`) |
+
+   Read in the fix wave (`0x4b0dd0..0x4b1137`); `ebx` is the mode at entry:
+   - **Respawn clock** (`0x4b0e31`, zones 3, 5..`0xd` only): when the state
+     is `0x55` and `M+0xa44` (`P+0xdb0`) is below 0, base_state := `0x55`,
+     state := `0x4a`, mode_copy := mode, mode := 2. Then `M+0xa44 -= h`
+     (`0x4b0e61`).
+   - **Riding-backwards timer** `M+0xa38` (`P+0xda4`). Backwards means the
+     entry mode is 2 or 5, `momentum . c < -0.96` (`0x63363c`; `c` is the
+     heading `M+0xc`, the momentum is not normalised) and `P+0x15d8 == 0`
+     (`0x4b0e71..0x4b0eb8`).
+     - Backwards and `w . c > 0` (`0x4b0ebe..0x4b0ee7`; `w` the water
+       velocity): `t += h` (`0x4b0eed`). `t > 1.3 X` (`0x633610`) -> code 9
+       (`0x4b0f16`). Else `t > 0.65 X` (`0x633020`) -> state `0x53`,
+       base_state := old state, mode_copy := mode, mode := 2 (`0x4b0fa0`);
+       then if F (`0xce`) and `stick_x` are both nonzero, state `0x30`
+       (base `0x53`, mode 2) and `t := 0` (`0x4b0fb3..0x4b1018`).
+     - Otherwise (`0x4b1024`, or `0x4b10bd` when not backwards): `t -= h`;
+       below 0 it is set to 0 (`0x4b1045`). Else, in state `0x53` with
+       `t < 0.65 X` (`0x4b10e4..0x4b1103`): state `0x4a`, base `0x53`,
+       mode_copy := mode, mode := 2.
+     - `X` is `[0x66a26c]` = 1.0 (section 4). Measured: `0x53` starts at
+       0.65 s of riding backwards.
+   - **Behind marker `0x2f`** (`0x4b1051..0x4b10a9`), entry mode 2 or 5:
+     `(pos - marker[0x2f]) . A < 0` with `A = M+0xa94` -> code `0xc`. `pos` is
+     the body position (the RK4 position at this point).
 
    - A crash calls `FUN_004b0520(code)` -> `FUN_004d8db0`. That sets state
      `0x54`, mode 3 and steer_mode 8. The board update then returns
@@ -475,7 +507,10 @@ Other direct momentum writes exist but are not on the riding path:
 ### 3.3 Position
 
 - `local` (3.1 step 6) has x and z clamped to the level box with margin 5
-  (`FUN_005c2760`, `0x4b4231..0x4b4323`).
+  (`FUN_005c2760`, `0x4b4231..0x4b4323`). A clamp on x (`0x4b42d0`) or on
+  z (`0x4b431c`) also clears both ok bytes, `M+0x98c` (`P+0xcf8`, the second
+  query's) and `M+0x98d` (`P+0xcf9`, the main query's), so the next frame's
+  queries start cold.
 - Then **`body+0x20 := local` at `0x4b4c12`** (a 3-float copy). This is
   **the direct position write**: the body ends the frame on the solved
   point, not where the RK4 left it.
@@ -523,11 +558,20 @@ request and the fallback. The stored orientation is then rebuilt from `n`,
    node, and `FUN_004b4d60` for the translation.
    - Measured:
      - `node2` translation = body position + `(0, 0.1, 0.2)` in the body
-       frame (max error 3.2e-6);
+       frame (max error 3.2e-6). From the binary: `(0, 0.1, 0)` is built on
+       the stack at `0x4b24ca..0x4b24e0`, `(0, 0, 0.2)` is the global
+       `0x6e2b28` set by `0x4ad920`; each is turned by the body rows
+       (`FUN_0059a1c0` at `0x4b4b65`/`0x4b4b97`), added to the position
+       (`FUN_004b4d30`) and handed to `FUN_004b4d60` (`0x4b4c02`). The same
+       `0x6e2b28` is the request offset of 3.1 (`0x4b2496`);
      - `node2` orientation = `Rz(lean) * R`, i.e. `node2` row 1 =
        `sin(lean) R0 + cos(lean) R1`;
      - the rider node translation = `node2` + `(0, 0.61922, 0)` in
-       `node2`'s frame.
+       `node2`'s frame. **FITTED**: the rider node is set by the
+       animation/skeleton system, not by the rider update, and 0.61922 is
+       not in the executable. 6038 of 6056 riding records of
+       `query_sebastian_1` read 0.61922 and 18 read 0.6152, so the value is
+       probably a pose. `ride.rs` labels it `// FITTED:`.
    - These writes go to the node's **local** matrix at node`+0x0c` (the
      `node2` region).
    - `FUN_004b4d60` then builds the world matrix at `*(node+0x4c)`. If
@@ -556,7 +600,7 @@ per-level data.
 | main query outputs | `FUN_005c25d0` at `0x4b2b08`, `FUN_005c22b0` at `0x4b2bdf` | solved point `0xcfc`, normal `0xd60`, zone `0xdb4`, water velocity `0xd54`, `surface_point` `0xdf4` | recorded in record N+1 |
 | second query outputs | `FUN_005c25d0` at `0x4b4595` | `query2_point` `0xd08`, ok byte `0xcf8` | recorded in record N+1; used by the orientation (3.4) |
 | zone at the start of the frame | `0xdb4` of record N | the classifier's zone, the lip and crash gates | the previous frame's query output |
-| beach constants | SYSTEM.ST2 beach row into the level table `0x6e9910 + level * 0x214`; `FUN_004add10` copies table `+0x0c..+0x20` to `0x6682a4` (drag `D`), `0x6682a8` (keel `K`), `0x6682ac` (pump), `0x66a270` (scale `S`), `0x66a274` (snap `B`, also `0x66a26c`); gravity is table `+0x18` = `0x6e9928` | the force and turn constants | shipped data. Sebastian row fields 9..14: `.25, 7.2, .5, 61, .65, .6`. The static image holds other defaults (0.1, 4, 2.5, 1, 0.6) |
+| beach constants | SYSTEM.ST2 beach row into the level table `0x6e9910 + level * 0x214`; `FUN_004add10` copies table `+0x0c..+0x20` to `0x6682a4` (drag `D`), `0x6682a8` (keel `K`), `0x6682ac` (pump), `0x66a270` (scale `S`), `0x66a274` (snap `B`). `0x66a26c` is **not** written there (fix wave): no instruction stores to it; it is read at `0x4b0efd`, `0x4b0f83`, `0x4b10ee` and only registered with a tuning slider at `0x4e8f98` (`FUN_004eebf0`, range 0..3), so it keeps its image value 1.0; gravity is table `+0x18` = `0x6e9928` | the force and turn constants | shipped data. Sebastian row fields 9..14: `.25, 7.2, .5, 61, .65, .6`. The static image holds other defaults (0.1, 4, 2.5, 1, 0.6) |
 | break-direction flag | `0x6e9910[level]` | `0x4a`'s `-> 0x47` test | shipped (SYSTEM.ST2) |
 | level index | `*(0x71bff4) + 0x268` | indexes the level table | 0 (Sebastian) |
 | wave extent and level box | `0x6840b4..0x6840c0`, read by `FUN_005c2760` | flat-water test (3.1); placement clamp (margin 5); boundary push (margin 1) | static image ±2; rewritten at runtime (3.1). *Inference*: x [-38, 77.38], z [-13.55, 19.71] from the beach grid; the boundary-push fit agrees on z-min |

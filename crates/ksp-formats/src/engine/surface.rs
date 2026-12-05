@@ -252,9 +252,6 @@ fn map_index(knots: &[f32], t: f32) -> f32 {
     (1.0 - f) * k(i) + f * k(i + 1)
 }
 
-/// The ripple's sample columns, `0x684500` and `0x684504`.
-const RIPPLE_SAMPLES: [f32; 2] = [7.5, 8.7];
-
 // ---------------------------------------------------------------------------
 // WaveSetup
 // ---------------------------------------------------------------------------
@@ -483,7 +480,7 @@ impl WaveSetup {
         };
 
         let marker_x = MARKER_COLUMNS.map(|c| index_to_x.eval(map_index(&col_knots, c)));
-        let ripple = build_mode_object(&index_to_x, RIPPLE_SAMPLES, None);
+        let ripple = build_mode_object(&index_to_x, crate::wavemode::RIPPLE_SAMPLE_AT, None);
         let modes = MODE_PARAMS
             .iter()
             .map(|m| build_mode_object(&index_to_x, m.sample_at, m.second_shape))
