@@ -425,3 +425,52 @@ real; runs that never part count at their length (censored).
   rebuilt rider leaves them first (2), the recording ends (2). No run was cut
   by a skipped pair or a missing setup.
 - `fm_ride.snap` has no `wave2` region and is skipped.
+
+## Free run, plan 3
+
+`freerun` now steps every state `step::ported` knows (riding, limits,
+take-off), carries the rebuild's `timers` region forward (`step_with_timers`,
+oracle `None`), crosses a real `0x54 -> 4` respawn pair as one ordinary step
+(the respawn's `h = 0` replaced by record N's), and seeds either at a `0x4a`
+record (plan 2) or at the state-4 record right after a `0x54` run (`Respawn`).
+Output `captures/compare/freerun3.md` (gitignored), with a respawns-survived
+column. 9 files (4 `takeoff_*`, 5 `query_*`), 214 runs (105 `0x4a`-seeded, 109
+respawn-seeded).
+
+| seed | files | runs | length p50 | reached 0.01 / 0.1 / 1 / 5 | respawns survived |
+| --- | --- | --- | --- | --- | --- |
+| 0x4a | 4 `takeoff_*` | 94 | 0.32-0.45 s | 2 / 1 / 0 / 0 | 0 |
+| 0x4a | 5 `query_*` | 11 | 60-123 s | 11 / 11 / 11 / 11 (p50 to 0.01: 12.2, 16.4, 3.5, 7.0, 7.6 s per file; to 5: 12.2-17.9, 4.9, 14.8, 9.1 s) | 0 |
+| respawn | 4 `takeoff_*` | 96 | 4.5-5.0 s | 5 / 2 / 0 / 0 | 0 |
+| respawn | 5 `query_*` | 13 | 30-115 s | 12 / 12 / 12 / 12 (p50 to 0.01: 2.4 s; to 5: 3.6-4.5 s) | 0 |
+
+- Against the yardstick (real game against itself, 11.27 s coast / 17.82 s
+  steered, parted at a respawn): the `0x4a`-seeded `query_*` runs part at a
+  per-file median of 3.5-16.4 s to 0.01 and 4.9-17.9 s to 5, the same order as
+  the yardstick on the long Sebastian file (16.4 s to 0.01, 17.9 s to 5) and
+  shorter on the others. Respawn-seeded runs part much sooner (about 2.4 s to
+  0.01, 3.6-4.5 s to 5): they start in the get-up and paddle, where the rebuild
+  is least faithful. The `takeoff_*` runs are censored at 0.3-5 s (they end
+  before parting; `>` medians in the table), so they carry no median.
+- Respawns survived: 0 of 84 respawn pairs crossed. In all 84 the rebuild is
+  still in `0x54` when the real rider goes to state 4. Cause: the rebuild's
+  wipe never finishes its clip chain with no oracle. The query files have no
+  `timers` region, so `clip_finished` has nothing to read (`oracle:clip_finished`
+  with no oracle: the clip never ends), and the rebuild sits in wipe phase 3
+  (or 1) with the wipe timer running on towards its 50 s limit, where the real
+  game is in phase 5 and respawns at about 4 s. The `takeoff_*` runs never
+  reached a respawn pair: they end first (see below). So whether the rebuild's
+  respawns agree with the real game's cannot be said from free runs; with the
+  real state and timers fed (`respawn_exit_frame_matches` in limits.rs) they do.
+- What ends runs (214): skipped pair 100 (frame gaps and pauses in the
+  `takeoff_*` files, 50 per seed), the real rider enters an unported state 99
+  (0x29 38, 0x2a 29, 0x25 8, 0x12 4, 0x4e 4, 0x58 4, 0x30 2, 0x4c 2, 0x57 2:
+  the idle/paddle-wait states), the rebuild enters an unported state 8 (0x2f
+  6, 0x2a 1, 0x58 1: the `chain to` notes), recording ended 13.
+- Oracle or unported paths touched, runs / steps: flight orientation
+  (FUN_004d5bc0) 25 / 1116; pelvis bone (no oracle) 28 / 43; wipe phase 1
+  (FUN_004c8f40) 4 / 6616; 0xe settle and collision test 4 / 120; zone-7 keel
+  10 / 109; pelvis query row window 8 / 176; 0x47 ratio 1 / 49; chains to
+  0x2a / 0x2f / 0x58 8 / 8. Every one of these keeps the record-state value or
+  skips the step's effect, so they are the likely sources of the earlier
+  parting; none stops a run by itself except the chains (RebuildLeft).

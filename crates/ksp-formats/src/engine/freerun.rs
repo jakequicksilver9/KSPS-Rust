@@ -1,36 +1,68 @@
 //! Free run: how long the rebuilt rider stays with the real one when it
 //! carries its own prediction forward instead of reloading the recording.
 
-use super::ride::RIDING;
-use super::score::consecutive;
+use std::collections::BTreeMap;
+
+use super::score::{consecutive, respawn_pair};
 use super::state::{Frame, RiderState};
+use super::step::ported;
 
 /// Body-position distances, in world units, at which the runs are said to part.
 pub const THRESHOLDS: [f32; 4] = [0.01, 0.1, 1.0, 5.0];
+
+/// Where a run is seeded from the recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seed {
+    /// A record in state `0x4a` (plan 2's seed).
+    Riding,
+    /// A state-4 record right after a `0x54` record: the respawn.
+    Respawn,
+}
 
 /// Why a run stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum End {
     /// The recording ended (or its next record was not a rider frame).
     Recording,
-    /// A skipped pair: not consecutive, paused, demo, written or teleport.
+    /// A skipped pair: not consecutive, paused, demo, written or an
+    /// unexplained teleport.
     Gap,
-    /// The real rider left the four ported states.
+    /// The real rider entered a state the step does not port.
     RealLeft,
-    /// The rebuilt rider left the four ported states.
+    /// The rebuilt rider entered a state the step does not port.
     RebuildLeft,
     /// The stepper could not run (no setup or no `wave2` region).
     Unrunnable,
 }
 
+/// What a free-run step hands back.
+#[derive(Debug, Clone)]
+pub struct StepOut {
+    pub state: RiderState,
+    /// The `timers` region to carry into the next step.
+    pub timers: Option<Vec<u8>>,
+    /// The oracle / unported notes this step counted.
+    pub notes: BTreeMap<String, usize>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
+    pub seed: Seed,
     /// Seconds from the seed until the body positions part by each threshold.
     pub parted: [Option<f32>; 4],
     /// Seconds the run lasted.
     pub length: f32,
     pub frames: usize,
     pub end: End,
+    /// The state that ended the run: the real rider's for `RealLeft`, the
+    /// rebuild's for `RebuildLeft`, the rebuild's last state otherwise.
+    pub end_state: u32,
+    /// Respawn pairs crossed with the rebuild also in state 4 afterwards.
+    pub respawns: usize,
+    /// Body distance between rebuild and real right after each respawn pair.
+    pub respawn_dist: Vec<f32>,
+    /// Steps that counted each note (oracle reads, unported paths).
+    pub notes: BTreeMap<String, usize>,
 }
 
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -40,30 +72,43 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 struct Active {
     pred: RiderState,
+    timers: Option<Vec<u8>>,
     t: f32,
     frames: usize,
     parted: [Option<f32>; 4],
+    seed: Seed,
+    last_state: u32,
+    respawns: usize,
+    respawn_dist: Vec<f32>,
+    notes: BTreeMap<String, usize>,
 }
 
 impl Active {
     fn finish(self, end: End) -> Run {
         Run {
+            seed: self.seed,
             parted: self.parted,
             length: self.t,
             frames: self.frames,
             end,
+            end_state: self.last_state,
+            respawns: self.respawns,
+            respawn_dist: self.respawn_dist,
+            notes: self.notes,
         }
     }
 }
 
-/// Every run in a recording: each starts at a record in state `0x4a` and goes
-/// on while consecutive records stay in the four ported states. `stepper`
-/// predicts `next` from the rebuild's own state (`pred`) and the real
-/// `prev`/`next` records (their inputs, `h`, wave globals, buttons); `None`
-/// ends the run as `Unrunnable`. `None` frames are records with no rider.
+/// Every run in a recording: each starts at a `seed` record and goes on while
+/// consecutive records (a respawn pair counts as consecutive) stay in states
+/// `step::ported` knows. `stepper` predicts `next` from the rebuild's own
+/// state and `timers` and the real `prev`/`next` records (their inputs, `h`,
+/// wave globals, buttons); `None` ends the run as `Unrunnable`. `None` frames
+/// are records with no rider.
 pub fn free_runs(
     frames: impl IntoIterator<Item = Option<Frame>>,
-    mut stepper: impl FnMut(&RiderState, &Frame, &Frame) -> Option<RiderState>,
+    seed: Seed,
+    mut stepper: impl FnMut(&RiderState, Option<&[u8]>, &Frame, &Frame) -> Option<StepOut>,
 ) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut active: Option<Active> = None;
@@ -72,12 +117,19 @@ pub fn free_runs(
         let mut may_start = true;
         if let Some(mut a) = active.take() {
             let end = match (&prev, &cur) {
-                (Some(p), Some(c)) if consecutive(p, c) => {
-                    if !RIDING.contains(&c.rider.state) {
+                (Some(p), Some(c)) if consecutive(p, c) || respawn_pair(p, c) => {
+                    let respawn = !consecutive(p, c);
+                    if !ported(c.rider.state) {
+                        a.last_state = c.rider.state;
                         may_start = false;
                         Some(End::RealLeft)
-                    } else if let Some(next) = stepper(&a.pred, p, c) {
-                        a.pred = next;
+                    } else if let Some(out) = stepper(&a.pred, a.timers.as_deref(), p, c) {
+                        a.pred = out.state;
+                        a.last_state = a.pred.state;
+                        a.timers = out.timers;
+                        for (k, n) in out.notes {
+                            *a.notes.entry(k).or_default() += n;
+                        }
                         a.t += c.dt;
                         a.frames += 1;
                         let d = dist(a.pred.body_pos, c.rider.body_pos);
@@ -86,7 +138,11 @@ pub fn free_runs(
                                 *slot = Some(a.t);
                             }
                         }
-                        if RIDING.contains(&a.pred.state) {
+                        if respawn && a.pred.state == 4 {
+                            a.respawns += 1;
+                            a.respawn_dist.push(d);
+                        }
+                        if ported(a.pred.state) {
                             None
                         } else {
                             may_start = false;
@@ -107,12 +163,24 @@ pub fn free_runs(
         }
         if active.is_none() && may_start {
             if let Some(c) = &cur {
-                if c.rider.state == 0x4a {
+                let starts = match seed {
+                    Seed::Riding => c.rider.state == 0x4a,
+                    Seed::Respawn => {
+                        c.rider.state == 4 && prev.as_ref().is_some_and(|p| respawn_pair(p, c))
+                    }
+                };
+                if starts {
                     active = Some(Active {
                         pred: c.rider.clone(),
+                        timers: c.timers.clone(),
                         t: 0.0,
                         frames: 0,
                         parted: [None; 4],
+                        seed,
+                        last_state: c.rider.state,
+                        respawns: 0,
+                        respawn_dist: Vec::new(),
+                        notes: BTreeMap::new(),
                     });
                 }
             }
@@ -161,8 +229,12 @@ mod tests {
     }
 
     /// A rebuild that stands still.
-    fn still(pred: &RiderState, _: &Frame, _: &Frame) -> Option<RiderState> {
-        Some(pred.clone())
+    fn still(pred: &RiderState, t: Option<&[u8]>, _: &Frame, _: &Frame) -> Option<StepOut> {
+        Some(StepOut {
+            state: pred.clone(),
+            timers: t.map(<[u8]>::to_vec),
+            notes: BTreeMap::new(),
+        })
     }
 
     #[test]
@@ -173,7 +245,7 @@ mod tests {
             seq.extend(run(first, 40, jump));
             first += 1000;
         }
-        let runs = free_runs(seq, still);
+        let runs = free_runs(seq, Seed::Riding, still);
         assert_eq!(runs.len(), 4);
         for (i, (r, k)) in runs
             .iter()
@@ -202,7 +274,7 @@ mod tests {
         // after the gap the new run starts from a body already at 0 and moves
         // at its record 5, 20 records in; the rebuild is reseeded there.
         a.append(&mut b);
-        let runs = free_runs(a, still);
+        let runs = free_runs(a, Seed::Riding, still);
         assert_eq!(runs[0].end, End::Gap);
         assert_eq!(runs[0].frames, 14);
         assert_eq!(runs[0].parted, [None; 4], "ended before the move");
@@ -216,13 +288,64 @@ mod tests {
     fn leaving_the_ported_states_ends_the_run() {
         let mut seq = run(0, 10, None);
         seq[6].as_mut().unwrap().rider.state = 0x01;
-        let runs = free_runs(seq, still);
+        let runs = free_runs(seq, Seed::Riding, still);
         // a second run starts at the next 0x4a record
         assert_eq!(runs.len(), 2);
         assert_eq!((runs[0].end, runs[0].frames), (End::RealLeft, 5));
         assert_eq!((runs[1].end, runs[1].frames), (End::Recording, 2));
-        let runs = free_runs(run(0, 10, None), |_, _, _| None);
+        let runs = free_runs(run(0, 10, None), Seed::Riding, |_, _, _, _| None);
         assert_eq!((runs[0].end, runs[0].frames), (End::Unrunnable, 0));
+    }
+
+    #[test]
+    fn runs_continue_through_respawn() {
+        // 0x4a x5, 0x54 x3, then the respawn (state 4, body teleported), 0x4 x3.
+        let mut seq = Vec::new();
+        for i in 0..12u32 {
+            let mut f = sample_frame();
+            f.rider.state = match i {
+                0..=4 => 0x4a,
+                5..=7 => 0x54,
+                _ => 4,
+            };
+            f.rider.body_pos = if i >= 8 { [50.0, 0.0, 0.0] } else { [0.0; 3] };
+            f.flags = 0;
+            f.dt = DT;
+            f.frame = i;
+            seq.push(Some(f));
+        }
+        // a rebuild that follows the real state and body
+        let follow = |pred: &RiderState, t: Option<&[u8]>, _: &Frame, n: &Frame| {
+            let mut s = pred.clone();
+            s.state = n.rider.state;
+            s.body_pos = n.rider.body_pos;
+            Some(StepOut {
+                state: s,
+                timers: t.map(<[u8]>::to_vec),
+                notes: BTreeMap::new(),
+            })
+        };
+        let runs = free_runs(seq.clone(), Seed::Riding, follow);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!((runs[0].end, runs[0].frames), (End::Recording, 11));
+        assert_eq!(runs[0].respawns, 1);
+        assert_eq!(runs[0].respawn_dist, vec![0.0]);
+        assert_eq!(runs[0].parted, [None; 4]);
+        // a rebuild that stays put does not follow the teleport: it parts
+        let runs = free_runs(seq.clone(), Seed::Riding, |p, t, _, n| {
+            let mut o = still(p, t, n, n)?;
+            o.state.state = n.rider.state;
+            Some(o)
+        });
+        assert_eq!(runs[0].respawns, 1);
+        assert!(runs[0].parted[3].is_some());
+        // seeded at the respawn itself
+        let runs = free_runs(seq, Seed::Respawn, follow);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (runs[0].seed, runs[0].frames, runs[0].respawns),
+            (Seed::Respawn, 3, 0)
+        );
     }
 
     #[test]
