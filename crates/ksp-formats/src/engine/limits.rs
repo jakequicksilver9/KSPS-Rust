@@ -368,7 +368,7 @@ impl Sim<'_> {
 
     /// A marker record's point: record N+1's `wave2` when it is there (the
     /// wave ticks before the rider), else rebuilt from the shipped grid.
-    fn marker(&self, (idx, col, row): (usize, f32, f32)) -> V {
+    pub(super) fn marker(&self, (idx, col, row): (usize, f32, f32)) -> V {
         if let Some(e) = self.world.wave.extra.as_deref() {
             let o = surface::wave2::MARKERS + 32 * idx;
             if e.len() >= o + 20 {

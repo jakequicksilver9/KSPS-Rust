@@ -318,6 +318,39 @@ fn standup_exit_frame_matches() {
     );
 }
 
+/// The take-off's markers rebuilt from the grid (for recordings without
+/// `wave2`) match the recorded ones.
+#[test]
+fn takeoff_markers_match_the_recorded_ones() {
+    for name in [
+        "takeoff_sebastian_1.snap",
+        "takeoff_wavehouse_1.snap",
+        "takeoff_trestles_1.snap",
+    ] {
+        let Some((mut setups, v)) = load(name) else {
+            continue;
+        };
+        for f in v.iter().step_by(997) {
+            let Some(e) = f.wave.extra.as_deref() else {
+                continue;
+            };
+            let flip = ru(&f.wave.raw, 4 * 12) & 0xff != 0;
+            let setup = setups.get(f).clone();
+            for (idx, col, row) in TAKEOFF_MARKERS {
+                let o = crate::engine::surface::wave2::MARKERS + 32 * idx;
+                assert_eq!((rf(e, o), rf(e, o + 4)), (col, row), "{name}: {idx:#x}");
+                let got = setup.marker_point(col, row, flip);
+                let want = rv(e, o + 8);
+                assert!(
+                    dist(got, want) < 1e-3,
+                    "{name} {}: {idx:#x} {got:?} {want:?}",
+                    f.frame
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn clip_lengths_come_from_the_data() {
     let Some(dir) = install() else {

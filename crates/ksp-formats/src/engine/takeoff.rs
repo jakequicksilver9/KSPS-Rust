@@ -99,6 +99,21 @@ pub(super) mod t {
     pub const STAND_CLIP_Z9: usize = 0x68;
 }
 
+/// The marker records the take-off reads (index, column, row), the static
+/// parameters as `wave2` records them: `0xd`, `0xe` (`FUN_004cd410`),
+/// `0x11` (the take-off ratio), `0x14`, `0x17`, `0x1c` (the window
+/// `FUN_004b2250`), `0x15` (the jump's end), `0x2b` (the prone `bl`).
+pub const TAKEOFF_MARKERS: [(usize, f32, f32); 8] = [
+    (0xd, 4.0, 10.0),
+    (0xe, 3.0, 10.0),
+    (0x11, 6.0, 9.0),
+    (0x14, 8.5, 9.0),
+    (0x15, 9.0, 9.0),
+    (0x17, 11.0, 9.0),
+    (0x1c, 12.0, 9.0),
+    (0x2b, 11.0, 1.75),
+];
+
 /// Byte `0x15b0`.
 const B15B0: usize = 0x15b0;
 /// `0x669fa4`: the board node's up `y` below which the prone rider is
@@ -261,19 +276,17 @@ impl Track {
 // ---------------------------------------------------------------------------
 
 impl Sim<'_> {
-    /// A marker record's point from record N+1's `wave2` (the wave ticks
-    /// before the rider). The take-off's markers (`0x11`, `0x14`, `0x17`,
-    /// `0x1c`, `0x2b`) are not rebuilt from the grid: without `wave2` they
-    /// read 0 (counted).
+    /// A marker record's point: record N+1's `wave2` (the wave ticks
+    /// before the rider), else rebuilt from the shipped grid with the
+    /// record's static column and row (`wave2` records them; the
+    /// initialiser `0x5b9a00..`).
     fn marker_rec(&self, idx: usize) -> V {
-        if let Some(e) = self.world.wave.extra.as_deref() {
-            let o = super::surface::wave2::MARKERS + 32 * idx;
-            if e.len() >= o + 20 {
-                return rv(e, o + 8);
-            }
-        }
-        note("unported:take-off marker without wave2");
-        [0.0; 3]
+        let at = TAKEOFF_MARKERS
+            .iter()
+            .find(|m| m.0 == idx)
+            .copied()
+            .expect("a take-off marker");
+        self.marker(at)
     }
 
     /// `FUN_004ccc70(id, blend, looped, 0, 0)`: the clip id, and channel 0's
