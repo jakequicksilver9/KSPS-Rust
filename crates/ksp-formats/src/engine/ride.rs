@@ -743,7 +743,11 @@ impl Sim<'_> {
                 // FUN_004b1830's code, then FUN_004b0520; the chain goes on
                 // in mode 3 (LIMITS.md section 3.1).
                 let code = self.b1830_code();
-                self.crash(code);
+                // A launch sets steer_mode 8: the board update then takes
+                // the flight branch and returns before the node mirror.
+                if self.crash(code) {
+                    self.node_kept = true;
+                }
                 return false;
             }
             if !matches!(self.state(), 0xe | 0x57 | 2) {
@@ -760,7 +764,9 @@ impl Sim<'_> {
         }
         // FUN_005c25b0: rw_life - rw_clock < 2.5 ends the wave.
         if self.wave_f(W_LIFE) - self.wave_f(W_CLOCK) < 2.5 {
-            self.crash(0xc);
+            if self.crash(0xc) {
+                self.node_kept = true;
+            }
             return false;
         }
         let t = if self.sy < -0.85 {

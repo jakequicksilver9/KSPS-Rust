@@ -690,32 +690,28 @@ Examples, `[(phase, clip), frames]`:
 
 The first single frame still shows the clip of the riding state.
 
-Clip lengths from the ANMX files (`tools/anmx.py`), through manifest 0 of
-the `.RPL` names:
-- 309/310 (the `TUM` clips): 2.4667 s, 148 frames + 1.
-- 325 (`ALL_W_1_BAL_B_DIS`): 0.5 s in the ANMX file.
-- 322 (`L_SWIM`): 0.733 s in the ANMX file.
+Clip lengths come from the ANMX header (`+0x10`, TAKEOFF.md section 3.2),
+through manifest 0 of the `.RPL` names. They match every track end the
+`timers` region of takeoff_sebastian_1 and takeoff_wavehouse_1 records for
+a clip played in `0x54`:
 
-**The ANMX lengths are not what the game uses for 325 and 322.** The
-`timers` region of takeoff_sebastian_1 and takeoff_wavehouse_1 records the
-track's end (`+0x50`) for every clip played in `0x54`:
+| clip | manifest 0 name | ANMX `+0x10` | recorded track end | frames | phase |
+|---|---|---|---|---|---|
+| 325 = `0x145` | `ALL_W_1_L_SWIM` | 0.7333 s | 0.7333 s | 44, so 45 | 5 |
+| 322 = `0x142` | `ALL_W_1_R_SWIM` | 0.8333 s | 0.8333 s | 50, so 51 | 5 |
+| 330 = `0x14a` | | 0.1667 s | 0.1667 s, blend 0.3 s, flag `0x800` | 18 (the blend) | 3 |
+| 301 = `0x12d` | | 0.6333 s | 0.6333 s | | 2 |
+| 309/310 (`TUM`) | | 2.4667 s | not recorded | 148 + 1 | 4 |
 
-| clip | track end | finished after | phase |
-|---|---|---|---|
-| 325 | 0.7333 s | 44 frames, so 45 | 5 |
-| 322 | 0.8333 s | 50 frames, so 51 | 5 |
-| 330 | 0.1667 s, blend 0.3 s, flag `0x800` | 18 frames (the blend) | 3 |
-| 300 / 279 | 0.3333 s | | 0 |
-| 301 | 0.6333 s | | 2 |
-| 328 | 0.5 s | | 0 |
-
-So phase 5 is the track's end, and phase 3 is the 0.3 s blend
-(`+0x58`/`+0x5c` with flag `0x800`) holding the "finished" test. Phase 4's
-clips (309, 310) are cut out of the takeoff files (only the last 30 stops
-of each `0x54` are kept), so the 149 frames still rest on the ANMX length.
-**A rebuild should take the durations from the animation controller**
-(section 4.4), as the checks do: `check_respawn.py` finds every exit frame
-from the `timers` region (44 of 44).
+(An earlier version of this section named 325 `ALL_W_1_BAL_B_DIS` and 322
+`L_SWIM` and said their ANMX lengths were not used; both were misreadings
+of the manifest index.) So phase 5 is the track's end, and phase 3 is the
+0.3 s blend (`+0x58`/`+0x5c` with flag `0x800`) holding the "finished"
+test. Phase 4's clips are cut out of the takeoff files (only the last 30
+stops of each `0x54` are kept), so its 149 frames rest on the ANMX length
+alone. `check_respawn.py` finds every exit frame from the `timers` region
+(44 of 44); the engine builds the controller itself (section 3.6) and needs
+the region only to seed a run.
 
 ### 3.5 The pelvis point `FUN_004d7f70` and the rider node
 
@@ -753,6 +749,41 @@ On entry:
 **J skips** (phases 4 and 5): a J press (edge of `0xcd`) calls
 `FUN_004b04f0` early.
 
+**The pelvis bone** (`0x4d8211`, the crash's starting point and the water
+entry's height). `FUN_0056f750` finds `BIP01 PELVIS` in the rider's
+skeleton; its world matrix is at `[bone+0x4c]+0x30`. The skeleton's root
+is the identity, so:
+
+```
+bone = node_t + p.x r0 + p.y r1 + p.z r2
+p    = lerp(p_fading, p_current, elapsed / blend)   (p_current alone when not blending)
+```
+
+with `node_t`, `r0..r2` the rider node's translation and rows at the start
+of the frame, and `p_*` the `BIP01 PELVIS` position stream of the ANMX
+clip sampled at the controller's time (the fading clip's time while a
+blend runs). Measured: the crash's point is exact (0.000) when the
+controller is not blending; the water-entry test made from the computed
+bone agrees with the recording on 877 of 879 single steps. The engine
+falls back to record N+1's `pelvis_point` (ORACLE-FED, labelled), or with
+no oracle to the rider node, when the pose is unknown: a blend whose fading
+clip is not known, or a clip whose ANMX root node is not the identity
+(`0x14b`, `0x14e`, `0x15a`, `0x161`, `0x162`; the root's pose is not
+modelled).
+
+**The settle** `FUN_004d5bc0(up, h, which)` (`0x4d8a28`, `which` = 2, the
+rider node; `up` = phase 4 or 5, or byte `P+0x462`):
+1. clock `P+0x1960 += h`, clamped to `P+0x1964`;
+2. `t` = world up when `up`, else `normalize(P+0xd60)`;
+3. `f` = row 2; `f' = normalize(f - t (f·t))`; target rows `[t × f', t, f']`;
+4. the rows := `slerp(quat(R), quat(target), clock / time)`;
+5. when not `up` and `t · P+0x1838 < 0.991445`, clock := `h`.
+
+Measured on the rider node's rows: p50 4.8e-7, max 2.8e-3. The flight's
+call (`0x4b5d27`, `which` = 1, the body) does not match the same way (p50
+1.8e-3, the recorded rows stay constant); the engine still reads the body
+rows there (ORACLE-FED `flight_orientation`).
+
 At the end, `FUN_004b4d60` sets **the rider node's translation** to `tp`.
 Measured: the node translation equals `pelvis_point` exactly while wiped.
 
@@ -772,6 +803,44 @@ query_sebastian_1:
 | node2 (board) | rows := body rows, translation := pos | node mirror |
 | rider node | translation := pelvis point | translation := pelvis point |
 | lean | `lean (1 - lean_rate h)` | general path, towards the frozen target |
+
+### 3.6 The clip calls: `FUN_004ccc70(id, blend, looped, a4, reverse)`
+
+Every clip the limits play goes through `FUN_004ccc70`, which rebuilds the
+channel-0 controller (section 4.4):
+- flags `0x1211`, `+ 4` when looped (loop count `-1` at `+0x64`), `+ 0x800`
+  when `blend > 0.01`, `+ 2` when reversed;
+- byte `+0x214` := 1 when not reversed; byte `+0x215` := "no blend";
+- time := 0; end := the clip's ANMX length; blend duration := `blend`,
+  elapsed := 0;
+- `+0x6c` := the ANMX header's `+0xc` (`FUN_0040b280`, `0x40b4e8`). It
+  differs per clip (0.6192, 0.62, 0.0929, 0 among the recorded ones), and
+  matches every recorded controller of the takeoff files.
+
+A looped clip never finishes. The arguments, read from each call site:
+
+| call site | clip | blend | looped |
+|---|---|---|---|
+| `0x53` arm, `0x4d45a5` | clip 6 | 0.3 | yes |
+| `0x24` entry, `0x4d03e0` | `0x166` | 0.3 | no |
+| `0x24` exit, `0x4d04bb` | the stand clip (`FUN_004db360`) | 0.3 | yes |
+| `0x47` arm, `0x4d0e86` | `0xfb` | 0.3 | yes |
+| `0x55` arm, `0x4d4105` | `0xe` | 0.3 | yes |
+| wipe entry, `0x4d6b79` | `wipe_clip_0` (`wipe_clip_4` in phase 4) | 0.3 | no |
+| `wipe_clip_0` ended, `0x4d6ca3` | `wipe_clip_1` (phase 2) | 0.3 | **yes** |
+| `wipe_clip_2` ended | `wipe_clip_3`, else `wipe_clip_4`; floor := `tp.y` | 0.3 | no |
+| `wipe_clip_3` ended | `wipe_clip_4`; floor := `tp.y` | 0.3 | no |
+| `wipe_clip_4` ended | `wipe_clip_5` | 0.3 | no |
+| `wipe_clip_5` ended | `0x143`/`0x146` | 0.3 | yes |
+| pelvis water entry, `0x4d8894` | `wipe_clip_2` (phase 3), or `wipe_clip_4` (phase 4) | 0.3 | no |
+
+`wipe_clip_1` is looped, so phase 2 ends only at the water entry. The
+recorded controllers agree: wipe clips `0x1a11` (blend, not looped),
+`0x12d` and `0x162` `0x1a15` (looped).
+
+**The respawn seed.** A run seeded on the respawn record has no previous
+controller to keep: it is built as TAKEOFF.md section 3.6 says (the get-up
+clip from `P+0x18d4`, `0x144` if 0; no blend; time `h`).
 
 ## 4. The respawn
 
@@ -922,7 +991,7 @@ These are in addition to RIDER_STEP.md section 4.
 | crash table | `0x66fa38 + code·0x4c` | crash, launch, clips | shipped constant (section 3.1) |
 | animation controller ch. 0 | `*(*(P+8)+0xdc)` `+0x48..0x64` | every clip-finished test: `0x53`, `0x24`, `0x54` phases, respawn | `timers` region (takeoff files); the query files lack it |
 | clip table | `*(0x669f24) + clip·8` | clip length | shipped ANMX through the `.RPL` manifest |
-| `BIP01 PELVIS` bone world position | the rider node's skeleton | `pelvis_point` at the crash | oracle (the recorded `pelvis_point` at the crash record) |
+| `BIP01 PELVIS` bone world position | the rider node's skeleton | `pelvis_point` at the crash, the water entry | computed from the ANMX pelvis stream (section 3.5); oracle (record N+1's `pelvis_point`) when the pose is unknown |
 | board node world matrix | `node2 + 0x4c` | launch, `0x47` facing tests | as RIDER_STEP.md (equals node2 local in these files) |
 | break-segment table | `0x90cd2c + 0x80 c`, stride `0x18`, count `0x90cd5c + 0x80 c`, selector `0x90ce5c` | `FUN_004d9ad0`: the `0x47` `vz` ratio | `.bss`, built at run time by the wave's breaking code (section 2.3); not in the snapshot. **Task 2 should record `0x90cd2c..0x90ce60`** |
 | `FUN_005c2470(0xc)`, `(0x16)` | | `FUN_004d9ad0`'s span `S` | not read |
@@ -934,7 +1003,7 @@ These are in addition to RIDER_STEP.md section 4.
 | session clock / limit / flag | `0x71c07c`, `0x71c080`, `0x71c084` | wave restart, crash penalty | not in the snapshot |
 | wave index / count | `0x952a2c`, `0x952a28` | wave restart | `rw_wave` in the snapshot; count not |
 | `FUN_004d7430` | | pelvis `y` offset in phases 4/5 | not read |
-| `FUN_004d5bc0` | | flight orientation settle | not read |
+| `FUN_004d5bc0` | | orientation settle | ported for the rider node (section 3.5); the flight's body settle is the oracle |
 | two-player offsets | `FUN_004db4b0`, marker `0x34` | respawn | single player only here |
 
 ## 6. Verification and worked examples
@@ -1348,13 +1417,14 @@ over two frames, single step.
 
 ## 7. Not settled
 
-- **The wipe-out's length** from shipped data. The `timers` region gives
-  every track end (section 3.4), and the exits follow from it, but the
-  track ends of 325 and 322 differ from their ANMX lengths, and phase 4's
-  149 frames are not in a `timers` recording yet. A rebuild should read the
-  durations from the controller rather than derive them.
-- **`FUN_004d5bc0`**, the flight orientation settle, ~18 frames after each
-  launch. The end-to-end chains feed its output (`--feed-flight-R`).
+- **`FUN_004d5bc0` on the body** in the flight (`which` = 1): the port
+  that matches the rider node does not match the body's rows. The engine
+  feeds them (`flight_orientation`).
+- **Phase 4's 149 frames** rest on the `TUM` ANMX length alone; no `timers`
+  recording covers them.
+- **The fading clip** of the first blend of a run seeded without a
+  controller: the pelvis bone needs it, so those steps fall back to the
+  oracle.
 - **The tube's board motion** (mode 7): out of scope.
 - **The zone-7 keel and orientation skip** (as in `ride.rs`).
 - **`FUN_004d9ad0`'s ratio**: the break-segment table is built at run time

@@ -428,49 +428,79 @@ real; runs that never part count at their length (censored).
 
 ## Free run, plan 3
 
-`freerun` now steps every state `step::ported` knows (riding, limits,
-take-off), carries the rebuild's `timers` region forward (`step_with_timers`,
+`freerun` steps every state `step::ported` knows (riding, limits, take-off),
+carries the rebuild's own animation controller forward (`step_with_timers`,
 oracle `None`), crosses a real `0x54 -> 4` respawn pair as one ordinary step
-(the respawn's `h = 0` replaced by record N's), and seeds either at a `0x4a`
-record (plan 2) or at the state-4 record right after a `0x54` run (`Respawn`).
-Output `captures/compare/freerun3.md` (gitignored), with a respawns-survived
-column. 9 files (4 `takeoff_*`, 5 `query_*`), 214 runs (105 `0x4a`-seeded, 109
-respawn-seeded).
+(the respawn's `h = 0` replaced by record N's), and seeds three ways: at a
+`0x4a` record (plan 2), at the state-4 record right after a respawn pair
+(`Respawn`), and at the first `0x54` record of a wipe-out (`Wipe`).
+When the seed record has no `timers` region (every `query_*` file) the
+controller is built by rule: TAKEOFF.md 3.5/3.6 for a respawn (the get-up
+clip `0x144` after wipe clip `0x142`, else `0x147`, `t = h`); for a wipe
+seeded on the crash record, nothing (its mode-3 entry has not run, so the
+first step sets wipe clip 0). Every limits clip call builds the controller
+with its own blend, loop flag and root (LIMITS.md 3.6). Output
+`captures/compare/freerun3.md` (gitignored). 9 files (4 `takeoff_*`, 5
+`query_*`), 331 runs.
 
-| seed | files | runs | length p50 | reached 0.01 / 0.1 / 1 / 5 | respawns survived |
-| --- | --- | --- | --- | --- | --- |
-| 0x4a | 4 `takeoff_*` | 94 | 0.32-0.45 s | 2 / 1 / 0 / 0 | 0 |
-| 0x4a | 5 `query_*` | 11 | 60-123 s | 11 / 11 / 11 / 11 (p50 to 0.01: 12.2, 16.4, 3.5, 7.0, 7.6 s per file; to 5: 12.2-17.9, 4.9, 14.8, 9.1 s) | 0 |
-| respawn | 4 `takeoff_*` | 96 | 4.5-5.0 s | 5 / 2 / 0 / 0 | 0 |
-| respawn | 5 `query_*` | 13 | 30-115 s | 12 / 12 / 12 / 12 (p50 to 0.01: 2.4 s; to 5: 3.6-4.5 s) | 0 |
+| seed | files | runs | length p50 | parts by 0.01, p50 per file | by 5, p50 per file | respawns crossed |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0x4a | 5 `query_*` | 14 | 26-123 s | 22.6, 16.4, 4.2, 6.8, 8.7 s | 25.8, 17.9, 4.9, 14.8, 12.4 s | 22 |
+| 0x4a | 4 `takeoff_*` | 94 | 0.32-0.45 s | censored | censored | 0 |
+| respawn | 5 `query_*` | 13 | 30-127 s | 12.8, 15.1, 9.9, 11.0, 9.9 s | 26.6, 34.4, 26.7, 12.8, 10.7 s | 20 |
+| respawn | 4 `takeoff_*` | 96 | 4.5-5.0 s | censored | censored | 0 |
+| wipe | 5 `query_*` | 16 | 23-130 s | 3.9, 1.2, 1.0, 3.9, 3.7 s | 3.9, 40.8, 12.6, 3.9, 8.7 s | 24 |
+| wipe | 4 `takeoff_*` | 98 | 5.0-5.5 s | censored | censored | 96 |
 
-- Against the yardstick (real game against itself, 11.27 s coast / 17.82 s
-  steered, parted at a respawn): the `0x4a`-seeded `query_*` runs part at a
-  per-file median of 3.5-16.4 s to 0.01 and 4.9-17.9 s to 5, the same order as
-  the yardstick on the long Sebastian file (16.4 s to 0.01, 17.9 s to 5) and
-  shorter on the others. Respawn-seeded runs part much sooner (about 2.4 s to
-  0.01, 3.6-4.5 s to 5): they start in the get-up and paddle, where the rebuild
-  is least faithful. The `takeoff_*` runs are censored at 0.3-5 s (they end
-  before parting; `>` medians in the table), so they carry no median.
-- Respawns survived: 0 of 84 respawn pairs crossed. In all 84 the rebuild is
-  still in `0x54` when the real rider goes to state 4. Cause: the rebuild's
-  wipe never finishes its clip chain with no oracle. The query files have no
-  `timers` region, so `clip_finished` has nothing to read (`oracle:clip_finished`
-  with no oracle: the clip never ends), and the rebuild sits in wipe phase 3
-  (or 1) with the wipe timer running on towards its 50 s limit, where the real
-  game is in phase 5 and respawns at about 4 s. The `takeoff_*` runs never
-  reached a respawn pair: they end first (see below). So whether the rebuild's
-  respawns agree with the real game's cannot be said from free runs; with the
-  real state and timers fed (`respawn_exit_frame_matches` in limits.rs) they do.
-- What ends runs (214): skipped pair 100 (frame gaps and pauses in the
-  `takeoff_*` files, 50 per seed), the real rider enters an unported state 99
-  (0x29 38, 0x2a 29, 0x25 8, 0x12 4, 0x4e 4, 0x58 4, 0x30 2, 0x4c 2, 0x57 2:
-  the idle/paddle-wait states), the rebuild enters an unported state 8 (0x2f
-  6, 0x2a 1, 0x58 1: the `chain to` notes), recording ended 13.
+(Files in the order Sebastian 1, Sebastian long, Trestles, Wave House 1,
+Wave House 2.)
+
+**Respawns crossed.** The rebuild now gets through a wipe-out on its own:
+162 real respawn pairs were crossed with the rebuild in state 4 after.
+Offset = the rebuild's `0x54 -> 4` frame minus the real one, for each run's
+first respawn:
+
+| seed | files | first respawns | on the frame | other offsets (frames) |
+| --- | --- | --- | --- | --- |
+| wipe, at the crash | 5 `query_*` | 16 | 10 | +1 ×2, +2 ×2, +3, +5 |
+| wipe, 30 records before the respawn (recorded controller) | 4 `takeoff_*` | 96 | 96 | |
+| 0x4a | 5 `query_*` | 14 | 7 | -38, -1 ×2, +1, +18, +41, +571 |
+| respawn | 5 `query_*` | 8 | 5 | -1 ×2, +41 |
+
+The `takeoff_*` wipe seeds start in phase 5 (the files keep only the last 30
+records of each `0x54`), so they test the last clip and the respawn, not the
+chain. The `query_*` crashes test all of it: 10 of 16 exact, the other six
+1-5 frames late. In those six the rebuild is still in phase 0 when the real
+rider enters phase 3, so the computed water entry (the pelvis bone's height
+against the surface) fires late; the cause is not found (the one-step entry
+test agrees on 877 of 879 pairs, LIMITS.md 3.5). Respawns later in a run
+come after a whole ride the rebuild has drifted through, so their offsets
+(spread over -221..+571 frames) measure the ride's divergence, not the
+wipe-out. The `takeoff_*` runs seeded at `0x4a` or at a respawn never reach
+a crash: each file has a frame gap before every wipe-out.
+
+- The respawn-seeded runs used to part at about 2.4 s on every `query_*`
+  file. That was the respawn seed, not the get-up or the paddle: the
+  controller was built from the last wiped record's `0x18d4`, which still
+  holds the previous wipe-out's get-up clip (the respawn frame rewrites it),
+  so a `0x147` get-up got `0x144`'s 2.6 s and state 4 outlasted its 141
+  frames. With the TAKEOFF.md 3.5 rule they part at 10-15 s per file to
+  0.01, the same order as the `0x4a` seeds and the yardstick (11.27 s coast,
+  17.82 s steered).
+- Before this wave, 0 of 84 respawn pairs were crossed: without a recorded
+  controller no clip ever finished, and the rebuild sat in the wipe-out until
+  the 50 s limit.
+- What ends runs (331): skipped pair 152 (frame gaps and pauses in the
+  `takeoff_*` files), the real rider enters an unported state 139 (mostly
+  0x29 and 0x2a, the idle/paddle-wait states), the rebuild enters an
+  unported state 21 (the `chain to` notes), recording ended 19.
 - Oracle or unported paths touched, runs / steps: flight orientation
-  (FUN_004d5bc0) 25 / 1116; pelvis bone (no oracle) 28 / 43; wipe phase 1
-  (FUN_004c8f40) 4 / 6616; 0xe settle and collision test 4 / 120; zone-7 keel
-  10 / 109; pelvis query row window 8 / 176; 0x47 ratio 1 / 49; chains to
-  0x2a / 0x2f / 0x58 8 / 8. Every one of these keeps the record-state value or
-  skips the step's effect, so they are the likely sources of the earlier
-  parting; none stops a run by itself except the chains (RebuildLeft).
+  (FUN_004d5bc0 on the body) 44 / 5477; pelvis query row window 33 / 1504;
+  pelvis bone with no pose 37 / 1449 (the fading clip of a seed's first
+  blend is unknown, or the clip's root node is not the identity: `0x14b`,
+  `0x14e`, `0x15a`, `0x161`, `0x162`); 0x47 ratio 20 / 1410; zone-7 keel
+  27 / 455; wipe phase 1 (FUN_004c8f40) 16 / 748; 0xe settle and collision
+  test 8 / 250; chains to 0x29 / 0x2a / 0x2f / 0x57 / 0x58 / 0xf 21 / 21.
+  Every one keeps the record-state value or skips the step's effect, so they
+  are the likely sources of the parting; none stops a run by itself except
+  the chains (RebuildLeft).

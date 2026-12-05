@@ -162,14 +162,16 @@ pub fn load_clip_roots(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
     load_clips(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v.root)).collect()))
 }
 
-/// Clip id to the `PELVIS` node's position stream, local to the rider node
-/// (the root node above it is the identity in every clip that has a
-/// `PELVIS`, checked by the tests). The pelvis bone `BIP01 PELVIS` that
-/// the wipe-out reads (`0x4d8211`) is posed from it (LIMITS.md 3.5).
+/// Clip id to the `PELVIS` node's position stream, local to the rider node.
+/// Only clips whose root node is the identity are listed: there the stream
+/// alone poses the pelvis bone `BIP01 PELVIS` that the wipe-out reads
+/// (`0x4d8211`, LIMITS.md 3.5). For the others the root's pose would be
+/// needed too, and the bone is left to the fallback.
 pub fn load_clip_pelvis(game_dir: &Path) -> Option<Arc<BTreeMap<u16, crate::anmx::Stream>>> {
     load_clips(game_dir).map(|h| {
         Arc::new(
             h.iter()
+                .filter(|(_, v)| v.root_identity)
                 .filter_map(|(k, v)| v.pelvis.clone().map(|s| (*k, s)))
                 .collect(),
         )
@@ -303,17 +305,20 @@ fn root_is_identity(a: &crate::anmx::Animation) -> bool {
 }
 
 /// The controller of a respawn record, built by rule when the recording has
-/// no `timers` region (TAKEOFF.md 3.6, "From a respawn"): the get-up clip
-/// that the last wiped record holds in `0x18d4`, started at the respawn
-/// (blend 0, flags `0x1211`, laps -1) and advanced once by `h`, so
-/// `t = elapsed = h`. `None` when the clip's length is not in the data.
+/// no `timers` region (TAKEOFF.md 3.5 and 3.6, "From a respawn"): the
+/// get-up clip, `0x144` when the last wiped record's `wipe_clip_5`
+/// (`0x18fc`) is `0x142`, else `0x147`, started at the respawn (blend 0,
+/// flags `0x1211`, laps -1) and advanced once by `h`, so `t = elapsed = h`.
+/// The last wiped record's own `0x18d4` is the previous wipe-out's: the
+/// respawn frame writes it (`wipe_clip_5` ended). `None` when the clip's
+/// length is not in the data.
 pub fn respawn_timers(
     setup: &super::surface::WaveSetup,
     last_wiped: &super::state::RiderState,
     h: f32,
 ) -> Option<Vec<u8>> {
-    let id = super::ride::ru(&last_wiped.raw_player, super::limits::q::P18D4);
-    let id = if id == 0 { 0x144 } else { id as u16 };
+    let c5 = super::ride::ru(&last_wiped.raw_player, super::limits::q::WIPE_CLIPS + 20);
+    let id: u16 = if c5 == 0x142 { 0x144 } else { 0x147 };
     let end = *setup.clip_lengths.as_ref()?.get(&id)?;
     let mut tr = Track::empty();
     tr.end = end;

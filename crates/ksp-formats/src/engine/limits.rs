@@ -1885,6 +1885,125 @@ mod tests {
         assert!(exits > 10, "{exits} exits in {pairs} pairs");
     }
 
+    /// The pelvis bone is posed from the `PELVIS` stream alone, which needs
+    /// the root node above it to be the identity (LIMITS.md 3.5): the
+    /// streams the engine gets are those clips' only.
+    #[test]
+    fn clip_pelvis_streams_have_an_identity_root() {
+        let Some(dir) = install() else {
+            eprintln!("SKIP: no game install");
+            return;
+        };
+        let clips = super::super::takeoff::load_clips(&dir).expect("clips");
+        let streams = super::super::takeoff::load_clip_pelvis(&dir).expect("streams");
+        let (mut with, mut other) = (0, Vec::new());
+        for (id, c) in clips.iter() {
+            if c.pelvis.is_some() {
+                with += 1;
+                if !c.root_identity {
+                    other.push(*id);
+                }
+            }
+            assert_eq!(
+                streams.contains_key(id),
+                c.pelvis.is_some() && c.root_identity
+            );
+        }
+        assert!(with > 100, "{with} clips with a pelvis");
+        assert_eq!(other, [0x14b, 0x14e, 0x15a, 0x161, 0x162]);
+    }
+
+    /// The respawn seed built by rule (TAKEOFF.md 3.5) is the recorded
+    /// controller of every respawn record.
+    #[test]
+    fn respawn_seed_matches_recorded_controller() {
+        let Some((mut setups, v)) = load("takeoff_sebastian_1.snap") else {
+            return;
+        };
+        let mut n = 0;
+        for w in v.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if !respawn_pair(a, b) {
+                continue;
+            }
+            let Some(rec) = b.timers.as_deref().and_then(Track::read) else {
+                continue;
+            };
+            let setup = setups.get(b);
+            let built = super::super::takeoff::respawn_timers(setup, &a.rider, a.h)
+                .and_then(|t| Track::read(&t))
+                .expect("seed");
+            assert_eq!(
+                (built.end, built.time, built.flags, built.blend),
+                (rec.end, rec.time, rec.flags, rec.blend),
+                "{}",
+                b.frame
+            );
+            n += 1;
+        }
+        assert!(n > 10, "{n} respawns");
+    }
+
+    /// A free run from each crash with no recorded controller (the seed
+    /// built by rule, every clip call building its own) leaves `0x54` on
+    /// or just after the real respawn frame: the clip chain's blends and
+    /// loop flags, the computed water entry and the track lengths together.
+    /// Measured on query_sebastian_1: 9 of 16 on the frame, the rest 1-5
+    /// frames late (late water entries, PROBES.md "Free run, plan 3").
+    #[test]
+    fn wipe_free_run_respawns_near_the_frame() {
+        let Some((mut setups, v)) = load("query_sebastian_1.snap") else {
+            return;
+        };
+        let mut offsets = Vec::new();
+        for i in 1..v.len() {
+            let (p, s) = (&v[i - 1], &v[i]);
+            if s.rider.state != 0x54 || p.rider.state == 0x54 || !consecutive(p, s) {
+                continue;
+            }
+            let setup = setups.get(s).clone();
+            // `None` on the crash record itself: its mode-3 entry has not
+            // run yet, so the first step sets wipe clip 0.
+            let mut timers = super::super::takeoff::wipe_timers(&setup, &s.rider, s.h);
+            let mut pred = s.rider.clone();
+            let (mut mine, mut real) = (None, None);
+            for j in i + 1..v.len().min(i + 600) {
+                let (a, b) = (&v[j - 1], &v[j]);
+                if !(consecutive(a, b) || respawn_pair(a, b)) {
+                    break;
+                }
+                let w = World {
+                    setup: Some(&setup),
+                    wave: &b.wave,
+                    oracle: None,
+                    prev_buttons: a.inputs.buttons,
+                    prev_wave: Some(&a.wave),
+                    timers: timers.as_deref(),
+                };
+                let h = if b.h > 0.0 { b.h } else { a.h };
+                let (next, t) = crate::engine::step::step_with_timers(&pred, &b.inputs, h, &w);
+                pred = next;
+                timers = t;
+                if mine.is_none() && pred.state == 4 {
+                    mine = Some(j as i64);
+                }
+                if real.is_none() && b.rider.state == 4 {
+                    real = Some(j as i64);
+                }
+                if mine.is_some() && real.is_some() {
+                    break;
+                }
+            }
+            if let (Some(m), Some(r)) = (mine, real) {
+                offsets.push(m - r);
+            }
+        }
+        let exact = offsets.iter().filter(|&&d| d == 0).count();
+        assert!(offsets.len() > 10, "{offsets:?}");
+        assert!(exact * 2 > offsets.len(), "{offsets:?}");
+        assert!(offsets.iter().all(|d| (0..=5).contains(d)), "{offsets:?}");
+    }
+
     #[test]
     fn oracle_fed_reads_are_listed() {
         let src = include_str!("limits.rs");
