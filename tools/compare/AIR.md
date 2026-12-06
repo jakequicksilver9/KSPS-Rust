@@ -233,7 +233,9 @@ and 10 in `0x11` hold a type 0..3 spin running, and 100 spin starts
 nothing. Else type := t, active := 1, sign := `a / |a|`, clock := 0, rate
 := `(t + 1) * 180 / o[t + 5]` (type t is `t + 1` half turns over its
 duration), the axis := sign x world up through `FUN_0059a1c0`, and the
-count `o[0]` += 1 (each start adds a repeat).
+count `o[0]` += 1 (each start adds a repeat). The shared tail `0x4c8148`
+then zeroes the button clock `o[2]` (`MOV [ESI+8], 0` at `0x4c8162`; final
+review, plan 6).
 
 `FUN_004c8070(o, 4, T)` (`0x4c817f..0x4c83e7`): `v` = node2 row 2, `u` =
 row 1. If `v.z` < 0, nothing is set. `d = vx^2 - vy^2 - vz^2` clamped to

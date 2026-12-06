@@ -732,7 +732,8 @@ impl Sim<'_> {
     /// 0x4c8148`): started by the flip arms (lane B) on Spin Left/Right.
     /// `a == 0` sets nothing. Type `t` is `t + 1` half turns over its
     /// duration `o[t + 5]` (`FUN_004c7e50`: 0.4, 0.96, 1.44, 1.92 s).
-    #[allow(dead_code)]
+    /// The tail `0x4c8148` also zeroes the button clock (`MOV [ESI+8], 0`,
+    /// `0x4c8162`).
     pub(in crate::engine) fn spin_start(&mut self, ty: u32, amount: f32) {
         if amount == 0.0 || ty > 3 {
             return;
