@@ -16,8 +16,8 @@
 //!
 //! The airborne branch of the board update these states take (FLIP.md 4:
 //! the pull `FUN_004b5d40`, the landing, `0xd6c += h`, the `0x462` force) is
-//! `ride.rs`'s `board_update`, a shared file; the landing test
-//! (`FUN_004b19e0` / `FUN_004b11f0`, LANDING.md) is a later task's.
+//! `ride.rs`'s `board_update`, a shared file; it calls the landing test
+//! (`FUN_004b19e0` / `FUN_004b11f0`, LANDING.md) in `air/landing.rs`.
 //!
 //! ORACLE-FED reads in this file: none. The arms read record N and the
 //! step's own inputs only (FLIP.md 8); the clip-end restart of `0xb`/`0xc`
@@ -425,6 +425,9 @@ impl Sim<'_> {
         }
     }
 }
+
+#[path = "landing.rs"]
+mod landing;
 
 #[cfg(test)]
 #[path = "flip_tests.rs"]

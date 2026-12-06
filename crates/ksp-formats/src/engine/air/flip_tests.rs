@@ -278,7 +278,8 @@ fn air_turn_is_exact() {
 /// `0x59` and `0xb` stretch of takeoff_sebastian_1 (a `wave2` recording, so
 /// the query is the ported solve), up to 240 steps chained on the engine's
 /// own output with `World::oracle` `None` read nothing from a next record,
-/// stay finite, and leave the family only by the landing exit to `0x11`.
+/// stay finite, and leave the family only by the landing exit to `0x11`
+/// or the landing test's crash.
 #[test]
 fn air_flip_runs_without_oracle() {
     let Some(mut d) = Data::load(takeoff, "takeoff_sebastian_1.snap") else {
@@ -293,7 +294,7 @@ fn air_flip_runs_without_oracle() {
         })
         .collect();
     assert!(starts.len() >= 2, "{} stretches", starts.len());
-    let mut landed = 0;
+    let (mut landed, mut crashed) = (0, 0);
     for &start in &starts {
         let mut now = d.frames[start].rider.clone();
         let mut timers = d.frames[start].timers.clone();
@@ -327,6 +328,12 @@ fn air_flip_runs_without_oracle() {
                 "frame {}: not finite",
                 a.frame
             );
+            if n.state == 0x54 && u32_at(&n.raw_player, 0x34) == 3 {
+                // The landing test's crash (LANDING.md 10: frame 909121,
+                // code 6), as recorded; the wipe-out is limits.rs's.
+                crashed += 1;
+                break;
+            }
             assert_eq!(u32_at(&n.raw_player, 0x34), 6, "frame {}", a.frame);
             assert!(
                 matches!(n.state, 0x59 | 0xb | 0xc | 1 | 0x11),
@@ -344,6 +351,7 @@ fn air_flip_runs_without_oracle() {
         }
     }
     assert!(landed >= 1, "no landing in {} stretches", starts.len());
+    assert!(crashed >= 1, "no landing crash in {} stretches", starts.len());
 }
 
 /// The family's scoreboard rows, as `stepcheck` scores them (`score_step`,
@@ -458,8 +466,8 @@ fn upside_down_entry_chains() {
 }
 
 /// FLIP.md 4.4: a landing in `0xb` (record N airborne, record N+1 grounded
-/// in the same state; the exit to `0x11` comes a frame later) sets turn_rate 0, clears `0x45c`/`0x45d` and notes the
-/// landing-test stub; a `0x59` landing needs no stub (the test returns 0).
+/// in the same state; the exit to `0x11` comes a frame later) sets turn_rate 0, clears `0x45c`/`0x45d`; the
+/// landing test (`air/landing.rs`) leaves no note.
 #[test]
 fn landing_stub_is_clean() {
     let mut seen = [0usize; 2];
@@ -479,8 +487,8 @@ fn landing_stub_is_clean() {
         assert!(!n.airborne, "frame {}", a.frame);
         assert_eq!(f32_at(pl, 0xdd8), 0.0, "frame {}", a.frame);
         assert_eq!((pl[0x45c], pl[0x45d]), (0, 0), "frame {}", a.frame);
-        let stub = notes.contains_key("unported:landing test (stub: clean)");
-        assert_eq!(stub, a.rider.state == 0xb, "frame {}: {notes:?}", a.frame);
+        let stub = notes.keys().any(|k| k.contains("landing"));
+        assert!(!stub, "frame {}: {notes:?}", a.frame);
         seen[usize::from(a.rider.state == 0xb)] += 1;
     }
     }

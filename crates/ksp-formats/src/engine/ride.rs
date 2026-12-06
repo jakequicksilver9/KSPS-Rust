@@ -220,8 +220,6 @@ const AIR_PULL_LINE: usize = 0x45e;
 const AIR_ASSIST: usize = 0x462;
 const AIR_CLOCK: usize = 0xd6c;
 const AIR_TIME_EST: usize = 0xd70;
-/// `0x62e40c`: a clean landing's momentum.y factor.
-const LANDING_DAMP: f32 = 0.25;
 /// `0x633024`, `0x62e338`: the `0x462` force's gravity factor and push.
 const ASSIST_G: f32 = 0.8;
 const ASSIST_PUSH: f32 = 15.0;
@@ -1428,18 +1426,14 @@ impl Sim<'_> {
                 if self.airborne() {
                     self.set_f(p::LEAN_INTEGRAL, 1.0);
                 }
-                if matches!(self.state(), 0xc | 0xb | 0x59 | 1) {
-                    // `0x4b2ef4..0x4b2fdf` (FLIP.md 4.4): turn_rate 0, then
-                    // the landing test (LANDING.md, a later task). In 0x59
-                    // it returns 0 at once (`0x4b1a13`); elsewhere it is
-                    // stubbed as a clean landing. Clean: momentum.y 0.25.
-                    self.set_f(p::TURN_RATE, 0.0);
-                    if self.state() != 0x59 {
-                        note("unported:landing test (stub: clean)");
-                    }
-                    let mut mo = self.momentum();
-                    mo[1] *= LANDING_DAMP;
-                    wv(&mut self.bd, b::MOMENTUM, mo);
+                // `0x4b2ef4..0x4b2fdf` (FLIP.md 4.4, LANDING.md 2):
+                // turn_rate 0, the landing test, then a clean landing or a
+                // crash (`air/landing.rs`). A `FUN_004b19e0` crash that
+                // launched returns here (`0x4b2fb6`): airborne kept, no
+                // placement and no node mirror.
+                if matches!(self.state(), 0xc | 0xb | 0x59 | 1) && self.landing_branch() {
+                    self.node_kept = true;
+                    return;
                 }
                 // `0x4b2fee`.
                 wb(&mut self.pl, p::AIRBORNE, 0);
