@@ -12,7 +12,7 @@ controller (PRIMER.md; TAKEOFF.md 1).
 | state | what it is (clip names from manifest 0 of `REPLAY8.RPL`) | handler | port goes to |
 |---|---|---|---|
 | `0x07` | the **duck dive** from the prone states (`ALL_BAS_DUCKDIVE_DOWN_1 / IDLE_1 / UP_1`) | mode **4**, the prone handler `FUN_004cdd00`, arm `0x4ce5c7` | `takeoff.rs` (section 1.1) |
-| `0x56` | the **late take-off**: the stand-up ends too late, the rider wobbles (`ALL_W_1_TAK_FLAT_WOBBLE`) and wipes out | mode 2, `FUN_004cf580` arm `0x4d0059` | `extra.rs` |
+| `0x56` | the **late take-off**: the stand-up ends too late, the rider wobbles (`ALL_W_1_TAK_FLAT_WOBBLE`) and wipes out | mode 2, `FUN_004cf580` arm `0x4d0059` | `takeoff.rs` |
 | `0x2c` | the **rail grab** to the right (`ALL_BAS_R_GRAB`); `0x2b` is its mirror (`ALL_BAS_L_GRAB`) | mode 2, arms `0x4d15b0` (`0x2c`), `0x4d16cb` (`0x2b`) | the F-turn family (controller's ruling); section 3 lists only the differences from FTURN.md |
 
 The names come from `checks/extra/examples/extra_clips.rs` (build with
@@ -34,8 +34,8 @@ State 7 never leaves mode 4.
 **Placement.** The port belongs in `takeoff.rs`, beside states 4, 5, 6: the same
 function's prologue runs before it on every pass, `takeoff.rs` already sets state 7 from
 the G branch (it notes `unported:prone state 7`), and the arm needs that module's clip
-controller (`Sim::set_clip`, the clip lengths), its clip-end test and the settle. Neither
-`extra.rs` nor `limits.rs` holds any of that. The board update's state-7 path (1.5) is a
+controller (`Sim::set_clip`, the clip lengths), its clip-end test and the settle.
+`limits.rs` holds none of that (there is no `extra.rs`; `0x56` went to `takeoff.rs` too). The board update's state-7 path (1.5) is a
 change to `ride.rs`'s general path, which every family shares. The controller rules.
 
 ### 1.2 Entry: the G branch of states 5 and 6

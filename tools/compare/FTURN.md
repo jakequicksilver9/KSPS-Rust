@@ -45,7 +45,7 @@ Decoded with a PE reader over `kspsOLD.exe`:
 
 Each of `0x29`, `0x2a`, `0x30` has its own arm; no other state shares one.
 `0x29` and `0x2a` are mirror copies (2.3). `0x2b`/`0x2c` (the G+F turn that
-`0x31` picks) are a third and fourth copy of the same shape: no sound, no
+`0x31` picks) are a second mirrored pair with the same shape: no sound, no
 clip step, event `0x5b` instead of `0x53`; everything else (J targets, crash
 codes, bucket sign, turn arguments) is the same. **For the port they join
 this family through the same handler**, with those three differences as
@@ -53,7 +53,7 @@ flags; lane D's `tools/compare/EXTRA.md` section 3 lists them. They are not
 checked here. `0x30` is already ported as one of the pick states in
 `engine/ride.rs` (`STATES` includes `0x30`; `pick()` row
 `0x30 => (4, 0x3c0, 0x3c4, false, 0x29, 0x2a)`), and that row agrees with
-2.2 except the animation calls.
+2.2; its animation calls are ported too (CARRIED.md 5).
 
 Other code that tests these states: the board update `FUN_004d78b0`
 (`0x4d7afc`, `0x4d7b01`) keeps the F-turn sound playing only in
