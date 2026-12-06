@@ -469,7 +469,7 @@ fn upside_down_entry_chains() {
 /// in the same state; the exit to `0x11` comes a frame later) sets turn_rate 0, clears `0x45c`/`0x45d`; the
 /// landing test (`air/landing.rs`) leaves no note.
 #[test]
-fn landing_stub_is_clean() {
+fn landing_in_0xb_and_0x59_is_clean() {
     let mut seen = [0usize; 2];
     for (rec, what) in RECS {
     let Some(mut d) = Data::load(rec, what) else {

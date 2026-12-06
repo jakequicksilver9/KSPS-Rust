@@ -16,7 +16,7 @@
 //! query outputs are the ride family's reads (play time: the port's own
 //! wave query).
 
-use super::super::limits::q;
+use super::super::limits::{acos_table, q};
 use super::super::ride::{Sim, V, add, b, cross, dot, mul, normalize, note, p, rb, rv, sub, wb, wv};
 use super::super::state::RiderState;
 use super::super::takeoff::{TAKEOFF_MARKERS, t};
@@ -47,7 +47,7 @@ mod a {
     pub const AIR_CLOCK: usize = 0xd6c;
     pub const AIR_TIME_EST: usize = 0xd70;
     pub const AIR_SPIN: usize = 0xdbc;
-    /// `P+0xd9c`: bit 4 picks the `0x11` clip.
+    /// `P+0xd9c`: the grade; mask 4 picks the `0x11` clip.
     pub const D9C: usize = 0xd9c;
     /// The jump axis `e` (`P+0xe0c`).
     pub const JUMP_AXIS: usize = 0xe0c;
@@ -119,10 +119,9 @@ const FALL_K: f32 = -0.72;
 const PROJ_GUARD: f32 = 9.999_999_4e-11;
 /// The spin-button hold after which a release ends a spin (`FUN_004c7e90`).
 const SPIN_HOLD: f32 = 0.2;
-/// `0x62e2d0` and `0x633004`: the acos table's index scale and step
-/// (`0x6d21c8`, EXTRA.md 1.6).
+/// `0x62e2d0`: the acos table's index scale (`0x6d21c8`, EXTRA.md 1.6;
+/// the table is limits.rs's `acos_table`).
 const ACOS_INDEX: f32 = -8192.0;
-const ACOS_STEP: f32 = 1.0 / 8192.0;
 
 /// `FUN_0059a5d0(axis, angle)` as stored (row-major; AIR.md 6.1).
 fn rot(axis: V, rad: f32) -> [V; 3] {
@@ -348,6 +347,9 @@ impl Sim<'_> {
 
     /// State `0x11` (`0x4d540f..0x4d57de`, AIR.md 7): the hop down.
     fn hop_down(&mut self) {
+        // 1. FUN_004aefb0(4, 0, h, 4.5) (`0x4d5427`), before the first
+        // pass: the steer_mode it compares is the one the flight left.
+        self.turn(4, 0.0, LEAN_RATE);
         if self.u(p::BASE_STATE) != 0x11 {
             // The first pass (in the frame lane B's arm hands over; read,
             // not scored).
@@ -363,8 +365,6 @@ impl Sim<'_> {
             self.set_f(q::SETTLE_TIME, 0.4);
             self.set_f(q::SETTLE_CLOCK, 0.0);
         }
-        // 1. FUN_004aefb0(4, 0, h, 4.5).
-        self.turn(4, 0.0, LEAN_RATE);
         wb(&mut self.pl, q::P15B0, 1);
         // 2.
         self.set_u(p::BASE_STATE, 0x11);
@@ -478,7 +478,7 @@ impl Sim<'_> {
 
     /// `FUN_004b5f60` on `M`: the board node within `sqrt(0.4)` of the
     /// surface point, y ignored when `M+0xf2` is set.
-    fn near_surface_point(&self) -> bool {
+    pub(in crate::engine) fn near_surface_point(&self) -> bool {
         let mut d = sub(self.node_t, rv(&self.pl, p::SURFACE_POINT));
         if rb(&self.pl, a::B45E) != 0 {
             d[1] = 0.0;
@@ -709,7 +709,7 @@ impl Sim<'_> {
         // The acos table 0x6d21c8 (EXTRA.md 1.6), read at
         // `-__ftol((d + 1) * -8192)`.
         let i = -(((d + 1.0) * ACOS_INDEX) as i32);
-        let th = f64::from((i.clamp(0, 0x4000) - 0x2000) as f32 * ACOS_STEP).acos() as f32;
+        let th = acos_table()[i.clamp(0, 0x4000) as usize];
         let w = [v[0], -v[1], -v[2]];
         let sign = if dot(cross(v, w), u) > 0.0 { -1.0 } else { 1.0 };
         self.set_f(a::ROT_SIGN, sign);
@@ -745,11 +745,13 @@ impl Sim<'_> {
         self.set_f(a::ROT_CLOCK, 0.0);
         let dur = self.f(a::ROT_DURATIONS + 4 * ty as usize);
         self.set_f(a::ROT_RATE, (ty as f32 + 1.0) * 180.0 / dur);
-        // `sign x world up` through FUN_0059a1c0 (*inference*: the axis is
-        // not read by the driver, which yaws about world up).
-        wv(&mut self.pl, a::ROT_AXIS, [0.0, sign, 0.0]);
+        // `sign * (M up)` through FUN_0059a1c0: up turned by the rider's
+        // matrix, taken as the node's row 1 as in the type-4 set-up
+        // (*inference*; the driver yaws about world up and never reads it).
+        wv(&mut self.pl, a::ROT_AXIS, mul(self.node_rows[1], sign));
         let c = self.u(a::ROT_COUNT).wrapping_add(1);
         self.set_u(a::ROT_COUNT, c);
+        self.set_f(a::ROT_BUTTON_CLOCK, 0.0);
     }
 
     /// `FUN_004c7e90(P+0x184c, h)` (`0x4c7e90..0x4c8064`): the rotation

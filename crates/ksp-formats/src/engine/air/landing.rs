@@ -28,15 +28,13 @@
 //! node is record N's.
 
 use crate::engine::limits::q;
-use crate::engine::ride::{BTN_F, Sim, V, b, dot, note, p, rb, rv, sub, wb, wf, wu, wv};
+use crate::engine::ride::{BTN_F, Sim, V, b, note, p, rb, rv, wb, wf, wu, wv};
 
 /// Player-object offsets the landing tests read and write (LANDING.md 8;
 /// names from `field_map.d/landing.json`).
 mod o {
     pub const P45C: usize = 0x45c;
     pub const P45D: usize = 0x45d;
-    /// Byte `air_pull_line`.
-    pub const P45E: usize = 0x45e;
     pub const P45F: usize = 0x45f;
     pub const P460: usize = 0x460;
     /// Byte `air_from_ride`.
@@ -219,18 +217,8 @@ impl Sim<'_> {
         if self.u(o::W1924) == u32::MAX && !self.held(BTN_F) {
             return false;
         }
-        self.lflag(o::P45F) || self.node_near_surface()
-    }
-
-    /// `FUN_004b5f60` on `M`: record N's board node within `sqrt(0.4)` of
-    /// `surface_point`, y ignored when `0x45e` is set. The same formula as
-    /// `air/flight.rs`'s `near_surface_point` (lane A's, private there).
-    fn node_near_surface(&self) -> bool {
-        let mut d = sub(self.node_t, rv(&self.pl, p::SURFACE_POINT));
-        if self.lflag(o::P45E) {
-            d[1] = 0.0;
-        }
-        dot(d, d) < 0.4
+        // FUN_004b5f60 (`air/flight.rs`).
+        self.lflag(o::P45F) || self.near_surface_point()
     }
 
     /// `FUN_004b19e0` (LANDING.md 3): true for a crash. A crash writes no

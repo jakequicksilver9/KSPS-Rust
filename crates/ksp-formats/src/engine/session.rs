@@ -529,7 +529,11 @@ impl Session {
         self.timeline.write(&mut self.wave);
         self.notes.append(&mut self.timeline.notes);
         let now = self.rider.clone();
-        if !ported(now.state) {
+        // Mode 6 steps only the air family's states (`air::mode6`): another
+        // family's state id there (state 2, whose mode-6 arm hangs the
+        // game, FLIP.md 1) is not ported either.
+        let in_air = mode == 6 && !super::air::STATES.contains(&now.state);
+        if !ported(now.state) || in_air {
             self.notes
                 .push(format!("not ported: state {:#x}", now.state));
             self.unported += 1;

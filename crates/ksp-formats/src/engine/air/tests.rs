@@ -216,9 +216,9 @@ fn jump_release_flies_and_lands() {
 
 /// Review Focus 3: mode 6 entered in play with no recording. No ORACLE-FED
 /// read and no unported path in any flight arm.
-/// 1. The hop up from a session's J release: `0x25` for 24 ticks at h =
-///    1/60 (clip `0x113`'s end from the install, measured live in
-///    (0.3833, 0.3836] s), then `0xc`.
+/// 1. The hop up from a session's J release: `0x25` until clip `0x113`
+///    ends (its length from the install, `load_clip_lengths`), counted in
+///    ticks of h = 1/60, then `0xc`.
 /// 2. `0x12` from a seeded riding frame: the launch, the 0.1 s blend, `0xb`.
 /// 3. `0x11` from a seeded frame whose first pass runs: clip `0x13`/`0x14`
 ///    from the install, then mode 2.
@@ -246,8 +246,15 @@ fn air_flight_runs_without_oracle() {
         n += 1;
         assert!(n <= 40, "0x25 never ended");
     }
-    // `n` counts the ticks to the exit: 24 records in 0x25, then 0xc.
-    assert_eq!(n - 1, 24, "0x25 run length");
+    // `n` counts the ticks to the exit: the clip's ticks in 0x25, then 0xc.
+    let game = install().unwrap();
+    let end = crate::engine::takeoff::load_clip_lengths(&game).expect("clip lengths")[&0x113];
+    let (mut t, mut k) = (0.0f32, 0);
+    while t < end {
+        t += 1.0 / 60.0;
+        k += 1;
+    }
+    assert_eq!(n - 1, k, "0x25 run length (clip 0x113 ends at {end} s)");
     assert_eq!(s.rider().state, 0xc);
 
     let Some(game) = install() else {

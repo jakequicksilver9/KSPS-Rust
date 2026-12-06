@@ -769,3 +769,26 @@ fn session_clock_matches_account() {
     t.penalise(5.0);
     assert_eq!(t.remaining, 1.0 - DT - 5.0);
 }
+
+/// Mode 6 in state 2 (FLIP.md 1: the arm returns with done clear, the game
+/// hangs): not an air state, so the session holds it as not ported and
+/// respawns after two seconds (final review, plan 6).
+#[test]
+fn mode6_state2_respawns_after_two_seconds() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let mut s = Session::with_seed(&game, "SEBASTIAN", 3).unwrap();
+    s.tick(NONE);
+    s.rider.state = 2;
+    s.rider.raw_player[0x2c..0x30].copy_from_slice(&2u32.to_le_bytes());
+    s.rider.raw_player[0x34..0x38].copy_from_slice(&6u32.to_le_bytes());
+    let held = s.rider.clone();
+    for i in 0..119 {
+        s.tick(NONE);
+        assert_eq!(s.rider(), &held, "tick {i}");
+    }
+    s.tick(NONE);
+    assert_eq!(s.rider().state, 5);
+}
