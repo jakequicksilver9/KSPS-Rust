@@ -85,7 +85,7 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 ### Task 6 (B2): Port the upside-down and landing arms
 **Lane:** B  **Kind:** port  **Needs:** B1 reviewed, S0  **Review:** no
 **Owns:** crates/ksp-formats/src/engine/air/flip.rs, engine/air/flip_tests.rs (`#[cfg(test)] mod flip_tests;` in flip.rs)
-**Gate:** as Task 4 with `--family 0x58,0x59,0x5e,0x1,0x2,0xb,0xc`
+**Gate:** as Task 4 with `--family 0x58,0x59,0x1,0xb,0xc` (ruling at B1 review: 2 is not an arm; 0x5e has no writer)
 
 - [ ] Tests `mirror_pair_is_one_handler` (Review Focus 4), `air_flip_runs_without_oracle`. The family's `STATES` list is in air.rs (lane A): send the arm states to the controller in the report; the controller adds them at landing (one line, ruling recorded).
 
@@ -123,3 +123,16 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 **Owns:** the "Errata for other docs" items in the three RE reports, applied to SETTLE.md, LIMITS.md, TAKEOFF.md, JTURN.md, PRIMER.md (Sonnet)
 
 - [ ] Apply each erratum with its proving address; one commit.
+
+### Task 12 (B3): Read the landing tests
+**Lane:** B  **Kind:** RE  **Needs:** B1 landed  **Review:** yes  **Live:** request only
+**Owns:** tools/compare/LANDING.md, tools/compare/checks/landing/, tools/compare/field_map.d/landing.json
+
+- [ ] Added at B1's review (ruling): account of `FUN_004b19e0`, `FUN_004b11f0`, `FUN_004b1520` and `FUN_004b0c10` — every branch (including 0x1828/0x15d8 clear with 0x462 set → return 1 → `FUN_004b0c10(0x140, 0x141)`), the launch-heading rewrite of `0xdc8..0xdd0`, the crash's zeroing of `0x19d0..0x19ec`, and the landing grade from the spin controller. Checker headline: landing / crash outcome per recorded touchdown. Same deliverables as A1.
+
+### Task 13 (B4): Port the landing tests
+**Lane:** B  **Kind:** port  **Needs:** B3 reviewed, B2 landed, A2 landed  **Review:** no
+**Owns:** crates/ksp-formats/src/engine/air/landing.rs (+ its tests; `mod landing;` line in flip.rs)
+**Gate:** as Task 6
+
+- [ ] Replace B2's "no crash" stub with the ported tests; test `landing_crash_on_bad_grade` and `clean_landing_returns_to_face`.
