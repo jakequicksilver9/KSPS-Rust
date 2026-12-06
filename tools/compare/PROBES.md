@@ -600,3 +600,57 @@ small on screen at that distance.
 - The wave shows a faceted fold while it builds (the breaking line sampled at
   72 columns).
 - Key set 1, Cash In Combo (KP0) and the pause key are not mapped.
+
+## Plan 5 join: hand-overs and the 10-minute soak
+
+Commit base `1b1127d` (all four plan-5 ports landed: fturn 0x29/0x2a/0x2b/0x2c,
+jturn 0x1d/0x3e/0x2f/0x23, the duck dive 0x07 and the late take-off 0x56).
+
+### Hand-overs (`cross_family_chains`)
+
+`python tools/compare/checks/chains_plan5.py` runs the `handover` example
+(the engine's `step`, as `stepcheck` scores it) over `snap/*.snap`,
+`plan5_*.snap` and `repeat_*` (68 recordings, 376597 scored pairs, 42874 state
+changes) and keeps the state changes that cross a family boundary and touch a
+plan-5 state. Next state predicted from record N plus the step's inputs
+(measured):
+
+| kind | pairs | next state agrees |
+|---|---|---|
+| exit (plan 5 -> another plan-5 group, ride, limits, takeoff) | 329 | 329 (100 %) |
+| entry (ride, limits, takeoff -> plan 5) | 599 | 599 (100 %) |
+| mode 6 (jturn -> 0x25 / 0x12, not ported; not gated) | 253 | 253 named (100 %) |
+| plan 5 -> any other unported state | 0 | - |
+
+Gate 928 / 928 = 100 %. ORACLE-FED: 690 of the 928 gated pairs come from
+records with no `wave2`, so their step reads the query outputs (zone
+included) from record N+1; the 238 that took no oracle read also agree. Other
+oracle reads in these pairs: `jump_settle` 29, `flight_orientation` 6,
+`pelvis_bone` 2. The 4 `0x56 -> 0x54` pairs are all from `plan5_extra_1`, a
+FORCED 0x56 entry (the live tool wrote the state); no natural `0x56` exit and
+no `0x07` exit is recorded in a scored pair. Mode-6 hand-overs: the engine
+names 0x25/0x12 in the same step every time; their position and speed are
+not scored (p95 0.26 units, 70 % speed: mode 6 does not run).
+
+### Soak
+
+`cargo run --release -p ksp-formats --example soak -- <Game/Data> <BEACH>
+--ticks 36000 --seed n --policy random|surfer`, seeds 1-3, both policies, 18
+runs of 10 minutes (648000 ticks). No panic, no NaN, no unported state held
+past 120 ticks (then the session respawns him).
+
+| beach | ticks | NaN | unported % (all) | random | surfer | unported states, episodes / ticks |
+|---|---|---|---|---|---|---|
+| SEBASTIAN | 216000 | 0 | 14.0 | 11.7 | 16.3 | 0x25 165 / 19687, 0x12 79 / 9480, 0x58 4 / 480, 0xf 3 / 360, 0x57 2 / 240 |
+| TRESTLES | 216000 | 0 | 9.6 | 8.6 | 10.6 | 0x25 96 / 11520, 0x12 60 / 7200, 0x58 14 / 1680, 0x57 2 / 240 |
+| INDOOR | 216000 | 0 | 8.8 | 8.1 | 9.6 | 0x25 104 / 12480, 0x12 42 / 5040, 0x58 10 / 1200, 0x57 2 / 240, 0xf 1 / 120 |
+
+INDOOR is the Wave House. Against the plan-4 soak (22 % / 32 % / 29 %) every
+plan-5 state now steps; what remains held is mode 6 (0x25, 0x12: 91 to 96 %
+of the unported ticks on each beach) plus a few 0x58, 0x57, 0xf entries.
+Target < 10 %: Trestles (9.6 %; 10.6 % with the surfer policy) and the Wave House
+(8.8 %) pass over their six runs; Sebastian does not (14.0 %,
+16.3 % with the surfer policy), and all of its excess is 0x25/0x12. Without
+mode 6 the share is 0.5 % (Sebastian), 0.9 % (Trestles), 0.7 % (Wave House).
+Mean stay per entry in the soak: 0x07 166 ticks, 0x56 51, 0x23 44, 0x2c 43,
+0x2b 38, 0x29 33, 0x2a 29, 0x1d 5, 0x3e 5, 0x2f 1.
