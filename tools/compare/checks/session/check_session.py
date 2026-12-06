@@ -46,8 +46,10 @@ import snapshot  # noqa: E402
 from account import FIELDS  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
-GAME = os.path.join(REPO, "Kelly Slater's Pro Surfer", "Game")
-SNAPS = os.path.join(REPO, "captures", "compare", "snap")
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+import dataroot  # noqa: E402
+GAME = dataroot.game()
+SNAPS = dataroot.snap_dir()
 DEFAULT_FILES = ["nullrider", "query_sebastian_1", "query_sebastian_long_1", "query_trestles_1",
                  "query_wavehouse_1", "query_wavehouse_2", "takeoff_sebastian_1", "takeoff_sebastian_2",
                  "takeoff_trestles_1", "takeoff_wavehouse_1"]
@@ -253,7 +255,7 @@ def main(argv):
         if os.path.exists(p):
             paths.append(p)
         else:
-            print("SKIP: %s not found" % p)
+            dataroot.skip("%s not found" % p)
     beaches = {header(p).get("beach", "").upper() for p in paths}
     terms = shipped_terms(shipped, exe, beaches)
     if terms is None:

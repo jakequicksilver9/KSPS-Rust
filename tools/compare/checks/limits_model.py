@@ -47,8 +47,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))  # tools
 import snapshot  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-GAME = os.path.join(REPO, "Kelly Slater's Pro Surfer", "Game")
-SNAPS = os.path.join(REPO, "captures", "compare", "snap")
+sys.path.insert(0, os.path.dirname(HERE))
+import dataroot  # noqa: E402
+GAME = dataroot.game()
+SNAPS = dataroot.snap_dir()
 
 PLAYER_SIZE = 0x1a54
 SKIP_FLAGS = snapshot.NO_RIDER | snapshot.PAUSED | snapshot.WRITTEN
@@ -745,7 +747,7 @@ def recordings(argv):
     for n in names or DEFAULT_FILES:
         p = n if os.path.exists(n) else os.path.join(SNAPS, n + ".snap")
         if not os.path.exists(p):
-            print("SKIP: %s not found" % p)
+            dataroot.skip("%s not found" % p)
             continue
         out.append((os.path.splitext(os.path.basename(p))[0], load(p, cache)))
     return out

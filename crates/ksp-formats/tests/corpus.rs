@@ -4,31 +4,32 @@
 //! so a regression in a reader shows up as a changed count rather than as
 //! subtly wrong geometry. The game data is not in the repository (see the
 //! clean-room note in `.gitignore`), so every test **skips** when it is absent
-//! rather than failing. Point `KSP_DATA` at the `Game/Data` directory, or let
+//! rather than failing (unless `KSP_REQUIRE_DATA=1`, which fails it). Point `KSP_DATA` at the `Game/Data` directory, or let
 //! it default to the install beside the repo.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ksp_formats::engine::testdata;
 use ksp_formats::{replay, st2, xbmesh};
 
-/// Where the shipped data lives, if we can find it.
+/// Where the shipped data lives, if we can find it: `KSP_DATA`, else `Game/Data`
+/// under the game folder (`KSP_GAME`, the workspace, or the main checkout).
 fn data_root() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("KSP_DATA") {
         let p = PathBuf::from(p);
         return p.is_dir().then_some(p);
     }
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let guess = here
-        .ancestors()
-        .nth(2)?
-        .join("Kelly Slater's Pro Surfer/Game/Data");
+    let guess = testdata::game()?.join("Game/Data");
     guess.is_dir().then_some(guess)
 }
 
+/// Missing data: a skip, or a failure under `KSP_REQUIRE_DATA=1`.
 fn skip(what: &str) {
-    eprintln!("skipping {what}: no game data (set KSP_DATA to Game/Data)");
+    testdata::skip(&format!(
+        "{what}: no game data (set KSP_DATA to Game/Data, or KSP_GAME)"
+    ));
 }
 
 /// Every `.ST2` file under `root`, sorted for a stable order.

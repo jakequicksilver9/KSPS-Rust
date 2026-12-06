@@ -6,17 +6,15 @@ use crate::engine::state::{Frame, RiderState};
 use crate::engine::step::{World, step_with_timers};
 use crate::engine::surface::WaveSetup;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn install() -> Option<PathBuf> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
-    p.exists().then_some(p)
+    crate::engine::testdata::game()
 }
 
 /// The rider frames of a recording, in order, with the beach.
 fn frames(name: &str) -> Option<(String, Vec<Frame>)> {
-    let snap = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../captures/compare/snap")
+    let snap = crate::engine::testdata::snap_dir()
         .join(name);
     let (header, records) = crate::snapshot::open(&snap).ok()?;
     let beach = header.beach.to_ascii_uppercase();
@@ -44,11 +42,11 @@ impl Setups {
 
 fn load(name: &str) -> Option<(Setups, Vec<Frame>)> {
     let Some(dir) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return None;
     };
     let Some((beach, v)) = frames(name) else {
-        eprintln!("SKIP: no {name}");
+        crate::engine::testdata::skip(&format!("no {name}"));
         return None;
     };
     let s = Setups {
@@ -354,7 +352,7 @@ fn takeoff_markers_match_the_recorded_ones() {
 #[test]
 fn clip_lengths_come_from_the_data() {
     let Some(dir) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let l = load_clip_lengths(&dir).expect("REPLAY8.RPL");

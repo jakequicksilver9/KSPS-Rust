@@ -64,7 +64,8 @@ fn pct(v: &[f32], q: f64) -> f32 {
 
 fn main() {
     let mut snaps = Vec::new();
-    let mut game = PathBuf::from("Kelly Slater's Pro Surfer");
+    let mut game = ksp_formats::engine::testdata::game()
+        .unwrap_or_else(|| PathBuf::from("Kelly Slater's Pro Surfer"));
     let mut out = PathBuf::from("captures/compare/wavecheck.md");
     let mut worst = 10usize;
     let mut args = std::env::args().skip(1);
@@ -81,7 +82,7 @@ fn main() {
         std::process::exit(2);
     }
     if !game.exists() {
-        eprintln!("SKIP: no game install at {}", game.display());
+        ksp_formats::engine::testdata::skip(&format!("no game install at {}", game.display()));
         std::process::exit(0);
     }
 
@@ -97,7 +98,7 @@ fn main() {
 
     for path in &snaps {
         let Ok((header, records)) = snapshot::open(path) else {
-            eprintln!("SKIP: cannot read {}", path.display());
+            ksp_formats::engine::testdata::skip(&format!("cannot read {}", path.display()));
             *skips.entry("unreadable file".into()).or_default() += 1;
             continue;
         };

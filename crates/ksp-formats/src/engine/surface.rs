@@ -1791,8 +1791,7 @@ mod tests {
     use super::*;
 
     fn install() -> Option<PathBuf> {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
-        p.exists().then_some(p)
+        crate::engine::testdata::game()
     }
 
     /// A small synthetic wave: 15 columns (the ripple samples column 8.7), 6 rows, a ramp to a crest
@@ -1874,7 +1873,7 @@ mod tests {
     #[test]
     fn worked_examples_match() {
         let Some(dir) = install() else {
-            eprintln!("SKIP: no game install");
+            crate::engine::testdata::skip("no game install");
             return;
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();

@@ -1,10 +1,9 @@
 use super::*;
 use crate::engine::state::frame_from;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn install() -> Option<PathBuf> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
-    p.exists().then_some(p)
+    crate::engine::testdata::game()
 }
 
 /// Within the rounding of the document's printed digits.
@@ -164,7 +163,7 @@ fn rolls_follow_the_weights() {
 #[test]
 fn a_fresh_wave_starts_at_clock_zero() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let setups: Vec<WaveSetup> = (0..3)
@@ -207,13 +206,12 @@ fn a_fresh_wave_starts_at_clock_zero() {
 #[test]
 fn single_steps_match_a_recording() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
-    let snap = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../captures/compare/snap/query_sebastian_1.snap");
+    let snap = crate::engine::testdata::snap_dir().join("query_sebastian_1.snap");
     let Ok((header, records)) = crate::snapshot::open(&snap) else {
-        eprintln!("SKIP: no query recording");
+        crate::engine::testdata::skip("no query recording");
         return;
     };
     let setups: Vec<WaveSetup> = (0..3)
@@ -257,11 +255,11 @@ fn single_steps_match_a_recording() {
 #[test]
 fn image_constants_match_the_executable() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let Ok(d) = std::fs::read(game.join("Game/kspsOLD.exe")) else {
-        eprintln!("SKIP: no kspsOLD.exe");
+        crate::engine::testdata::skip("no kspsOLD.exe");
         return;
     };
     let img = |va: u32| image_u32(&d, va).expect("file-backed");

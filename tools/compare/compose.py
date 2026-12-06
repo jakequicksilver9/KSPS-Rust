@@ -24,6 +24,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dataroot  # noqa: E402
 import wincap  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -50,7 +51,7 @@ def main():
     ap.add_argument("--no-pairs", action="store_true", help="skip the side-by-side PNGs")
     ap.add_argument("--embed", action="store_true", help="inline the frames into index.html")
     a = ap.parse_args()
-    run = a.run if os.path.isdir(a.run) else os.path.join(REPO, "captures", "compare", a.run)
+    run = a.run if os.path.isdir(a.run) else os.path.join(dataroot.captures(), "compare", a.run)
     if not os.path.isdir(os.path.join(run, "real")):
         sys.exit(f"no run at {run}")
 

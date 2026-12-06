@@ -6,8 +6,7 @@ use crate::engine::takeoff::respawn_timers;
 use std::path::{Path, PathBuf};
 
 fn install() -> Option<PathBuf> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
-    p.exists().then_some(p)
+    crate::engine::testdata::game()
 }
 
 fn f32_at(b: &[u8], o: usize) -> f32 {
@@ -102,7 +101,7 @@ const PRESET_TABLE: [f32; 45] = [
 #[test]
 fn session_first_frame_matches_account() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let s = Session::with_seed(&game, "SEBASTIAN", 7).unwrap();
@@ -171,7 +170,7 @@ fn session_first_frame_matches_account() {
 #[test]
 fn ten_minute_session_stays_finite() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let mut s = Session::with_seed(&game, "SEBASTIAN", 0x5eed).unwrap();
@@ -271,7 +270,7 @@ fn ten_minute_session_stays_finite() {
 #[test]
 fn unported_state_respawns_after_two_seconds() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let mut s = Session::with_seed(&game, "SEBASTIAN", 3).unwrap();
@@ -310,15 +309,14 @@ fn unported_state_respawns_after_two_seconds() {
 #[test]
 fn session_equals_engine_free_run() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let mut tried = 0;
     for name in ["query_sebastian_1", "query_trestles_1", "query_wavehouse_1"] {
-        let snap = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../captures/compare/snap/{name}.snap"));
+        let snap = crate::engine::testdata::snap_dir().join(format!("{name}.snap"));
         let Ok((header, records)) = crate::snapshot::open(&snap) else {
-            eprintln!("SKIP: no {name}");
+            crate::engine::testdata::skip(&format!("no {name}"));
             continue;
         };
         let beach = header.beach.to_ascii_uppercase();
@@ -375,7 +373,7 @@ fn session_equals_engine_free_run() {
     }
     eprintln!("{tried} recordings checked");
     if tried == 0 {
-        eprintln!("SKIP: no recording with a respawn and 300 records after it");
+        crate::engine::testdata::skip("no recording with a respawn and 300 records after it");
     }
 }
 
@@ -385,7 +383,7 @@ fn session_equals_engine_free_run() {
 #[test]
 fn random_play_stays_finite_and_respawns() {
     let Some(root) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let data = root.join("Game/Data");
@@ -469,7 +467,7 @@ fn carve_from_fresh(game: &Path, button: u32) -> Option<(f32, Vec<f32>)> {
 #[test]
 fn square_and_circle_turns_lean() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     for (button, want) in [(8u32, 59.0f32), (4, 50.0)] {
@@ -509,7 +507,7 @@ fn unread_words() -> (Vec<usize>, Vec<usize>) {
 #[test]
 fn unread_words_do_not_change_play() {
     let Some(root) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let (pw, bw) = unread_words();
@@ -568,7 +566,7 @@ fn unread_words_do_not_change_play() {
 #[test]
 fn uninterrupted_wave_runs_every_stage() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     for beach in ["SEBASTIAN", "TRESTLES", "INDOOR"] {
@@ -625,7 +623,7 @@ fn uninterrupted_wave_runs_every_stage() {
 #[test]
 fn start_notes_last_into_the_first_tick() {
     let Some(game) = install() else {
-        eprintln!("SKIP: no game install");
+        crate::engine::testdata::skip("no game install");
         return;
     };
     let mut s = Session::with_seed(&game, "SEBASTIAN", 7).unwrap();

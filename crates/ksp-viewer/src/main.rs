@@ -1606,10 +1606,8 @@ fn data_root() -> PathBuf {
     if let Some(p) = std::env::var_os("KSP_DATA") {
         return PathBuf::from(p);
     }
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .map(|r| r.join("Kelly Slater's Pro Surfer/Game/Data"))
+    ksp_formats::engine::testdata::game()
+        .map(|g| g.join("Game/Data"))
         .unwrap_or_default()
 }
 

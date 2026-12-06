@@ -1962,11 +1962,10 @@ mod tests {
 
     use crate::engine::state::{Inputs, WaveGlobals};
     use crate::engine::step::{World, step};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn install() -> Option<PathBuf> {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
-        p.exists().then_some(p)
+        crate::engine::testdata::game()
     }
 
     /// One of RIDER_STEP.md's worked examples (fm_ride.snap, Sebastian wave
@@ -2096,7 +2095,7 @@ mod tests {
     #[test]
     fn worked_examples_step() {
         let Some(dir) = install() else {
-            eprintln!("SKIP: no game install");
+            crate::engine::testdata::skip("no game install");
             return;
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
@@ -2301,7 +2300,7 @@ mod tests {
     #[test]
     fn unported_states_are_identity() {
         let Some(dir) = install() else {
-            eprintln!("SKIP: no game install");
+            crate::engine::testdata::skip("no game install");
             return;
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
@@ -2334,13 +2333,12 @@ mod tests {
     #[test]
     fn markers_match_the_recorded_ones() {
         let Some(dir) = install() else {
-            eprintln!("SKIP: no game install");
+            crate::engine::testdata::skip("no game install");
             return;
         };
-        let snap = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../captures/compare/snap/query_sebastian_1.snap");
+        let snap = crate::engine::testdata::snap_dir().join("query_sebastian_1.snap");
         let Ok((header, records)) = crate::snapshot::open(&snap) else {
-            eprintln!("SKIP: no query recording");
+            crate::engine::testdata::skip("no query recording");
             return;
         };
         let mut checked = 0;

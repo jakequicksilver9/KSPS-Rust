@@ -23,7 +23,8 @@ import snapshot     # noqa: E402
 import tap_real     # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SNAP_DIR = os.path.join(REPO, "captures", "compare", "snap")
+import dataroot    # noqa: E402
+SNAP_DIR = dataroot.snap_dir()
 
 
 # The regions, in file order (names are the contract with later readers).

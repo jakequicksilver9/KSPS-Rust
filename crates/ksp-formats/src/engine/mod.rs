@@ -10,6 +10,7 @@ pub mod state;
 pub mod step;
 pub mod surface;
 pub mod takeoff;
+pub mod testdata;
 pub mod timeline;
 
 pub use state::{Frame, Inputs, RiderState, WaveGlobals, WaveQuery, frame_from};

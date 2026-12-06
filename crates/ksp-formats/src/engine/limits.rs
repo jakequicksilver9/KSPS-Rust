@@ -1609,17 +1609,15 @@ mod tests {
     use crate::engine::state::Frame;
     use crate::engine::step::{World, step};
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn install() -> Option<PathBuf> {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Kelly Slater's Pro Surfer");
-        p.exists().then_some(p)
+        crate::engine::testdata::game()
     }
 
     /// The rider frames of a recording, in order, with the beach.
     fn frames(name: &str) -> Option<(String, Vec<Frame>)> {
-        let snap = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../captures/compare/snap")
+        let snap = crate::engine::testdata::snap_dir()
             .join(name);
         let (header, records) = crate::snapshot::open(&snap).ok()?;
         let beach = header.beach.to_ascii_uppercase();
@@ -1648,11 +1646,11 @@ mod tests {
 
     fn load(name: &str) -> Option<(Setups, Vec<Frame>)> {
         let Some(dir) = install() else {
-            eprintln!("SKIP: no game install");
+            crate::engine::testdata::skip("no game install");
             return None;
         };
         let Some((beach, v)) = frames(name) else {
-            eprintln!("SKIP: no {name}");
+            crate::engine::testdata::skip(&format!("no {name}"));
             return None;
         };
         let s = Setups {
@@ -1935,7 +1933,7 @@ mod tests {
     #[test]
     fn clip_pelvis_streams_have_an_identity_root() {
         let Some(dir) = install() else {
-            eprintln!("SKIP: no game install");
+            crate::engine::testdata::skip("no game install");
             return;
         };
         let clips = super::super::takeoff::load_clips(&dir).expect("clips");

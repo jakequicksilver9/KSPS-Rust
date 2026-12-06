@@ -1117,10 +1117,11 @@ mod tests {
     /// checked one is not; a non-beach stash gives no session.
     #[test]
     fn load_marks_unchecked_beaches() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../Kelly Slater's Pro Surfer/Game/Data");
+        let root = ksp_formats::engine::testdata::game()
+            .unwrap_or_default()
+            .join("Game/Data");
         if !root.join("BEACHES/PIPELINE.ST2").exists() {
-            eprintln!("SKIP: no game install");
+            ksp_formats::engine::testdata::skip("no game install");
             return;
         }
         let pipe = load(&root, &root.join("BEACHES/PIPELINE.ST2")).expect("PIPELINE session");
@@ -1263,10 +1264,11 @@ mod tests {
 
     #[test]
     fn session_wave_draws_through_the_ported_line() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../Kelly Slater's Pro Surfer/Game/Data");
+        let root = ksp_formats::engine::testdata::game()
+            .unwrap_or_default()
+            .join("Game/Data");
         let Ok(mut s) = Session::with_seed(&root, "SEBASTIAN", 1) else {
-            eprintln!("SKIP: no game install");
+            ksp_formats::engine::testdata::skip("no game install");
             return;
         };
         for _ in 0..600 {

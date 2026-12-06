@@ -520,13 +520,13 @@ pub(crate) mod tests {
     #[test]
     fn real_recorder_file_first_rider_record() {
         let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../captures/compare/snap");
+            crate::engine::testdata::snap_dir();
         let Some(path) = ["fm_coast.snap", "fm_ride.snap", "fm_demo.snap"]
             .iter()
             .map(|n| dir.join(n))
             .find(|p| p.exists())
         else {
-            eprintln!("SKIP: no recorder file in captures/compare/snap (captures are not tracked)");
+            crate::engine::testdata::skip("no recorder file in captures/compare/snap (captures are not tracked)");
             return;
         };
         let (h, recs) = crate::snapshot::open(&path).unwrap();
