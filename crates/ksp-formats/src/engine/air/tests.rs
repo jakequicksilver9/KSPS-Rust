@@ -301,3 +301,151 @@ fn air_flight_runs_without_oracle() {
     let pl = &s.rider().raw_player;
     assert_eq!(u32_at(pl, 0x34), 2, "0x11 -> {:#x}", s.rider().state);
 }
+
+/// The spin controller `P+0x184c` (AIR.md 6.2): count, button clock, type,
+/// active byte.
+const ROT_COUNT: usize = 0x184c;
+const ROT_BUTTON_CLOCK: usize = 0x1854;
+const ROT_TYPE: usize = 0x1858;
+const ROT_ACTIVE: usize = 0x1878;
+
+/// Ticks with Spin Left / Right (N / M) pressed and released in turn, so
+/// every other tick is a press edge of one of them.
+fn spin_keys(i: usize) -> Inputs {
+    let b = [super::BTN_SPIN_LEFT, 0, super::BTN_SPIN_RIGHT, 0][i % 4];
+    Inputs { buttons: b, ..NONE }
+}
+
+/// A session in `0x12`'s launch pass with the type-4 auto-yaw running
+/// (`FUN_004c8070(o, 4, T)`), from a recorded riding frame turned into the
+/// launch (as `air_flight_runs_without_oracle` 2.). Returns the seed too.
+fn launch_with_auto_yaw() -> Option<(Session, Frame, String)> {
+    let game = install()?;
+    let (beach, v) = load("query_sebastian_long_1.snap")?;
+    for f in v.iter().filter(|f| f.rider.state == 0x4a && f.wave.extra.is_some()) {
+        let mut seed = f.clone();
+        put_u(&mut seed.rider, 0x2c, 0x12);
+        put_u(&mut seed.rider, 0x34, 6);
+        let mut s = Session::from_frame(&game, &beach, &seed, seed.timers.clone(), 1).unwrap();
+        s.tick(NONE);
+        let pl = &s.rider().raw_player;
+        if s.rider().state == 0x12 && pl[ROT_ACTIVE] != 0 && u32_at(pl, ROT_TYPE) == 4 {
+            return Some((s, seed, beach));
+        }
+    }
+    panic!("no riding frame whose 0x12 launch starts the auto-yaw");
+}
+
+/// Live (LIVE_NOTES.md, N/M): Spin Left / Right pressed in `0x25` and
+/// `0x12` while the auto-yaw is active start no spin: the count `0x184c`
+/// stays 0 and the type `0x1858` stays 4; the keys only run the button
+/// clock `0x1854`, and only while the controller is active.
+/// 1. `0x12`, the auto-yaw started by the launch.
+/// 2. `0x25` with the same controller carried in (the session's rider
+///    re-seeded as `0x25`, base `0x25`, so the hop's first pass does not
+///    run): FORCED, the real game does not enter `0x25` with an auto-yaw.
+/// 3. `0x25` from a session's J release (no controller active): no spin,
+///    and the button clock does not move.
+#[test]
+fn spin_keys_start_no_spin_under_auto_yaw() {
+    let Some((mut s, seed, beach)) = launch_with_auto_yaw() else {
+        return;
+    };
+    // 1.
+    let mut i = 0;
+    let mut ran = 0;
+    while s.rider().state == 0x12 {
+        let before = f32_at(&s.rider().raw_player, ROT_BUTTON_CLOCK);
+        let inp = spin_keys(i);
+        s.tick(inp.clone());
+        i += 1;
+        let pl = &s.rider().raw_player;
+        if s.rider().state != 0x12 {
+            break;
+        }
+        ran += 1;
+        assert_eq!(u32_at(pl, ROT_COUNT), 0, "0x12 tick {i}: a spin started");
+        assert_eq!(u32_at(pl, ROT_TYPE), 4, "0x12 tick {i}: type changed");
+        assert_ne!(pl[ROT_ACTIVE], 0, "0x12 tick {i}: auto-yaw stopped");
+        let bc = f32_at(pl, ROT_BUTTON_CLOCK);
+        if inp.buttons != 0 {
+            assert!(bc > before, "0x12 tick {i}: button clock {before} -> {bc}");
+        } else {
+            assert_eq!(bc, 0.0, "0x12 tick {i}: button clock not reset");
+        }
+        assert!(i < 20, "0x12 never ended");
+    }
+    assert!(ran >= 3, "only {ran} 0x12 ticks scored");
+
+    // 2.
+    let game = install().unwrap();
+    let Some((s0, _, _)) = launch_with_auto_yaw() else {
+        return;
+    };
+    let mut f = seed.clone();
+    f.rider = s0.rider().clone();
+    put_u(&mut f.rider, 0x2c, 0x25);
+    put_u(&mut f.rider, 0x30, 0x25);
+    let mut s = Session::from_frame(&game, &beach, &f, None, 1).unwrap();
+    let mut ran = 0;
+    for i in 0..12 {
+        s.tick(spin_keys(i));
+        let pl = &s.rider().raw_player;
+        if s.rider().state != 0x25 || pl[ROT_ACTIVE] == 0 {
+            break;
+        }
+        ran += 1;
+        assert_eq!(u32_at(pl, ROT_COUNT), 0, "0x25 tick {i}: a spin started");
+        assert_eq!(u32_at(pl, ROT_TYPE), 4, "0x25 tick {i}: type changed");
+    }
+    assert!(ran >= 3, "only {ran} 0x25 ticks with the auto-yaw scored");
+
+    // 3.
+    let Some(mut s) = standing() else {
+        return;
+    };
+    for _ in 0..5 {
+        s.tick(Inputs { buttons: J, ..NONE });
+    }
+    s.tick(NONE);
+    assert_eq!(s.rider().state, 0x25);
+    let (c0, t0) = (u32_at(&s.rider().raw_player, ROT_COUNT), u32_at(&s.rider().raw_player, ROT_TYPE));
+    let mut i = 0;
+    while s.rider().state == 0x25 {
+        s.tick(spin_keys(i));
+        i += 1;
+        let pl = &s.rider().raw_player;
+        assert_eq!(pl[ROT_ACTIVE], 0, "0x25 tick {i}: controller started");
+        assert_eq!((u32_at(pl, ROT_COUNT), u32_at(pl, ROT_TYPE)), (c0, t0), "0x25 tick {i}");
+        assert_eq!(f32_at(pl, ROT_BUTTON_CLOCK), 0.0, "0x25 tick {i}: clock ran while inactive");
+        assert!(i <= 40);
+    }
+}
+
+/// Live (LIVE_NOTES.md, N/M) says the keys start no spin in `0xb`/`0xc`
+/// either; the engine's `0xb`/`0xc` arm (`air/flip.rs` `air_controls`,
+/// FLIP.md 3.3 step 5, `0x4d64e6`/`0x4d6539`) starts one on a press edge.
+/// Ignored: pins the live behaviour, which the port does not match yet
+/// (a finding for lane B / FLIP.md, not fixed here).
+#[test]
+#[ignore = "finding: air_controls starts a spin in 0xb on N/M; live does not"]
+fn spin_keys_start_no_spin_in_0xb_under_auto_yaw() {
+    let Some((mut s, _, _)) = launch_with_auto_yaw() else {
+        return;
+    };
+    let mut n = 0;
+    while s.rider().state == 0x12 {
+        s.tick(NONE);
+        n += 1;
+        assert!(n < 20);
+    }
+    assert_eq!(s.rider().state, 0xb);
+    for i in 0..8 {
+        s.tick(spin_keys(i));
+        let pl = &s.rider().raw_player;
+        if s.rider().state != 0xb {
+            break;
+        }
+        assert_eq!(u32_at(pl, ROT_COUNT), 0, "0xb tick {i}: a spin started");
+    }
+}
