@@ -22,6 +22,13 @@ session per plan, resumed from the ledger.
    ksp-viewer-dev; each runs in its own worktree (settings.json `worktree.baseRef: "head"`
    bases it on the plan branch's current head). Never two workers on one family at
    once, never two ksp-viewer-dev, never a worker without a definition that isolates it.
+   **Fallback (measured 2026-12-06):** `isolation: worktree` refuses to start on this
+   machine ("git resolves its working tree to …"), probably because the session cwd is
+   `c:\Projs\KSP` and git reports `C:/Projs/KSP`. If it refuses, create the worktree
+   yourself — `git worktree add .claude/worktrees/<lane> -b lane/<lane> <plan-head>` —
+   and dispatch the worker with `isolation` unset and the brief saying "work only in
+   C:\Projs\KSP\.claude\worktrees\<lane>; prefix every command with cd to it". Smoke
+   test this way: 182 lib + 33 corpus pass with KSP_REQUIRE_DATA=1, 633 MB target, ~3 min.
 2. "Task review after each task" becomes the owner's policy: ksp-reviewer for tasks
    marked `Review: yes` (RE, live, recorder changes), tests only for the rest, one
    final whole-branch review (package: the crates/ diff, the reviewed commits, the
