@@ -5307,10 +5307,10 @@
   "region": "player",
   "offset": 5552,
   "type": "u8",
-  "name": "pass_flag",
-  "role": "state",
+  "name": "unk_player_15b0",
+  "role": "unknown",
   "confidence": "inferred",
-  "evidence": "SETTLE.md 2.2: byte set to 1 by the 0x23 arm (0x4ce9d0), by the mode-2 prologue (RIDER_STEP.md 2) and by the mode-6 prologue (FUN_004d48d0); 1 after every 0x23 pair of the coverage recordings (check_settle.py). Replaces unk_player_15b0 (an f32 read across 0x15b0..0x15b3). Meaning not established."
+  "evidence": "SETTLE.md 2.2: byte set to 1 by the 0x23 arm (0x4ce9d0), by the mode-2 prologue (RIDER_STEP.md 2) and by the mode-6 prologue (FUN_004d48d0); 1 after every 0x23 pair of the coverage recordings (check_settle.py). Same name as the entry it replaces, now a byte (the old f32 read spanned 0x15b0..0x15b3). Meaning not established."
  },
  {
   "region": "player",
@@ -5937,19 +5937,19 @@
   "region": "player",
   "offset": 1072,
   "type": "f32",
-  "name": "lean_max_fall",
+  "name": "lean_max_mode6",
   "role": "param",
   "confidence": "confirmed",
-  "evidence": "SETTLE.md 3: M+0xc4 (P+0x430), copied to lean_max_deg (0x448) by the mode-6 arms 0x25 (0x4d52ae) and 0x12 that 0x23 exits into. 16.5 in the coverage recordings; exact on the 79 0x23 -> 0x12/0x25 pairs (check_settle.py)."
+  "evidence": "SETTLE.md 3: M+0xc4 (P+0x430), copied to lean_max_deg (0x448) by the mode-6 arms 0x25 (0x4d52ae) and 0x12 that 0x23 exits into. 16.5 in the coverage recordings; exact on the 79 0x23 -> 0x12/0x25 pairs (check_settle.py). Named after its readers (the mode-6 arms); what it means for the rider is not established."
  },
  {
   "region": "player",
   "offset": 1076,
   "type": "f32",
-  "name": "turn_scale_fall",
+  "name": "turn_scale_mode6",
   "role": "param",
   "confidence": "confirmed",
-  "evidence": "SETTLE.md 3: M+0xc8 (P+0x434), copied to turn_scale (0x44c) by the mode-6 arms 0x25 (0x4d52ba) and 0x12. 15.0 in the coverage recordings; exact on the 79 0x23 -> 0x12/0x25 pairs (check_settle.py)."
+  "evidence": "SETTLE.md 3: M+0xc8 (P+0x434), copied to turn_scale (0x44c) by the mode-6 arms 0x25 (0x4d52ba) and 0x12. 15.0 in the coverage recordings; exact on the 79 0x23 -> 0x12/0x25 pairs (check_settle.py). Named after its readers (the mode-6 arms); what it means for the rider is not established."
  },
  {
   "region": "player",
