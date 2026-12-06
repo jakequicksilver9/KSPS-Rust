@@ -72,14 +72,6 @@ const EXACT: &[(usize, u8, u32)] = &[
 const FLOATS: &[(usize, f32, f32)] = &[
     (0x19f8, 0.93, 0.0),
     (0x370, 17.0, 0.0),
-    (0x3a0, 45.0, 0.0),
-    (0x3a4, 4.0, 0.0),
-    (0x3a8, 52.0, 0.0),
-    (0x3ac, 6.0, 0.0),
-    (0x3c0, 3.0, 0.0),
-    (0x3c4, 12.0, 0.0),
-    (0x440, 20.0, 0.0),
-    (0x444, 5.0, 0.0),
     (0x464, 0.0, 0.0),
     (0x468, 0.0, 0.0),
     (0x46c, 1.0, 0.0),
@@ -96,6 +88,15 @@ const FLOATS: &[(usize, f32, f32)] = &[
     // The h = 0 query's t values at Sebastian (measured 0.834, 0.877).
     (0x48c, 0.834, 2e-3),
     (0x6a8, 0.877, 2e-3),
+];
+
+/// The preset table `P+0x3a0..=0x450` (`M+0x34..=0xe4`) as SESSION_START.md
+/// section 3 lists it from `FUN_004adb50`'s immediates (0 where the
+/// function writes 0, and at `M+0xa4`/`0xa8`, which it does not write).
+const PRESET_TABLE: [f32; 45] = [
+    45.0, 4.0, 52.0, 6.0, 50.0, 9.5, 60.0, 6.5, 3.0, 12.0, 3.0, 12.0, 3.0, 8.0, 0.0, 9.5, 65.0,
+    12.0, 0.0, 13.0, 0.0, 9.5, 0.0, 11.0, 0.0, 11.0, 0.0, 9.5, 0.0, 0.0, 59.0, 7.5, 8.0, 2.5, 8.0,
+    3.0, 16.5, 15.0, 33.0, 16.0, 20.0, 5.0, 45.0, 11.0, 20.0,
 ];
 
 #[test]
@@ -118,6 +119,17 @@ fn session_first_frame_matches_account() {
     for &(o, v, tol) in FLOATS {
         let got = f32_at(pl, o);
         assert!((got - v).abs() <= tol, "player {o:#x}: {got} vs {v}");
+    }
+    for (i, v) in PRESET_TABLE.iter().enumerate() {
+        let o = 0x3a0 + 4 * i;
+        // `M+0xdc`/`0xe0` are the live lean_max/turn_scale: the h = 0
+        // update's prone lean set copies `M+0xd4`/`0xd8` there.
+        let v = match o {
+            0x448 => 20.0,
+            0x44c => 5.0,
+            _ => *v,
+        };
+        assert_eq!(f32_at(pl, o), v, "preset {o:#x}");
     }
     // Body: mass, no momentum, Ry(pi) rows 1 and 2, the surface height.
     assert_eq!(f32_at(bd, 0), 1.0);
@@ -167,17 +179,53 @@ fn ten_minute_session_stays_finite() {
     let mut stick = (0.0f32, 0.0f32);
     let mut states = std::collections::BTreeSet::new();
     let mut notes = std::collections::BTreeMap::<String, usize>::new();
+    // Each wave start (a respawn's `next_wave`, or the life end) keeps
+    // rw_phase going: the wave start does not reset it (WAVE_TIMELINE.md),
+    // so a tick moves it by `dt * rate` whether or not a wave starts.
+    let mut starts = 0;
+    // The stage / keyframe cursor: the longest stretch of ticks one wave
+    // spent without either moving.
+    let mut held = (0u32, 0u32);
+    let mut sk_max = 0.0f32;
+    let mut stages_seen = std::collections::BTreeSet::new();
+    let mut cursors = std::collections::BTreeSet::new();
     for i in 0..36_000u32 {
         if i % 30 == 0 {
             stick = (lcg.next_unit() * 2.0 - 1.0, lcg.next_unit() * 2.0 - 1.0);
         }
         // Lie still for a second, then hold F (stand up) now and then.
         let buttons = if i > 60 && (i / 90) % 3 == 0 { 1 } else { 0 };
+        let (phase, rate, wave, seeds) = {
+            let t = s.timeline();
+            (t.phase, t.rate, t.wave, s.seeds().len())
+        };
+        let (stage, cursor) = (s.timeline().stage, s.timeline().cursor);
         s.tick(Inputs {
             stick_x: stick.0,
             stick_y: stick.1,
             buttons,
         });
+        let t = s.timeline();
+        let started = t.wave != wave || s.seeds().len() != seeds;
+        if started {
+            starts += 1;
+        }
+        let d = t.phase - phase;
+        let step = (rate * DT).abs().max((t.rate * DT).abs());
+        assert!(
+            d.abs() <= step * 1.001 + 1e-4 + phase.abs() * 1e-6,
+            "tick {i}: rw_phase {phase} -> {} (rate {rate}, wave start {started})",
+            t.phase
+        );
+        sk_max = sk_max.max(t.sk);
+        stages_seen.insert(t.stage);
+        cursors.insert(t.cursor);
+        if started || t.stage != stage || t.cursor != cursor {
+            held.0 = 0;
+        } else {
+            held.0 += 1;
+            held.1 = held.1.max(held.0);
+        }
         for n in s.notes() {
             *notes.entry(n.clone()).or_default() += 1;
         }
@@ -198,9 +246,22 @@ fn ten_minute_session_stays_finite() {
         }
     }
     eprintln!(
-        "states {states:x?}; seeds {:x?}; notes {notes:?}",
-        s.seeds()
+        "states {states:x?}; seeds {:x?}; notes {notes:?}; {starts} wave starts; stage/cursor held at most {} ticks",
+        s.seeds(),
+        held.1
     );
+    assert!(starts > 2, "only {starts} wave starts");
+    // The duck dive ran with no record N+1: its ratio is the held one, 0.8
+    // before any ratio was known.
+    if states.contains(&0x47) {
+        assert_eq!(s.duck_ratio, Some(0.8));
+    }
+    // No stuck stage: the stage machine advances as soon as a stage's
+    // progress reaches 1, so it never stays at or past 1 after a tick. (The
+    // respawns here restart the wave every few seconds, before its first
+    // break; `uninterrupted_wave_runs_every_stage` runs whole lives.)
+    assert!(sk_max < 1.0 + 1e-5, "stage progress reached {sk_max}");
+    eprintln!("sk max {sk_max}, stages {stages_seen:?}, cursors {cursors:?}");
     assert!(
         states.len() > 2,
         "the rider never left the start: {states:?}"
@@ -318,8 +379,9 @@ fn session_equals_engine_free_run() {
     }
 }
 
-/// Long random play on each open beach: no panic, every number finite, and
-/// the session never sits in an unported state past its respawn limit.
+/// Long random play on each recorded beach and one the timeline port was not
+/// checked on (Pipeline): no panic, every number finite, and the session
+/// never sits in an unported state past its respawn limit.
 #[test]
 fn random_play_stays_finite_and_respawns() {
     let Some(root) = install() else {
@@ -327,7 +389,7 @@ fn random_play_stays_finite_and_respawns() {
         return;
     };
     let data = root.join("Game/Data");
-    for beach in ["SEBASTIAN", "TRESTLES", "INDOOR"] {
+    for beach in ["SEBASTIAN", "TRESTLES", "INDOOR", "PIPELINE"] {
         let mut s = Session::with_seed(&data, beach, 7).unwrap();
         let mut x = 12345u32;
         let mut cur = NONE;
@@ -361,4 +423,224 @@ fn random_play_stays_finite_and_respawns() {
             );
         }
     }
+}
+
+/// Paddle and stand up from a fresh session, then hold the stick right and
+/// `button` for 90 ticks: the largest lean, the lean_max values seen, and
+/// whether the ride got there.
+fn carve_from_fresh(game: &Path, button: u32) -> Option<(f32, Vec<f32>)> {
+    let mut s = Session::with_seed(game, "SEBASTIAN", 7).unwrap();
+    let mut t = 0u32;
+    while !matches!(s.rider().state, 0x4a | 0x1c | 0x3d) {
+        t += 1;
+        if t > 3000 {
+            return None;
+        }
+        s.tick(Inputs {
+            stick_x: 0.0,
+            stick_y: -1.0,
+            buttons: if (t / 30) % 2 == 0 { 1 } else { 0 },
+        });
+    }
+    // Let go of the stand-up button first.
+    for _ in 0..10 {
+        s.tick(NONE);
+    }
+    let (mut lean, mut maxes) = (0.0f32, Vec::new());
+    for _ in 0..90 {
+        s.tick(Inputs {
+            stick_x: 1.0,
+            stick_y: 0.0,
+            buttons: button,
+        });
+        let pl = &s.rider().raw_player;
+        lean = lean.max(f32_at(pl, 0xd20).abs());
+        let m = f32_at(pl, 0x448);
+        if !maxes.contains(&m) {
+            maxes.push(m);
+        }
+    }
+    Some((lean, maxes))
+}
+
+/// The preset table is whole, so Square (Carve/Snaps, `0x27`, 59/7.5)
+/// and Circle (Grab Turns, `0x26`, 50/9.5) turns lean (with the table
+/// mostly zero, lean_max was 0 and the lean stayed under 0.2).
+#[test]
+fn square_and_circle_turns_lean() {
+    let Some(game) = install() else {
+        eprintln!("SKIP: no game install");
+        return;
+    };
+    for (button, want) in [(8u32, 59.0f32), (4, 50.0)] {
+        let Some((lean, maxes)) = carve_from_fresh(&game, button) else {
+            panic!("button {button}: never stood up");
+        };
+        eprintln!("button {button}: lean {lean}, lean_max {maxes:?}");
+        assert!(maxes.contains(&want), "button {button}: {maxes:?}");
+        assert!(!maxes.contains(&0.0), "button {button}: {maxes:?}");
+        assert!(lean > 0.5, "button {button}: lean {lean}");
+    }
+}
+
+/// The player words every recording holds at one constant value that
+/// `fresh_rider` leaves at 0 (SESSION_START.md section 3, "Constant in the
+/// recordings, not read"): the tables `0x104..=0x160`, `0x21c..=0x278`,
+/// `0x28c..=0x358`, `0x1860..=0x186c`, the singles `0xd30`, `0xd40`,
+/// `0xff8`, `0xffc`, `0x15a0`, `0x1920`, `0x19f0`, the stats words
+/// `0x19f4`, `0x19fc`, `0x1a00` and the presets with no writer `0x410`,
+/// `0x414`; and body `0x68`.
+fn unread_words() -> (Vec<usize>, Vec<usize>) {
+    let mut pl: Vec<usize> = (0x104..=0x160)
+        .chain(0x21c..=0x278)
+        .chain(0x28c..=0x358)
+        .chain(0x1860..=0x186c)
+        .step_by(4)
+        .collect();
+    pl.extend([
+        0xd30, 0xd40, 0xff8, 0xffc, 0x15a0, 0x1920, 0x19f0, 0x19f4, 0x19fc, 0x1a00, 0x410, 0x414,
+    ]);
+    (pl, vec![0x68])
+}
+
+/// Guards the LEFTOVER list: a session started with every unread word set
+/// to junk plays exactly as one started from `fresh_rider`. If a port starts
+/// reading one of them, this fails: source it from the binary then.
+#[test]
+fn unread_words_do_not_change_play() {
+    let Some(root) = install() else {
+        eprintln!("SKIP: no game install");
+        return;
+    };
+    let (pw, bw) = unread_words();
+    let junk = 1.37f32.to_le_bytes();
+    let mut odd = fresh_rider();
+    for &o in &pw {
+        odd.raw_player[o..o + 4].copy_from_slice(&junk);
+    }
+    for &o in &bw {
+        odd.raw_body[o..o + 4].copy_from_slice(&junk);
+    }
+    let mask = |r: &RiderState| {
+        let mut r = r.clone();
+        for &o in &pw {
+            r.raw_player[o..o + 4].fill(0);
+        }
+        for &o in &bw {
+            r.raw_body[o..o + 4].fill(0);
+        }
+        r
+    };
+    for beach in ["SEBASTIAN", "TRESTLES"] {
+        let mut a = Session::with_seed(&root, beach, 11).unwrap();
+        let mut b = Session::start_from(&root, beach, 11, Reseed::Fixed(11), odd.clone()).unwrap();
+        let mut x = 777u32;
+        let mut cur = NONE;
+        let mut states = std::collections::BTreeSet::new();
+        for t in 0..6000u32 {
+            if t % 30 == 0 {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                let pick = |v: u32| [-1.0, 0.0, 1.0][(v % 3) as usize];
+                let st = a.rider().state;
+                cur = Inputs {
+                    stick_x: pick(x >> 8),
+                    stick_y: if matches!(st, 5 | 6) {
+                        -1.0
+                    } else {
+                        pick(x >> 12)
+                    },
+                    buttons: (x >> 16) & 0x3f,
+                };
+            }
+            a.tick(cur.clone());
+            b.tick(cur.clone());
+            states.insert(a.rider().state);
+            assert_eq!(mask(a.rider()), mask(b.rider()), "{beach} tick {t}");
+        }
+        eprintln!("{beach}: states {states:x?}");
+    }
+}
+
+/// The wave timeline left alone (the rider never respawns it): over a whole
+/// life the stage machine runs every stage, the keyframe cursor moves, no
+/// stage outlives its duration, and the life end's wave start keeps
+/// rw_phase going.
+#[test]
+fn uninterrupted_wave_runs_every_stage() {
+    let Some(game) = install() else {
+        eprintln!("SKIP: no game install");
+        return;
+    };
+    for beach in ["SEBASTIAN", "TRESTLES", "INDOOR"] {
+        let mut s = Session::with_seed(&game, beach, 0x5eed).unwrap();
+        let mut t = std::mem::replace(&mut s.timeline, Timeline::bare());
+        let life = t.life;
+        let mut stages = std::collections::BTreeSet::new();
+        let (mut starts, mut cursor_moves) = (0, 0);
+        // One life and a minute of the next wave.
+        let ticks = ((life + 60.0) / DT) as u32;
+        for i in 0..ticks {
+            let (phase, rate, wave, cursor) = (t.phase, t.rate, t.wave, t.cursor);
+            t.tick(DT, None);
+            if t.wave != wave {
+                starts += 1;
+            } else if t.cursor != cursor {
+                cursor_moves += 1;
+            }
+            let step = (rate * DT).abs().max((t.rate * DT).abs());
+            assert!(
+                (t.phase - phase).abs() <= step * 1.001 + 1e-4 + phase.abs() * 1e-6,
+                "{beach} tick {i}: rw_phase {phase} -> {}",
+                t.phase
+            );
+            assert!(
+                t.sk < 1.0 + 1e-5,
+                "{beach} tick {i}: stage {} sk {}",
+                t.stage,
+                t.sk
+            );
+            stages.insert(t.stage);
+        }
+        eprintln!(
+            "{beach}: life {life}, {starts} wave starts, {cursor_moves} cursor moves, stages {stages:?}"
+        );
+        assert!(starts >= 1, "{beach}: the life end started no wave");
+        assert!(
+            cursor_moves >= 1,
+            "{beach}: the keyframe cursor never moved"
+        );
+        // The Wave House's rows have no keyframes: it never breaks.
+        if beach != "INDOOR" {
+            assert!(
+                (0..=5).all(|k| stages.contains(&k)),
+                "{beach}: stages reached {stages:?}"
+            );
+        }
+    }
+}
+
+/// The session start's notes (its h = 0 update's) are kept through the
+/// first tick and cleared on the second. (No beach notes anything at its
+/// start today, so the start's notes are planted.)
+#[test]
+fn start_notes_last_into_the_first_tick() {
+    let Some(game) = install() else {
+        eprintln!("SKIP: no game install");
+        return;
+    };
+    let mut s = Session::with_seed(&game, "SEBASTIAN", 7).unwrap();
+    assert!(s.carry_notes);
+    s.notes.push("unported:planted at the start".into());
+    s.tick(NONE);
+    assert!(
+        s.notes()
+            .iter()
+            .any(|n| n == "unported:planted at the start")
+    );
+    s.tick(NONE);
+    assert!(
+        !s.notes()
+            .iter()
+            .any(|n| n == "unported:planted at the start")
+    );
 }

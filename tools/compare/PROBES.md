@@ -536,8 +536,19 @@ the chase camera.
 Paddle (6), lie still (5), stand-up (2), standing (0x4a), riding (0x1c, 0x3d,
 0x32), the F-release jump (0xe), bogging (0x53), duck dive (0x47), the
 wipe-out (0x54) and the respawn get-up (4), with the wave restarting at each
-respawn. The chase camera follows the board, and eases onto the rider node
-during a wipe-out (the rider ends 10 to 60 units from the board).
+respawn. The pick states `0x32` chains into (0x2d, 0x33, 0x26, 0x27, 0x30,
+0x31) are stepped too: a frame can end in 0x30. The chase camera follows the
+board, and eases onto the rider node during a wipe-out (the rider ends 10 to
+60 units from the board).
+
+The beaches with a session. The timeline port was checked on the three
+recorded ones (SEBASTIAN, TRESTLES, INDOOR, the Wave House); the others play
+with "timeline unchecked on this beach" in the overlay. Each of these soaks
+6000 ticks clean (seed 1, both policies: no panic, no NaN, no state held
+past 120 ticks): PIPELINE, JAWS, KIRRA, KIRRA2, MUNDAKA, MUNDAKA2,
+MAVERICKS, TEAHUPOO, BELLS, ANTARCTICA, COSMOS. `random_play_stays_finite_and_respawns`
+runs PIPELINE with the three recorded beaches; the viewer test
+`load_marks_unchecked_beaches` checks it is marked unchecked.
 
 ### What respawns as unported
 

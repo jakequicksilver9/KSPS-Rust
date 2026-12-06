@@ -17,10 +17,12 @@
 //!
 //! - `flight_orientation` (`FUN_004d5bc0` in the flight): rows held;
 //!   `unported:flight orientation (FUN_004d5bc0)`.
-//! - `jump_settle` (the `0xe` settle, `FUN_004d5bc0`): rows held;
-//!   `unported:0xe settle (FUN_004d5bc0)`.
-//! - `duck_ratio` (`0x47`): the ratio's upper clamp 0.8;
-//!   `unported:0x47 ratio (no oracle; 0.8)`.
+//! - `jump_settle` (the `0xe` settle, `FUN_004d5bc0`): the ported settle
+//!   (`Sim::settle` toward the world up), no note.
+//! - `duck_ratio` (`0x47`): the previous ratio held (the break-segment
+//!   table it comes from is built by the wave's breaking code, not ported),
+//!   0.8 before the first (FITTED: the clamp, far from every segment);
+//!   `unported:0x47 ratio (no oracle; held)`.
 //! - `pelvis_bone`: the posed bone (`clip_pelvis`) when it can be posed,
 //!   else the rider node; the water entry from the computed test;
 //!   `unported:pelvis bone (...)`.
@@ -37,7 +39,7 @@
 
 use std::path::Path;
 
-use super::limits::LIMIT_MARKERS;
+use super::limits::{self, LIMIT_MARKERS};
 use super::ride::{self, Markers};
 use super::state::{Frame, Inputs, RiderState, WaveGlobals};
 use super::step::{World, ported, step_with_timers};
@@ -81,7 +83,13 @@ pub struct Session {
     timers: Option<Vec<u8>>,
     prev_buttons: u32,
     notes: Vec<String>,
+    /// The session start's notes (its h = 0 update) are kept into the
+    /// first tick's.
+    carry_notes: bool,
     unported: u32,
+    /// The `0x47` ratio held from the last duck-dive frame
+    /// (`limits::hold_duck_ratio`).
+    duck_ratio: Option<f32>,
     reseed: Reseed,
     seeds: Vec<u32>,
 }
@@ -170,6 +178,45 @@ fn write_axes(setup: &WaveSetup, flip: bool, pl: &mut [u8]) {
     put_v(pl, 0xe0c, c);
 }
 
+/// Where the motion object's preset table starts: `M+0x34` = `P+0x3a0`.
+const PRESETS_AT: usize = 0x3a0;
+
+/// The preset table `M+0x34..=M+0xe4` (`P+0x3a0..=0x450`) as `FUN_004adb50`
+/// (`0x4adbc1..0x4add08`) fills it: (lean_max_deg, turn_scale) pairs the
+/// pick states and the lean sets copy into `LEAN_MAX`/`TURN_SCALE`
+/// (SESSION_START.md section 3, "The preset table"). Every value is an
+/// immediate (or `edx` = 0, `eax` = 3, 20, `esi` = 9.5) in the binary;
+/// every recording holds these values (cross-checked; not their source),
+/// but for the live pair `M+0xdc`/`0xe0`. `M+0xa4`/`M+0xa8` (`P+0x410`,
+/// `0x414`) have no writer in `FUN_004adb50` or the constructor
+/// `FUN_004ad940` (heap garbage in the recordings); no ported state reads
+/// them (LEFTOVER, left 0).
+const PRESETS: [f32; 45] = [
+    45.0, 4.0, // M+0x34: maneuver 0 (0x33, and the limits' lean set 0)
+    52.0, 6.0, // M+0x3c: maneuver 1 (0x2d)
+    50.0, 9.5, // M+0x44: maneuver 2 (0x26, Grab Turns)
+    60.0, 6.5, // M+0x4c
+    3.0, 12.0, // M+0x54: maneuver 4 (0x30)
+    3.0, 12.0, // M+0x5c: maneuver 5 (0x31)
+    3.0, 8.0, // M+0x64
+    0.0, 9.5, // M+0x6c
+    65.0, 12.0, // M+0x74
+    0.0, 13.0, // M+0x7c
+    0.0, 9.5, // M+0x84
+    0.0, 11.0, // M+0x8c
+    0.0, 11.0, // M+0x94
+    0.0, 9.5, // M+0x9c
+    0.0, 0.0, // M+0xa4: no writer (LEFTOVER)
+    59.0, 7.5, // M+0xac: maneuver 0xf (0x27, Carve/Snaps)
+    8.0, 2.5, // M+0xb4: lean set 0x10 (0x47, the duck dive)
+    8.0, 3.0, // M+0xbc
+    16.5, 15.0, // M+0xc4
+    33.0, 16.0, // M+0xcc
+    20.0, 5.0, // M+0xd4: lean set 0x14 (0x24) and the prone set
+    45.0, 11.0, // M+0xdc: the live lean_max/turn_scale the sets copy into
+    20.0, // M+0xe4
+];
+
 /// The rider as the level load leaves it, before the session start's
 /// respawn routine: the constructors, the motion object's init, the surfer
 /// and `FUN_004cbf80`'s writes (SESSION_START.md section 2), with the
@@ -193,7 +240,11 @@ fn fresh_rider() -> RiderState {
     // FITTED: the stance byte 0x1dc is 0 (filled at run time; the static
     // .data holds 0).
     pl[0x1dc] = 0;
-    // MEASURED: 0x19f8 = 0.93 (FUN_004ca6e0 from the stats table 0x6a7460).
+    // FITTED: 0x19f8 = 0.93, the recorded value. Its writer FUN_004cb740
+    // (called from FUN_004cba60, 0x4cbc7a) computes 0.85 + 0.15 (a + b) / 30
+    // from the surfer's run-time stats (0x66a568.., zero in the file) and a
+    // board row of 0x6a7460 picked by the profile; neither is read here
+    // (SESSION_START.md section 2).
     put_f(&mut pl, 0x19f8, 0.93);
     // The constructor FUN_004c91b0: u16 0x210 = 0xff, 0x216 = 0x59, byte
     // 0x15b0 = 1, 0x1ec = 0.2; 0x18e0, 0x19cc, 0x190c, 0x1824 zero.
@@ -203,8 +254,8 @@ fn fresh_rider() -> RiderState {
     put_f(&mut pl, 0x1ec, 0.2);
     // M = P+0x36c: its constructor FUN_004ad940 (M+0xe8/0xe9 = 1,
     // M+0xec = -1, M+0x9ac/0xa2c/0xa40/0xa70 = 1, M+0xa84 = 7) and init
-    // FUN_004adb50 (M+4 = 17, M+0xc and M+0xf8 = (0, 0, 1), M+0x18 = 0, the
-    // presets the account lists).
+    // FUN_004adb50 (M+4 = 17, M+0xc and M+0xf8 = (0, 0, 1), M+0x18 = 0, and
+    // the preset table M+0x34..0xe4, `PRESETS`).
     pl[0x454] = 1;
     pl[0x455] = 1;
     put_u(&mut pl, 0x458, u32::MAX);
@@ -215,17 +266,8 @@ fn fresh_rider() -> RiderState {
     put_f(&mut pl, 0x370, 17.0);
     put_v(&mut pl, 0x378, [0.0, 0.0, 1.0]);
     put_v(&mut pl, 0x464, [0.0, 0.0, 1.0]);
-    for (o, v) in [
-        (0x3a0, 45.0),
-        (0x3a4, 4.0),
-        (0x3a8, 52.0),
-        (0x3ac, 6.0),
-        (0x3c0, 3.0),
-        (0x3c4, 12.0),
-        (0x440, 20.0),
-        (0x444, 5.0),
-    ] {
-        put_f(&mut pl, o, v);
+    for (i, v) in PRESETS.iter().enumerate() {
+        put_f(&mut pl, PRESETS_AT + 4 * i, *v);
     }
     // FUN_004cbf80: 0x184 = 0.86, 0x188 = 4, 0x18c = 0.35, 0x18d4/0x18d8 =
     // 0x144/0x60 (0x18d4 was 0), 0x1d8 = 0.001; the rest it writes is 0.
@@ -280,6 +322,18 @@ impl Session {
     }
 
     fn start(game_dir: &Path, beach: &str, seed: u32, reseed: Reseed) -> Result<Session> {
+        Session::start_from(game_dir, beach, seed, reseed, fresh_rider())
+    }
+
+    /// The session start from a given pre-respawn rider (`fresh_rider`, or
+    /// a perturbed one in the tests).
+    fn start_from(
+        game_dir: &Path,
+        beach: &str,
+        seed: u32,
+        reseed: Reseed,
+        rider: RiderState,
+    ) -> Result<Session> {
         let setups = load_setups(game_dir, beach)?;
         let refs: Vec<&WaveSetup> = setups.iter().collect();
         let mut timeline = Timeline::new(&refs, Rolls::Lcg(seed))?;
@@ -295,11 +349,13 @@ impl Session {
                 raw: Vec::new(),
                 extra: None,
             },
-            rider: fresh_rider(),
+            rider,
             timers: None,
             prev_buttons: 0,
             notes: Vec::new(),
+            carry_notes: true,
             unported: 0,
+            duck_ratio: None,
             reseed,
             seeds: vec![seed],
         };
@@ -312,14 +368,11 @@ impl Session {
         s.wave.extra = Some(e);
         s.build_wave();
         // The respawn routine and the h = 0 update, on the started wave.
-        let flip = s.flip();
-        let w = (s.timeline.wave as usize).min(s.setups.len() - 1);
-        write_axes(&s.setups[w], flip, &mut s.rider.raw_player);
+        s.write_axes_into_rider();
         s.respawn_rider();
         let bx = s.rider.body_pos[0];
         s.timeline.recompute_columns(Some(bx));
         s.timeline.write(&mut s.wave);
-        s.notes.clear();
         Ok(s)
     }
 
@@ -347,7 +400,9 @@ impl Session {
             timers,
             prev_buttons: frame.inputs.buttons,
             notes: Vec::new(),
+            carry_notes: false,
             unported: 0,
+            duck_ratio: None,
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
         })
@@ -355,6 +410,17 @@ impl Session {
 
     fn flip(&self) -> bool {
         self.timeline.flip & 0xff != 0
+    }
+
+    fn wave_row(&self) -> usize {
+        (self.timeline.wave as usize).min(self.setups.len() - 1)
+    }
+
+    /// `FUN_004ae080`, the wave start's player hook: the current row's
+    /// axes into the rider, before the respawn's h = 0 update reads them.
+    fn write_axes_into_rider(&mut self) {
+        let (w, flip) = (self.wave_row(), self.flip());
+        write_axes(&self.setups[w], flip, &mut self.rider.raw_player);
     }
 
     /// The current wave row's tables.
@@ -442,7 +508,9 @@ impl Session {
     /// `h = 1/60` (the step N -> N+1 sees the ticked wave, `prev_buttons`
     /// and the wave before the tick).
     pub fn tick(&mut self, inputs: Inputs) {
-        self.notes.clear();
+        if !std::mem::take(&mut self.carry_notes) {
+            self.notes.clear();
+        }
         let prev_wave = self.wave.clone();
         self.timeline.tick(DT, Some(self.rider.body_pos[0]));
         self.timeline.write(&mut self.wave);
@@ -457,10 +525,8 @@ impl Session {
                 // The respawn routine restarts the wave (`0x4da110`) before
                 // its h = 0 update.
                 self.next_wave(self.rider.body_pos[0]);
+                self.write_axes_into_rider();
                 self.respawn_rider();
-                let flip = self.flip();
-                let w = (self.timeline.wave as usize).min(self.setups.len() - 1);
-                write_axes(&self.setups[w], flip, &mut self.rider.raw_player);
                 self.timeline
                     .recompute_columns(Some(self.rider.body_pos[0]));
                 self.timeline.write(&mut self.wave);
@@ -476,13 +542,19 @@ impl Session {
             // The respawn (`FUN_004b0110` from the wiped branch) restarts the
             // wave (`FUN_005bdfd0(1)`) inside the board update, which goes on
             // with the new wave: run the frame again on it.
+            // The wave start's player hook (`FUN_004ae080`) runs inside the
+            // respawn, before its h = 0 update: the rerun starts from the
+            // new wave's axes.
             self.next_wave(next.body_pos[0]);
+            let mut now = now.clone();
+            write_axes(
+                &self.setups[self.wave_row()],
+                self.flip(),
+                &mut now.raw_player,
+            );
             let _ = ride::take_counts();
             let _ = surface::take_iter_cap();
             (next, timers) = self.step(&now, &inputs, &prev_wave);
-            let flip = self.flip();
-            let w = (self.timeline.wave as usize).min(self.setups.len() - 1);
-            write_axes(&self.setups[w], flip, &mut next.raw_player);
         }
         self.rider = next;
         self.timers = timers;
@@ -492,11 +564,12 @@ impl Session {
     }
 
     fn step(
-        &self,
+        &mut self,
         now: &RiderState,
         inputs: &Inputs,
         prev_wave: &WaveGlobals,
     ) -> (RiderState, Option<Vec<u8>>) {
+        limits::hold_duck_ratio(self.duck_ratio);
         let world = World {
             setup: Some(self.setup()),
             wave: &self.wave,
@@ -505,7 +578,11 @@ impl Session {
             prev_wave: Some(prev_wave),
             timers: self.timers.as_deref(),
         };
-        step_with_timers(now, inputs, DT, &world)
+        let out = step_with_timers(now, inputs, DT, &world);
+        if let Some(r) = limits::take_duck_ratio() {
+            self.duck_ratio = Some(r);
+        }
+        out
     }
 
     pub fn rider(&self) -> &RiderState {

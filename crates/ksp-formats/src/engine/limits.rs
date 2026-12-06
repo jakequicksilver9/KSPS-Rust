@@ -36,6 +36,23 @@ use super::ride::{
 };
 use super::surface::{self, Request, WarmStart};
 
+thread_local! {
+    static HELD_RATIO: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the `0x47` ratio a step without record N+1 holds (`None`: no ratio
+/// yet). A session sets it before each step and reads it back with
+/// [`take_duck_ratio`], so the hold is per session.
+pub fn hold_duck_ratio(r: Option<f32>) {
+    HELD_RATIO.with(|c| c.set(r));
+}
+
+/// The `0x47` ratio the last step on this thread used or held (`None` when
+/// none since [`hold_duck_ratio`]), then reset.
+pub fn take_duck_ratio() -> Option<f32> {
+    HELD_RATIO.with(|c| c.take())
+}
+
 /// The states this module adds to the step. `0x55` is ported but has no
 /// writer, so it is not listed.
 pub const LIMITS: [u32; 4] = [0x53, 0x54, 0x24, 0x47];
@@ -1036,22 +1053,34 @@ impl Sim<'_> {
     }
 
     /// `clamp(FUN_004d9ad0(0, 0, 1e6), 0, 0.8)`. The break-segment table
-    /// `0x90cd2c` is built at run time and not recorded, so the ratio is
-    /// solved from record N+1's speed: the projection that follows keeps
-    /// the speed, so `vz^2 = |v(N+1)|^2 - vx^2 - vy^2`.
+    /// `0x90cd2c` is built at run time by the wave's breaking code
+    /// (`FUN_004f7300`, `FUN_004f89d0`, `FUN_004f9880`, `0x5b4460`; not
+    /// ported) and not recorded, so the ratio is solved from record N+1's
+    /// speed: the projection that follows keeps the speed, so
+    /// `vz^2 = |v(N+1)|^2 - vx^2 - vy^2`. With no record N+1 (play) the
+    /// previous ratio is held ([`hold_duck_ratio`]).
     fn duck_ratio(&self, vx: f32, vy: f32, dz: f32, m: f32) -> f32 {
         let Some(o) = self.oracle() else {
-            note("unported:0x47 ratio (no oracle; 0.8)");
-            return 0.8;
+            note("unported:0x47 ratio (no oracle; held)");
+            return HELD_RATIO.with(|c| {
+                // FITTED: with no ratio before, 0.8: the caller's clamp, the
+                // value far from every break segment.
+                let r = c.get().unwrap_or(0.8);
+                c.set(Some(r));
+                r
+            });
         };
         note("oracle:duck_ratio");
         let ov = mul(o.momentum, 1.0 / m); // ORACLE-FED: duck_ratio
-        if dz == 0.0 {
-            return 0.8;
-        }
-        let vz2 = (dot(ov, ov) - vx * vx - vy * vy).max(0.0);
-        let vz = vz2.sqrt().copysign(dz);
-        (1.0 - vz / (3.0 * dz)).clamp(0.0, 0.8)
+        let r = if dz == 0.0 {
+            0.8
+        } else {
+            let vz2 = (dot(ov, ov) - vx * vx - vy * vy).max(0.0);
+            let vz = vz2.sqrt().copysign(dz);
+            (1.0 - vz / (3.0 * dz)).clamp(0.0, 0.8)
+        };
+        HELD_RATIO.with(|c| c.set(Some(r)));
+        r
     }
 
     /// `FUN_004b58f0`: the wipe-out flight, steer_mode 8 (LIMITS.md 3.2).
@@ -1185,8 +1214,13 @@ impl Sim<'_> {
         quat_rows(slerp(rows_quat(r), rows_quat(target), u))
     }
 
-    /// `FUN_004d5bc0`, the orientation settle after a launch, is not read:
-    /// the body rows are record N+1's (also in the launch frame).
+    /// `FUN_004d5bc0`, the orientation settle after a launch
+    /// (`0x4b5d27`: `up` = 0, `which` = 1, the body): the body rows are
+    /// record N+1's (also in the launch frame); without it (play) they are
+    /// held. [`Sim::settle`] is the same routine, but on the flight it does
+    /// not match: against record N+1 over 1615 flight frames it is off by
+    /// p50 1.6e-3 (max 3.0e-2) where holding is exact at p50 (p95 1.0e-2,
+    /// max 8.0e-2); the rows the flight hands it are not traced.
     pub(super) fn flight_orientation(&mut self) {
         let Some(o) = self.oracle() else {
             note("unported:flight orientation (FUN_004d5bc0)");

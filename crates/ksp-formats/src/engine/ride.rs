@@ -27,6 +27,11 @@ use super::surface::{self, Globals, PrevRecord, Request, Section, Solved, WarmSt
 /// The states this module steps.
 pub const RIDING: [u32; 4] = [0x4a, 0x1c, 0x3d, 0x32];
 
+/// The pick states `0x32` chains into ([`Sim::pick`]). A frame can end in
+/// one (the backwards test leaves `0x30`), and the next frame's chain then
+/// starts there.
+pub const PICK: [u32; 6] = [0x2d, 0x33, 0x26, 0x27, 0x30, 0x31];
+
 /// Every field read from record N+1 instead of computed. Each read in this
 /// file is marked with an `ORACLE-FED:` comment naming one of these.
 pub const ORACLE_READS: &[&str] = &[

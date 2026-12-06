@@ -17,7 +17,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use ksp_formats::engine::limits::LIMITS;
-use ksp_formats::engine::ride::{self, RIDING};
+use ksp_formats::engine::ride::{self, PICK, RIDING};
 use ksp_formats::engine::score::{Table, consecutive, respawn_pair, score_respawn, score_step};
 use ksp_formats::engine::step::ported;
 use ksp_formats::engine::takeoff::TAKEOFF;
@@ -137,6 +137,7 @@ fn main() {
         "- ported pairs ({}) scored as the identity: {identity}{}",
         RIDING
             .iter()
+            .chain(&PICK)
             .chain(&LIMITS)
             .chain(&TAKEOFF)
             .map(|s| format!("{s:#x}"))

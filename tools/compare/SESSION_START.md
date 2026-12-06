@@ -114,9 +114,8 @@ from the shipped files alone for wave slot 0 (section 5: x 1.7e-7, z 2.8e-7).
   `beachdata::breaks_right`, the engine's `0x952a20`). Every recorded beach
   has the flag set, so the other sign is untested.
 - **The surfer table's run-time columns** (section 2, `0x1dc`) and the
-  stats table `0x6a7460`. The stats table is filled by a static initialiser
-  (`FUN_0042e670`) whose arguments are constants in the binary. The value at
-  `0x19f8` (0.93) was measured, not derived.
+  stats tables `0x66a568..` and `0x6a7460`, which hold 0 in the file. The
+  value at `0x19f8` (0.93) is the recorded one (FITTED, section 2).
 - **The h = 0 update's outputs.** These are the surface query's results and
   the settle of the orientation and position y. The port computes them from
   the shipped wave tables (section 3, STEP).
@@ -148,8 +147,8 @@ These are the writers, in order. All were read in the binary.
      bytes at `M+8` (`FUN_004efcf0`).
    - Its init, `FUN_004adb50`, sets the body's mass to 1 and `body+4 = 1`,
      `M+4 = 17`, `M+0xf8..0x100 = (0, 0, 1)`, `M+0xc..0x14 = (0, 0, 1)` and
-     `M+0x18 = 0`. It also fills the preset table `M+0x34..0xe4` (45, 4, 52,
-     6, …, `M+0xd4 = 20`, `M+0xd8 = 5`).
+     `M+0x18 = 0`. It also fills the preset table `M+0x34..0xe4`
+     (section 3, "The preset table").
 3. **The surfer, `FUN_004cba60`.** It walks a cursor `esi` from `0x66a4c4`
    in steps of `0x28c` up to `0x66c86c` (14 entries), comparing the surfer's
    name (`stricmp` `0x60a640`) with the strings at `esi-0x20` and `esi`. On
@@ -169,7 +168,13 @@ These are the writers, in order. All were read in the binary.
    The static .data holds 0 in the name and stance columns of all 14
    entries, so *(inference)* they are filled at run time (from
    SURFERDATA.DAT, also inference; the stance column was not traced).
-   `FUN_004ca6e0` sets `0x19f4..0x1a00` from the stats table `0x6a7460`.
+   `FUN_004cb740`, which `FUN_004cba60` calls (`0x4cbc7a`), sets
+  `0x19f4..0x1a00`. `0x19f8 = 0.85 + 0.15·(a + b)/30`
+  (`[0x669f58]` = 0.85, `[0x62f948]` = 1/30), with `a` from the surfer's
+  stats (`0x66a568 + 0x28c·i`, plus 6 or a profile bonus) and `b` from a
+  board row of `0x6a7460` (or `0x6a8788`) picked by the profile
+  (`[0x71bff4]`). Both tables hold 0 in the file (filled at run time), so
+  0.93 is the recorded value, **FITTED**.
 4. **Level setup, `FUN_004add10`.** It copies the beach row (`0x6e991c..`)
    into the globals `0x6682a4..0x66a274`.
 5. **The session start, section 1.** This runs the respawn `FUN_004b0110`,
@@ -236,11 +241,9 @@ The kinds are as follows:
 | `0x38` mode_copy | u32 | 4 | 4 | EXACT | binary | `FUN_004cbf10 := 0`; the prone handler's `0x38 := mode` |
 | `0x54..0x68` | u32 ×6 | `0x16a..0x16f` | = | EXACT | binary, for surfer 3 (measured) | `FUN_004cba60`: `[cursor-0x18c] + i` |
 | `0x1dc` stance | u8 | 0 | = | EXACT | **FITTED** | `[cursor+0x94]`, filled at run time |
-| `0x19f8` | f32 | 0.93 | = | EXACT | measured | `FUN_004ca6e0`: `0.85 + 0.15·(a+b)/30` from `0x6a7460` |
+| `0x19f8` | f32 | 0.93 | = | EXACT | **FITTED** | `FUN_004cb740`: `0.85 + 0.15·(a+b)/30` from run-time stats (section 2) |
 | `0x370` | f32 | 17 | = | EXACT | binary | `M+4` |
-| `0x3a0`, `0x3a4`, `0x3a8`, `0x3ac` | f32 | 45, 4, 52, 6 | = | EXACT | binary | `M+0x34..0x40` |
-| `0x3c0`, `0x3c4` | f32 | 3, 12 | = | EXACT | binary | `M+0x54`, `M+0x58` |
-| `0x440`, `0x444` | f32 | 20, 5 | = | EXACT | binary | `M+0xd4`, `M+0xd8` (the prone lean set) |
+| `0x3a0..0x450` | f32 ×45 | the preset table | = | EXACT | binary | `M+0x34..0xe4`, below |
 | `0x458` fallback | u32 | `0xffffffff` | = | EXACT | binary | `M+0xec := -1`; the respawn |
 | `0x464..0x46c` forward_local | f32 ×3 | (0, 0, 1) | = | EXACT | binary | `M+0xf8..0x100` |
 | `0x454`, `0x455` airborne | u8 | 0 | = | EXACT | binary | respawn |
@@ -275,6 +278,66 @@ The kinds are as follows:
 | `0x15b8` input_class | u32 | 1 | left over | LEFTOVER | **FITTED** | the ride's class update |
 | `0x15d4` class_zone | u32 | 9 | left over | LEFTOVER | **FITTED** | the ride's class update |
 | `0x1810` pelvis_warm | u8 | 1 | 1 | LEFTOVER | **FITTED** | set by the wipe-out's pelvis query |
+
+### The preset table
+
+`FUN_004adb50` (`0x4adbc1..0x4add08`) fills `M+0x34..=0xe4`
+(`P+0x3a0..=0x450`) with immediates (`edx` = 0; `eax` = 3, then 20;
+`esi` = 9.5). Every recording holds this table, constant. The pick states
+and the lean sets copy a pair into lean_max / turn_scale (`M+0xdc`/`0xe0`,
+`P+0x448`/`0x44c`). The port reads the pairs marked "read".
+
+| `M+` | `P+` | lean_max | turn_scale | read by |
+|---|---|---|---|---|
+| `0x34` | `0x3a0` | 45 | 4 | `0x33` (maneuver 0); the limits' lean set 0 |
+| `0x3c` | `0x3a8` | 52 | 6 | `0x2d` (maneuver 1) |
+| `0x44` | `0x3b0` | 50 | 9.5 | `0x26` (maneuver 2, Grab Turns) |
+| `0x4c` | `0x3b8` | 60 | 6.5 | |
+| `0x54` | `0x3c0` | 3 | 12 | `0x30` (maneuver 4) |
+| `0x5c` | `0x3c8` | 3 | 12 | `0x31` (maneuver 5) |
+| `0x64` | `0x3d0` | 3 | 8 | |
+| `0x6c` | `0x3d8` | 0 | 9.5 | |
+| `0x74` | `0x3e0` | 65 | 12 | |
+| `0x7c` | `0x3e8` | 0 | 13 | |
+| `0x84` | `0x3f0` | 0 | 9.5 | |
+| `0x8c` | `0x3f8` | 0 | 11 | |
+| `0x94` | `0x400` | 0 | 11 | |
+| `0x9c` | `0x408` | 0 | 9.5 | |
+| `0xa4` | `0x410` | – | – | no writer in `FUN_004adb50` or the constructor `FUN_004ad940`: LEFTOVER, heap text in the recordings (`'WINDOW'`-like bytes), 0 in `fm_demo` |
+| `0xac` | `0x418` | 59 | 7.5 | `0x27` (maneuver `0xf`, Carve/Snaps) |
+| `0xb4` | `0x420` | 8 | 2.5 | lean set `0x10` (`0x47`, the duck dive) |
+| `0xbc` | `0x428` | 8 | 3 | |
+| `0xc4` | `0x430` | 16.5 | 15 | |
+| `0xcc` | `0x438` | 33 | 16 | |
+| `0xd4` | `0x440` | 20 | 5 | lean set `0x14` (`0x24`); the prone lean set |
+| `0xdc` | `0x448` | 45 | 11 | the live lean_max / turn_scale (the h = 0 update's prone set makes them 20 / 5) |
+| `0xe4` | `0x450` | 20 | | |
+
+Until plan 4's final review the port wrote only the eight words the account
+then listed, so `0x26`, `0x27`, `0x31` and the duck dive copied a lean_max
+of 0: Square and Circle turns barely leaned.
+
+### Constant in the recordings, not read
+
+Every recording holds these player words at one constant value, and
+`fresh_rider` leaves them 0. No ported state reads them: the session test
+`unread_words_do_not_change_play` sets them all to junk and plays 6000
+ticks on Sebastian and Trestles identically. A later port that reads one
+must source it from the binary first.
+
+- `0x104..0x160` (24 words: 8, 1, 2, 20, 16, 2, 4, 40, 10, …), `0x21c..0x278`
+  (24 words, all 1.0), `0x28c..0x358` (a tuning table: 2.5, 0.1, 0.5, 10, …;
+  `0x2ec..0x2f8` hold heap garbage, so they are not part of it),
+  `0x1860..0x186c` (0.4, 0.96, 1.44, 1.92): writers not traced.
+- `0xd30`, `0xd40` (1.0; `M+0x9c4`, `M+0x9d4`), `0xff8` (-1), `0xffc`
+  (1/60), `0x15a0` (-1), `0x1920` (-1), `0x19f0` (1): writers not traced.
+- `0x19f4`, `0x19fc`, `0x1a00`: `FUN_004cb740`'s other stats words (section
+  2). Constant per surfer: 0.7, 0.634, 0.5 for surfer 3; 0.667, 0.532,
+  0.333 (and `0x19f8` = 0.895) in `fm_demo`, surfer 6.
+- Body `0x68` (1.0).
+- Past the objects (player `0x1a54` bytes, body `0xa4`): player `0x1a74`,
+  `0x1cb4` and body `0xa4..` are other heap. Player `0x0`, `0x28`, `0x36c`,
+  `0x1008`, `0x1568` and body `0x78`, `0x84` are pointers.
 
 **The FITTED values** are the commonest value in the respawn records.
 
@@ -395,7 +458,7 @@ shipped files; nothing is read from the record being compared:
   (selected on `0x2c`) are compared as respawns and counted separately.
 
 **What counts.** Only fields whose value comes from the binary or the
-shipped files (label BINARY or SHIPPED: 43 EXACT, 11 STEP, 2 POS, 2 AXIS)
+shipped files (label BINARY or SHIPPED: 76 EXACT, 11 STEP, 2 POS, 2 AXIS)
 count towards the pass. Fields whose value was read off the recordings
 (MEASURED or FITTED, 22 fields, among them `0x19f8`, `0xdd8`, the h = 0
 query outputs and the stance) are reported separately as a consistency
@@ -414,7 +477,7 @@ first rider records in state 4: independent fields match in 5/5
 **What this proves, and what it does not.**
 
 - There is **one** recorded session start (`nullrider` frame 4608). On it,
-  the 58 binary- and shipped-derived fields match. Among them are the state
+  the 91 binary- and shipped-derived fields match. Among them are the state
   5 / base 5 / clip `0xff` branch, the zero momentum, `Ry(π)` (within
   2.9e-6), and the position x, z and axis words computed for slot 0 from
   the shipped files (within 3e-7). The selection uses the wave clock alone,
@@ -455,8 +518,8 @@ exceptions are the h = 0 query outputs, which the port computes.
 
 - **Goofy stance and other surfers.** The stance column of the surfer table
   and the names are filled at run time; SURFERDATA.DAT is the likely source
-  (inference), but the column was not traced. `0x19f8` = 0.93 is measured
-  for surfer 3 only, and the surfer index itself is measured.
+  (inference), but the column was not traced. `0x19f8` = 0.93 is FITTED
+  (recorded for surfer 3 only), and the surfer index itself is measured.
 - **Task 3 must compute at the start:** the marker points `0x33`, `0x17`,
   `0x1d` at slot 0 (`WaveSetup::marker_point`), WAVEDATA `+0x10`/`+0x14`,
   the grid box, the break flag, and the h = 0 board update's outputs (query

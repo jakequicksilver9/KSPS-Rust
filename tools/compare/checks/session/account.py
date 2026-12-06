@@ -78,18 +78,31 @@ FIELDS = [
     F(P, 0x68, "u32", "EXACT", 0x16f, source=SURFER + ": base + 5"),
     F(P, 0x1dc, "u8", "EXACT", 0, label="FITTED",
       source=SURFER + ": stance := [cursor+0x94] != 0; that column holds 0 in the static .data and is filled at run time (inference)"),
-    F(P, 0x19f8, "f32", "EXACT", 0.93, label="MEASURED", source="FUN_004ca6e0: 0.85 + 0.15*(a+b)/30 from the stats table 0x6a7460 "
-      "(static initialiser FUN_0042e670, constants in the binary)"),
+    F(P, 0x19f8, "f32", "EXACT", 0.93, label="FITTED", source="FUN_004cb740 (called from FUN_004cba60 at 0x4cbc7a): "
+      "0.85 + 0.15*(a+b)/30 from the surfer's run-time stats (0x66a568.., 0 in the file) and a board row of 0x6a7460 "
+      "picked by the profile; not derived, the recorded value"),
     # ---- M (P+0x36c) presets
     F(P, 0x370, "f32", "EXACT", 17.0, source=MINIT + ": M+4 := 17"),
-    F(P, 0x3a0, "f32", "EXACT", 45.0, source=MINIT + ": M+0x34"),
-    F(P, 0x3a4, "f32", "EXACT", 4.0, source=MINIT + ": M+0x38"),
-    F(P, 0x3a8, "f32", "EXACT", 52.0, source=MINIT + ": M+0x3c"),
-    F(P, 0x3ac, "f32", "EXACT", 6.0, source=MINIT + ": M+0x40"),
-    F(P, 0x3c0, "f32", "EXACT", 3.0, source=MINIT + ": M+0x54"),
-    F(P, 0x3c4, "f32", "EXACT", 12.0, source=MINIT + ": M+0x58"),
-    F(P, 0x440, "f32", "EXACT", 20.0, source=MINIT + ": M+0xd4 (prone lean_max)"),
-    F(P, 0x444, "f32", "EXACT", 5.0, source=MINIT + ": M+0xd8 (prone turn_scale)"),
+    # The whole preset table M+0x34..=0xe4 (0x4adbc1..0x4add08), but for
+    # M+0xa4/0xa8 (no writer) and M+0xdc/0xe0 (the live lean_max/turn_scale,
+    # which the h = 0 update's prone lean set overwrites).
+    *[F(P, 0x36c + m, "f32", "EXACT", v, source=MINIT + ": M+%#x" % m + note)
+      for m, v, note in [
+          (0x34, 45.0, ""), (0x38, 4.0, ""), (0x3c, 52.0, ""), (0x40, 6.0, ""),
+          (0x44, 50.0, " (0x26 lean_max)"), (0x48, 9.5, " (0x26 turn_scale)"),
+          (0x4c, 60.0, ""), (0x50, 6.5, ""), (0x54, 3.0, ""), (0x58, 12.0, ""),
+          (0x5c, 3.0, " (0x31)"), (0x60, 12.0, " (0x31)"), (0x64, 3.0, ""), (0x68, 8.0, ""),
+          (0x6c, 0.0, ""), (0x70, 9.5, ""), (0x74, 65.0, ""), (0x78, 12.0, ""),
+          (0x7c, 0.0, ""), (0x80, 13.0, ""), (0x84, 0.0, ""), (0x88, 9.5, ""),
+          (0x8c, 0.0, ""), (0x90, 11.0, ""), (0x94, 0.0, ""), (0x98, 11.0, ""),
+          (0x9c, 0.0, ""), (0xa0, 9.5, ""),
+          (0xac, 59.0, " (0x27 lean_max)"), (0xb0, 7.5, " (0x27 turn_scale)"),
+          (0xb4, 8.0, " (lean set 0x10, 0x47)"), (0xb8, 2.5, " (lean set 0x10, 0x47)"),
+          (0xbc, 8.0, ""), (0xc0, 3.0, ""), (0xc4, 16.5, ""), (0xc8, 15.0, ""),
+          (0xcc, 33.0, ""), (0xd0, 16.0, ""),
+          (0xd4, 20.0, " (prone lean_max)"), (0xd8, 5.0, " (prone turn_scale)"),
+          (0xe4, 20.0, ""),
+      ]],
     F(P, 0x458, "u32", "EXACT", 0xffffffff, source="M ctor FUN_004ad940 (M+0xec := -1); " + RESPAWN),
     F(P, 0x464, "f32", "EXACT", 0.0, source=MINIT + ": M+0xf8..0x100 := (0,0,1)"),
     F(P, 0x468, "f32", "EXACT", 0.0, source=MINIT),

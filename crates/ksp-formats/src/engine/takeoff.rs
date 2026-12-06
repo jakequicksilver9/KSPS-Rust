@@ -21,8 +21,8 @@
 //!   `0xe` when there is no controller to read (no `timers` region and no
 //!   clip set in view, TAKEOFF.md 3.6);
 //! - `jump_settle`: the orientation settle `FUN_004d5bc0(1, h, 1)` of the
-//!   jump's board update (unread; the same routine as limits.rs's
-//!   `flight_orientation`).
+//!   jump's board update; without record N+1 the ported settle
+//!   (`Sim::settle`, the routine the wipe-out uses) runs instead.
 //!
 //! Not ported (counted as `unported:`): states `0x3` (no recording), `0x7`
 //! (the G branch; its session gate), `0x56`, `0xf`; the zone-9 stand clip;
@@ -1085,7 +1085,16 @@ impl Sim<'_> {
             mo[i] += u[i] - kn * n[i];
         }
         wv(&mut self.bd, b::MOMENTUM, mo);
-        // 7. The orientation settle FUN_004d5bc0(1, h, [0x669f48]) (unread).
+        // 7. The orientation settle FUN_004d5bc0(1, h, [0x669f48]): `which`
+        // = 1 (`[0x669f48]`) is the bit for the body's rows (`P+0x374`);
+        // the clock and time are `0x1960`/`0x1964` for every `which` (the
+        // jump's entry sets them to 0 and 1), so the wipe-out's settle
+        // (`Sim::settle`, `which` = 2, the rider node) is the same routine.
+        // With record N+1 the rows are still its (the scoreboard keeps its
+        // reference); without (play), the ported settle toward the world up.
+        // Measured against record N+1 over the 508 `0xe` frames of the nine
+        // query/takeoff files: p50 8.1e-7, p95 2.2e-3, max 2.5e-3 (holding
+        // the rows: p50 1.6e-2, max 9.0e-2).
         if let Some(o) = self.world.oracle {
             note("oracle:jump_settle");
             let ob = &o.raw_body;
@@ -1096,7 +1105,8 @@ impl Sim<'_> {
             ];
             self.set_rows(o_rows);
         } else {
-            note("unported:0xe settle (FUN_004d5bc0)");
+            let rows = self.settle(true, self.rows());
+            self.set_rows(rows);
         }
         // The body and the board node go to `p` (`0x4b5653..`), no offset.
         wv(&mut self.bd, b::POSITION, at);

@@ -51,7 +51,8 @@ pub struct World<'a> {
 /// step length at body+0x80 is stored during the step. So to predict record
 /// N+1 from record N, pass N+1's `Frame.inputs` and `Frame.h`.
 ///
-/// States `0x4a`, `0x1c`, `0x3d` and `0x32` (`ride.rs`), the limits
+/// States `0x4a`, `0x1c`, `0x3d`, `0x32` and the pick states `0x32` chains
+/// into (`ride::PICK`; `ride.rs`), the limits
 /// `0x53`, `0x54`, `0x24`, `0x47` (`limits.rs`) and the take-off `0x4`,
 /// `0x5`, `0x6`, `0x2`, `0xe` (`takeoff.rs`) run the ported update; every
 /// other state, and a ported state without a setup, comes back unchanged.
@@ -90,6 +91,7 @@ pub fn step_with_timers(
 /// Whether `step` runs the ported update from `state`.
 pub fn ported(state: u32) -> bool {
     ride::RIDING.contains(&state)
+        || ride::PICK.contains(&state)
         || limits::LIMITS.contains(&state)
         || takeoff::TAKEOFF.contains(&state)
 }
