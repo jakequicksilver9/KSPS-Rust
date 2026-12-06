@@ -108,7 +108,7 @@ def pct(a, q):
 def census(cache):
     """Run lengths of 0x23 and the states around the runs, every recording."""
     import glob
-    per = []; runs = collections.Counter(); before = collections.Counter(); after = collections.Counter()
+    per = []; from_e = []; runs = collections.Counter(); before = collections.Counter(); after = collections.Counter()
     for p in sorted(glob.glob(os.path.join(lm.SNAPS, "*.snap"))):
         try:
             rec = lm.load(p, cache)
@@ -128,6 +128,10 @@ def census(cache):
             runs[j - k + 1] += 1
             if k > 0:
                 before["%#x" % st[k - 1]] += 1
+                if st[k - 1] == 0xe:
+                    from_e.append("%s frame %d steer_mode %d (0xe record %d), 0x1930 %s -> %s" % (
+                        os.path.splitext(os.path.basename(p))[0], rec.H[k, 0], rec.i(0xd14)[k],
+                        rec.i(0xd14)[k - 1], rec.f(0x1930)[k - 1], rec.f(0x1930)[k]))
             if j + 1 < len(st):
                 after["%#x" % st[j + 1]] += 1
             k = j + 1
@@ -135,6 +139,7 @@ def census(cache):
     print("run lengths (frames: runs): " + ", ".join("%d: %d" % kv for kv in sorted(runs.items())))
     print("state before a run: " + ", ".join("%s %d" % kv for kv in before.most_common()))
     print("state after a run: " + ", ".join("%s %d" % kv for kv in after.most_common()))
+    print("runs entered from 0xe: " + "; ".join(from_e))
 
 
 def main(argv):
@@ -159,7 +164,8 @@ def main(argv):
     os.makedirs(os.path.dirname(detail), exist_ok=True)
     recs = lm.recordings((names or DEFAULT) + (["--cache", cache] if cache else []))
     n = collections.Counter(); agree = collections.Counter(); fld = collections.Counter()
-    trans = collections.Counter(); miss = collections.Counter()
+    trans = collections.Counter(); miss = collections.Counter(); unm = collections.Counter()
+    moved = collections.Counter()   # (group, field): agreeing pairs where N+1 differs from N
     dp = collections.defaultdict(list); dv = collections.defaultdict(list)
     dr = collections.defaultdict(list); branches = collections.Counter()
     out = open(detail, "w")
@@ -190,14 +196,15 @@ def main(argv):
                     if branches[bk] == 1:
                         r2 = rec.N2[k].copy().view(np.float32).reshape(4, 4)[2, :3]
                         out.write("example [%s] %s k=%d frame %d zone %d steer_mode %d node row2 %s "
-                                  "buttons %d stick (%.3f, %.3f) h %.5f push pred %.6f rec %.6f "
+                                  "buttons %d stick (%.3f, %.3f) h %.5f push pred %.7f rec %.7f "
                                   "-> pred %#x/%d rec %#x/%d\n"
                                   % (bk, name, k, rec.H[k, 0], rec.i(0xdb4)[k], rec.i(0xd14)[k],
-                                     np.round(r2, 5).tolist(), rec.H[k + 1, 6], rec.H[k + 1, 4],
+                                     ["%.7f" % x for x in r2], rec.H[k + 1, 6], rec.H[k + 1, 4],
                                      rec.H[k + 1, 5], rec.H[k + 1, 2], s.push, o.f(0x384), s.state,
                                      s.mode, o.state, o.mode))
             if ok is False:
                 n[(g, "unmodelled")] += 1
+                unm[(g, "%#x" % o.state)] += 1
                 out.write("%s k=%d %s UNMODELLED %s rec->%#x\n" % (name, k, g, path, o.state))
                 continue
             good = (s.state, s.mode) == (o.state, o.mode)
@@ -212,6 +219,8 @@ def main(argv):
                     fld[(g, label)] += 1          # written by a board path not modelled here
                     continue
                 r = {"i": o.i, "f": o.f}[ty](off) if ty != "b" else int(rec.P[k + 1][off])
+                r0 = {"i": rec.i, "f": rec.f}[ty](off)[k] if ty != "b" else int(rec.P[k][off])
+                moved[(g, label)] += bool(r0 != r)
                 p = getattr(s, attr)
                 same = abs(p - r) <= 1e-5 * max(1.0, abs(r)) if ty == "f" else p == r
                 fld[(g, label)] += same
@@ -233,7 +242,7 @@ def main(argv):
             else:
                 n[(g, "state-only")] += 1
     out.close()
-    lines = []
+    lines = []; per_target = []
     for g in ("0x23", "0x2f", "entry"):
         if not n[g]:
             continue
@@ -242,21 +251,36 @@ def main(argv):
                      % (g, n[g], sc, agree[g], sc, 100.0 * agree[g] / max(sc, 1)))
         for key in sorted(k for k in trans if k[0] == g):
             lines.append("   %s %s: %d" % (key[1], key[2], trans[key]))
+        if any(k[0] == g for k in unm):
+            lines.append("   not modelled, by recorded N+1 state: " + ", ".join(
+                "%s %d" % (k[1], v) for k, v in sorted(unm.items()) if k[0] == g))
+        lines.append("   M+0x18 (0x384) exact: %d/%d agreeing pairs (the push; position and speed "
+                     "cannot catch it, SETTLE.md 8)" % (fld[(g, "push 0x384")], agree[g]))
+        lines.append("   change N->N+1 here: " + ", ".join(
+            lab.split()[-1] for lab, _, _, _ in FIELDS if moved[(g, lab)]))
+        lines.append("   pass-through here (N+1 == N on every pair): " + ", ".join(
+            lab.split()[-1] for lab, _, _, _ in FIELDS if not moved[(g, lab)]))
         bad = [lab for lab, _, _, _ in FIELDS if fld[(g, lab)] != agree[g]]
         lines.append("   fields exact on all %d agreeing pairs: %s" % (
             agree[g], "yes" if not bad else "no: " + ", ".join(
                 "%s %d" % (b, agree[g] - fld[(g, b)]) for b in bad)))
         for key in sorted(k for k in dp if k[0] == g):
             a, b, c = np.array(dp[key]), np.array(dv[key]), np.array(dr[key])
-            lines.append("   ->%-4s n %4d |dp| p95 %.1e max %.1e  dv p95 %.1e max %.1e  R max %.1e"
-                         % (key[1], len(a), pct(a, 95), a.max(), pct(b, 95), b.max(), c.max()))
+            row = ("   ->%-4s n %4d |dp| p95 %.1e max %.1e  dv p95 %.1e max %.1e  R max %.1e"
+                   % (key[1], len(a), pct(a, 95), a.max(), pct(b, 95), b.max(), c.max()))
+            if key[1] == "all":
+                lines.append(row)
+            else:
+                per_target.append("%-5s%s" % (g, row))
         if n[(g, "state-only")]:
             lines.append("   state-only (board path not general: 0x12/0x25 or steer_mode 2/6/8): %d"
                          % n[(g, "state-only")])
     lines.append("0x23 arm branches taken, by group: " + "; ".join("%s %d" % kv for kv in sorted(branches.items())))
     if borrowed:
         lines.append("markers/grid box borrowed (no wave2): " + ", ".join(borrowed))
-    lines.append("detail: %s" % detail)
+    with open(detail, "a") as out:
+        out.write("position/speed/orientation by recorded N+1 state:\n" + "\n".join(per_target) + "\n")
+    lines.append("detail (also the per-target position lines): %s" % detail)
     print("\n".join(lines[:40]))
 
 

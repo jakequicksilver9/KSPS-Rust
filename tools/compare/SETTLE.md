@@ -47,7 +47,12 @@ mode-6 handler `FUN_004d48d0` (section 1). Section 3 gives what `0x25` and
     `0x23`, mode 5 (`0x4d031b`), then `jmp 0x4d30ce`, the plain return: done
     is not set, so the driver runs mode 5 in the same frame.
   - `0x4d05b0`, the `0xe` arm (TAKEOFF.md 5.4): J held -> `FUN_004c8f00`,
-    state `0x23`, mode 5, the same return. Steer_mode is 2 here (the jump).
+    state `0x23`, mode 5, the same return. *Inference* (TAKEOFF.md 5.3): the
+    jump sets steer_mode 2, so this entry should take the prone branch. Not
+    measured: the census's three runs entered from `0xe` (fm_demo2 frames
+    17762 and 19681, fm_demo3 frame 46204) all have steer_mode 0 in both the
+    `0xe` and the `0x23` record and `0x1930` unchanged, so they took the
+    non-prone path (`check_settle.py --census`, last line).
   - `0x4cedba`, the `0x2f` arm: stick_x == 0 -> state `0x23` and return;
     mode is already 5, done is not set, so the `0x23` arm runs next.
 - Inputs (TAKEOFF.md 2, REAL_TAP.md): `FUN_004c8c80(id)` is the current poll
@@ -76,15 +81,19 @@ from `0x4ce8a0..0x4ce94a`; **no disagreement**. Two notes for `0x23`:
 ### 2.2 The `0x23` arm, before the inputs (`0x4ce96a..0x4cea2b`)
 
 1. **The crouch push.** `f = 0.5` (`0x669f34`) when zone `0xdb4 == 0xa`;
-   otherwise `f = 0.5 * (r . (0,0,1)) + 0.05`, where `r = (0,0,1)` turned by
+   otherwise `f = 0.5 * (r . (0,0,1)) + 0.05`, where `r = (0,0,1)` (the
+   `.bss` vector `0x6e91e0`, not file-backed; read live as `(0,0,1)`,
+   TAKEOFF.md 7 and RIDER_STEP.md 4) turned by
    the board node's world matrix (`FUN_0059a1c0` with `ECX =
    *(*(P+0xd24)+0x4c)`, `0x4ce97b..0x4ce98e`), i.e. `f = 0.5 * row2.z + 0.05`
    of the board node; 0.05 is `0x62e5ac`. Then `M+0x18 := f * M+4`
    (`0x4ce9c1..0x4ce9cd`; `M+4` = 17, push_scale). The board update applies
    `M+0x18` as the push along the heading `c` (RIDER_STEP.md 3.2 item 3), so
-   the force is `17 (0.5 c.z + 0.05) c`; its z part is positive for either
-   heading (*inference* from the formula: the crouch pushes toward +z).
-2. `0x15b0 := 1` (pass_flag, `0x4ce9d0`); maneuver `0xdd4 := 1`
+   the force is `17 (0.5 c.z + 0.05) c`, whose z part is
+   `17 c.z (0.5 c.z + 0.05)`: positive for `c.z > 0` and for `c.z < -0.1`,
+   negative for `-0.1 < c.z < 0` (*inference* from the formula, taking the
+   heading `c` equal to the node's row 2).
+2. `0x15b0 := 1` (unk_player_15b0, `0x4ce9d0`); maneuver `0xdd4 := 1`
    (`0x4ce9d7`); lean_max `0x448 := M+0x3c` (52), turn_scale `0x44c :=
    M+0x40` (6) (`0x4ce9e1..0x4ce9ed`).
 3. If base_state `0x30 != 0x2c` (first pass in `0x23`): `FUN_004ccdf0(0,
@@ -110,6 +119,8 @@ from `0x4ce8a0..0x4ce94a`; **no disagreement**. Two notes for `0x23`:
 
 **J held, prone** (`0x4cec07` -> `0x4cec3c`). No turn call.
 
+In this order: the `-0.5` test comes before the decrement.
+
 - `jump_time 0x1930 < -0.5` (`0x6322bc`, `0x4cec3c..0x4cec4d`): **the kick**
   (`0x4cec53..0x4ceccd`): state `0xf`, mode 2, body momentum `+= -2 (0,0,1)
   mass` (`0x669fa8` = 2, mass `*body`), steer_mode `:= 0`, done.
@@ -117,7 +128,8 @@ from `0x4ce8a0..0x4ce94a`; **no disagreement**. Two notes for `0x23`:
   break_mode `0x478` 4 or 5 (`0x4cecdc..0x4ced00`); then `FUN_004cd410()`:
   true when `(body.pos - marker 0xd) . (marker 0xe - marker 0xd) > 0`
   (markers through `FUN_005c2470`, body position at `body+0x20`): **the
-  kick** again (`0x4ced15..0x4ced8f`); false: **stays `0x23`**, done
+  kick** again (`0x4ced15..0x4ced8f`). Neither kick stores `M+0x18`, so
+  the push of 2.2 reaches the mode-2 board update. False: **stays `0x23`**, done
   (`0x4cebc4`).
 
 **J released** (`0x4cea5c` falls through). The target starts as `0x25`.
@@ -125,6 +137,7 @@ from `0x4ce8a0..0x4ce94a`; **no disagreement**. Two notes for `0x23`:
 1. Not prone and zone in {5, `0xc`, `0xb`, 3, 0} (`0x4cea64..0x4cea92`):
    with `v = r` from 2.2,
    - **nose up**: `a = normalise(v.x, v.y, 0)`; `a . (0,1,0) > 0.174`
+     (`(0,1,0)` is the `.bss` vector `0x6e7030`, read live; RIDER_STEP.md 4)
      (`0x633634`, `0x4ceaa2..0x4ceaf0`) -> target `0x12`;
    - else, zone in {0, 5, `0xc`} only: `b = normalise(v.x, 0, v.z)`;
      `b . e > 0.174` with `e` the jump axis `0xe0c` (`0x4ceb0a..0x4ceb4a`)
@@ -184,10 +197,11 @@ leaves. Mode-6 prologue (`FUN_004d48d0`): `0x38 := 6`, `FUN_004d6110`,
 
 - **`0x25`** (`0x4d528e`): `0x1960 := 0`, `0x1964 := 0.5` (settle_clock,
   settle_time), maneuver `:= 0x12`, lean_max `:= M+0xc4` (16.5,
-  lean_max_fall), turn_scale `:= M+0xc8` (15, turn_scale_fall); on its first
-  pass the clip calls (clip `0x113`), `FUN_004af8d0`, `0x200 := 0`,
+  lean_max_mode6), turn_scale `:= M+0xc8` (15, turn_scale_mode6); on its
+  first pass `FUN_004c8f10` (`0x4d52d0`), `FUN_004f10a0(P+0xe2c)`
+  (`0x4d52db`), the clip calls (clip `0x113`), `FUN_004af8d0`, `0x200 := 0`,
   `FUN_0058b230`; base_state `:= 0x25`; then `FUN_004cd070()` (the clip has
-  ended, TAKEOFF.md 3.4): false -> done; true -> state `0xc`,
+  ended, TAKEOFF.md 3.4): false -> done; true -> `FUN_004f48a0`, state `0xc`,
   `0x1e0 := 2 FUN_004b5e80()`, `0x1e4 := 0`, no done. Then the `0x200`
   timer and `FUN_004cdb30`.
 - **`0x12`**: the same words with `0x1964 := 1.0`; first pass: clip `0x10e`
@@ -297,10 +311,16 @@ held in N+1 and stick_y <= 0.85 (the `0x4a` arm's `0x47` test cannot fire).
   turn's words. From the step (record N+1's header): J and the buttons,
   stick_x, stick_y, `h`; record N's buttons as the previous poll.
 - **Predictions** (nothing else from N+1): next state and mode, and the
-  handler fields `0x30`, `0xdd4`, `0x448`, `0x44c`, `M+0x18`, `0xd14`,
-  `0xdd8`, `0x15b0`, `0x1950`, `0x38`, `0xd18`, `0xd1c`, `0xdc4`, `0xdc0`,
-  `0x15c8`, `0x15cc`, `0x15c4`, `0x15b8`, `0x15bc`, `0x15c0`, `0x15d0`,
-  `0x15d4`, `0x1924`, `0x1920`, `0x1930`, `0x1960`, `0x1964`.
+  handler fields listed in `check_settle.FIELDS`. "Exact on all" mixes
+  fields the step changes with fields it passes through; the checker prints
+  both lists per group. In the `0x23` group the fields that change from N
+  to N+1 on some pair are `0x30`, `0xdd4`, `0x448`, `0x44c`, `M+0x18`,
+  `0x38`, `0x1960`, `0x1964` (the mode-6 exits and entries) and the lean
+  `0xd20` (board update). Everything else is the same in N and N+1 on every
+  `0x23` pair: steer_mode, turn rate, `0x15b0`, `0x1950` (-1 throughout),
+  amount, `0xd1c`, turned, `0x15c4..0x15d4`, `0x1924`/`0x1920` (-1),
+  `0x1930`. Those are checked only as "not disturbed". In the `0x2f` and
+  entry groups the turn and class words do change (the checker's lists).
 - **ORACLE-FED** (through the board update only): position, momentum
   (speed), orientation and lean also use record N+1's query outputs
   (solved point, normal, water velocity, zone, surface point, `s2`, break
@@ -320,7 +340,8 @@ held in N+1 and stick_y <= 0.85 (the `0x4a` arm's `0x47` test cannot fire).
   the nose-up test), Up `-> 0x4a` 32. The 79 pairs into `0x12`/`0x25` are
   scored on state and fields only (section 3).
 - `0x2f` outcomes: `0x1d` 284, `0x3e` 212, `0x2f` 55, `0x32` 47, `0x23` 30.
-  The 29 not modelled reach `0x1d`/`0x3e` with J released (JTURN.md).
+  The 29 not modelled reach `0x1d`/`0x3e` with J released (JTURN.md); they
+  end in `0x25` (24), `0x12` (3) and `0x32` (2).
 - Entries: `0x4a -> 0x23` 4, `0x4a -> 0x2f` 6, `0x4a -> 0x32` 7 (the last
   two through `0x23 -> 0x2f -> 0x1d`/`0x3e` in one frame).
 - Branches never reached in the recordings: prone (steer_mode 1/2, the
@@ -345,25 +366,37 @@ From the detail file (`example` lines; coverage_sebastian_1, Sebastian,
 `h` = 1/60):
 
 1. **Entry and stay**, frame 129021 -> 129022: record N `0x4a`, zone 6,
-   steer_mode 0, board node row 2 = (0, -0.0267, -0.99964); J held, stick
-   centred. `0x4a` -> `0x23` (mode 5, prologue with mode_copy 2: `0x1950 :=
-   -1`) -> push `f = 0.5 (-0.99964) + 0.05 = -0.44982`, `M+0x18 = 17 f =
-   -7.646975` (recorded -7.646975) -> J held, stick 0 -> turn(5, 0) ->
+   steer_mode 0, board node row 2 = (0, -0.0266754, -0.9996442); J held,
+   stick centred. `0x4a` -> `0x23` (mode 5, prologue with mode_copy 2:
+   `0x1950 := -1`) -> push `f = 0.5 (-0.9996442) + 0.05 = -0.4498221`,
+   `M+0x18 = 17 f = -7.646976` (f32: -7.6469750; recorded -7.6469750) ->
+   J held, stick 0 -> turn(5, 0) ->
    stays `0x23`.
 2. **Release**, frame 129027 -> 129028: record N `0x23`, zone 6 (not in the
    nose-up zones), no J, stick_y 0 -> target `0x25`, `M+0x18 := 0` ->
    mode 6, `0x25`: `0x1964 := 0.5`, maneuver `0x12`, lean_max 16.5,
    turn_scale 15. Recorded `0x25`, mode 6.
 3. **Release with Up**, frame 129492 -> 129493: zone 6, no J, stick_y -1 ->
-   `0x4a`, mode 2, done; `M+0x18` keeps -7.645034 (recorded -7.645034).
-4. **Nose up**, frame 135320 -> 135321: zone `0xb`, row 2 = (-0.78009,
-   0.48871, 0.39066); `a = normalise(-0.78009, 0.48871, 0)`, `a.y = 0.531
-   > 0.174` -> `0x12`, mode 6 (recorded).
+   `0x4a`, mode 2, done; `M+0x18` keeps -7.6450343 (row2.z -0.9994158;
+   recorded -7.6450343).
+4. **Nose up**, frame 135320 -> 135321: zone `0xb`, row 2 = (-0.7800929,
+   0.4887122, 0.3906602); `a = normalise(-0.7800929, 0.4887122, 0)`,
+   `a.y = 0.4887122 / 0.920543 = 0.5309 > 0.174` -> `0x12`, mode 6
+   (recorded).
 
 ## 8. For the port
 
 Ruling (controller, plan 5): the port of `0x23` goes with the jturn
 family (lane B), since it is an arm of the same handler.
+
+- **The push must be checked exactly; the finish line cannot see it.**
+  Position is placed on record N+1's solved point, so `|dp|` is the same
+  with no push at all (`--ablate push0`: p95 1.9e-6, as with it); the speed
+  error without the push is p95 1.4e-2, under the 2 % line. A port that
+  drops or mis-scales the push passes the scoreboard row. The port's gate
+  for `0x23` must require `M+0x18` (`P+0x384`) exact on every pair
+  (`check_settle.py` prints it on its own line, 1569/1569), or must show
+  that the `push0` ablation fails it.
 
 - One mode-5 prologue for `0x23`, `0x2f`, `0x1d`, `0x3e`, run on every
   pass; the mode-entry resets only when `mode_copy != 5`.
@@ -371,16 +404,19 @@ family (lane B), since it is an arm of the same handler.
   the exits to `0x25`/`0x12` do not: the mode-6 arm runs in the same frame
   and its writes (section 3) are in record N+1. Those states and their
   board path are out of plan 5.
-- `M+0x18` is not cleared on the `0x4a` exit (2.3 item 2); it is cleared
-  on the mode-6 exits.
+- `M+0x18` is not cleared on the `0x4a` exit (2.3 item 2) nor on the kick
+  to `0xf` (2.3, prone), so the 2.2 push reaches the mode-2 board update in
+  both; it is cleared on the mode-6 exits.
 - The push reads the board node's row 2 as it is before the step (node2 of
   record N); read it before the board update rewrites it.
-- The prone branch (steer_mode 2, from `0xe`) is read but has no recording;
-  its board update is the jump's (`FUN_004b50e0`, takeoff.rs `jump_board`).
+- The prone branch (steer_mode 1/2; *inference*: entered from `0xe`) is
+  read but has no recording; with steer_mode 2 its board update is the
+  jump's (`FUN_004b50e0`, takeoff.rs `jump_board`).
 
 ## 9. Not settled
 
-- The prone branch (entered from `0xe` with J): read, not recorded. Its
+- The prone branch (*inference*: entered from `0xe` with J; the three
+  recorded `0xe` entries had steer_mode 0): read, not recorded. Its
   timer differs from `0xe`'s end test (TAKEOFF.md 5.4): no window, no
   marker-`0x15` test, `0x1930 < -0.5` as the floor, and the decrement is
   skipped while break_active with break_mode 4/5.
