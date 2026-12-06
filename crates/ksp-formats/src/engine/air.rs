@@ -12,9 +12,10 @@
 //!
 //! The state machine (`ride.rs`, `FUN_004d6f30`) dispatches mode 6 here by
 //! mode, as it does modes 3, 4 and 5: [`Sim::mode6`] runs the prologue, then
-//! the flight arms, then the flip arms. This is the seam (plan 6, Task 1):
-//! no state is ported yet, so every state ends the chain on the "not ported"
-//! path (`unported:chain to <state>`), as before mode 6 had a dispatch.
+//! the flight arms, then the flip arms. A state neither ports ends the chain
+//! on the "not ported" path (`unported:chain to <state>`). The rotation
+//! driver `FUN_004c7e90` (`air/flight.rs`) runs from the frame between the
+//! state machine and the body's RK4 (`ride.rs`, `0x4cc4f2`).
 
 use super::ride::{Sim, note};
 use super::step::{Family, Handler};
@@ -22,18 +23,30 @@ use super::step::{Family, Handler};
 mod flight;
 mod flip;
 
-/// The states this module steps. None yet: the lanes add them as their
-/// arms land.
-pub const STATES: [u32; 0] = [];
+/// The states this module steps: the flight arms (`air/flight.rs`). The
+/// flip arms' states join as lane B lands them.
+pub const STATES: [u32; 3] = [0x25, 0x12, 0x11];
+
+/// Every field read from record N+1 instead of computed (`air/flight.rs`):
+/// the `0x12` blend test without a `timers` region.
+pub const ORACLE_READS: &[&str] = &["clip_blend_done"];
+
+/// `Inputs::buttons` bits of the spin controls (`tap_real.BUTTON_CONTROLS`
+/// bits 4 and 5): action `0xbc` on control `0x10` ("Spin Left", key N) and
+/// action `0xbf` on control `0x11` ("Spin Right", key M), registered by
+/// `FUN_00513730` (AIR.md 6.2). The rotation driver's button clock reads
+/// either; the flip arms start the spins on them.
+pub const BTN_SPIN_LEFT: u32 = 1 << 4;
+pub const BTN_SPIN_RIGHT: u32 = 1 << 5;
 
 /// This module's row of the state-family table ([`super::step::FAMILIES`]).
 /// Mode 6's handler reaches its states by mode, not by the chain's switch.
 pub const FAMILY: Family = Family {
     name: "air",
     states: &STATES,
-    by_mode: &[],
+    by_mode: &STATES,
     chain_only: &[],
-    oracle_reads: &[],
+    oracle_reads: ORACLE_READS,
     chain,
 };
 
@@ -62,9 +75,13 @@ impl Sim<'_> {
         self.done = true;
     }
 
-    /// The mode-6 prologue (AIR.md). Empty at the seam. True when it ended
-    /// the pass (left mode 6 or ended the chain).
+    /// The mode-6 prologue (AIR.md 2), on every pass. True when it ended
+    /// the pass (it never does: no test in it leaves mode 6).
     fn air_prologue(&mut self) -> bool {
+        self.air_prologue_steps();
         false
     }
 }
+
+#[cfg(test)]
+mod tests;

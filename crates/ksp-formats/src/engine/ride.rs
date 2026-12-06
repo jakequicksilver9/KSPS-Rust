@@ -704,6 +704,8 @@ impl Sim<'_> {
         let idle = self.f(p::IDLE_TIMER) + h;
         self.set_f(p::IDLE_TIMER, idle);
         self.state_machine();
+        // FUN_004c7e90(P+0x184c, h) (0x4cc4f2): the rotation driver (air/flight.rs).
+        self.rotation_driver();
         // FUN_004eff90: the body's step. For the free body this is
         // `pos += h * momentum / mass`; the velocity it leaves is
         // `momentum / mass` (measured: velocity(N+1) == momentum(N) / mass
@@ -2384,7 +2386,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x25, 0x4e, 0x12] {
+        for state in [0x57, 0x4e, 0x4c] {
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);

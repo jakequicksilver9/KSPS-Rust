@@ -13,9 +13,8 @@
 //! after it is `ride.rs`'s, with that module's reads.
 //!
 //! Exits into mode 6 (`0x25`, `0x12`) hand over to `FUN_004d48d0` in the
-//! same frame; mode 6 is not ported, so the step ends there as unported
-//! (`unported:chain to 0x25` / `0x12`) and a session holds the rider in the
-//! "not ported" path from the next tick.
+//! same frame (`air.rs`): the flight arm's first pass runs in the frame
+//! that leaves the face.
 //!
 //! Left out (animation only, no state or motion effect): the clip calls
 //! (`FUN_004ccc70`, `FUN_004ccdf0`, `FUN_004cd020`), as `ride.rs` leaves out
@@ -130,11 +129,8 @@ impl Sim<'_> {
                 return;
             }
         }
-        if self.mode() == 6 {
-            // Mode 6 (`FUN_004d48d0`) runs next in the frame: not ported.
-            note(&format!("unported:chain to {:#x}", self.state()));
-            self.done = true;
-        }
+        // A hand-over to mode 6 leaves done clear: `FUN_004d48d0` (air.rs)
+        // runs next in the frame.
     }
 
     /// The mode-5 prologue (`0x4ce8a0..0x4ce946`, JTURN.md 2). True when it

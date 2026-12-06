@@ -264,10 +264,10 @@ fn settle_push_is_exact() {
     assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), pairs.len(), &bad[..bad.len().min(8)]);
 }
 
-/// The recorded exits into mode 6 (`0x25`, `0x12`) end the step there, as
-/// unported, in the right state and mode.
+/// The recorded exits into mode 6 (`0x25`, `0x12`) hand over to mode 6's
+/// flight arm in the same frame (`air.rs`): its first pass runs there.
 #[test]
-fn exit_to_mode6_is_not_ported() {
+fn exit_to_mode6_runs_the_flight_arm() {
     let Some(mut d) = Data::load() else {
         return;
     };
@@ -282,14 +282,14 @@ fn exit_to_mode6_is_not_ported() {
         let counts = take_counts();
         assert_eq!(next.state, b.rider.state, "frame {}", a.frame);
         assert_eq!(u32_at(&next.raw_player, 0x34), 6, "frame {}", a.frame);
+        assert_eq!(u32_at(&next.raw_player, 0x30), b.rider.state, "frame {}", a.frame);
         let key = format!("unported:chain to {:#x}", b.rider.state);
-        assert!(counts.contains_key(&key), "frame {}: {counts:?}", a.frame);
+        assert!(!counts.contains_key(&key), "frame {}: {counts:?}", a.frame);
         n += 1;
     }
     assert!(n >= 20, "{n} hand-overs");
 
-    // In play: the release ends the step in mode 6 and the session holds
-    // the rider in the "not ported" path from the next tick.
+    // In play: the release enters mode 6 and the next tick steps it.
     let Some(mut s) = crouching() else {
         return;
     };
@@ -297,13 +297,11 @@ fn exit_to_mode6_is_not_ported() {
     let st = s.rider().state;
     assert!(matches!(st, 0x25 | 0x12), "{st:#x}");
     assert_eq!(u32_at(&s.rider().raw_player, 0x34), 6);
-    let key = format!("unported:chain to {st:#x}");
-    assert!(s.notes().iter().any(|n| *n == key), "{:?}", s.notes());
     let held = s.rider().clone();
     s.tick(NONE);
-    assert_eq!(s.rider(), &held);
+    assert!(s.rider() != &held, "held in {st:#x}");
     let key = format!("not ported: state {st:#x}");
-    assert!(s.notes().iter().any(|n| *n == key), "{:?}", s.notes());
+    assert!(!s.notes().iter().any(|n| *n == key), "{:?}", s.notes());
 }
 
 const NONE: Inputs = Inputs {
