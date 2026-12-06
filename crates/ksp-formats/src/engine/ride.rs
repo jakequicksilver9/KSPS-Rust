@@ -754,6 +754,15 @@ impl Sim<'_> {
                 }
                 continue;
             }
+            if self.mode() == 6 {
+                // FUN_004d6f30 dispatches mode 6 to FUN_004d48d0 (air.rs):
+                // its own prologue, not FUN_004cf580's.
+                self.mode6();
+                if self.done {
+                    break;
+                }
+                continue;
+            }
             if self.prologue() {
                 break;
             }

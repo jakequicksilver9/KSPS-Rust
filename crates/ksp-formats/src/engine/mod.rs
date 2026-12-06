@@ -1,6 +1,7 @@
 //! The new rider core: pure-Rust state types and a step function, scored
 //! against real frames from the snapshot recorder. No Bevy, no I/O.
 
+pub mod air;
 pub mod freerun;
 pub mod fturn;
 pub mod jturn;
