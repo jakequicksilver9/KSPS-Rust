@@ -427,12 +427,11 @@ fn spin_keys_start_no_spin_under_auto_yaw() {
 }
 
 /// Live (LIVE_NOTES.md, N/M) says the keys start no spin in `0xb`/`0xc`
-/// either; the engine's `0xb`/`0xc` arm (`air/flip.rs` `air_controls`,
-/// FLIP.md 3.3 step 5, `0x4d64e6`/`0x4d6539`) starts one on a press edge.
-/// Ignored: pins the live behaviour, which the port does not match yet
-/// (a finding for lane B / FLIP.md, not fixed here).
+/// either. The `0xb`/`0xc` arm (`air/flip.rs` `air_controls`, FLIP.md 3.3
+/// step 5, `0x4d64e6`/`0x4d6539`) starts one on a recorded press edge; a
+/// `Session` closes the starts (`air::hold_spin_starts`, *inference* from
+/// the live evidence).
 #[test]
-#[ignore = "finding: air_controls starts a spin in 0xb on N/M; live does not"]
 fn spin_keys_start_no_spin_in_0xb_under_auto_yaw() {
     let Some((mut s, _, _)) = launch_with_auto_yaw() else {
         return;
@@ -522,4 +521,48 @@ fn air_landing_clean_in_play() {
         }
         assert!(n >= 20, "{name}: {n} trials");
     }
+}
+
+/// The recorded spin starts (AIR.md 6.2, final review item 3): on every
+/// Spin Left / Right press edge of `coverage_sebastian_2` in mode 6 (the
+/// only recording with them), the step (record N+1 as the oracle, the
+/// starts open as outside a `Session`) starts a type 0..3 spin exactly
+/// where the recording does: 100 edges, 60 starts, all in `0xb`.
+#[test]
+fn spin_starts_match_recordings() {
+    let Some(dir) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let Some((beach, v)) = load("coverage_sebastian_2.snap") else {
+        return;
+    };
+    let mut setups = BTreeMap::new();
+    let (mut edges, mut starts) = (0, 0);
+    for i in 0..v.len() - 1 {
+        let (a, b) = (&v[i], &v[i + 1]);
+        let (pa, pb) = (&a.rider.raw_player, &b.rider.raw_player);
+        let edge = (b.inputs.buttons ^ a.inputs.buttons) & b.inputs.buttons & 0x30 != 0;
+        if !consecutive(a, b) || !edge || u32_at(pa, 0x34) != 6 {
+            continue;
+        }
+        let rw = u32_at(&b.wave.raw, 32);
+        let setup = setups
+            .entry(rw)
+            .or_insert_with(|| WaveSetup::load(&dir, &beach, rw).unwrap());
+        let w = World {
+            setup: Some(setup),
+            wave: &b.wave,
+            oracle: Some(&b.rider),
+            prev_buttons: a.inputs.buttons,
+            prev_wave: Some(&a.wave),
+            timers: a.timers.as_deref(),
+        };
+        let n = step(&a.rider, &b.inputs, b.h, &w);
+        let started = |r: &[u8]| u32_at(r, ROT_COUNT) != u32_at(pa, ROT_COUNT) && u32_at(r, ROT_TYPE) < 4;
+        assert_eq!(started(&n.raw_player), started(pb), "frame {} {:#x}", a.frame, a.rider.state);
+        edges += 1;
+        starts += usize::from(started(pb));
+    }
+    assert!(edges >= 100 && starts >= 60, "{edges} edges, {starts} starts");
 }

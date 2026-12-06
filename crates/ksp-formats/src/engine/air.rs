@@ -39,6 +39,29 @@ pub const ORACLE_READS: &[&str] = &["clip_blend_done"];
 pub const BTN_SPIN_LEFT: u32 = 1 << 4;
 pub const BTN_SPIN_RIGHT: u32 = 1 << 5;
 
+thread_local! {
+    static SPIN_STARTS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether the flip arms' Spin Left / Right press edges start a spin
+/// (`0x4d64e6`/`0x4d6539`, `FUN_004c8070(o, 0, -+1)`). Open by default, as
+/// in every recording: on every mode-6 press edge of bits `0x10`/`0x20`
+/// in `coverage_sebastian_2` (100 edges, 60 starts, all in `0xb`) the step
+/// starts a spin exactly where the recording does
+/// (`air::tests::spin_starts_match_recordings`). A [`super::Session`] closes it for its step. *Inference* from
+/// live evidence (LIVE_NOTES.md, N/M): keys N/M pressed in the real game
+/// start no spin in `0x25`, `0xc`, `0x12` or `0xb`, while their value read
+/// runs the button clock. The difference is taken to be the edge read
+/// `FUN_004c8ca0` -> `FUN_005974f0` on the live device, which no account
+/// reads yet (final review, plan 6, item 3).
+pub fn hold_spin_starts(open: bool) {
+    SPIN_STARTS.with(|c| c.set(open));
+}
+
+fn spin_starts_open() -> bool {
+    SPIN_STARTS.with(|c| c.get())
+}
+
 /// This module's row of the state-family table ([`super::step::FAMILIES`]).
 /// Mode 6's handler reaches its states by mode, not by the chain's switch.
 pub const FAMILY: Family = Family {

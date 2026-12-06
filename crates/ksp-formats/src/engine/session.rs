@@ -603,7 +603,10 @@ impl Session {
             prev_wave: Some(prev_wave),
             timers: self.timers.as_deref(),
         };
+        // Live, N/M start no spin (`air::hold_spin_starts`, inference).
+        super::air::hold_spin_starts(false);
         let out = step_with_timers(now, inputs, DT, &world);
+        super::air::hold_spin_starts(true);
         if let Some(r) = limits::take_duck_ratio() {
             self.duck_ratio = Some(r);
         }
