@@ -136,3 +136,14 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 **Gate:** as Task 6
 
 - [ ] Replace B2's "no crash" stub with the ported tests; test `landing_crash_on_bad_grade` and `clean_landing_returns_to_face`.
+
+---
+
+## Outcome (2026-12-06)
+
+Ported: mode 6 whole — prologue, flight arms 0x11/0x12/0x25, launch FUN_004af8d0, spin controller FUN_004c8070/FUN_004c7e90 (engine/air.rs, air/flight.rs); flip arms 0x58/0x59/0xb/0xc/1 (air/flip.rs); landing tests FUN_004b19e0/FUN_004b11f0/FUN_004b1520/FUN_004b0c10 (air/landing.rs, tasks B3/B4 added at B1's review); plan 5's carried engine items (binary slerp + settle `flight_settle`, 0x1824/0x1828 clears, duck respawn turn, +5/+10 s and clock freeze, pick clips). Finish line 1 met by 0x11, 0x12, 0x25, 0xb on every beach; 0x59 meets it except Trestles (rider-node offset). Chains 99.04 %. Soak unported share 0.78 / 1.33 / 1.39 % (Sebastian / Trestles / Wave House; plan 5: 14.0 / 9.6 / 8.8). Touchdowns 333/334 vs recordings; free-run jump trials 40/40. Owner's carve question answered live: the real game's carve is tighter (rate cap 225 vs 180 °/s, lean +13 %) and the engine matches it tick for tick. Owner's play-test bug (every air from the face crash-landed: the 0x12 face launch never stored landing_ref_dir) fixed in 2a8acef.
+
+Carried to the next plan:
+- Engine: FUN_004af8d0's slide branch (LAB_004afece; steer_mode 1|2 or M+0xf4) writes landing_ref_dir 0xdc8 := P+0x1934..0x193c — the port skips it (flight.rs:653), so such a launch lands against a zero ref (crash band) — same class as the owner's bug, no recording reaches it. Spin-key starts in play: read FUN_005974f0/FUN_004c8ca0 (decomp exported) and replace the inferred `hold_spin_starts` gate. FUN_004c8070 with a == 0 runs the 0x4c8148 tail. Trick inputs FUN_004f1c30 and state 1's clip logic (the 28 remaining chain misses). 0x57 and 0xf (top soak leftovers). FUN_004ab790 (airborne collision vs level objects). Trestles 0x59 rider node at node2 with no offset. The one touchdown that never lands (plan6_land_seb_steer 18484). `hold_spin_starts` is not panic-safe (tests only).
+- Live: the wave-restart gate's closed branch; the duck dive's clip-end exit; J-turn releases in the curl zones (0, 0xc, 7, 0x10, 8, 2, 0xf) and J held along +z in zones 0/0xc; grades 1/0x10/0x12 and the 0x462 / zone-gate landing branches (never recorded); a press of N/M with no controller active in 0xb.
+- Docs: settle_matches_account's (R, T, u) inputs have no recorded source; LANDING.md's "spin clock reads 0" erratum against AIR.md/air_model.
