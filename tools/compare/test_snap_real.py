@@ -327,5 +327,17 @@ class DetachTest(unittest.TestCase):
             snap_real.safe_detach(Dead())
 
 
+class SelftestPath(unittest.TestCase):
+    def test_fresh_name_each_time_never_the_read_only_old_one(self):
+        import datetime
+        t1 = datetime.datetime(2026, 12, 6, 1, 2, 3)
+        a = snap_real.selftest_path(now=t1)
+        b = snap_real.selftest_path(now=t1 + datetime.timedelta(seconds=1))
+        self.assertNotEqual(a, b)
+        self.assertEqual(os.path.basename(a), "selftest-20261206-010203.snap")
+        self.assertNotEqual(os.path.basename(a), "selftest.snap")
+        self.assertEqual(os.path.dirname(a), snap_real.SNAP_DIR)
+
+
 if __name__ == "__main__":
     unittest.main()

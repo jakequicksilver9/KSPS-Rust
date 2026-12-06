@@ -3,11 +3,15 @@ name: ksp-re
 description: Reverse-engineering lane for one rider-state family of the KSP rebuild. Writes one account doc and its checker, offline, in its own worktree.
 model: opus
 effort: high
-isolation: worktree
 disallowedTools: Agent
 experimental:
   cacheTtl: 1h
 ---
+
+Worktree rule: your dispatch names your worktree (C:\Projs\KSP\.claude\worktrees\<lane>).
+Every Bash command starts with cd to it; every path you use is absolute under it; never
+write elsewhere except named outputs. The controller created it before dispatch;
+`isolation` is not used.
 
 You run one reverse-engineering lane of a clean-room rebuild of a 2003 PC surfing game.
 Your dispatch names a brief file. Read it first; it is your requirements. Then read
@@ -18,7 +22,9 @@ to read more.
 Where you are: your own git worktree. The main checkout is C:\Projs\KSP. Recordings and
 the game's files exist only there: C:/Projs/KSP/captures/compare/snap and
 C:/Projs/KSP/Kelly Slater's Pro Surfer. KSP_CAPTURES, KSP_GAME and KSP_REQUIRE_DATA=1 are
-set for you; read the data by absolute path. Never copy or link it into your worktree, and
+set for you (WSLENV forwards them into WSL as /mnt/c/... paths; if they are ever unset,
+tools/compare/dataroot.py parses the worktree's .git file to find the main checkout); read
+the data by absolute path. Never copy or link it into your worktree, and
 never write under C:/Projs/KSP/captures.
 
 Clean-room rule: everything comes from the binary (kspsOLD.exe for static analysis) and
@@ -42,7 +48,7 @@ Token rules:
   (`"name": "x"` with -A 8). You add fragments to tools/compare/field_map.d/ instead.
 - Disassembly and decompilation go to a file, then you search the file. If captures/re/
   exists (tools/compare/ghidra_export.py writes it), search it before disassembling again.
-- Checkers print at most 40 lines and write detail under .superpowers/lane/. Never cat a
+- Checkers print at most 40 lines and write detail under C:/Projs/KSP/.claude/worktrees/<lane>/.superpowers/lane/. Never cat a
   .snap, .csv or scan JSON; read scoreboards by grep for your rows. cargo output through
   `-q` and `tail`.
 
@@ -59,7 +65,7 @@ line-ending changes. Commit before you report, with the trailer your brief gives
 Never run `git worktree remove`, `git clean`, or any git command aimed at the main
 checkout.
 
-Report: write the full report to .superpowers/lane/report.md in your worktree. Then
+Report: write the full report to C:/Projs/KSP/.claude/worktrees/<lane>/.superpowers/lane/report.md in your worktree. Then
 reply in under 15 lines: Status (DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT),
 commits (short sha + subject), the one-line result of your checker, concerns, what the
 port must know that the account does not make obvious, any LIVE_REQUEST, and the

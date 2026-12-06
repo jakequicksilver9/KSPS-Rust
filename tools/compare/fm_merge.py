@@ -6,6 +6,10 @@
 A fragment is a JSON list of field_map entries. Entries are keyed by (region, offset).
 An entry replaces the existing one at its key when that one is `unk_*` or has the same
 name; a different real name is a Conflict (nothing is written). New keys are appended.
+Names stay unique across all offsets (the engine looks fields up by name): reusing a name
+at another offset is a Conflict. To rename a field a fragment introduced earlier (already
+merged into field_map.json), give the entry `"renames": "<its current name>"`; the key is
+dropped from the output.
 Output format matches the original file byte for byte (indent 1, CRLF, no final newline).
 """
 import glob
@@ -44,9 +48,19 @@ def merge(base, fragments):
                 out.append(dict(e))
                 continue
             old = out[i]["name"]
-            if old != e["name"] and not old.startswith("unk_"):
+            if old != e["name"] and not old.startswith("unk_") and e.get("renames") != old:
                 raise Conflict(f"{label}: {k[0]}+{k[1]:#x} is named {old!r}, fragment says {e['name']!r}")
-            out[i] = dict(e)
+            out[i] = {n: v for n, v in e.items() if n != "renames"}
+    # Rust looks fields up by name (state.rs): a real name must stay unique.
+    seen = {}
+    for e in out:
+        n = e["name"]
+        if n.startswith("unk_"):
+            continue
+        if n in seen and seen[n] != _key(e):
+            a, b = seen[n], _key(e)
+            raise Conflict(f"name {n!r} is used at {a[0]}+{a[1]:#x} and {b[0]}+{b[1]:#x}")
+        seen[n] = _key(e)
     return out
 
 

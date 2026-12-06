@@ -583,10 +583,18 @@ def motion_report(paths):
         print("  |dpos| / |v_N dt|  %s" % quantiles(ratio))
 
 
+def selftest_path(now=None):
+    """A new file each run: recordings are read-only once written (attrib +R), so
+    the selftest never overwrites an older one."""
+    import datetime
+    now = now or datetime.datetime.now()
+    return os.path.join(SNAP_DIR, "selftest-%s.snap" % now.strftime("%Y%m%d-%H%M%S"))
+
+
 def selftest(frames=600):
     """Record `frames` frames of the live session and check the file."""
     os.makedirs(SNAP_DIR, exist_ok=True)
-    path = os.path.join(SNAP_DIR, "selftest.snap")
+    path = selftest_path()
     tap = {}
 
     def on_stop(g, frame):

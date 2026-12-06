@@ -65,11 +65,16 @@ class LeaseTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.d))   # the game may still be patched
 
     def test_release_by_other_owner_refused_unless_forced(self):
-        self.acquire("a")
+        self.acquire("a", now=NOW)
         with self.assertRaises(lease.LeaseError):
             lease.release("b", lease_dir=self.d, recover=self.recover)
         self.assertEqual(self.calls, [])
-        lease.release("b", lease_dir=self.d, recover=self.recover, force=True)
+        # --force is for stale leases only: a live holder is never released by another
+        with self.assertRaises(lease.LeaseError):
+            lease.release("b", lease_dir=self.d, recover=self.recover, force=True, now=NOW)
+        self.assertEqual(self.calls, [])
+        lease.release("b", lease_dir=self.d, recover=self.recover, force=True,
+                      now=NOW + datetime.timedelta(minutes=60))
         self.assertFalse(os.path.exists(self.d))
 
     def test_release_without_lease_is_an_error(self):
@@ -296,6 +301,83 @@ class LeaseTest(unittest.TestCase):
                 os.kill(os.getpid(), signal.SIGTERM)
                 self.fail("signal not delivered")
         self.assertEqual(cm.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual(self.calls, ["recover"])
+        self.assertFalse(os.path.exists(self.d))
+
+    def test_remove_reports_a_lease_someone_else_changed(self):
+        self.acquire("a")
+        with open(os.path.join(self.d, "other"), "w") as f:     # a racer's file
+            f.write("x")
+        with self.assertRaises(lease.LeaseError):
+            lease.release("a", lease_dir=self.d, recover=self.recover)
+
+    def test_renew_leaves_no_temp_file_and_rechecks_owner(self):
+        self.acquire("a")
+        lease.renew("a", lease_dir=self.d)
+        self.assertEqual(sorted(os.listdir(self.d)), ["holder.json"])
+        with self.assertRaises(lease.LeaseError):
+            lease.renew("b", lease_dir=self.d)
+
+    def test_renew_does_not_write_over_a_lease_taken_meanwhile(self):
+        self.acquire("a")
+        real = lease._write_holder
+        def swap(d, holder, name=lease.HOLDER):
+            real(d, {"owner": "c"})              # someone took it before our write landed
+            return real(d, holder, name)
+        lease._write_holder = swap
+        try:
+            with self.assertRaises(lease.LeaseError):
+                lease.renew("a", lease_dir=self.d)
+        finally:
+            lease._write_holder = real
+        self.assertEqual(lease.read_holder(self.d)["owner"], "c")
+
+    def test_break_logs_loudly_when_the_tombstone_cannot_go_back(self):
+        self.acquire("a", minutes=30, now=self.ago(41))
+
+        def bad():
+            raise RuntimeError("no")
+        real = os.rename
+        def rename(a, b):
+            if ".broken." in a:
+                raise OSError("denied")
+            return real(a, b)
+        os.rename = rename
+        try:
+            with self.assertRaises(RuntimeError):
+                lease.break_stale(lease_dir=self.d, recover=bad, log=self.log.append,
+                                  force=True, now=NOW)
+        finally:
+            os.rename = real
+        self.assertTrue(any("broken" in m and "restore" in m for m in self.log), self.log)
+
+    def test_default_recover_child_does_not_warn_about_the_breaker(self):
+        self.acquire("breaker")
+        self.assertIsNone(lease.foreign_holder_warning(
+            lease_dir=self.d, env={"KSP_LEASE_OWNER": "zz", "KSP_LEASE_NOWARN": "1"}))
+
+    def test_cli_oserror_is_a_clean_failure(self):
+        env = {"KSP_LEASE_DIR": os.path.join(self.tmp.name, "nodir", "x", "live.lease")}
+        real = os.makedirs
+        os.makedirs = lambda *a, **k: (_ for _ in ()).throw(PermissionError("no"))
+        try:
+            self.assertEqual(lease.main(["acquire", "--owner", "x"], env=env), 1)
+        finally:
+            os.makedirs = real
+
+    def test_leased_signal_right_after_claim_still_releases(self):
+        real = lease.acquire
+        def acq(*a, **k):
+            h = real(*a, **k)
+            os.kill(os.getpid(), signal.SIGTERM)    # lands before leased() sees the return
+            return h
+        lease.acquire = acq
+        try:
+            with self.assertRaises(SystemExit):
+                with lease.leased("a", lease_dir=self.d, recover=self.recover):
+                    self.fail("entered after the signal")
+        finally:
+            lease.acquire = real
         self.assertEqual(self.calls, ["recover"])
         self.assertFalse(os.path.exists(self.d))
 

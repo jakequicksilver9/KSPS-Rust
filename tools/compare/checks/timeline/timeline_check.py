@@ -48,7 +48,9 @@ import timeline_model as tm   # noqa: E402
 from timeline_model import f  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
-GAME = os.path.join(REPO, "Kelly Slater's Pro Surfer", "Game")
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))   # tools/compare
+import dataroot  # noqa: E402
+GAME = dataroot.game()
 TOL = 1e-6
 _FIX = struct.Struct("<IffIffI")
 _W = struct.Struct("<fIffffffIIfII")   # the 13 wave words (SNAPSHOT.md order)

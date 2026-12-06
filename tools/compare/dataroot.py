@@ -6,6 +6,7 @@ present, the main checkout's copy, else the workspace default (may not exist).
 KSP_REQUIRE_DATA=1 turns every skip() into a failure.
 """
 import os
+import re
 import subprocess
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,8 +25,29 @@ def main_checkout(ws=REPO):
             ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
             cwd=ws, capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
+        return main_from_gitfile(ws)
+    return os.path.dirname(out) if out else main_from_gitfile(ws)
+
+
+def main_from_gitfile(ws):
+    """Fallback for a linked worktree whose .git file git cannot resolve (WSL
+    python in a worktree made by Windows git: `gitdir: C:/...`). Parse
+    `gitdir: <main>/.git/worktrees/<name>` and map `X:/` to `/mnt/x/`."""
+    try:
+        with open(os.path.join(ws, ".git")) as f:
+            line = f.readline().strip()
+    except OSError:
         return None
-    return os.path.dirname(out) if out else None
+    if not line.startswith("gitdir:"):
+        return None
+    gd = line[len("gitdir:"):].strip().replace("\\", "/")
+    m = re.match(r"^([A-Za-z]):/(.*)$", gd)
+    if m and os.sep == "/":
+        gd = "/mnt/" + m.group(1).lower() + "/" + m.group(2)
+    parts = gd.rstrip("/").split("/")
+    if len(parts) < 4 or parts[-2] != "worktrees" or parts[-3] != ".git":
+        return None
+    return "/".join(parts[:-3]) or None
 
 
 def resolve(env, ws, rel, main):

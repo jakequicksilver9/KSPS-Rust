@@ -46,6 +46,29 @@ class Resolve(unittest.TestCase):
         self.assertEqual(os.path.realpath(dataroot.main_checkout(main)), os.path.realpath(main))
 
 
+class GitFile(unittest.TestCase):
+    def _ws(self, text):
+        ws = tempfile.mkdtemp()
+        with open(os.path.join(ws, ".git"), "w") as f:
+            f.write(text)
+        return ws
+
+    def test_windows_gitdir_maps_to_mnt(self):
+        ws = self._ws("gitdir: C:/Projs/KSP/.git/worktrees/lane-a\n")
+        self.assertEqual(dataroot.main_from_gitfile(ws), "/mnt/c/Projs/KSP")
+
+    def test_posix_gitdir(self):
+        ws = self._ws("gitdir: /srv/repo/.git/worktrees/x\n")
+        self.assertEqual(dataroot.main_from_gitfile(ws), "/srv/repo")
+
+    def test_no_gitfile_or_directory(self):
+        self.assertIsNone(dataroot.main_from_gitfile(tempfile.mkdtemp()))
+
+    def test_main_checkout_falls_back_when_git_fails(self):
+        ws = self._ws("gitdir: C:/Projs/KSP/.git/worktrees/lane-a\n")
+        self.assertEqual(dataroot.main_checkout(ws), "/mnt/c/Projs/KSP")
+
+
 class Require(unittest.TestCase):
     def test_skip_fails_when_required(self):
         with self.assertRaises(dataroot.DataMissing):

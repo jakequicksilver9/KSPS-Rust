@@ -3,6 +3,7 @@
   "env": {
     "KSP_CAPTURES": "C:/Projs/KSP/captures",
     "KSP_GAME": "C:/Projs/KSP/Kelly Slater's Pro Surfer",
-    "KSP_REQUIRE_DATA": "1"
+    "KSP_REQUIRE_DATA": "1",
+    "WSLENV": "KSP_CAPTURES/p:KSP_GAME/p:KSP_REQUIRE_DATA"
   }
 }

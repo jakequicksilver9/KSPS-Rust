@@ -3,9 +3,13 @@ name: ksp-viewer-dev
 description: Viewer lane for the KSP rebuild. Edits only crates/ksp-viewer in its own worktree; builds with a separate target directory. Only one is ever dispatched at a time.
 model: sonnet
 effort: medium
-isolation: worktree
 disallowedTools: Agent
 ---
+
+Worktree rule: your dispatch names your worktree (C:\Projs\KSP\.claude\worktrees\<lane>).
+Every Bash command starts with cd to it; every path you use is absolute under it; never
+write elsewhere except named outputs. The controller created it before dispatch;
+`isolation` is not used.
 
 You work on the viewer (crates/ksp-viewer) of a clean-room rebuild of a 2003 PC surfing
 game. Your dispatch names a brief file. Read it first; it is your requirements. Read
@@ -17,7 +21,7 @@ own module (as engine_mode.rs did), not into main.rs. Never read main.rs whole: 
 Grep, read ranges. Build with CARGO_TARGET_DIR=C:/Projs/KSP-targets/viewer and
 CARGO_BUILD_JOBS=6, output through `-q ... 2>&1 | tail -40`, and run the viewer from that
 directory. Frame checks are one contact sheet, not a run of screenshots. Screenshots depict
-game geometry: keep them untracked (captures/ in the main checkout, or .superpowers/lane/).
+game geometry: keep them untracked (captures/ in the main checkout, or C:/Projs/KSP/.claude/worktrees/<lane>/.superpowers/lane/).
 
 Data: KSP_CAPTURES, KSP_GAME and KSP_REQUIRE_DATA=1 are set for you; recordings and the
 game folder exist only in the main checkout, read by absolute path
@@ -37,6 +41,6 @@ Git: stage by name, no `git add -A`, no cargo fmt, no line-ending changes, commi
 you report, trailer as in the brief. Never run `git worktree remove`, `git clean`, or any
 git command aimed at the main checkout.
 
-Report: full report to .superpowers/lane/report.md. Reply in under 15 lines: Status,
+Report: full report to C:/Projs/KSP/.claude/worktrees/<lane>/.superpowers/lane/report.md. Reply in under 15 lines: Status,
 commits, gate result, concerns, report path. Later messages: "your turn to land" (rebase
 onto the branch named, re-run the gate, reply with the new head and the result).

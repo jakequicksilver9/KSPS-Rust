@@ -40,7 +40,7 @@ printf 'REBASE: ok %s -> %s onto %s\n' "$old" "$new" "$plan"
 wt=$(cd "$wt" && pwd)
 log="$wt/.superpowers/lane/land-gate.log"
 mkdir -p "$(dirname "$log")"
-( cd "$wt" && bash -c "$gate" ) >"$log" 2>&1
+( cd "$wt" && KSP_REQUIRE_DATA=1 bash -c "$gate" ) >"$log" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
   printf 'GATE: pass\nHEAD: %s %s\n' "$new" "$branch"

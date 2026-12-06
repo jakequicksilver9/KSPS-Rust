@@ -109,7 +109,8 @@ fn advance(
 
 fn main() {
     let mut files = Vec::new();
-    let mut game = PathBuf::from("Kelly Slater's Pro Surfer");
+    let mut game = ksp_formats::engine::testdata::game()
+        .unwrap_or_else(|| PathBuf::from("Kelly Slater's Pro Surfer"));
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {

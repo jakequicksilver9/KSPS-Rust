@@ -52,6 +52,26 @@ class T(unittest.TestCase):
             fm_merge.run([self.a, self.b], self.fd)
         self.assertEqual(open(self.a, "rb").read(), before)
 
+    def test_name_reused_at_another_offset_is_a_conflict(self):
+        self.frag("x.json", [ent("player", 8, "known")])        # base has it at +0
+        with self.assertRaises(fm_merge.Conflict):
+            fm_merge.run([self.a, self.b], self.fd)
+        self.frag("x.json", [ent("player", 8, "dup"), ent("ball", 0, "dup")])
+        with self.assertRaises(fm_merge.Conflict):
+            fm_merge.run([self.a, self.b], self.fd)
+
+    def test_renames_changes_a_name_and_is_not_written(self):
+        self.frag("x.json", [ent("player", 4, "first")])
+        fm_merge.run([self.a, self.b], self.fd)
+        self.frag("x.json", [ent("player", 4, "second", renames="first")])
+        fm_merge.run([self.a, self.b], self.fd)
+        got = self.read(self.a)
+        self.assertEqual([e["name"] for e in got], ["known", "second"])
+        self.assertNotIn("renames", got[1])
+        self.frag("x.json", [ent("player", 4, "third", renames="wrong")])
+        with self.assertRaises(fm_merge.Conflict):
+            fm_merge.run([self.a, self.b], self.fd)
+
     def test_conflict_between_two_fragments(self):
         self.frag("x.json", [ent("player", 4, "n1")])
         self.frag("y.json", [ent("player", 4, "n2")])

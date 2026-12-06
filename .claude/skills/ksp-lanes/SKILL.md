@@ -19,16 +19,13 @@ session per plan, resumed from the ledger.
 1. "Never dispatch multiple implementation subagents in parallel" becomes: dispatch
    every task whose `Needs:` are met, in one message, up to the lane cap (4 workers
    plus ksp-live). Workers are the project agents ksp-re, ksp-port, ksp-live,
-   ksp-viewer-dev; each runs in its own worktree (settings.json `worktree.baseRef: "head"`
-   bases it on the plan branch's current head). Never two workers on one family at
-   once, never two ksp-viewer-dev, never a worker without a definition that isolates it.
-   **Fallback (measured 2026-12-06):** `isolation: worktree` refuses to start on this
-   machine ("git resolves its working tree to …"), probably because the session cwd is
-   `c:\Projs\KSP` and git reports `C:/Projs/KSP`. If it refuses, create the worktree
-   yourself — `git worktree add .claude/worktrees/<lane> -b lane/<lane> <plan-head>` —
-   and dispatch the worker with `isolation` unset and the brief saying "work only in
-   C:\Projs\KSP\.claude\worktrees\<lane>; prefix every command with cd to it". Smoke
-   test this way: 182 lib + 33 corpus pass with KSP_REQUIRE_DATA=1, 633 MB target, ~3 min.
+   ksp-viewer-dev; each runs in its own worktree, which YOU create before dispatch
+   (`isolation: worktree` refuses to start on this machine, so no agent definition uses
+   it): `git worktree add .claude/worktrees/<lane> -b lane/<lane> <plan-head>`. The brief
+   names it: "work only in C:\Projs\KSP\.claude\worktrees\<lane>; every Bash command
+   starts with cd to it; every path absolute under it; write nowhere else except named
+   outputs (ksp-live: captures/ recordings and the lease)". Never two workers on one
+   family at once, never two ksp-viewer-dev. Smoke test of this method: 182 lib + 33 corpus pass with KSP_REQUIRE_DATA=1, 633 MB target, ~3 min.
 2. "Task review after each task" becomes the owner's policy: ksp-reviewer for tasks
    marked `Review: yes` (RE, live, recorder changes), tests only for the rest, one
    final whole-branch review (package: the crates/ diff, the reviewed commits, the
@@ -83,7 +80,8 @@ Ruling with a time limit (at most 20 minutes). The lease is the directory
 [--writes] [--force]` in WSL; holders export KSP_LEASE_OWNER=NAME. Staleness is by time:
 last acquire/renew plus expect_minutes plus 10. A stale lease whose holder is not
 running: `python3 tools/compare/lease.py break-stale --force` (controller only; it runs
-the recover path, removes the lease and logs), then a ledger line. Keep `Lease:` in the
+the recover path, removes the lease and logs; `release --owner X --force` releases another
+holder's lease only once it is stale), then a ledger line. Keep `Lease:` in the
 ledger's lane table current.
 
 ## Data

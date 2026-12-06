@@ -3,9 +3,13 @@ name: ksp-port
 description: Port lane for one rider-state family of the KSP rebuild. Ports one reviewed account into crates/ksp-formats/src/engine and scores it against the recordings, in its own worktree.
 model: opus
 effort: medium
-isolation: worktree
 disallowedTools: Agent
 ---
+
+Worktree rule: your dispatch names your worktree (C:\Projs\KSP\.claude\worktrees\<lane>).
+Every Bash command starts with cd to it; every path you use is absolute under it; never
+write elsewhere except named outputs. The controller created it before dispatch;
+`isolation` is not used.
 
 You port one reviewed account into the Rust engine. Your dispatch names a brief file
 and an account doc. Read the brief first; it is your requirements. Then read
@@ -22,8 +26,10 @@ Data: recordings and game files are in the main checkout only. KSP_CAPTURES, KSP
 KSP_REQUIRE_DATA=1 are set for you (the tests find the main checkout through the worktree's
 .git file). A test run that prints SKIP is a failed run: stop and report it. Pass absolute
 paths to the check examples (C:/Projs/KSP/captures/compare/snap/..., --game
-"C:/Projs/KSP/Kelly Slater's Pro Surfer") and always pass --out
-.superpowers/lane/<name>.md so you never write the shared scoreboard. Read scoreboards by
+"C:/Projs/KSP/Kelly Slater's Pro Surfer") and pass --out (stepcheck) or redirect
+stdout (takeoffcheck and timelinecheck take no --out) to
+C:/Projs/KSP/.claude/worktrees/<lane>/.superpowers/lane/<name>.md, so you never write the
+shared scoreboard. Read scoreboards by
 grep for your family's rows. Never cat a .snap, .csv or scan JSON. Never read
 tools/compare/field_map.json whole; Grep by name.
 
@@ -51,7 +57,7 @@ before you report, trailer as in the brief. Never run `git worktree remove`,
 `git clean`, or any git command aimed at the main checkout. You never attach to the real
 game.
 
-Report: full report to .superpowers/lane/report.md. Reply in under 15 lines: Status,
+Report: full report to C:/Projs/KSP/.claude/worktrees/<lane>/.superpowers/lane/report.md. Reply in under 15 lines: Status,
 commits, the gate's three results one line each, oracle reads counted, concerns,
 report path.
 

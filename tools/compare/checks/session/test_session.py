@@ -80,8 +80,14 @@ class AxisTest(unittest.TestCase):
         self.assertEqual(c2, [-x for x in c])
 
 
-@unittest.skipUnless(HAVE_SNAP, "nullrider.snap or the session_wave example (build.sh) not present")
 class RecordingTest(unittest.TestCase):
+    def setUp(self):
+        import dataroot
+        if cs is None or not os.path.exists(os.path.join(cs.SNAPS, "nullrider.snap")):
+            dataroot.skip("nullrider.snap not present")     # a failure under KSP_REQUIRE_DATA=1
+        if cs.default_example() is None:                    # a tool to build, not data
+            self.skipTest("session_wave example not built (build.sh)")
+
     def test_nullrider_session_start(self):
         argv = ["nullrider"]
         if os.path.exists(os.path.join(cs.SNAPS, "takeoff_sebastian_1.snap")):

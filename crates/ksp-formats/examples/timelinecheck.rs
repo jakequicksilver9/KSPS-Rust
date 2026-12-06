@@ -266,7 +266,8 @@ fn run_file(
     let (header, records) = match snapshot::open(path) {
         Ok(x) => x,
         Err(e) => {
-            eprintln!("{name}: {e}");
+            // KSP_REQUIRE_DATA=1 turns this into a failure.
+            ksp_formats::engine::testdata::skip(&format!("{name}: {e}"));
             return None;
         }
     };

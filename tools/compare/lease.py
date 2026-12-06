@@ -161,7 +161,8 @@ def default_recover(find_pid=None, run=None, open_proc=None):
     pids = (find_pid or tap_real.find_pid)()
     if not pids:
         return
-    run = run or (lambda cmd: subprocess.run(cmd).returncode)
+    run = run or (lambda cmd: subprocess.run(
+        cmd, env=dict(os.environ, KSP_LEASE_NOWARN="1")).returncode)
     rc = run([sys.executable, os.path.join(HERE, "gamectl.py"), "--recover"])
     if rc:
         raise LeaseError("gamectl --recover failed (exit %d); lease kept" % rc)
@@ -185,11 +186,17 @@ def _remove(d):
         os.remove(os.path.join(d, HOLDER))
     except FileNotFoundError:
         pass
-    os.rmdir(d)
+    except OSError as e:
+        raise LeaseError("cannot remove the lease at %s: %s" % (d, e))
+    try:
+        os.rmdir(d)
+    except OSError as e:     # e.g. another acquirer renamed a new lease onto the empty dir
+        raise LeaseError("lease at %s changed while removing it (%s); check "
+                         "`lease.py status`" % (d, e))
 
 
-def _write_holder(d, holder):
-    with open(os.path.join(d, HOLDER), "w", encoding="utf-8") as f:
+def _write_holder(d, holder, name=HOLDER):
+    with open(os.path.join(d, name), "w", encoding="utf-8") as f:
         json.dump(holder, f)
 
 
@@ -243,19 +250,47 @@ def renew(owner, lease_dir=None, now=None):
     if h is None or h.get("owner") != owner:
         raise LeaseError("no lease of %r at %s" % (owner, d))
     h["renewed_utc"] = _stamp(now or _now())
-    _write_holder(d, h)
+    tmp = "%s.%d.tmp" % (HOLDER, os.getpid())
+    try:
+        _write_holder(d, h, tmp)
+        again = read_holder(d)               # the owner may have changed meanwhile
+        if again is None or again.get("owner") != owner:
+            raise LeaseError("lease at %s changed while renewing; not renewed" % d)
+        os.replace(os.path.join(d, tmp), os.path.join(d, HOLDER))
+    except OSError as e:
+        raise LeaseError("cannot renew the lease at %s: %s" % (d, e))
+    finally:
+        try:
+            os.remove(os.path.join(d, tmp))
+        except OSError:
+            pass
     return h
 
 
-def release(owner, lease_dir=None, recover=None, force=False):
+def release(owner, lease_dir=None, recover=None, force=False, now=None):
+    """force: the controller releasing someone else's lease; only once it is stale."""
     d = lease_dir or default_dir()
     h = read_holder(d)
     if h is None:
         raise LeaseError("no lease at %s" % d)
-    if not force and h.get("owner") != owner:
-        raise LeaseError("lease %s; not yours (%r)" % (_describe(h), owner))
+    if h.get("owner") != owner:
+        if not force:
+            raise LeaseError("lease %s; not yours (%r)" % (_describe(h), owner))
+        if not is_stale(h, d, now or _now()):
+            raise LeaseError("lease %s is not stale; --force releases only an expired "
+                             "lease (the holder releases its own)" % _describe(h))
     (recover or default_recover)()       # a failure leaves the lease in place
     _remove(d)
+
+
+def _restore(tomb, d, log):
+    """Put the old holder's lease back; if that fails, say so loudly (the lease is
+    then gone from its place and the game may still be patched)."""
+    try:
+        os.rename(tomb, d)
+    except OSError as e:
+        log("LEASE LOST: could not restore the old lease from %s to %s (%s); restore it "
+            "by hand (rename the directory back) before anyone acquires" % (tomb, d, e))
 
 
 def _break(d, recover, log, force, now):
@@ -279,16 +314,15 @@ def _break(d, recover, log, force, now):
         _claim(d, {"owner": "breaker", "pid": os.getpid(), "task": "break stale lease",
                    "expect_minutes": GRACE_MINUTES, "acquired_utc": _stamp(now)})
     except BaseException:
-        try:
-            os.rename(tomb, d)
-        except OSError:
-            pass
+        _restore(tomb, d, log)
         raise
     try:
         recover()
     except BaseException:
-        _remove(d)
-        os.rename(tomb, d)                   # still the old holder's: game may be patched
+        try:
+            _remove(d)
+        finally:
+            _restore(tomb, d, log)           # still the old holder's: game may be patched
         raise
     _remove(d)
     shutil.rmtree(tomb, ignore_errors=True)
@@ -315,6 +349,8 @@ def default_log(d):
 def foreign_holder_warning(lease_dir=None, env=None):
     """For the unguarded recovery commands: a message when someone else holds the lease."""
     env = os.environ if env is None else env
+    if env.get("KSP_LEASE_NOWARN"):      # set by default_recover: the lease's own recover
+        return None
     h = read_holder(lease_dir or default_dir(env))
     if h is None or h.get("owner") == env.get(ENV_OWNER):
         return None
@@ -353,7 +389,12 @@ def guard(tool):
 @contextlib.contextmanager
 def leased(owner, task="", minutes=30, lease_dir=None, recover=None, pid=None):
     """Acquire, and release (recover first) on exit, error, SIGINT, SIGTERM."""
+    state = {"acquiring": True, "pending": None}
+
     def on_signal(signum, frame):
+        if state["acquiring"]:   # defer until got is set: no window with the lease held
+            state["pending"] = signum
+            return
         sys.exit(128 + signum)
     old = {}
     try:                       # handlers first: no gap with the lease held and no handler
@@ -365,6 +406,9 @@ def leased(owner, task="", minutes=30, lease_dir=None, recover=None, pid=None):
     try:
         acquire(owner, task=task, minutes=minutes, pid=pid, lease_dir=lease_dir)
         got = True
+        state["acquiring"] = False
+        if state["pending"]:
+            sys.exit(128 + state["pending"])
         yield
     finally:
         try:
@@ -424,7 +468,7 @@ def main(argv=None, env=None, recover=None):
                                 if is_stale(h, d, _now()) else ""))
         else:
             break_stale(d, recover=recover, force=args.force)
-    except LeaseError as e:
+    except (LeaseError, OSError) as e:
         print("lease: %s" % e, file=sys.stderr)
         return 1
     return 0

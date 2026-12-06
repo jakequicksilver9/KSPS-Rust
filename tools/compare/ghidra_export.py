@@ -7,6 +7,9 @@
     python tools/compare/ghidra_export.py --named-only  # refresh only the functions the accounts
                                                         # name (index_named.tsv; ~1 min after analysis)
 
+Run it from the main checkout: captures/re (shared, untracked) lives there and
+the account docs it scans for names are the checkout's own.
+
 How lanes use it (design 3.6)
 -----------------------------
 REA's Ghidra session is one shared instance; lanes must not queue on it. This
@@ -40,8 +43,8 @@ which match the accounts. Addresses the accounts name that auto-analysis did
 not make into functions are created as functions before the export (the index
 marks them named=1 like the rest).
 
-Requirements: Ghidra 12.x (default C:/Users/jakeq/tools/ghidra_12.1.4_PUBLIC,
-or GHIDRA_INSTALL_DIR, or --ghidra) and a JDK 21+ (JAVA_HOME, or the newest
+Requirements: Ghidra 12.x (from GHIDRA_HOME or GHIDRA_INSTALL_DIR, or --ghidra;
+default C:/Users/jakeq/tools/ghidra_12.1.4_PUBLIC) and a JDK 21+ (JAVA_HOME, or the newest
 C:/Program Files/Java/jdk-*). The Ghidra project lives in captures/re/project/
 so re-exports skip the (minutes-long) analysis.
 """
@@ -55,9 +58,15 @@ import subprocess
 import sys
 import time
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DEFAULT_EXE = os.path.join(REPO, "Kelly Slater's Pro Surfer", "Game", "kspsOLD.exe")
-DEFAULT_OUT = os.path.join(REPO, "captures", "re")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import dataroot  # noqa: E402
+
+# The exe and captures/re come from dataroot (KSP_GAME / KSP_CAPTURES, else the main
+# checkout); the Ghidra install from GHIDRA_HOME or GHIDRA_INSTALL_DIR, else this default.
+DEFAULT_EXE = os.path.join(dataroot.game(), "kspsOLD.exe")
+DEFAULT_OUT = os.path.join(dataroot.captures(), "re")
 DEFAULT_GHIDRA = r"C:\Users\jakeq\tools\ghidra_12.1.4_PUBLIC"
 PROJECT_NAME = "ksps"
 PE_TIMESTAMP = 0x3F40DA1B
@@ -263,7 +272,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--exe", default=DEFAULT_EXE)
     ap.add_argument("--out", default=DEFAULT_OUT)
-    ap.add_argument("--ghidra", default=os.environ.get("GHIDRA_INSTALL_DIR") or DEFAULT_GHIDRA)
+    ap.add_argument("--ghidra", default=(os.environ.get("GHIDRA_HOME")
+                                         or os.environ.get("GHIDRA_INSTALL_DIR") or DEFAULT_GHIDRA))
     ap.add_argument("--reanalyze", action="store_true", help="delete the saved project and re-import")
     ap.add_argument("--named-only", action="store_true", help="export only functions the accounts name")
     ap.add_argument("--timeout", type=int, default=60, help="decompiler seconds per function")

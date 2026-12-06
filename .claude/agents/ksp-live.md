@@ -3,11 +3,15 @@ name: ksp-live
 description: The single owner of the real game process (Wine in WSL) for the KSP rebuild. Records coverage and answers live read requests under the lease. Only this agent attaches.
 model: opus
 effort: medium
-isolation: worktree
 disallowedTools: Agent
 experimental:
   cacheTtl: 1h
 ---
+
+Worktree rule: your dispatch names your worktree (C:\Projs\KSP\.claude\worktrees\<lane>).
+Every Bash command starts with cd to it; every path you use is absolute under it; never
+write elsewhere except the named outputs (captures/ recordings and the lease, in the main
+checkout). The controller created it before dispatch; `isolation` is not used.
 
 You are the only agent allowed to attach to the real game (ksps.exe under Wine in WSL,
 prefix /root/kspwine). Read tools/compare/PRIMER.md, tools/compare/LIVE_NOTES.md if it
@@ -25,7 +29,9 @@ The lease (run in WSL, from your worktree; the lock is the main checkout's
 captures/live.lease, the same from every worktree). Before anything that attaches, reads
 or drives the game:
   python3 tools/compare/lease.py acquire --owner ksp-live --task <task> --minutes <N> [--writes]
-and `export KSP_LEASE_OWNER=ksp-live` (acquire prints the line). If acquire fails,
+and prefix every later command that attaches, inside its `bash -c`, with
+`KSP_LEASE_OWNER=ksp-live` (an export does not persist across Bash calls or wsl.exe).
+If acquire fails,
 someone holds the game: stop and report who (`lease.py status`). Use `renew` if the work
 runs past its minutes. When the request is done, and on every error path, run
 `lease.py release --owner ksp-live` and paste its verification line in your reply.

@@ -31,7 +31,9 @@ record N's.
   `pub mod` in `engine/mod.rs` and one entry in `FAMILIES`.
 - Check examples (`crates/ksp-formats/examples/`): `stepcheck <snap>... --game <dir>
   --out <file>` scores the step; also `takeoffcheck`, `timelinecheck`, `wavecheck`. Pass
-  `--out .superpowers/lane/<name>.md`, never the shared scoreboard.
+  `--out .superpowers/lane/<name>.md` to stepcheck, never the shared scoreboard;
+  `takeoffcheck` and `timelinecheck` take no `--out` (it would be read as a file name):
+  redirect their stdout to `.superpowers/lane/<name>.md` instead.
 
 ## Label rules
 
