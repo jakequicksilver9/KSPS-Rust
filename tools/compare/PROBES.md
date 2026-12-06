@@ -504,3 +504,88 @@ a crash: each file has a frame gap before every wipe-out.
   Every one keeps the record-state value or skips the step's effect, so they
   are the likely sources of the parting; none stops a run by itself except
   the chains (RebuildLeft).
+
+## Playing the engine
+
+`target\release\ksp-viewer.exe BEACHES/SEBASTIA.ST2` (also `TRESTLES.ST2`,
+`INDOOR.ST2`, the Wave House) drives the rider from `engine::Session`:
+the ported timeline, step and respawn, with the wave drawn through the ported
+breaking line. `KSP_OLD_RIDER=1` restores the old rider model. `KSP_SEED=n`
+fixes the seed, `KSP_INPUT_REPLAY=<csv>` scripts the inputs (columns
+`ticks,stick_x,stick_y,buttons`, `stick_y` -1 for up), and `KSP_CAPTURE*`
+captures frames. The overlay shows the state, the clip, the inputs and the
+session notes; F1 shows the control table.
+
+Controls (the real game's key set 0 and a pad):
+
+| bit | PlayStation | Start.exe slot | key | pad |
+|---|---|---|---|---|
+| stick | stick | Speed Up / Stall / Turn L / R | arrows | left stick, d-pad |
+| 0 | Triangle | Floater (stand-up while paddling) | KP8 | Y |
+| 1 | Cross | Jump | KP2, Enter | A |
+| 2 | Circle | Grab Turns | KP6, Esc | B |
+| 3 | Square | Carve/Snaps | KP4 | X |
+| 4 | L1 | Spin Left | Delete | LB |
+| 5 | R1 | Spin Right | PageDown | RB |
+
+Up paddles. Hold Triangle while paddling to stand up. The right stick swings
+the chase camera.
+
+### What plays
+
+Paddle (6), lie still (5), stand-up (2), standing (0x4a), riding (0x1c, 0x3d,
+0x32), the F-release jump (0xe), bogging (0x53), duck dive (0x47), the
+wipe-out (0x54) and the respawn get-up (4), with the wave restarting at each
+respawn. The chase camera follows the board, and eases onto the rider node
+during a wipe-out (the rider ends 10 to 60 units from the board).
+
+### What respawns as unported
+
+A state the step does not port holds the rider, notes
+`not ported: state 0xNN`, and the session respawns him after 2 s
+(`UNPORTED_RESPAWN_TICKS` = 120 ticks, always exactly 120 in the soak).
+Soak: `cargo run --release -p ksp-formats --example soak -- <Game/Data>
+<BEACH> --seed n --policy random|surfer`, 36000 ticks (10 min) per run, 3 seeds
+x 2 input policies per beach (18 runs, 648000 ticks). No panic, no NaN, no
+state held past 120 ticks. Unported entries (episodes / ticks) summed over the
+six runs of each beach:
+
+| state | Sebastian | Trestles | Wave House | reading |
+|---|---|---|---|---|
+| 0x23 | 153 / 18317 | 79 / 9480 | 81 / 9720 | Crouching |
+| 0x3e | 64 / 7616 | 30 / 3600 | 30 / 3600 | Turning(Left) |
+| 0x1d | 67 / 8040 | 25 / 3000 | 31 / 3720 | Turning(Left) |
+| 0x07 | 31 / 3720 | 23 / 2760 | 19 / 2280 | prone state 7 |
+| 0x2c | 26 / 3120 | 15 / 1800 | 20 / 2400 | |
+| 0x2a | 23 / 2760 | 12 / 1440 | 10 / 1200 | TailSlide(Left) |
+| 0x2b | 17 / 2040 | 6 / 720 | 8 / 960 | |
+| 0x29 | 12 / 1440 | 12 / 1440 | 17 / 2040 | TailSlide(Right) |
+| 0x30 | 4 / 480 | 6 / 720 | 8 / 960 | |
+| 0x2f | 5 / 600 | 1 / 120 | 2 / 240 | Turning(Left) |
+| 0x56 | 0 | 365 / 43648 | 291 / 34758 | |
+| 0x57, 0x58, 0xf | 0x58 1 / 120, 0xf 1 / 120 | 0x57 2, 0x58 4, 0xf 1 | 0x57 1, 0x58 5 | |
+| total | 22% of ticks | 32% | 29% | |
+
+Random play spends about a quarter to a third of its time held in an unported
+state, mostly 0x23 and 0x3e/0x1d (the chains out of riding), 0x29/0x2a/0x30
+(the tail-slide and snap states) and, with the paddle-biased policy on
+Trestles and the Wave House, 0x56. A player who rides and carves meets them
+less often. Each shows as `NOT PORTED` in the overlay.
+
+Wipe-outs end 28 to 60 units from the board in the soak, so the camera
+follows the rider through 0x54 (eased, with a faster spring); the rider is
+small on screen at that distance.
+
+### Known limits
+
+- Beaches whose `.BEACH` ids do not load (CORTESBANK, GLAND, JEFFERSONBAY,
+  CURRENSPOINT, BELLSNIGHT, GLAND2, JAWSBIG, MAVBIG, TEANIGHT, TEAEVE,
+  OPENSEA) have no session; the viewer falls back to the old model and says
+  so on stderr.
+- The board is drawn at the body; the game draws it at the board node, which
+  may differ by an offset.
+- The rider is always Kelly Slater (surfer 3, `KS_` stand clips), even when
+  the beach's demo casts another surfer.
+- The wave shows a faceted fold while it builds (the breaking line sampled at
+  72 columns).
+- Key set 1, Cash In Combo (KP0) and the pause key are not mapped.

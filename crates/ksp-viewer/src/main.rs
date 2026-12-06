@@ -2728,6 +2728,7 @@ fn orbit(
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
     rider: Option<Res<surf::Surfer>>,
+    focus: Option<ResMut<engine_mode::CamFocus>>,
     mut camera: Query<&mut Transform, With<Orbit>>,
 ) {
     // The right stick swings the camera, the same way dragging does.
@@ -2804,10 +2805,20 @@ fn orbit(
         // The player's own orbit still applies on top, so the free look and
         // the pitch control keep working.
         let orbit = Quat::from_rotation_y(view.yaw * 0.35);
-        let eye_want = target.translation
+        // In engine mode the camera moves onto the rider while he is thrown
+        // clear of the board (a wipe-out).
+        let (focus_at, cam_lift) = match focus {
+            Some(mut f) => {
+                f.ease(time.delta_secs());
+                (f.target(target.translation), f.weight.clamp(0.0, 1.0))
+            }
+            None => (target.translation, 0.0),
+        };
+        let eye_want = focus_at
+            + Vec3::Y * (cam_lift * 2.0)
             + orbit * offset
             + Vec3::Y * (view.pitch.clamp(-0.4, 1.2) * 3.0);
-        let look = target.translation;
+        let look = focus_at;
         for mut transform in &mut camera {
             let eye = if transform.translation.distance(eye_want) > 40.0 {
                 // Nowhere near it, which is the first frame: snap, as the
@@ -2815,7 +2826,7 @@ fn orbit(
                 view.cam_pos = Smoothed::default();
                 eye_want
             } else {
-                view.cam_pos.step(eye_want, time.delta_secs(), spring)
+                view.cam_pos.step(eye_want, time.delta_secs(), spring * (1.0 + 3.0 * cam_lift))
             };
             transform.translation = eye;
             transform.look_at(look, Vec3::Y);

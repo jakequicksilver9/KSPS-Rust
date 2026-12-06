@@ -317,3 +317,48 @@ fn session_equals_engine_free_run() {
         eprintln!("SKIP: no recording with a respawn and 300 records after it");
     }
 }
+
+/// Long random play on each open beach: no panic, every number finite, and
+/// the session never sits in an unported state past its respawn limit.
+#[test]
+fn random_play_stays_finite_and_respawns() {
+    let Some(root) = install() else {
+        eprintln!("SKIP: no game install");
+        return;
+    };
+    let data = root.join("Game/Data");
+    for beach in ["SEBASTIAN", "TRESTLES", "INDOOR"] {
+        let mut s = Session::with_seed(&data, beach, 7).unwrap();
+        let mut x = 12345u32;
+        let mut cur = NONE;
+        let mut in_unported = 0u32;
+        for t in 0..6000u32 {
+            if t % 40 == 0 {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                let pick = |v: u32| [-1.0, 0.0, 1.0][(v % 3) as usize];
+                cur = Inputs {
+                    stick_x: pick(x >> 8),
+                    stick_y: pick(x >> 12),
+                    buttons: (x >> 16) & 0x3f,
+                };
+            }
+            s.tick(cur.clone());
+            let r = s.rider();
+            assert!(
+                r.pos
+                    .iter()
+                    .chain(&r.body_pos)
+                    .chain(&r.velocity)
+                    .all(|v| v.is_finite()),
+                "{beach} tick {t}: non-finite rider"
+            );
+            assert!(r.rot.iter().flatten().all(|v| v.is_finite()));
+            in_unported = if ported(r.state) { 0 } else { in_unported + 1 };
+            assert!(
+                in_unported <= UNPORTED_RESPAWN_TICKS,
+                "{beach} tick {t}: stuck in state {:#x}",
+                r.state
+            );
+        }
+    }
+}

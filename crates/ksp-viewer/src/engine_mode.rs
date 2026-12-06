@@ -202,6 +202,7 @@ pub fn install(app: &mut App, engine: Engine) {
     app.insert_non_send(engine)
         .init_resource::<EngineMode>()
         .init_resource::<Live>()
+        .init_resource::<CamFocus>()
         .init_resource::<ClipView>()
         .add_systems(Startup, (say, spawn_overlay))
         .add_systems(
@@ -499,9 +500,40 @@ fn clip_id(player: &[u8]) -> u16 {
         .map_or(0, |s| u16::from_le_bytes([s[0], s[1]]))
 }
 
+/// Where the chase camera looks in engine mode. Normally at the board; during
+/// a wipe-out the rider node travels 10 to 60 units from the board, so the
+/// camera eases onto the rider node (`weight` 0 = board, 1 = node) and back
+/// once he is on the board again.
+#[derive(Resource, Default)]
+pub struct CamFocus {
+    pub node: Vec3,
+    pub on_rider: bool,
+    pub weight: f32,
+}
+
+impl CamFocus {
+    /// The point to look at: the board, or the rider while `weight` is up.
+    pub fn target(&self, board: Vec3) -> Vec3 {
+        board.lerp(self.node, self.weight.clamp(0.0, 1.0))
+    }
+
+    /// Ease `weight` toward its goal over `dt` seconds.
+    pub fn ease(&mut self, dt: f32) {
+        let goal = if self.on_rider { 1.0 } else { 0.0 };
+        let k = 1.0 - (-5.0 * dt).exp();
+        self.weight += (goal - self.weight) * k;
+    }
+}
+
+/// States where the rider, not the board, is the subject: the wipe-out.
+fn rider_is_subject(state: u32) -> bool {
+    state == 0x54
+}
+
 /// The board at the body (position and orientation), the rider at the node.
 fn draw_rider(
     engine: NonSend<Engine>,
+    mut focus: ResMut<CamFocus>,
     view: Res<View>,
     demo: Option<Res<demo::Demo>>,
     mut board: Query<(&mut Transform, &mut Visibility), (With<surf::Board>, Without<RiderAnchor>)>,
@@ -511,6 +543,8 @@ fn draw_rider(
         return;
     }
     let r = engine.session.rider();
+    focus.node = Vec3::from(r.pos);
+    focus.on_rider = rider_is_subject(r.state);
     // The session's wave is drawn on the breaking-wave view, so the board
     // belongs there only.
     let shown = view.wave_surface == 3 && view.isolate.is_none();
@@ -1130,6 +1164,30 @@ mod tests {
         .join("\n");
         assert_eq!(parse_script(&own).unwrap()[0].stick_y, -1.0);
         assert!(parse_script(&["x,y", "1,2"].join("\n")).is_err());
+    }
+
+    #[test]
+    fn camera_follows_the_rider_through_a_wipe_out() {
+        assert!(rider_is_subject(0x54));
+        assert!(!rider_is_subject(0x4a) && !rider_is_subject(4));
+        let board = Vec3::new(10.0, 0.0, 0.0);
+        let mut f = CamFocus {
+            node: Vec3::new(10.0, 0.0, 30.0),
+            on_rider: false,
+            weight: 0.0,
+        };
+        assert_eq!(f.target(board), board);
+        f.on_rider = true;
+        for _ in 0..180 {
+            f.ease(1.0 / 60.0);
+        }
+        // Three seconds on: within a unit of the rider, never past him.
+        assert!(f.target(board).distance(f.node) < 0.1);
+        f.on_rider = false;
+        for _ in 0..180 {
+            f.ease(1.0 / 60.0);
+        }
+        assert!(f.target(board).distance(board) < 0.1);
     }
 
     #[test]
