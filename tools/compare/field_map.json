@@ -5750,8 +5750,8 @@
   "type": "f32",
   "name": "prone_g_timer",
   "role": "state",
-  "confidence": "inferred",
-  "evidence": "TAKEOFF.md 2: state 7 (G held prone) zeroes it on entry and times its clips 0xf7..0xf9. Read, not ported; not seen."
+  "confidence": "confirmed",
+  "evidence": "EXTRA.md 1.3: the duck dive (state 7, arm 0x4ce5c7) zeroes it on entry and adds h on every pass while clip 0xf8 plays (0x4ce768); at >= 1.0 (0x669f1c) with clip 0xf8 the arm starts clip 0xf9. Measured: predicted from record N on 299/299 state-7 pairs of plan5_duck_sebastian_1 (checks/extra/check_extra.py, float32 sum)."
  },
  {
   "region": "player",
@@ -6004,5 +6004,32 @@
   "role": "state",
   "confidence": "confirmed",
   "evidence": "FTURN.md 2.3: P+0x1a05 := 0 on F-turn entry (0x4d12c8, 0x4d144d); := 1 the first frame turned_abs (read before that frame's turn) exceeds pi * 0.33333 (0x4d13ca, 0x4d157b), which also raises event 0x53 (FUN_004c8ec0: P+0x1818 := 0x53, P+0x1824 := 1); later frames call FUN_004f46a0(P+0x1008, 10, ftol(turned_abs / pi), 0). Also written by 0x2b/0x2c (event 0x5b). Measured: 81 0->1 transitions, every F-turn pair exact (check_fturn.py)."
+ },
+ {
+  "region": "player",
+  "offset": 6168,
+  "type": "u32",
+  "name": "trick_event_last",
+  "role": "output",
+  "confidence": "inferred",
+  "evidence": "EXTRA.md 3 (the difference table; FTURN.md 2.3 step 7): FUN_004c8ec0(id) stores id here (and sets trick_event_new) when id differs from P+0x1814; 0x2c/0x2b call it with 0x5b, 0x2a with 0x53, the first frame turned_abs > pi/3. Measured: 0x5b on the 4 first-award frames of plan5_spin_sebastian_1; 0xffffffff before any award."
+ },
+ {
+  "region": "player",
+  "offset": 6180,
+  "type": "u8",
+  "name": "trick_event_new",
+  "role": "output",
+  "confidence": "inferred",
+  "evidence": "EXTRA.md 3 (the difference table; FTURN.md 2.3 step 7): FUN_004c8ec0 sets it to 1 with trick_event_last; the driver FUN_004d6f30 clears it once per frame (RIDER_STEP.md 2). Measured: 1 on exactly the 4 first-award frames of the 300 state-0x2c records of plan5_spin_sebastian_1, 0 on the other 296."
+ },
+ {
+  "region": "player",
+  "offset": 6724,
+  "type": "ptr",
+  "name": "duck_camera",
+  "role": "unknown",
+  "confidence": "inferred",
+  "evidence": "EXTRA.md 1.3: a camera object. The duck dive's entry calls its vtable +0x310 and passes it to FUN_004ccc00; its vtable 0x636ba8 (FUN_004e6ff0, 0x4e702e) slot +0x310 is FUN_004e7040, which clears bytes +0x2f8, +0x2a0, +0x2f9 (0x4e71e3..0x4e71f1); its byte +0x2a0 gates the wave call (set by FUN_004e76b0, which then calls FUN_005bdfd0(1)); the clip-0xf9 exit sets its byte +0x2f8. Not read by the rider's physics."
  }
 ]
