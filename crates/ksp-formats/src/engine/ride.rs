@@ -206,6 +206,28 @@ pub(super) const W_FLIP: usize = 12;
 pub(super) fn deg() -> f32 {
     std::f32::consts::PI * 0.005_555_555_7
 }
+/// `trick_pending` (byte), `trick_event_last`, `trick_current`: the
+/// upside-down entry's writes (FLIP.md 2, 7).
+const FLIP_TRICK_PENDING: usize = 0x1827;
+const FLIP_TRICK_EVENT_LAST: usize = 0x1818;
+const FLIP_TRICK_CURRENT: usize = 0x1814;
+/// `M+0xf0`, `M+0xf1`, `M+0xf2`, `M+0xf6` (`air_lip_launch`, `0x45d`,
+/// `air_pull_line`, `air_assist`), `M+0xa00` / `M+0xa04` (`air_clock`,
+/// `air_time_est`): the airborne branch's words (FLIP.md 4).
+const AIR_LIP_LAUNCH: usize = 0x45c;
+const AIR_45D: usize = 0x45d;
+const AIR_PULL_LINE: usize = 0x45e;
+const AIR_ASSIST: usize = 0x462;
+const AIR_CLOCK: usize = 0xd6c;
+const AIR_TIME_EST: usize = 0xd70;
+/// `0x62e40c`: a clean landing's momentum.y factor.
+const LANDING_DAMP: f32 = 0.25;
+/// `0x633024`, `0x62e338`: the `0x462` force's gravity factor and push.
+const ASSIST_G: f32 = 0.8;
+const ASSIST_PUSH: f32 = 15.0;
+/// `0x6322bc`, `0x62e328`: the pull's z offset and rate (`FUN_004b5d40`).
+const PULL_Z: f32 = -0.5;
+const PULL_RATE: f32 = 4.0;
 /// `0x62e5ac`: the airborne height.
 pub(super) const AIR_HEIGHT: f32 = 0.05;
 
@@ -786,6 +808,11 @@ impl Sim<'_> {
                 // The prologue crashed the rider: the chain goes on in mode 3.
                 continue;
             }
+            if self.state() == 0x58 {
+                // The mode-2 switch maps 0x58 to `0x4d30ce`, a return with
+                // done clear (`0x4d46c8[0x56]`, FLIP.md 2): mode 6 next.
+                continue;
+            }
             // The switch: the state's handler from the family table
             // (`step::FAMILIES`).
             match chain_handler(self.state()) {
@@ -806,6 +833,9 @@ impl Sim<'_> {
     /// The prologue of `FUN_004cf580`. True when it ends the chain in a
     /// state this port does not step.
     fn prologue(&mut self) -> bool {
+        // `0x4cf7a0..0x4cf7b2`: the flag `[esp+0x18]` (state 0x35 or 0x14),
+        // read before the jump test can change the state (FLIP.md 2).
+        let keep_upright = matches!(self.state(), 0x35 | 0x14);
         // The resets on a mode change, `mode_copy`, and the jump test
         // (takeoff.rs).
         self.prologue_takeoff();
@@ -835,11 +865,18 @@ impl Sim<'_> {
                 }
                 return false;
             }
-            if !matches!(self.state(), 0xe | 0x57 | 2) {
+            if !matches!(self.state(), 0xe | 0x57 | 2) && !keep_upright {
+                // `0x4cfdb0..0x4cfdcc` (FLIP.md 2): then FUN_004c8f00
+                // (`0x1814 := 0x1818 := -1`). The chain goes on: the 0x1a04
+                // test below may still replace 0x58, else the mode-2 switch
+                // returns with done clear and mode 6 runs 0x58's first pass
+                // in this frame (`air/flip.rs`).
+                wb(&mut self.pl, p::B15D8, 0);
+                wb(&mut self.pl, FLIP_TRICK_PENDING, 0);
                 self.set_u(p::STATE, 0x58);
                 self.set_u(p::MODE, 6);
-                note("unported:chain to 0x58");
-                return true;
+                self.set_u(FLIP_TRICK_EVENT_LAST, u32::MAX);
+                self.set_u(FLIP_TRICK_CURRENT, u32::MAX);
             }
         }
         if rb(&self.pl, p::ZONE_EXIT) != 0 {
@@ -1237,7 +1274,7 @@ impl Sim<'_> {
         let h = self.h;
         let r = self.rows();
         let off = turn_by([0.0, 0.0, REQUEST_OFFSET], &r);
-        let pos = self.pos();
+        let mut pos = self.pos();
         // zone_prev := zone.
         let z0 = self.zone();
         self.set_u(p::ZONE_PREV, z0);
@@ -1310,6 +1347,21 @@ impl Sim<'_> {
         }
         let gy = -(g * m);
         let mut force: V = [0.0, gy, 0.0];
+        let air_at_entry = self.airborne();
+        if rb(&self.pl, AIR_ASSIST) != 0 && air_at_entry {
+            // `0x4b289c..0x4b2928` (FLIP.md 4.1): k = 0xd6c / 0xd70^2 (1
+            // when 0xd70 <= 0, 0 when k > 1); F.y 0.8, F += 15 k (0,0,1).
+            let d70 = self.f(AIR_TIME_EST);
+            let mut k = 1.0f32;
+            if d70 > 0.0 {
+                k = self.f(AIR_CLOCK) / (d70 * d70);
+                if k > 1.0 {
+                    k = 0.0;
+                }
+            }
+            let k15 = k * ASSIST_PUSH;
+            force = [k15 * 0.0, gy * ASSIST_G + k15 * 0.0, k15 * 1.0];
+        }
 
         // `bl`: zone 0xa, or zone 9 with marker 0x28 ahead of the node.
         let bl = z0 == 0xa || (z0 == 9 && !self.marker28_below());
@@ -1339,6 +1391,10 @@ impl Sim<'_> {
             wv(&mut self.pl, p::SOLVED_COPY_PREV, prev);
             let n = rv(&self.pl, p::NORMAL);
             wv(&mut self.pl, p::SOLVED_COPY, n);
+            if air_at_entry {
+                // FUN_004b5d40 (`0x4b2c00`), after the query's surface point.
+                pos = self.air_pull(pos);
+            }
             height = (off[1] + pos[1]) - solved[1];
             if !self.wiped() && self.state() != 7 {
                 lip = self.lip_routine();
@@ -1373,9 +1429,22 @@ impl Sim<'_> {
                     self.set_f(p::LEAN_INTEGRAL, 1.0);
                 }
                 if matches!(self.state(), 0xc | 0xb | 0x59 | 1) {
-                    note("unported:landing");
+                    // `0x4b2ef4..0x4b2fdf` (FLIP.md 4.4): turn_rate 0, then
+                    // the landing test (LANDING.md, a later task). In 0x59
+                    // it returns 0 at once (`0x4b1a13`); elsewhere it is
+                    // stubbed as a clean landing. Clean: momentum.y 0.25.
+                    self.set_f(p::TURN_RATE, 0.0);
+                    if self.state() != 0x59 {
+                        note("unported:landing test (stub: clean)");
+                    }
+                    let mut mo = self.momentum();
+                    mo[1] *= LANDING_DAMP;
+                    wv(&mut self.bd, b::MOMENTUM, mo);
                 }
+                // `0x4b2fee`.
                 wb(&mut self.pl, p::AIRBORNE, 0);
+                wb(&mut self.pl, AIR_LIP_LAUNCH, 0);
+                wb(&mut self.pl, AIR_45D, 0);
             }
         } else {
             wb(&mut self.pl, p::AIRBORNE, 1);
@@ -1406,6 +1475,12 @@ impl Sim<'_> {
         } else if state != 7 {
             let mo = add(self.momentum(), mul(force, h));
             wv(&mut self.bd, b::MOMENTUM, mo);
+        }
+
+        if self.airborne() && !self.wiped() {
+            // `0x4b4d06`: the air clock.
+            let t = self.f(AIR_CLOCK) + h;
+            self.set_f(AIR_CLOCK, t);
         }
 
         if !self.airborne() && state != 7 {
@@ -1472,6 +1547,34 @@ impl Sim<'_> {
         wb(&mut self.pl, p::AIRBORNE_PREV, air);
     }
 
+    /// `FUN_004b5d40(&pos, h)` (FLIP.md 4.3): with `0x45c` and `0x45e` set
+    /// and `0x462` clear, the body's x and z ease at 4/s towards this
+    /// frame's surface point `0xdf4`, z offset by -0.5 (0 while the break is
+    /// active in mode 4 or 5); written to the body and returned. f32 in the
+    /// binary's order.
+    fn air_pull(&mut self, pos: V) -> V {
+        if rb(&self.pl, AIR_LIP_LAUNCH) == 0
+            || rb(&self.pl, AIR_PULL_LINE) == 0
+            || rb(&self.pl, AIR_ASSIST) != 0
+        {
+            return pos;
+        }
+        let broke = rb(&self.pl, p::BREAK_ACTIVE) != 0 && matches!(self.u(p::BREAK_MODE), 4 | 5);
+        let (ox, oz) = if broke { (0.0, 0.0) } else { (0.0 * PULL_Z, 1.0 * PULL_Z) };
+        let sp = rv(&self.pl, p::SURFACE_POINT);
+        let h = self.h;
+        let b0 = self.pos();
+        let dx = b0[0] - (ox + sp[0]);
+        let dz = b0[2] - (oz + sp[2]);
+        let out = [
+            b0[0] - dx * h * PULL_RATE,
+            b0[1] - h * 0.0 * PULL_RATE,
+            b0[2] - dz * h * PULL_RATE,
+        ];
+        wv(&mut self.bd, b::POSITION, out);
+        out
+    }
+
     /// The main query (`0x4b2b08`), the zone-16 veto and `FUN_005c22b0`, or
     /// the board update's off-grid branch. Returns the solved point.
     pub(super) fn main_query(&mut self, request: V, warm: bool, d1: f32, d2: f32, pos: V) -> V {
@@ -1522,9 +1625,6 @@ impl Sim<'_> {
                     wb(&mut self.pl, p::TUBE_REFUSED, 0);
                 }
                 wv(&mut self.pl, p::SURFACE_POINT, s.hit.surface_point);
-                if self.airborne() {
-                    note("unported:FUN_004b5d40");
-                }
                 s.point
             }
             Source::Oracle(o) => {

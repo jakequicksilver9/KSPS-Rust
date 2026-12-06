@@ -54,6 +54,19 @@ fn takeoff() -> Option<&'static Rec> {
     DATA.get_or_init(|| load("takeoff_sebastian_1.snap")).as_ref()
 }
 
+/// The recordings the landing and pull tests scan.
+const RECS: [(fn() -> Option<&'static Rec>, &str); 3] = [
+    (coverage, "coverage_trestles_1_lib.snap"),
+    (takeoff, "takeoff_sebastian_1.snap"),
+    (sebastian2, "coverage_sebastian_2_lib.snap"),
+];
+
+/// `coverage_sebastian_2_lib`, loaded once.
+fn sebastian2() -> Option<&'static Rec> {
+    static DATA: OnceLock<Option<Rec>> = OnceLock::new();
+    DATA.get_or_init(|| load("coverage_sebastian_2_lib.snap")).as_ref()
+}
+
 struct Data {
     dir: PathBuf,
     beach: &'static str,
@@ -400,5 +413,152 @@ fn family_scoreboard() {
     println!("## All files\n\n{}", all.render());
     for (b, t) in &per {
         println!("## {b}\n\n{}", t.render());
+    }
+}
+
+/// FLIP.md 2: every recorded upside-down entry (mode 2 -> `0x58`) now
+/// chains into mode 6 in the same frame: `0x58`'s first pass runs (base
+/// `0x58`, the launch), so `0xd70`, `air_clock` and steer_mode are record
+/// N+1's bit for bit and the body within 1e-5; `0x1814`/`0x1818` are -1.
+/// From state `0x35` (the flag at `0x4cf7a0`) the entry does not fire.
+#[test]
+fn upside_down_entry_chains() {
+    let Some(mut d) = Data::load(coverage, "coverage_trestles_1_lib.snap") else {
+        return;
+    };
+    let v = d.frames;
+    let entries: Vec<usize> = (0..v.len() - 1)
+        .filter(|&i| {
+            u32_at(&v[i].rider.raw_player, 0x34) == 2
+                && v[i + 1].rider.state == 0x58
+                && consecutive(&v[i], &v[i + 1])
+        })
+        .collect();
+    assert!(entries.len() >= 5, "{} entries", entries.len());
+    for &i in &entries {
+        let (a, b) = (v[i].clone(), v[i + 1].clone());
+        let _ = take_counts();
+        let n = d.step(i, &a.rider, &b.inputs, true).expect("a step");
+        let notes = take_counts();
+        assert!(!notes.contains_key("unported:chain to 0x58"), "{notes:?}");
+        let (pl, want) = (&n.raw_player, &b.rider.raw_player);
+        assert_eq!((n.state, u32_at(pl, 0x34), u32_at(pl, 0x30)), (0x58, 6, 0x58), "frame {}", a.frame);
+        for o in [0xd70, 0xd6c, 0xd14, 0x1814, 0x1818] {
+            assert_eq!(u32_at(pl, o), u32_at(want, o), "frame {}: {o:#x}", a.frame);
+        }
+        assert_eq!(u32_at(pl, 0x1818), u32::MAX);
+        for k in 0..3 {
+            assert!((n.body_pos[k] - b.rider.body_pos[k]).abs() < 1e-5, "frame {}: body", a.frame);
+        }
+        let mut up = a.rider.clone();
+        put_u(&mut up, 0x2c, 0x35);
+        let n = d.step(i, &up, &b.inputs, true).expect("a step");
+        assert_ne!(n.state, 0x58, "frame {}: 0x35 flag", a.frame);
+    }
+}
+
+/// FLIP.md 4.4: a landing in `0xb` (record N airborne, record N+1 grounded
+/// in the same state; the exit to `0x11` comes a frame later) sets turn_rate 0, clears `0x45c`/`0x45d` and notes the
+/// landing-test stub; a `0x59` landing needs no stub (the test returns 0).
+#[test]
+fn landing_stub_is_clean() {
+    let mut seen = [0usize; 2];
+    for (rec, what) in RECS {
+    let Some(mut d) = Data::load(rec, what) else {
+        return;
+    };
+    for i in d.pairs(&[0xb, 0x59]) {
+        let (a, b) = (d.frames[i].clone(), d.frames[i + 1].clone());
+        if !(a.rider.airborne && !b.rider.airborne && b.rider.state == a.rider.state) {
+            continue;
+        }
+        let _ = take_counts();
+        let n = d.step(i, &a.rider, &b.inputs, true).expect("a step");
+        let notes = take_counts();
+        let pl = &n.raw_player;
+        assert!(!n.airborne, "frame {}", a.frame);
+        assert_eq!(f32_at(pl, 0xdd8), 0.0, "frame {}", a.frame);
+        assert_eq!((pl[0x45c], pl[0x45d]), (0, 0), "frame {}", a.frame);
+        let stub = notes.contains_key("unported:landing test (stub: clean)");
+        assert_eq!(stub, a.rider.state == 0xb, "frame {}: {notes:?}", a.frame);
+        seen[usize::from(a.rider.state == 0xb)] += 1;
+    }
+    }
+    assert!(seen[0] >= 1 && seen[1] >= 1, "{seen:?} landings (0x59, 0xb)");
+}
+
+/// FLIP.md 4.3 and 4.6: on airborne `0xb` pairs that stay airborne, the
+/// pull `FUN_004b5d40` (record N+1's surface point, ORACLE-FED here as the
+/// coverage files have no `wave2`) puts the body within 1e-5 of record
+/// N+1's, and `air_clock += h` is record N+1's bit for bit.
+#[test]
+fn pull_and_air_clock() {
+    let (mut pulled, mut n_air) = (0, 0);
+    for (rec, what) in RECS {
+    let Some(mut d) = Data::load(rec, what) else {
+        return;
+    };
+    for i in d.pairs(&[0xb]) {
+        let (a, b) = (d.frames[i].clone(), d.frames[i + 1].clone());
+        if !(a.rider.airborne && b.rider.airborne && b.rider.state == 0xb) {
+            continue;
+        }
+        let n = d.step(i, &a.rider, &b.inputs, true).expect("a step");
+        let ap = &a.rider.raw_player;
+        assert_eq!(
+            u32_at(&n.raw_player, 0xd6c),
+            u32_at(&b.rider.raw_player, 0xd6c),
+            "frame {}: air_clock",
+            a.frame
+        );
+        for k in 0..3 {
+            assert!(
+                (n.body_pos[k] - b.rider.body_pos[k]).abs() < 1e-5,
+                "frame {}: body {:?} vs {:?}",
+                a.frame,
+                n.body_pos,
+                b.rider.body_pos
+            );
+        }
+        n_air += 1;
+        if ap[0x45c] != 0 && ap[0x45e] != 0 && ap[0x462] == 0 {
+            pulled += 1;
+        }
+    }
+    }
+    assert!(n_air >= 100 && pulled >= 1, "{n_air} airborne pairs, {pulled} pulled");
+}
+
+/// FLIP.md 4.1: with `0x462` set and airborne, the force is
+/// `(0, 0.8 (-14.4 m), 15 k)`, `k = 0xd6c / 0xd70^2` (0 above 1, 1 when
+/// `0xd70 <= 0`): the momentum step on a recorded airborne `0xb` pair
+/// rerun with `0x462` set.
+#[test]
+fn assist_force() {
+    let Some(mut d) = Data::load(coverage, "coverage_trestles_1_lib.snap") else {
+        return;
+    };
+    let i = d
+        .pairs(&[0xb])
+        .into_iter()
+        .find(|&i| {
+            let (a, b) = (&d.frames[i], &d.frames[i + 1]);
+            a.rider.airborne && b.rider.airborne && b.rider.state == 0xb
+        })
+        .expect("an airborne 0xb pair");
+    let (a, b) = (d.frames[i].clone(), d.frames[i + 1].clone());
+    for (d6c, d70, k) in [(0.1f32, 1.0f32, 0.1f32), (2.0, 1.0, 0.0), (0.3, 0.0, 1.0)] {
+        let mut r = a.rider.clone();
+        r.raw_player[0x462] = 1;
+        r.raw_player[0x45e] = 1;
+        r.raw_player[0xd6c..0xd70].copy_from_slice(&d6c.to_le_bytes());
+        r.raw_player[0xd70..0xd74].copy_from_slice(&d70.to_le_bytes());
+        let n = d.step(i, &r, &b.inputs, true).expect("a step");
+        let (m, h) = (f32_at(&r.raw_body, 0), b.h);
+        let want = [0.0, -(14.4 * m) * 0.8 * h, k * 15.0 * h];
+        for j in 0..3 {
+            let dm = f32_at(&n.raw_body, 0x6c + 4 * j) - f32_at(&r.raw_body, 0x6c + 4 * j);
+            assert!((dm - want[j]).abs() < 1e-4, "k {k}: momentum {j}: {dm} vs {}", want[j]);
+        }
     }
 }
