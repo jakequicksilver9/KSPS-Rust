@@ -226,7 +226,9 @@ def slerp_game(a, b, u):
     i = 0..0x4000) at i = trunc((|d| + 1) * 8192); unchanged again when that
     angle is below 1e-7 (0x632f80); the result renormalised (FUN_004d6000)."""
     a = a.astype(np.float32); b = b.astype(np.float32)
-    d = float(a @ b)
+    # The game sums the dot on the x87 stack and compares it before storing
+    # (0x49efb2..0x49efcc): f64 here, not f32.
+    d = float(np.dot(a.astype(np.float64), b.astype(np.float64)))
     if d > 0.99999899:
         return a.astype(np.float64)
     if d < 0:
@@ -407,6 +409,11 @@ def run(recs, detail):
                     q = lm.respawn_point(rec, k + 1, beach)
                     e = float(np.hypot(*(q - o.pos)[[0, 2]]))
                     rr = rows["0x07 wave-call respawn motion"]; rr.n += 1; rr.pos.append(e)
+                    # Not modelled: momentum, y and the rows of the respawned
+                    # body. Recorded here only as N+1 against N, to show the
+                    # rows do change on this frame (EXTRA.md 1.4).
+                    rr.extra.setdefault("rows N+1 vs N (not modelled)", []).append(
+                        float(np.abs(o.Rm - lm.State(rec, k).Rm).max()))
             elif st == 2:
                 if rec.T is None or not lm.clip_finished(rec.track(k)):
                     continue
@@ -472,7 +479,10 @@ def motion(r, pr, detail, name):
     mom, req, placed = duck_motion(pr)
     o, m = pr.o, pr.s.mass
     r.n += 1
-    r.extra.setdefault("body rows (settle)", []).append(float(np.abs(rows_ - o.Rm).max()))
+    err = float(np.abs(rows_ - o.Rm).max())
+    r.extra.setdefault("body rows (settle)", []).append(err)
+    if err > 1e-5:
+        r.extra["body rows > 1e-5"] += 1
     r.extra.setdefault("settle clock", []).append(abs(clk - o.f(0x1960)))
     r.extra.setdefault("momentum", []).append(lm.vmax(mom, o.mom))
     r.extra.setdefault("pos xz", []).append(float(np.hypot(*(req - o.pos)[[0, 2]])))

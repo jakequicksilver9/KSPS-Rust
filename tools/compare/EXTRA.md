@@ -54,8 +54,9 @@ order:
    *Inference*: open in single player (`takeoff.rs` takes it so).
 
 Then `P+0x2c := 7` and nothing else: no turn, no push, no clip. The pass goes on to the
-prone tail (`0x4ce169`, TAKEOFF.md 2: upside down -> crash `0xa`, zone 5 or `0xc` ->
-crash `0xb`) and sets done. The state-7 arm first runs in the next frame. That frame's
+prone tail (state 5: `0x4cdfcb -> 0x4ce169`; state 6: `0x4ce3e3 -> 0x4ce525`, state 6's
+own copy of the same tests, skipped when `DAT_006ecfdc != 0`. TAKEOFF.md 2: upside down
+-> crash `0xa`, zone 5 or `0xc` -> crash `0xb`) and sets done. The state-7 arm first runs in the next frame. That frame's
 board update already runs in state 7 (1.5).
 
 Measured (`check_extra.py`, row `0x07 entry`): on plan5_duck_sebastian_1 the rule
@@ -68,10 +69,13 @@ and takeoff_trestles_1 it predicts no entry on 4582/4582 prone pairs.
 
 - `prone_g_timer` `P+0x195c := 0`;
 - clip `0xf7` (`FUN_004ccc70(0xf7, 0.3, once)`), clip2 `0x51` (blend 0.3);
-- the camera `P+0x1a44`: its vtable `+0x310`, then `FUN_004ccc00(P+0x1a44)` (the camera
+- the camera `P+0x1a44`: its vtable `+0x310`, then `FUN_004ccc00(P+0x1a44)`. The object
+  is built by `FUN_004e6ff0` with vtable `0x636ba8` (`0x4e702e`); slot `+0x310`
+  (`0x636eb8`) is `FUN_004e7040`, which clears the bytes `+0x2f8`, `+0x2a0` and `+0x2f9`
+  (`0x4e71e3..0x4e71f1`), so the wave-call gate of 1.4 reopens on every entry. `FUN_004ccc00` is the camera
   switch: it makes the object the current camera `P+0x1a08` only when it equals one of
   the six pointers at `P+0x1a0c`, `0x1a3c`, `0x1a38`, `0x1a24`, `0x1a18`, `0x1a48`, then
-  hands it to `FUN_00514110`; *inference*: the duck-dive view);
+  hands it to `FUN_00514110` (*inference*: the duck-dive view);
 - `pelvis_in_air` byte `P+0x1910 := 0`; `settle_time` `P+0x1964 := 0.5`;
   `settle_clock` `P+0x1960 := 0`;
 - single player (`[*0x71bff4 + 0xe4] == 1`): the session clock `0x71c07c := 0x71c07c +
@@ -102,10 +106,14 @@ clip lengths (`.ANMX` header `+0x10`, `extra_clips`): `0xf7` 1.1666667, `0xf8` 1
 ### 1.4 The two ways out
 
 **The wave call** (`0x4ce77a..0x4ce7bc`): `FUN_004e76b0` on the camera sets its byte
-`+0x2a0 := 1` and calls `FUN_005bdfd0(1)`. With the globals `0x6841f4`, `0x684294`,
+`+0x2a0 := 1` and calls `FUN_005bdfd0(1)` (whose first two calls, `FUN_004ec670` and
+`FUN_004ec810`, act on the global object `0x6e3078`, `ECX` loaded at `0x5bdfd0` and
+`0x5bdfde`; not read further). With the globals `0x6841f4`, `0x684294`,
 `0x6841f0` all 0 that is `FUN_005be040`, the wave restart of LIMITS.md 4.2: when
 `0x71c084` is set or `0x71c080 - 0x71c07c >= 0`, `rw_wave := (rw_wave + 1) mod count`
-and the wave is rebuilt (`FUN_005bdd10`). The rebuild runs every player's wave-start hook
+and the wave is rebuilt (`FUN_005bdd10`). **Otherwise (`0x5be040..0x5be060`: finite
+session time and `0x71c080 - 0x71c07c < 0`) nothing happens**: the rider stays in state 7
+with the camera byte set, `0xf9` plays on, and the rider leaves by the clip-end exit below. The rebuild runs every player's wave-start hook
 `FUN_004ae080` (motion-object slot 5, TAKEOFF.md 3.5), which **respawns the rider**
 (`FUN_004b0110`, LIMITS.md 4.1: the respawn point, momentum 0, base 0, mode 4, state 5
 because the rider is not wiped) and resets the player (`FUN_004cbf80`). The h = 0 update
@@ -117,13 +125,21 @@ Measured on plan5_duck_sebastian_1 (frame 1647306 -> 1647307): the call fires on
 first pass with `t / dur > 0.6` (record N's controller at 0.5333 / 0.8667 = 0.615; the
 record before was 0.596); record N+1 is state 5, base 5, clip `0xff` at `t = h`,
 momentum about `(0.19, 0, -0.05)`, position at the respawn point: x/z from
-`limits_model.respawn_point` of record N+1's wave agree to 9.5e-7. This is the same frame
+`limits_model.respawn_point` of record N+1's wave agree to 9.5e-7. **Only state, clip and
+x/z are checked.** `rw_wave + 1` is taken from record N+1, not predicted; momentum, y and
+the rows are not modelled. The rows do change on this frame (N+1 against N: 1.38e-3,
+`check_extra.py` row `0x07 wave-call respawn motion`). The arm's settle runs after the
+respawn on the respawned body, and `FUN_004b0110`/`FUN_004cbf80` write neither
+`settle_clock` nor `settle_time`, so it runs with the duck's 0.5 / 0.5 (`u` = 1); then the
+frame's board update runs in mode 4, state 5. *Inference*, not checked: a port that sends
+the frame down the wipe-out's `next_wave` and rerun path must still apply that settle to
+the respawned body before the board update. This is the same frame
 as a wipe-out's respawn (LIMITS.md 4, TAKEOFF.md 3.5), and the port should send it down
 the same path (`Session`'s `next_wave` and rerun).
 
-**The clip-end exit** (`0x4ce6c3..0x4ce709`), when `0xf9` ends without a wave call (the
-camera byte already set, player 2, or the session time up so that the restart does
-nothing): the camera's byte `+0x2f8 := 1`; `state := 5`, `base_state := 5`; clip `0xff`
+**The clip-end exit** (`0x4ce6c3..0x4ce709`), when `0xf9` ends without a respawn
+(player 2, `FUN_004db4b0` true, or the session time up so that the wave call set the
+camera byte but the restart did nothing): the camera's byte `+0x2f8 := 1`; `state := 5`, `base_state := 5`; clip `0xff`
 (blend 0.3, **once**: not looped, unlike state 5's own entry), clip2 `0x59`; done `:= 0`.
 The settle still runs; then the driver loops and **state 5 runs in the same frame**
 without its entry (base is already 5): F -> the take-off, the G branch -> 7 again, the
@@ -182,19 +198,25 @@ from the body's rows toward the target at `settle_clock / settle_time` (LIMITS.m
 routine). Nothing rotates the body after it in state 7 (1.5 item 6), so it alone sets
 record N+1's rows.
 
-Two details of the slerp `FUN_0049ef10` decide the result and are not in `limits.rs`'s
-`slerp`:
+Two details of the slerp `FUN_0049ef10` differ from `limits.rs`'s `slerp`. Only the
+first is shown by the recordings:
 
 - when the quaternion dot exceeds 0.999999 (`0x632f84`, compared before the sign flip),
-  it returns the start unchanged;
+  it returns the start unchanged. The game sums the dot on the x87 stack (order 0, 3, 2, 1,
+  `0x49efb2..0x49efcc`) and compares it before storing: **compute it in f64**. Without
+  the dead zone 279 of 298 frames miss by more than 1e-5 (p95 2.26e-3, review
+  recomputation);
 - the angle is not `acos(d)` but the table `0x6d21c8` built by `FUN_004a35a0`:
   `table[i] = acos(i / 8192 - 1)` (`0x633004` = 1/8192, `i = 0..0x4000`), read at
   `i = trunc((|d| + 1) · 8192)`; below 1e-7 (`0x632f80`) the start is returned too.
+  **Read, not discriminated by the recordings**: a plain `acos` gives the same figures on
+  the duck file, because the renormalisation hides the table's error at small angles.
 
 Measured (`check_extra.py`, `body rows (settle)`, the 298 pairs with state 7 at N): p95
-6.2e-8, max 1.3e-3; holding the rows instead gives max 1.75e-3. The two large misses
-(frames 1647152, 1647154) are dead-zone decisions: the dot there is 0.99999903..0.99999906,
-within float noise of the threshold. The rows then converge to a tilt of about 1.5e-3 rad
+6.2e-8, max 1.3e-3, 1 frame over 1e-5 (`body rows > 1e-5`); holding the rows instead gives
+max 1.75e-3. With an f32 dot, frames 1647152 and 1647154 both miss; with the f64 dot one
+of them remains. Both are dead-zone decisions: the dot there is 0.99999903..0.99999906,
+within the precision of the threshold. The rows then converge to a tilt of about 1.5e-3 rad
 from the world up, not to it.
 
 ### 1.7 Outside the rider
@@ -203,6 +225,11 @@ from the world up, not to it.
   passes `0` as the advance flag of `FUN_00577840` while the player is in mode 3 or state
   7 (single player, `[*0x71bff4 + 0xe4] == 1`): the session clock `0x71c07c` stands still
   during the duck dive. It is not in the snapshot.
+- **Port rules on `Timeline::remaining`** (`[0x71c080] - [0x71c07c]`, timeline.rs): in
+  single player and with finite time, the entry pass subtracts 5 from `remaining`; while
+  the rider is in state 7 (or mode 3) the session's clock advance leaves `remaining`
+  unchanged. The port does not advance `remaining` yet; when it does, these two rules go
+  with it. Until then the restart gate of 1.4 sees whatever `remaining` holds.
 - The driver's camera keys (KP9/KP7, `0x4d6ff8..0x4d705e`) and `FUN_004d6eb0` do nothing
   in state 7.
 
@@ -270,7 +297,7 @@ Addresses are given `0x2c` / `0x2b`. Read from `captures/re/disasm/FUN_004cf580.
 | | F-turn `0x2a` / `0x29` (FTURN.md) | rail grab `0x2c` / `0x2b` | address (`0x2c` / `0x2b`) |
 |---|---|---|---|
 | arm | `0x4d12a2` / `0x4d1427` | `0x4d15b0` / `0x4d16cb` | |
-| written by | `0x30` (`0x4d1252`, `0x4d1296`) | `0x31` only (`0x4d115d`, from `0x32` with class 5: G held with an F edge, or with the stick and F held; already a row of `ride.rs`'s `pick`) | `0x4d10c4` (the `0x31` arm) |
+| written by | `0x30` (`0x4d1252`, `0x4d1296`) | `0x31` only (from `0x32` with class 5: G held with an F edge, or with the stick and F held; already a row of `ride.rs`'s `pick`): the stick's bucket negative (`0x4d1122..0x4d112f`) -> `0x2b` (`0x4d119b`), otherwise `0x2c` (`0x4d115d`) | `0x4d10c4` (the `0x31` arm) |
 | entry clip (set by the pick) | `0x10b - alt` / `0x10a + alt` | `0xc + alt` / `0xd - alt` (`alt = P+0x190c`), blend 0.175 (`0x3e333333`), looped; clip2 0 | `0x4d10c4..0x4d115d` |
 | maneuver set by the pick | 4 | 5 (`lean_max := P+0x3c8`, `turn_scale := P+0x3cc`) | `0x31` arm |
 | step 1, entry | sound `0x15a8 := FUN_0058b220(0x4a, ...)`, latch, `0xdc4`, `0xdc0` | **no sound**: latch `0x1a05`, `0xdc4`, `0xdc0` only | `0x4d15b7` / `0x4d16d2` |
@@ -281,7 +308,7 @@ Addresses are given `0x2c` / `0x2b`. Read from `captures/re/disasm/FUN_004cf580.
 | step 7, first award event | `FUN_004c8ec0(0x53)` | `FUN_004c8ec0(0x5b)` | `0x4d16b6` / `0x4d17c6` |
 | step 7, later awards | `FUN_004f46a0(P+0x1008, 10, ftol(A/pi), 0)` | same; `0x2c` jumps into `0x2a`'s code, `0x2b` has its own copy | `0x4d16b0 -> 0x4d13d8` / `0x4d17d8..0x4d17f2` |
 | step 8, turn | `turn(4 / 5, 0x15cc, h, 4.5)` | same directions; `0x2c` jumps into `0x2a`'s tail, `0x2b` pushes 4.5 (`0x40900000`) and jumps to `0x4d4078` | `0x4d16a2 / 0x4d16c6 -> 0x4d13f7` / `0x4d180b`, `0x4d1812` |
-| board update | sound kept only in `0x29`/`0x2a` (`FUN_004d78b0`) | no sound to keep; push 0; maneuver 5 in the turn and the keel | |
+| board update | sound kept only in `0x29`/`0x2a` (`FUN_004d78b0`) | no sound to keep; push 0; maneuver 5, which the turn and the keel treat as 4: `k = 1.35`, exempt from the `turned_abs > 8.2` cap, `l74 = 0.22` (`ride.rs` already groups 4 and 5). The cap exemption is not exercised: `turned_abs` peaks at 7.27 | |
 
 So one helper with `side` and a `grab` flag (no sound, no clip swap, event `0x5b`) serves
 all four states. The J exit (`0x4d1601` / `0x4d171c`) jumps past the bucket test to the
@@ -325,11 +352,16 @@ None of the three needs a new ORACLE-FED read in the port:
   (`on_water = false` in state 7); in replay its outputs are the oracle's as for every
   general-path frame.
 - **The wave call's two conditions are not in the snapshot**: the camera byte `+0x2a0`
-  and the session clock. Play-time rule: the call fires on the first pass with
-  `t / dur > 0.6` of `0xf9`, once per duck dive (*inference*: the camera byte is cleared by
-  the entry's vtable `+0x310` call; not read), and the restart always happens (the
-  session clock is not modelled); the frame then goes through the session's respawn path
-  (`next_wave`, respawn, rerun), as after a wipe-out. Replay uses the same rule.
+  and the session clock. Play-time rule:
+  - the call fires on the first pass with `t / dur > 0.6` of `0xf9`, once per duck dive
+    (measured in the binary: the entry's `FUN_004e7040` clears the byte, 1.3);
+  - the call then asks for the restart. The port calls `Timeline::next_wave`, whose
+    `life_end` applies the game's gate (`infinite || remaining >= 0`, `0x5be040..0x5be060`).
+    When the restart happens, the frame goes down the session's respawn path (respawn,
+    rerun), as after a wipe-out, plus the settle of 1.4. When it does not, the rider stays
+    in 7 and leaves by the clip-end exit of 1.4 when `0xf9` ends;
+  - the +5 s penalty and the clock freeze are rules on `remaining` (1.7).
+  Replay uses the same rule.
 - The respawn position needs record N+1's wave (marker `0x33`, WAVEDATA): the restarted
   wave's, as in LIMITS.md 4.1.
 
@@ -345,8 +377,8 @@ None of the three needs a new ORACLE-FED read in the port:
 | `0x07` momentum | exact | momentum, `forward_local` | `h` | same |
 | `0x07` position x/z | max 1.9e-6 | position, momentum, mass | `h` | same |
 | `0x07` position y | p95 3.3e-3 (max 5.7e-3); 1.4e-8 with N+1's solved y (ORACLE-FED) | position, momentum | `h` (solved y) | same |
-| `0x07` body rows (settle) | p95 6.2e-8, max 1.3e-3 | rows, settle clock/time, base | `h` | same |
-| `0x07` wave-call respawn x/z | 9.5e-7 (1 call) | controller (`t / dur`) | wave (marker `0x33`, WAVEDATA, box) | same |
+| `0x07` body rows (settle) | p95 6.2e-8, max 1.3e-3, 1 of 298 over 1e-5 (f64 dot) | rows, settle clock/time, base | `h` | same |
+| `0x07` wave-call respawn x/z | 9.5e-7 (1 call; state, clip, x/z only) | controller (`t / dur`) | wave (marker `0x33`, WAVEDATA, box) and `rw_wave + 1` (the restart's own output) | same |
 | `0x56` entry | 89/89 to `0x4a`, none to `0x56` | controller, `takeoff_late`, surface point, node z | marker `0x11` | the four take-off files |
 | `0x2c` next state | 299/299 | state, base, `turned_abs`, `steer_cached`, classifier fields, stance | buttons, stick; board crash test fed N+1's query (ORACLE-FED) | plan5_spin_sebastian_1 |
 | `0x2c` fields (`turned_abs`, `steer_cached`, latch) | 299/299 | the same | stick, `h` | same |
@@ -360,8 +392,9 @@ Clip lengths: `extra_clips` on the install (`0xf7` 0x3f955556, `0xf8` 0x3f800000
 - `0x56` is not recorded: its arm is read, its entry checked only on the negative side.
 - The duck dive's clip-end exit (1.4) is not recorded.
 - `0x2c`'s J exit, spin crash and class change, and all of `0x2b`, are read, not recorded.
-- What clears the camera byte `+0x2a0` (the vtable `+0x310` call is *inference*).
-- `FUN_005bdfd0`'s first two calls (`FUN_004ec670`, `FUN_004ec810`) act on the camera
-  object passed in `ECX`; not read.
-- The slerp's dead-zone boundary (1.6) is decided at float precision; a port computing the
-  quaternion dot in another order may flip it on frames like 1647152.
+- `FUN_005bdfd0`'s first two calls (`FUN_004ec670`, `FUN_004ec810`, on the global
+  `0x6e3078`) are not read.
+- The respawned body after the wave call: momentum, y and rows are not modelled (1.4).
+- The slerp's dead-zone boundary (1.6) is decided at x87 precision; with an f64 dot one
+  frame of 298 still misses.
+- The acos table (1.6) is read, not discriminated by the recordings.
