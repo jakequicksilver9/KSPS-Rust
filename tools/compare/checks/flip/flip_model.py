@@ -192,8 +192,12 @@ def launch58(s):
     else:
         s.chain.append("unmodelled:0x58 launch with 0x461 set")
     s.d6c = 0.0; s.spin = 0.0
-    inv = 1.0 / s.mass                    # FUN_004b5e80: mom.y / (20 * 0.72), mass 1
-    s.d70 = float(f32(2.0 * ((-1.0 / (G_AIR * inv * -AIR_K)) * inv * s.mom[1])))
+    # FUN_004b5e80 (0x4b5e80..0x4b5ec4), every x87 step rounded to float32:
+    # inv = 1/mass; g' = 20 inv * -0.72; t = (inv mom.y) * (-1/g'); 0xd70 = t + t
+    inv = f32(f32(1.0) / f32(s.mass))
+    gq = f32(f32(f32(G_AIR) * inv) * f32(-AIR_K))
+    t = f32(f32(inv * f32(s.mom[1])) * f32(f32(-1.0) / gq))
+    s.d70 = float(f32(t + t))
     s.sm = 0
 
 
@@ -275,16 +279,17 @@ def air_turn(s, d, amount, h, rate_k=4.5):
         return
     a = -amount if d == 4 else amount
     st = s.stat2
-    lim = float(f32(st * s.e0 * 30.0))
-    r = float(f32(st * a * h * 875.0 + s.rate))
+    # 0x4af299..0x4af2d9, every x87 step rounded to float32 (24-bit precision)
+    lim = float(f32(f32(f32(st) * f32(s.e0)) * f32(30.0)))
+    r = float(f32(f32(f32(f32(f32(st) * f32(a)) * f32(h)) * f32(875.0)) + f32(s.rate)))
     r = min(r, lim); r = max(r, -lim)
     s.rate = r
     ang = float(f32(f32(h) * f32(r)))
-    rad = ang * 0.017453294
+    rad = float(f32(f32(f32(math.pi) * f32(DEG)) * f32(ang)))   # 0x4af3a1..0x4af3b3
     c, sn = math.cos(rad), math.sin(rad); R = s.Rm
     s.Rm = np.stack([R[0] * c + R[2] * sn, R[1], R[2] * c - R[0] * sn]) if TURN_LEFT else         R @ np.array([[c, 0, -sn], [0, 1, 0], [sn, 0, c]])
     s.sm = d
-    sp = s.spin + rad
+    sp = float(f32(f32(rad) + f32(s.spin)))                     # FUN_004aeed0
     if sp > math.pi:
         sp -= math.pi
     elif sp < -math.pi:
@@ -293,6 +298,7 @@ def air_turn(s, d, amount, h, rate_k=4.5):
 
 
 TURN_LEFT = True
+DEG = float(f32(1.0 / 180.0))   # [0x62e41c]
 
 
 def arm11_next(s):

@@ -22,7 +22,7 @@ value. The next state uses none (airborne is record N's).
 Scores per group: next state and mode; position |dp| of the free-flight
 prediction over every pair (prediction, record N only); on the pairs the
 contact test calls free flight, |dmom|/|mom| (the test is oracle-fed);
-words exact (base, 0x1960, 0x1964, clip 0x210, maneuver, lean set, the
+words bit-equal, floats included (base, 0x1960, 0x1964, clip 0x210, maneuver, lean set, the
 turn's words, 0xd6c, 0xd70 at the entry); body rows (0x58, entry, 0x59).
 
 Usage: python check_flip.py [files...] [--cache DIR] [--detail FILE] [--exact-acos] [--no-pull]
@@ -86,9 +86,21 @@ def word(rec1, off, kind, k):
     return float(np.frombuffer(P[off:off + 4].tobytes(), np.float32)[0])
 
 
+ULP_OK = 0   # float words must be bit-equal (raise to report near misses)
+
+
+def ulps(a, b):
+    """Distance in float32 ulps between a (rounded to float32) and b."""
+    ia = int(np.array([a], np.float32).view(np.int32)[0])
+    ib = int(np.array([b], np.float32).view(np.int32)[0])
+    ia = ia if ia >= 0 else -0x80000000 - ia      # order negative floats
+    ib = ib if ib >= 0 else -0x80000000 - ib
+    return abs(ia - ib)
+
+
 def same(a, b, kind):
     if kind == "f":
-        return abs(float(np.float32(a)) - b) <= 1e-5 * max(1.0, abs(b))
+        return ulps(a, b) <= ULP_OK
     return int(a) == b
 
 
@@ -199,6 +211,9 @@ def main(argv):
                 if lab == "spin 0xdbc" and s.b[0x1878]:
                     continue      # the spin controller 0x184c (AIR.md) turns it too
                 ok = same(getattr(s, att), word(rec, off, kind, k + 1), kind)
+                if kind == "f":
+                    u = ulps(getattr(s, att), word(rec, off, kind, k + 1))
+                    d["u:" + lab].append(u)
                 d["w:" + lab].append(ok)
                 if not ok and len(d["wmiss:" + lab]) < 5:
                     d["wmiss:" + lab].append("%s rec %d: pred %r got %r" % (
@@ -234,8 +249,13 @@ def main(argv):
         bad = ["%s %d/%d" % (key[2:], len(v) - sum(v), len(v)) for key, v in d.items()
                if key.startswith("w:") and sum(v) < len(v)]
         nw = sum(1 for key in d if key.startswith("w:"))
-        out.append("        words exact: %d of %d%s" % (nw - len(bad), nw,
-                                                     ("; off: " + ", ".join(bad)) if bad else ""))
+        ub = sum(1 for key, v in d.items() if key.startswith("u:") and max(v) == 0)
+        nu = sum(1 for key in d if key.startswith("u:"))
+        umax = max((max(v) for key, v in d.items() if key.startswith("u:")), default=0)
+        out.append("        words: %d of %d match (ints exact, floats within %d ulp)%s; floats bit-equal: %d of %d, max %d ulp" % (
+            nw - len(bad), nw, ULP_OK, ("; off: " + ", ".join(bad)) if bad else "", ub, nu, umax))
+        det += ["  ulps %s: max %d, pairs not bit-equal %d of %d" % (key[2:], max(v), sum(1 for x in v if x), len(v))
+                for key, v in d.items() if key.startswith("u:")]
         det += ["  next miss: " + m for m in d["miss"]]
         det += ["  rows: " + m for m in d["rowmiss"]]
         det += ["  free: " + m for m in d["freemiss"]]

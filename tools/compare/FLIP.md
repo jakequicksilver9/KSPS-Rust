@@ -186,8 +186,11 @@ On every pass:
    - When the dot is negative, it negates `b`.
    - The angle comes from a table: `θ = table[trunc(8192 (d + 1))]`, and
      the table at `0x6d21c8` holds `acos((i - 8192) / 8192)` for
-     `i = 0..0x4000` (`FUN_004a35a0`). Then
-     `s0 = sin((1-t)θ) / sin θ`, `s1 = sin(tθ) / sin θ` and
+     `i = 0..0x4000` (`FUN_004a35a0`).
+   - When `|θ| < 1e-7` (`[0x632f80]`, compared at `0x49f0ca`) it also
+     returns `a` unchanged. With the table this happens only at
+     `d ≥ 1` (index 0x4000), which the first test has already caught.
+   - Otherwise `s0 = sin((1-t)θ) / sin θ`, `s1 = sin(tθ) / sin θ` and
      `out = s0 a + s1 b`.
 
    **The board never quite reaches `T`.** The board stops moving when the
@@ -231,9 +234,12 @@ other place in the image that tests the state lists both or neither:
      `0x184c := 0`. This cancels a flip of the spin controller at
      `P+0x184c` (`0x4d64d1`).
    - Controls `0xbf` and `0xbc`, on a press edge, start a spin
-     (`FUN_004c8070(…, 0, ∓1)` on `P+0x184c`). **Neither control is bound
-     on the PC.** The live control map holds only the ids that
-     `0x4c8b80` registers (REAL_TAP.md, "The input path"), so both read 0.
+     (`FUN_004c8070(…, 0, ∓1)` on `P+0x184c`). When `0xbc` starts one,
+     the steering below is skipped for this pass (`0x4d658c` jumps past
+     it); after `0xbf` the steering test still runs, and `0x1878` decides
+     it. **Neither control is bound on the PC.** The live control map
+     holds only the ids that `0x4c8b80` registers (REAL_TAP.md, "The
+     input path"), so both read 0.
    - When `0x1878` is clear: `FUN_004cdb30(h)`, the steering in the air
      (below).
 6. **The trick exit.** When `0x1827` is set and `0x461` is clear:
@@ -266,7 +272,11 @@ This branch is not RIDER_STEP.md's ramp. In order:
    `(1 - 0.39) * 0.1` when byte `0x1574` is set (`FUN_004f6e00` on
    `P+0x1568`).
 4. `rate = clamp(s a h 875 + rate, ±s e0 30)`, stored in `0xdd8`. Here
-   `e0` is turn_scale.
+   `e0` is turn_scale. The order is `((s a) h) 875 + rate` and the limit
+   `(s e0) 30` (`0x4af299..0x4af2d9`). Rounding each step to float32
+   makes `0xdd8` bit-equal; one rounding at the end left 956 of 25556
+   pairs one or more ulps off. That figure was measured with an earlier
+   `flip_model.air_turn`; the checker no longer has that variant.
 5. The rows turn by `h rate` degrees about the up axis, applied on the
    left: `R0' = c R0 + s R2`, `R1' = R1`, `R2' = -s R0 + c R2`.
 6. steer_mode `:= dir`.
@@ -274,9 +284,9 @@ This branch is not RIDER_STEP.md's ramp. In order:
    π.
 8. `0xdc4` and `0xdc0` are **not** accumulated in this branch.
 
-Measured: `0xdd8`, `0xdbc`, steer_mode and the rows are exact on every
-`0xb` pair where neither `FUN_004d5bc0` nor the spin controller turns the
-body (section 9).
+Measured: `0xdd8`, `0xdbc` and steer_mode are bit-equal and the rows
+within 7.3e-8 on every `0xb` pair where neither `FUN_004d5bc0` nor the
+spin controller turns the body (section 9).
 
 ### 3.4 State 1 (`FUN_004d6620`): the trick
 
@@ -376,17 +386,11 @@ update then sees the state the arm left, and does this:
      - `0xddc := 1` if airborne;
      - in states `0xc`, `0xb`, `0x59`, 1 (`0x4b2ed3`): `FUN_005aeae0`
        (or `FUN_005aea70` when `0x45c` is set), turn_rate `0xdd8 := 0`
-       (`0x4b2f1b`), then one of two tests:
-       - `0x460` clear: the landing test `FUN_004b19e0` (`0x4b2f6d`). When
-         it returns true, a crash: `FUN_004b0c10(0x140, 0x141)` with
-         `0x462` set, else `FUN_004b0520(0xda0, 0)`. If steer_mode
-         `0xd14` is then 8, `0x45c`/`0x45d := 0` and the board update
-         returns at once (`0x4b2fb6..0x4b2fdc`). When it returns false,
-         `momentum.y *= 0.25` (`0x4b2fdf`, `[0x62e40c]` = 0.25).
-       - `0x460` set: unless `0x45f` is set, `FUN_004b11f0` (`0x4b2f3a`);
-         true -> crash `FUN_004b0520(0xda0, 0)`; otherwise
-         `momentum.y *= 0.25`. Not recorded (`0x460` is 0 in every scored
-         pair, *inference* from the momentum match);
+       (`0x4b2f1b`), then the landing test (`FUN_004b19e0` at
+       `0x4b2f6d`, or `FUN_004b11f0` at `0x4b2f3a` when `0x460` is set).
+       The test and its crash calls are accounted in LANDING.md (plan 6
+       Task 12). A clean landing ends with `momentum.y *= 0.25`
+       (`0x4b2fdf`, `[0x62e40c]` = 0.25);
      - airborne `:= 0`, `0x45c := 0`, `0x45d := 0` (`0x4b2fee`).
      The position is then placed at `solved - 0.2 R2`
      (`0x4b301d..0x4b3053`).
@@ -394,25 +398,13 @@ update then sees the state the arm left, and does this:
    general grounded path of RIDER_STEP.md 3 (forces, projection, rebuild).
 6. Airborne and not wiped: `0xd6c += h` (`0x4b4d06`).
 
-**The landing test `FUN_004b19e0`** (read, one recorded crash):
+**The landing test** is accounted in LANDING.md (plan 6 Task 12). For the
+arms here, two facts:
 
-- First it calls `FUN_004aeed0(0, 1)`: with the flag set this only
-  checks `|0xdbc|` against π minus `[0x6682d0]` and may call
-  `FUN_004f4790` (a score event, *inference*); no field the checker reads
-  changes.
-- In state `0x59` it then returns 0 with `0xd9c := 0` (`0x4b1a13`,
-  `0x4b1eb6`). The upside-down recovery always lands clean, and takes
-  `momentum.y *= 0.25`.
-- Otherwise, when `0x1828` (a trick in progress) or `0x15d8` is set, it
-  crashes (`FUN_004b1520` picks the code from the momentum heading),
-  unless the cheat flag `0x6ecfdc` is set.
-- Otherwise, when `FUN_004db420()` is false, `0x461` is clear, the zone is
-  not 7, 8 or 0, and `|row1 · (0,1,0)| ≤ 0.9063`, it compares the board
-  heading with `0xdc8` (the launch heading, sign by the break flag).
-  - The cosine sets the grade `0xd9c`: 1 above 0.978; 2 between 0.5 and
-    0.866; `0x12` between -0.866 and -0.5; `0x10` and `0x11` near -1.
-  - Between -0.5 and 0.5 it **crashes**.
-- In every other case: grade 0, no crash.
+- In state `0x59` the test returns 0 at once (`0x4b1a13` -> `0x4b1eb6`,
+  with `0xd9c := 0`). The upside-down recovery always lands clean.
+- A clean landing (the test returns 0) takes `momentum.y *= 0.25`
+  (`0x4b2f74` -> `0x4b2fdf`). A crash skips it.
 
 ## 5. Exits
 
@@ -426,7 +418,7 @@ update then sees the state the arm left, and does this:
 | 1 | airborne clear | `0x11` | as above |
 | 1 | trick clip ends (not held), or blends with `0x19b4 ≥ 0.5` | `0xb` | the `0xb` arm |
 | `0x5e` | clip ended | `0x4a`, mode 2 | the `0x4a` arm |
-| `0xb`, `0xc`, 1 | landing in the board update, test fails | crash (`0x54`, mode 3) | record N+1 |
+| `0xb`, `0xc`, 1 | landing in the board update, test fails (see LANDING.md) | crash (`0x54`, mode 3) | record N+1 |
 | `0x59` -> `0x11` | the `0x11` frame's board update | crash | AIR.md |
 
 Recorded (`census_flip.py`): `0x58 -> 0x59` 15, `0x59 -> 0x11` 50,
@@ -455,7 +447,8 @@ steering; `0x12`/`0x25` call it too), the spin controller `P+0x184c`
 | `0x58` second | `0x461` | clip `0x210`/`0x216`, `0x2c`, `0x1960`, `0x1964`, `0x30`, `0x1844` |
 | `0x59` | `0x1960`, `0x1964`, body rows, `0x461`, level break flag, airborne | `0x1960`, `0x30`, `0x1844`, body rows; exit: `0x2c`, `0x15d8` |
 | `0xb`/`0xc` | `0x19c8`, `0x30`, `0x2c`, clip `0x210`, momentum, airborne, stick_x, `0x1858`, `0x1878`, `0x1827`, `0x461`, `0x45e`, `0x462`; steering: `0x430`, `0x434`, `0xd14`, `0xdd8`, `0x19fc`, `0x1574` | `0x1844`, `0x15b0`, `0x462`, `0x1960`, clip, `0x30`, `0x2c`, `0x15d8`, `0x1878`, `0x184c`, `0x19b4`, `0x1f0`; steering: `0xdd4`, `0x448`, `0x44c`, `0x15c8`, `0x15cc`, `0xd18`, `0xd1c`, `0xd14`, `0xdd8`, `0xdc4`/`0xdc0` (reset only), `0xdbc`, body rows |
-| board update | airborne, `0x45c`, `0x45e`, `0x462`, `0x460`, `0xd6c`, `0xd70`, zone, body, the query's outputs | position, momentum, airborne, `0x45c`, `0x45d`, `0xdd8`, `0xddc`, `0xd6c`, `0xd9c`, `0xdf4` and the query block |
+| board update | airborne, `0x45c`, `0x45e`, `0x462`, `0x460`, `0xd6c`, `0xd70`, zone, body, the query's outputs | position, momentum, airborne, `0x45c`, `0x45d`, `0xdd8`, `0xddc`, `0xd6c`, `0xdf4` and the query block |
+| landing test (`FUN_004b19e0`, `FUN_004b11f0` and their crash calls) | see LANDING.md | see LANDING.md (`0xd9c` among them) |
 
 Names for the new fields are in `field_map.d/flip.json`.
 
@@ -467,10 +460,20 @@ board update), so every exit's next state is a prediction from record N.
 
 | read | where | checker input | play-time rule |
 |---|---|---|---|
-| contact: solved point `0xcfc` of this frame's query | board update, `0x59`/`0xb`/`0xc`/1 | record N+1 | run the ported wave query at the predicted point, as ride.rs does for the grounded states (RIDER_STEP.md 4); no stall: the query always answers |
+| contact: solved point `0xcfc` of this frame's query | board update, `0x59`/`0xb`/`0xc`/1 | record N+1 | run the ported wave query at the body position after this frame's body step `FUN_004eff90` and before the pull `FUN_004b5d40`, as ride.rs does for the grounded states (RIDER_STEP.md 4); no stall: the query always answers. The height test then uses the pulled position (`flip_model.step`) |
 | `surface_point 0xdf4` for the pull | `FUN_004b5d40` | record N+1 | the same query (its `FUN_005c22b0` output) |
 | the lift's normal, and the grounded path after a landing | board update | record N+1 | ride.rs's existing oracle reads and their play-time behaviour |
 | clip ended / blending (`FUN_004cd070`, `FUN_004cd150`, `FUN_004cd020`) | `0xb`/`0xc` (restart only), 1 (exits), `0x5e` | not predicted (no state 1 recorded) | the ported animation controller (TAKEOFF.md 3.4). For `0xb`/`0xc` it changes no state, word or position: a port may skip it |
+
+**Landing frames are outside the headline.** On a landing the grounded
+path (RIDER_STEP.md 3) runs in the same board update after the placement,
+so the recorded position is not `solved - 0.2 R2` alone. Measured
+(`check_flip.py` detail, "placed max"): `0x59`'s 55 landings place within
+2.3e-6. Of `0xb`'s 174 landings, 152 place within 1e-5 and 22 do not,
+mostly along y: 2.7e-4 on the repeated coverage_sebastian_2 landings in
+zone `0xe`. The largest, 4.1e-2, is the landing crash at
+takeoff_sebastian_1 record 7025. That the grounded path moves them is
+*inference*; the port takes it from ride.rs.
 
 ## 9. Verification and worked examples
 
@@ -493,19 +496,20 @@ board update), so every exit's next state is a prediction from record N.
 | entry | 15 | 100 % | 3.6e-8 / 1.2e-7 | same | 3.3e-8 | 0 |
 | `0x58` | 15 | 100 % | 0.76 / 0.87 | 1.3e-6 / 1.6e-6 | 6.7e-10 | 0 |
 | `0x59` | 12315 | 99.99 % (1 miss) | 0 / 0.18 | 0 / 1.9e-6 (12205 pairs) | 3.7e-8 | 9.8e-4 (1 pair > 1e-6) |
-| `0xb` | 25730 | 99.996 % (1 miss) | 6.0e-8 / 0.22 | 6.0e-8 / 4.8e-7 (25383 pairs) | 2.5e-8 | 7.4e-8 |
+| `0xb` | 25730 | 99.996 % (1 miss) | 6.0e-8 / 0.22 | 6.0e-8 / 4.8e-7 (25383 pairs) | 2.5e-8 | 7.3e-8 |
 | `0xc`, 1, `0x5e` | 0 | | | | | |
 
 Notes on the table:
 
-- **Words exact on every scored pair:** base, `0x1960`, `0x1964`, clip
+- **Words bit-equal on every scored pair** (floats compared as float32
+  bits, `check_flip.py` `ULP_OK = 0`): base, `0x1960`, `0x1964`, clip
   `0x210`, `mode_copy`, `0xd6c`, `0xd70` (entry), maneuver, lean_max,
   turn_scale, steer_mode, `0xdd8`, `0xd18`, `0xd1c`, `0xdc4`, `0xdc0`,
   `0x15c8`, `0x15cc`, and `0xdbc`. `0xdbc` is scored only while `0x1878`
   is clear, because the spin controller adds to it too.
 - **The two next-state misses** are crashes (`0x54`):
-  - `0xb`, takeoff_sebastian_1 record 7025: the landing test of
-    section 4, ORACLE-FED.
+  - `0xb`, takeoff_sebastian_1 record 7025: the landing test
+    (LANDING.md), ORACLE-FED.
   - `0x59`, coverage_sebastian_2_lib record 3288: the crash is in the
     `0x11` frame (AIR.md).
 - **`0x58`, record N only, p95 0.76**: 8 of the 15 second passes are
@@ -522,7 +526,7 @@ Notes on the table:
   This reproduces the stop frame on the two other runs that end near the
   target; extended precision reproduces it on this one instead.
   *Inference*: the x87 runs at 24-bit precision.
-- **The free-flight position** is exact once the pull `FUN_004b5d40` is
+- **The free-flight position** matches (max 4.8e-7) once the pull `FUN_004b5d40` is
   applied. It acts on 210 `0xb` pairs; with `--no-pull` the `0xb`
   free-flight max is 3.3e-2 instead of 4.8e-7.
   `0x58`, `0x59` and `0xb` show no other position term.
@@ -596,8 +600,11 @@ The recordings measure the table.
   after the query in the board update, not before.
 - Unported here: `FUN_004d5bc0` and the `0x11` arm (AIR.md); the spin
   controller `FUN_004c7e90`/`FUN_004c8070` (no lane owns it; it turns the
-  body on 2745 recorded `0xb` pairs); the landing test `FUN_004b19e0` (one
-  recorded crash); state 1's clip logic.
+  body on 2745 recorded `0xb` pairs); the landing test (LANDING.md); state
+  1's clip logic.
+- **Float32 at every step.** `0xdd8` (the air turn), `0xdbc` and `0xd70`
+  (`FUN_004b5e80`) are bit-equal only when each x87 operation is rounded to
+  float32 in the game's order. The same holds for the slerp's stop frame.
 
 ## 11. Not settled
 
@@ -607,8 +614,7 @@ The recordings measure the table.
 - `0x5e` has no writer found. Its crash branch is dead (section 3.5).
 - The x87 precision. It decides the slerp's stop frame within one ulp,
   and one pair differs (section 9).
-- The landing test's grades and crash code (`FUN_004b1520`) are read, not
-  checked.
+- The landing test: LANDING.md (plan 6 Task 12).
 - `0x45c`/`0x45e`: their setters are the `0x12` launch branches (AIR.md).
   This account only uses them.
 
@@ -624,10 +630,10 @@ Read from `kspsOLD.exe` (`limits_model.exe_bytes`):
 | landing damping | `0x62e40c` | 0.25 | `momentum.y` on a clean landing |
 | launch | `0x6682e4`, `0x6682e8`, `0x633630` | 1.0, 1.0, -3.5 | `0x58` first pass |
 | slerp stop | `0x632f84` | float32(0.999999) | `FUN_0049ef10` |
+| slerp small angle | `0x632f80` | 1e-7 | `FUN_0049ef10` |
 | acos table step | `0x633004` | 1/8192 | `FUN_004a35a0`, table at `0x6d21c8` |
 | air turn | `0x633618`, `0x62f8c8`, `0x62e2a0` | 875, 30, -1 (dir 4) | `FUN_004aefb0`, maneuver `0x12` |
 | flight orientation switch | `0x669fe8` | 1.0 | `0xb`/`0xc`/1 call `FUN_004d5bc0` |
-| spin check margin | `0x6682d0` | 0.35 | `FUN_004aeed0(0, 1)` in the landing test |
 
 ## 13. Headline figures: what comes from where
 
