@@ -1328,6 +1328,8 @@ impl Sim<'_> {
 /// left for a later plan.
 pub(super) fn slerp_game(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
     let wide = |i: usize| f64::from(a[i]) * f64::from(b[i]);
+    // f64 departs from the 24-bit x87 model on purpose: measured, 1 of 298
+    // 0x7 frames needs the wide dot to hit the dead zone as the game did.
     let d64 = ((wide(0) + wide(3)) + wide(2)) + wide(1);
     if d64 > f64::from(SLERP_DEAD) {
         return a;
@@ -1338,9 +1340,8 @@ pub(super) fn slerp_game(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
         b = b.map(|c| -c);
         d = -d;
     }
-    // 0x49f0a7: the add and the multiply by [0x62e2d0] stay on the x87
-    // stack (no f32 rounding in between).
-    let i = ((f64::from(d.min(1.0)) + 1.0) * 8192.0) as i32;
+    // 0x49f0a7: f32, per the 24-bit x87 model (WAVE_QUERY.md).
+    let i = ((d.min(1.0) + 1.0) * 8192.0) as i32;
     let th = (i as f32 / 8192.0 - 1.0).acos();
     if th.abs() < SLERP_MIN_ANGLE {
         return a;
