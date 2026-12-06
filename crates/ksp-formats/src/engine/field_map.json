@@ -5883,10 +5883,10 @@
   "region": "player",
   "offset": 5592,
   "type": "u8",
-  "name": "unk_player_15d8",
-  "role": "unknown",
+  "name": "trick_flag20",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "JTURN.md 2: cleared on entering mode 5 (0x4ce915). The jump test's gate (RIDER_STEP.md 2, takeoff.rs B15D8) and the crash test's backwards gate (LIMITS.md, limits_model b15d8)."
+  "evidence": "LANDING.md 3, 11: set to 1 only by the trick-input code FUN_004f1b40 (0x4f1bec, called from FUN_004f1c30) when the queued trick's descriptor has flag 0x20, just before FUN_004c8e40 requests it; every other store in the export writes 0 (e.g. 0x4ce915 on entering mode 5, FUN_004c8f10, the 0xb/0xc and 0x59 exits 0x4d65cb/0x4d4e3e). Read by the jump test's gate (RIDER_STEP.md 2, takeoff.rs B15D8), the crash test's backwards gate (LIMITS.md, limits_model b15d8) and both landing tests, where it means a trick crash (FUN_004b19e0 0x4b1a25, FUN_004b11f0 0x4b120f). 0 at every recorded touchdown (check_landing.py)."
  },
  {
   "region": "player",
@@ -6301,5 +6301,68 @@
   "role": "param",
   "confidence": "confirmed",
   "evidence": "AIR.md 5, 6.1: FUN_004c8d20(3) reads P+0x19f4 + 4 i (0x4c8d27)."
+ },
+ {
+  "region": "player",
+  "offset": 3484,
+  "type": "u32",
+  "name": "landing_grade",
+  "role": "output",
+  "confidence": "inferred",
+  "evidence": "LANDING.md 3, 7: M+0xa30. Written by the landing tests FUN_004b19e0 (0 at 0x4b1eb6 for state 0x59 and the gates; 1, 2, 0x10, 0x11, 0x12 by the heading bands 0x4b1d74..0x4b1e2d) and FUN_004b11f0 (1, 0, 0x11, 0x10 at 0x4b1429..0x4b149f); not written on a crash or when 0x460 and 0x45f are both set. Read by the 0x11 arm's first pass with TEST AL,0x4 (0x4d5441): no written grade has bit 0x4, so the landing clip is always 0x13; the arm passes the grade to FUN_0059b810(0, player, grade) (0x4d54e9). Also read by the unreachable 0x5e arm (0x4d588c). Only grade 0 is recorded (228 touchdowns, predicted equal by check_landing.py); the other values are read from the binary."
+ },
+ {
+  "region": "player",
+  "offset": 6608,
+  "type": "u32",
+  "name": "prop_hit_0",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LANDING.md 6: first of three object ids (0x19d0, 0x19d4, 0x19d8) appended by FUN_004cc580 (called from the board update at 0x4b2dd9) when the rider touches a level object, count in prop_hit_count; FUN_004abc10 scores them on level 9 (the 'sebastian_pier' check, events 0xab/0xaa). Zeroed with 0x19e0..0x19ec by every landing crash (0x4b1a31, 0x4b1e4b, 0x4b121d, FUN_004b14e0), FUN_004b0520, FUN_004b0c10 and the 0x11 exits. 0 at every recorded touchdown."
+ },
+ {
+  "region": "player",
+  "offset": 6612,
+  "type": "u32",
+  "name": "prop_hit_1",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LANDING.md 6: second object id of the prop_hit list (see prop_hit_0)."
+ },
+ {
+  "region": "player",
+  "offset": 6616,
+  "type": "u32",
+  "name": "prop_hit_2",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LANDING.md 6: third object id of the prop_hit list (see prop_hit_0)."
+ },
+ {
+  "region": "player",
+  "offset": 6620,
+  "type": "u32",
+  "name": "prop_hit_count",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LANDING.md 6: FUN_004cc580 appends to prop_hit_0..2 while this count is below 3 and skips an id already listed; FUN_004abc10 loops over it. Zeroed by the landing crashes (see prop_hit_0)."
+ },
+ {
+  "region": "player",
+  "offset": 6624,
+  "type": "u32",
+  "name": "prop_hit_b_0",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LANDING.md 6: first word of a second list (0x19e0..0x19e8, count prop_hit_b_count 0x19ec) that FUN_004abc10 clears when wiped (0xd74) or when its count is positive and nothing was hit this frame (then score event 0xaa); FUN_004abc10 writes 0x19e0 at 0x4ac0f7 and 0x4ac139. Zeroed by the landing crashes."
+ },
+ {
+  "region": "player",
+  "offset": 6636,
+  "type": "u32",
+  "name": "prop_hit_b_count",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "LANDING.md 6: count of the second list at 0x19e0 (see prop_hit_b_0). Zeroed by the landing crashes."
  }
 ]
