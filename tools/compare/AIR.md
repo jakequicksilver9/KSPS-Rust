@@ -204,7 +204,7 @@ stick into `0x15c8`/`0x15cc` (`FUN_004cd8a0`), then
 * `a` = `-sa` for d == 4; `st = stat_2`; rate := `st * a * h * 875 + rate`,
   clamped to `+-st * turn_scale * 30`.
 * rows := `rot(up, h * rate * pi/180) @ rows` (`FUN_0059a5d0` is row-major;
-  the new rows are `M @ R`); steer_mode := d; `FUN_004aeed0(rad, 0)` adds the
+  the new rows are `R @ M`: each new row mixes the old rows); steer_mode := d; `FUN_004aeed0(rad, 0)` adds the
   angle to `air_spin` `P+0xdbc`, wrapping by pi (each wrap is a half turn
   scored through `FUN_004f4790`).
 

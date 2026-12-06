@@ -242,6 +242,18 @@ fn fresh_rider() -> RiderState {
     // board row of 0x6a7460 picked by the profile; neither is read here
     // (SESSION_START.md section 2).
     put_f(&mut pl, 0x19f8, 0.93);
+    // FITTED: the other rider stats FUN_004c8d20(i) reads (P+0x19f4 + 4 i),
+    // the values in every recording: 0x19f4 = 0.7 (the 0x12 launch),
+    // 0x19fc = 0.634 (the air turn, the spins), 0x1a00 = 0.5. Same writer
+    // and run-time sources as 0x19f8.
+    put_f(&mut pl, 0x19f4, 0.7);
+    put_f(&mut pl, 0x19fc, 0.634);
+    put_f(&mut pl, 0x1a00, 0.5);
+    // FUN_004c7e50 (0x4c7e60..0x4c7e75, AIR.md 6.2): the spin durations of
+    // the rotation object's types 0..3.
+    for (i, v) in [0.4f32, 0.96, 1.44, 1.92].iter().enumerate() {
+        put_f(&mut pl, 0x1860 + 4 * i, *v);
+    }
     // The constructor FUN_004c91b0: u16 0x210 = 0xff, 0x216 = 0x59, byte
     // 0x15b0 = 1, 0x1ec = 0.2; 0x18e0, 0x19cc, 0x190c, 0x1824 zero.
     pl[0x210..0x212].copy_from_slice(&0xffu16.to_le_bytes());
