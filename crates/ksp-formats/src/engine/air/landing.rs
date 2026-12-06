@@ -55,10 +55,6 @@ mod o {
     pub const TRICK_CURRENT: usize = 0x1814;
     pub const P1818: usize = 0x1818;
     pub const TRICK_REQUEST: usize = 0x181c;
-    /// `prop_hit_0..2`, `prop_hit_count`, `prop_hit_b_0..2`,
-    /// `prop_hit_b_count`: `0x19d0..=0x19ec`, eight dwords.
-    pub const PROP_HIT: usize = 0x19d0;
-    pub const PROP_HIT_END: usize = 0x19f0;
     /// The body's word at `+0x94`, zeroed by `FUN_004d8c20`.
     pub const BODY_94: usize = 0x94;
 }
@@ -215,13 +211,6 @@ impl Sim<'_> {
         let mut mo = self.momentum();
         mo[1] *= LANDING_DAMP;
         wv(&mut self.bd, b::MOMENTUM, mo);
-    }
-
-    /// `0x19d0..0x19ec` := 0 (`FUN_004b14e0` and the inline stores).
-    fn zero_prop_hits(&mut self) {
-        if let Some(s) = self.pl.get_mut(o::PROP_HIT..o::PROP_HIT_END) {
-            s.fill(0);
-        }
     }
 
     /// `FUN_004db420` on `P`: (`0x1924 != -1` or F held) and (`0x45f` or

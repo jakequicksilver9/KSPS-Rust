@@ -135,9 +135,11 @@ pub(super) mod q {
     pub const PELVIS_IN_AIR: usize = 0x1910;
     pub const SETTLE_CLOCK: usize = 0x1960;
     pub const SETTLE_TIME: usize = 0x1964;
-    /// `P+0x19d0..0x19ec`, zeroed at the crash.
+    /// `prop_hit_0..2`, `prop_hit_count`, `prop_hit_b_0..2`,
+    /// `prop_hit_b_count`: `P+0x19d0..=0x19ec`, eight dwords, zeroed at the
+    /// crash. `0x19f0` (the end) is the input object pointer.
     pub const P19D0: usize = 0x19d0;
-    pub const P19EC: usize = 0x19ec;
+    pub const P19F0: usize = 0x19f0;
 }
 
 /// The `wavedata` entry of the `wave2` region (SNAPSHOT.md): the current
@@ -853,6 +855,15 @@ impl Sim<'_> {
         }
     }
 
+    /// `0x19d0..=0x19ec` := 0, eight dwords: `FUN_004b14e0` and the inline
+    /// stores (`FUN_004b0520` ends at `[+0x19ec]`, `0x4b05ed`; the trick
+    /// request's at `0x4d5574`, `0x4d5779`).
+    pub(in crate::engine) fn zero_prop_hits(&mut self) {
+        if let Some(s) = self.pl.get_mut(q::P19D0..q::P19F0) {
+            s.fill(0);
+        }
+    }
+
     /// `FUN_004b0520(code)`: the crash. True when it launched (steer_mode
     /// 8): only then does the board update stop at the crash test.
     pub(super) fn crash(&mut self, code: u32) -> bool {
@@ -870,9 +881,7 @@ impl Sim<'_> {
             let rec = self.pl[a..a + n].to_vec();
             self.pl[q::RECORD_COPY..q::RECORD_COPY + n].copy_from_slice(&rec);
         }
-        if let Some(s) = self.pl.get_mut(q::P19D0..q::P19EC) {
-            s.fill(0);
-        }
+        self.zero_prop_hits();
         let Some(row) = self.crash_row(code) else {
             note("unported:crash table (no executable in the install)");
             self.set_u(p::STATE, 0x54);

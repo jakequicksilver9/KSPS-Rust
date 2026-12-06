@@ -373,7 +373,7 @@ impl Sim<'_> {
             wb(&mut self.pl, t::B1827, 1);
             self.set_u(p::STATE, 0x4a);
             self.set_u(p::MODE, 2);
-            self.clear_19d0();
+            self.zero_prop_hits();
             self.rotation_off();
             self.set_u(a::W1924, u32::MAX);
             self.set_u(a::W1920, u32::MAX);
@@ -396,7 +396,7 @@ impl Sim<'_> {
             self.set_u(p::STATE, 0x4a);
             self.set_u(p::BASE_STATE, 0x4a);
             self.rotation_off();
-            self.clear_19d0();
+            self.zero_prop_hits();
             let m = self.mass();
             let mut mo = self.momentum();
             mo[2] += KICK_LAND * m;
@@ -425,13 +425,6 @@ impl Sim<'_> {
         if zone == 7 {
             // FUN_004d5bc0(1, h, 1) (0x4d56eb): lane C's port.
             self.flight_settle(true);
-        }
-    }
-
-    /// `0x19d0..0x19ec` := 0.
-    fn clear_19d0(&mut self) {
-        if let Some(s) = self.pl.get_mut(q::P19D0..q::P19EC) {
-            s.fill(0);
         }
     }
 
