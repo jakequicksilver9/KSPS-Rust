@@ -34,6 +34,7 @@ use super::ride::{
     BTN_J, Sim, Source, V, W_FLIP, add, b, dot, mul, normalize, note, p, rb, read_record, rf, ru,
     rv, sub, wave_word, wb, wf, write_record, wu, wv,
 };
+use super::step::{Family, Handler};
 use super::surface::{self, Request, WarmStart};
 
 thread_local! {
@@ -54,8 +55,31 @@ pub fn take_duck_ratio() -> Option<f32> {
 }
 
 /// The states this module adds to the step. `0x55` is ported but has no
-/// writer, so it is not listed.
-pub const LIMITS: [u32; 4] = [0x53, 0x54, 0x24, 0x47];
+/// writer, so it is not listed (it is in [`FAMILY`]'s `chain_only`).
+pub const STATES: [u32; 4] = [0x53, 0x54, 0x24, 0x47];
+
+/// This module's row of the state-family table ([`super::step::FAMILIES`]).
+/// `0x54` is mode 3's: the wipe-out handler runs it.
+pub const FAMILY: Family = Family {
+    name: "limits",
+    states: &STATES,
+    by_mode: &[0x54],
+    chain_only: &[0x55],
+    oracle_reads: ORACLE_READS,
+    chain,
+};
+
+/// The chain handlers of [`STATES`] and `0x55`.
+fn chain(state: u32) -> Option<Handler> {
+    let h: Handler = match state {
+        0x53 => |s| s.bogged(),
+        0x24 => |s| s.recovery(),
+        0x47 => |s| s.duck(),
+        0x55 => |s| s.respawned(),
+        _ => return None,
+    };
+    Some(h)
+}
 
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.

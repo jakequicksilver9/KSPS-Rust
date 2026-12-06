@@ -38,9 +38,31 @@ use super::limits::{Fallback, Track};
 use super::ride::{
     BTN_F, BTN_G, BTN_J, Sim, V, add, dot, mul, normalize, note, p, rb, rf, rv, sub, wb, wf,
 };
+use super::step::{Family, Handler};
 
 /// The states this module adds to the step.
-pub const TAKEOFF: [u32; 5] = [4, 5, 6, 2, 0xe];
+pub const STATES: [u32; 5] = [4, 5, 6, 2, 0xe];
+
+/// This module's row of the state-family table ([`super::step::FAMILIES`]).
+/// `4`, `5`, `6` are mode 4's: the prone handler runs them.
+pub const FAMILY: Family = Family {
+    name: "takeoff",
+    states: &STATES,
+    by_mode: &[4, 5, 6],
+    chain_only: &[],
+    oracle_reads: ORACLE_READS,
+    chain,
+};
+
+/// The chain handlers of [`STATES`].
+fn chain(state: u32) -> Option<Handler> {
+    let h: Handler = match state {
+        2 => |s| s.standup(),
+        0xe => |s| s.jump_state(),
+        _ => return None,
+    };
+    Some(h)
+}
 
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.

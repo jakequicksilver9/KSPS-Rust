@@ -21,16 +21,37 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::state::{Inputs, RiderState};
-use super::step::World;
+use super::step::{Family, Handler, World, chain_handler};
 use super::surface::{self, Globals, PrevRecord, Request, Section, Solved, WarmStart, WaveSetup};
 
-/// The states this module steps.
-pub const RIDING: [u32; 4] = [0x4a, 0x1c, 0x3d, 0x32];
+/// The states this module steps: the riding states `0x4a`, `0x1c`, `0x3d`,
+/// `0x32`, then the pick states `0x32` chains into ([`Sim::pick`]). A frame
+/// can end in a pick state (the backwards test leaves `0x30`), and the next
+/// frame's chain then starts there.
+pub const STATES: [u32; 10] = [0x4a, 0x1c, 0x3d, 0x32, 0x2d, 0x33, 0x26, 0x27, 0x30, 0x31];
 
-/// The pick states `0x32` chains into ([`Sim::pick`]). A frame can end in
-/// one (the backwards test leaves `0x30`), and the next frame's chain then
-/// starts there.
-pub const PICK: [u32; 6] = [0x2d, 0x33, 0x26, 0x27, 0x30, 0x31];
+/// This module's row of the state-family table ([`super::step::FAMILIES`]).
+pub const FAMILY: Family = Family {
+    name: "ride",
+    states: &STATES,
+    by_mode: &[],
+    chain_only: &[],
+    oracle_reads: ORACLE_READS,
+    chain,
+};
+
+/// The chain handlers of [`STATES`].
+fn chain(state: u32) -> Option<Handler> {
+    let h: Handler = match state {
+        0x4a => |s| s.stand(),
+        0x32 => |s| s.repick(),
+        0x2d | 0x33 | 0x26 | 0x27 | 0x30 | 0x31 => |s| s.pick(),
+        0x1c => |s| s.turning(5),
+        0x3d => |s| s.turning(4),
+        _ => return None,
+    };
+    Some(h)
+}
 
 /// Every field read from record N+1 instead of computed. Each read in this
 /// file is marked with an `ORACLE-FED:` comment naming one of these.
@@ -731,21 +752,13 @@ impl Sim<'_> {
                 // The prologue crashed the rider: the chain goes on in mode 3.
                 continue;
             }
-            match self.state() {
-                0x4a => self.stand(),
-                2 => self.standup(),
-                0xe => self.jump_state(),
-                0x53 => self.bogged(),
-                0x24 => self.recovery(),
-                0x47 => self.duck(),
-                0x55 => self.respawned(),
-                0x32 => self.repick(),
-                0x2d | 0x33 | 0x26 | 0x27 | 0x30 | 0x31 => self.pick(),
-                0x1c => self.turning(5),
-                0x3d => self.turning(4),
-                other => {
+            // The switch: the state's handler from the family table
+            // (`step::FAMILIES`).
+            match chain_handler(self.state()) {
+                Some(handler) => handler(self),
+                None => {
                     // A state this port does not step: the chain ends in it.
-                    note(&format!("unported:chain to {other:#x}"));
+                    note(&format!("unported:chain to {:#x}", self.state()));
                     self.done = true;
                 }
             }

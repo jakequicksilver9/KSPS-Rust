@@ -289,7 +289,7 @@ fn standup_exit_frame_matches() {
         let mut k = i + 1;
         while k + 1 < v.len() {
             let (a, bf) = (&v[k], &v[k + 1]);
-            if !consecutive(a, bf) || !TAKEOFF.contains(&a.rider.state) {
+            if !consecutive(a, bf) || !STATES.contains(&a.rider.state) {
                 break;
             }
             let setup = setups.get(bf).clone();

@@ -51,11 +51,9 @@ pub struct World<'a> {
 /// step length at body+0x80 is stored during the step. So to predict record
 /// N+1 from record N, pass N+1's `Frame.inputs` and `Frame.h`.
 ///
-/// States `0x4a`, `0x1c`, `0x3d`, `0x32` and the pick states `0x32` chains
-/// into (`ride::PICK`; `ride.rs`), the limits
-/// `0x53`, `0x54`, `0x24`, `0x47` (`limits.rs`) and the take-off `0x4`,
-/// `0x5`, `0x6`, `0x2`, `0xe` (`takeoff.rs`) run the ported update; every
-/// other state, and a ported state without a setup, comes back unchanged.
+/// The states of the [`FAMILIES`] table ([`ported`]) run the ported update;
+/// every other state, and a ported state without a setup, comes back
+/// unchanged.
 pub fn step(now: &RiderState, inputs: &Inputs, h: f32, world: &World) -> RiderState {
     step_with_timers(now, inputs, h, world).0
 }
@@ -88,24 +86,63 @@ pub fn step_with_timers(
     (now.clone(), timers)
 }
 
+/// A state family's handler for one state in the state machine's chain
+/// (`FUN_004cf580`'s switch): it runs the state and sets `done` when the
+/// chain ends there.
+pub(super) type Handler = for<'a, 'b> fn(&'a mut ride::Sim<'b>);
+
+/// One family of rider states (agent-structure design 2.2): the states one
+/// port lane owns, in one engine file. That file defines a `FAMILY` const and
+/// [`FAMILIES`] lists it; `ported`, `oracle_reads` and the state machine's
+/// dispatch all read this table.
+pub struct Family {
+    pub name: &'static str,
+    /// The states [`step`] runs the ported update from. Every one has a
+    /// chain handler unless it is in `by_mode`.
+    pub states: &'static [u32],
+    /// States in `states` the chain does not dispatch by state: the mode
+    /// dispatch reaches them first (mode 3 the wipe-out handler, mode 4 the
+    /// prone handler). By state they end the chain as unported.
+    pub by_mode: &'static [u32],
+    /// States the family's handler runs inside a chain that [`step`] does
+    /// not start from (not in `states`, not [`ported`]).
+    pub chain_only: &'static [u32],
+    /// The fields the family reads from record N+1 instead of computing
+    /// them (`ORACLE-FED`), in scoreboard order.
+    pub oracle_reads: &'static [&'static str],
+    /// The family's handler for a state in the chain, `None` for a state
+    /// the family does not dispatch.
+    pub(super) chain: fn(u32) -> Option<Handler>,
+}
+
+/// Every ported family, in scoreboard order. A port lane adds its family's
+/// `FAMILY` here, one line.
+pub const FAMILIES: &[Family] = &[ride::FAMILY, limits::FAMILY, takeoff::FAMILY];
+
 /// Whether `step` runs the ported update from `state`.
 pub fn ported(state: u32) -> bool {
-    ride::RIDING.contains(&state)
-        || ride::PICK.contains(&state)
-        || limits::LIMITS.contains(&state)
-        || takeoff::TAKEOFF.contains(&state)
+    FAMILIES.iter().any(|f| f.states.contains(&state))
+}
+
+/// Every ported state, family by family in table order.
+pub fn ported_states() -> impl Iterator<Item = u32> {
+    FAMILIES.iter().flat_map(|f| f.states.iter().copied())
+}
+
+/// The chain handler for `state`, from the family that dispatches it.
+/// `None` ends the chain in a state this port does not step.
+pub(super) fn chain_handler(state: u32) -> Option<Handler> {
+    FAMILIES.iter().find_map(|f| (f.chain)(state))
 }
 
 /// The field names a step reads from record N+1 (`World::oracle`) instead of
-/// computing them: the query outputs (`ride.rs`, only when the record has no
-/// `wave2` region), then the limits' reads of what the snapshot does not
-/// hold (`limits.rs`).
+/// computing them, family by family: the query outputs (`ride.rs`, only when
+/// the record has no `wave2` region), then the limits' reads of what the
+/// snapshot does not hold (`limits.rs`), then the take-off's (`takeoff.rs`).
 pub fn oracle_reads() -> Vec<&'static str> {
-    ride::ORACLE_READS
+    FAMILIES
         .iter()
-        .chain(limits::ORACLE_READS)
-        .chain(takeoff::ORACLE_READS)
-        .copied()
+        .flat_map(|f| f.oracle_reads.iter().copied())
         .collect()
 }
 
@@ -126,5 +163,67 @@ mod tests {
             timers: None,
         };
         assert_eq!(step(&f.rider, &f.inputs, f.h, &w), f.rider);
+    }
+
+    /// The table, `ported` and the chain dispatch agree on every state id.
+    #[test]
+    fn family_table_agrees() {
+        for f in FAMILIES {
+            for s in f.by_mode {
+                assert!(
+                    f.states.contains(s),
+                    "{}: by_mode {s:#x} not in states",
+                    f.name
+                );
+            }
+            for s in f.chain_only {
+                assert!(
+                    !f.states.contains(s),
+                    "{}: chain_only {s:#x} in states",
+                    f.name
+                );
+            }
+        }
+        for state in 0..=0xffu32 {
+            let owners: Vec<_> = FAMILIES
+                .iter()
+                .filter(|f| f.states.contains(&state) || f.chain_only.contains(&state))
+                .collect();
+            assert!(owners.len() <= 1, "{state:#x} in more than one family");
+            let dispatchers: Vec<_> = FAMILIES
+                .iter()
+                .filter(|f| (f.chain)(state).is_some())
+                .collect();
+            assert!(
+                dispatchers.len() <= 1,
+                "{state:#x} dispatched by more than one family"
+            );
+            let in_table = FAMILIES.iter().any(|f| f.states.contains(&state));
+            assert_eq!(ported(state), in_table, "{state:#x}: ported");
+            assert_eq!(
+                ported_states().any(|s| s == state),
+                in_table,
+                "{state:#x}: ported_states"
+            );
+            // Dispatched exactly when a family steps it in the chain.
+            let expect = owners.first().is_some_and(|f| !f.by_mode.contains(&state));
+            assert_eq!(
+                chain_handler(state).is_some(),
+                expect,
+                "{state:#x}: dispatch"
+            );
+            if let Some(d) = dispatchers.first() {
+                assert_eq!(
+                    owners.first().map(|f| f.name),
+                    Some(d.name),
+                    "{state:#x}: owner"
+                );
+            }
+        }
+        let reads = oracle_reads();
+        let mut uniq = reads.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), reads.len(), "an oracle read listed twice");
     }
 }
