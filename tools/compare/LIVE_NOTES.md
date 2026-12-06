@@ -72,8 +72,45 @@ with the game; on a 0x07 entry it jumps by +5.0 and then holds for the
 state's ~166 records. `0x71c080` read 0.0 throughout. Writing `0x71c07c` to
 1.0 mid-state did not change the dwell (166 records either way).
 
-## Scratch drivers
+## Drivers (`tools/compare/live/`, plan 6, committed)
 
-The plan-5 drivers (`l1.py`, `trials.py`) were scratch scripts, not committed:
-per-frame policies on top of `coverage_real.Rig`/`Recorder`, recording only
-around the target states (30 stops before, 20 after) so frames have gaps.
+Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrite.
+`common.Live` = Rig + Recorder + idle/pause handling; field offsets in `common.OFF`.
+
+| driver | does |
+|---|---|
+| `restart.sh "<keys>"` | wineserver -k, launch, `--to-freesurf` ("" SEB, "Right" IND, "Right Right" TRE) |
+| `status.py N` | beach + N stops |
+| `carve.py --tag T --arrow A` | turn vs carve (arrow, arrow+C) from one start S written back; `turn2` repeats `turn` (placement noise: identical over 90 frames) |
+| `air.py` | feedback ride + J holds/releases, air trick keys, `--lip` hard turns in zones 5/0xb, `--jturn`, `--jup`, `--climb`; records `--modes` with 30 before/20 after; `--ecsv` logs 0x6ecee0 in 0x57/0x12 |
+| `hunt58.py --src F.snap` | places riding stops 4-25 frames before 0x58 entries of THIS session's files, holds a random arrow (+C/Up/Down): ~40-70 % of trials enter 0x58 |
+| `force.py --state S --mode M` | forced entry (live write of P+0x2c/0x34) |
+| `duck.py [--close-at K]` | duck dive 0x07; optional 0x71c084 := 0 at the K-th record in 7 |
+| `late.py` | natural 0x56 at Trestles: duck dive, then Up + F taps |
+| `spin.py` | rail grab G+F+arrow |
+| `clock.py --csv` | 0x71c07c/080/084/088 + state/mode per frame across duck dives and a wipe-out |
+| `jplace.py` | J-turn / J-toward-+z from placed starts in chosen zones (found no starts) |
+| `jsummary.py`, `dwell.py`, `bindings.py` | offline summaries; `bindings.py` reads the action map (read-only) |
+
+## Learned in plan 6
+
+- Carve: C (Square) gives maneuver 0xf: lean_max 59 / turn_scale 7.5 (turn: 52 / 6),
+  turn-rate cap 225 (180), |lean| -> 1.028 (0.907), thrust 8.5 both. Placement
+  (`coverage_real.place`) reproduces a 90-frame trial exactly. Release keys and step
+  ~4 frames before placing, or the previous trial's button carries into record 1.
+- 0x58 is entered from mode 2 riding (0x1c/0x3d/0x32/0x4a) high on the face in zone
+  0xb (or 5), turning, when P+0xd64 goes negative; 1 record of 0x58, then 0x59.
+  Rare by riding (0 in 9000 frames at SEB, 1-2 per 20000 at TRE/IND); use `hunt58.py`.
+- 0x25 always lasts 24 records (0.4 s of h) and leaves to 0xc (clip end), 1 (trick key
+  in the air) or 0x54. State 1 comes from trick keys in the air (0x25/0x12/0xb).
+- Writing the byte 0x71c084 := 0 in free surf restarts the session at once (77 frames
+  with no stop, clock to ~0.6, rider at the spawn, byte back to 1), with or without
+  0x71c080 moved past the clock: the closed restart gate and the duck dive's clip-end
+  exit are not reachable this way.
+- 0x56 occurs naturally at Trestles when the stand-up follows a duck dive (4/4).
+- Zones 0, 2, 7, 8, 0xf, 0x10 are the curl at TRE x > 53; the feedback steer with
+  x range 50..95 never reached them grounded in 15000 frames (no J releases there).
+- Action map: actions 0xbc/0xbf map to controls 0x10/0x11 (Spin Left N / Spin Right M)
+  on this install (`bindings.py`, read live).
+- The step loop must not hold the game while a background shell times out: use
+  `timeout` < the tool limit for long runs.
