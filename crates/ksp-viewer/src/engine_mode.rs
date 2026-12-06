@@ -514,6 +514,19 @@ fn rows_to_quat(rows: [[f32; 3]; 3]) -> Quat {
     Quat::from_mat3(&Mat3::from_cols(x, y, z))
 }
 
+/// The board mesh's rotation from the engine board frame's rows. The engine's
+/// board points along its local +Z (`FORWARD_LOCAL` `(0, 0, 1)`, up +Y); the
+/// mesh's length is X with its nose at -X (`surf::BOARD_NOSE_IS_MINUS_X`), so
+/// a quarter turn about the board's up axis carries the mesh nose onto +Z.
+fn board_rotation(rows: [[f32; 3]; 3]) -> Quat {
+    let yaw = if surf::BOARD_NOSE_IS_MINUS_X {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        -std::f32::consts::FRAC_PI_2
+    };
+    rows_to_quat(rows) * Quat::from_rotation_y(yaw)
+}
+
 /// The body's orientation: rows at `body+0x2c`, `+0x3c`, `+0x4c` (the
 /// field map's `orientation`, stride 16).
 fn body_rows(body: &[u8]) -> [[f32; 3]; 3] {
@@ -580,7 +593,7 @@ fn draw_rider(
     let body_rot = if rows[0] == [0.0; 3] {
         rows_to_quat(r.rot)
     } else {
-        rows_to_quat(rows)
+        board_rotation(rows)
     };
     for (mut t, mut vis) in &mut board {
         *t = Transform {
@@ -974,6 +987,19 @@ mod tests {
     use crate::pad::{PadState, REAL_BUTTONS, RealInput, real_form};
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
+
+    /// The engine's board points along its local +Z (`FORWARD_LOCAL`, up
+    /// +Y); the mesh's nose is its -X. A board yawed to face world +X must
+    /// draw with its nose at world +X and its deck up.
+    #[test]
+    fn board_nose_follows_engine_forward() {
+        // Rows are local axes in world space: x -> -Z, y -> +Y, z (forward) -> +X.
+        let rows = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let q = board_rotation(rows);
+        let nose = q * if surf::BOARD_NOSE_IS_MINUS_X { -Vec3::X } else { Vec3::X };
+        assert!(nose.abs_diff_eq(Vec3::X, 1e-5), "nose {nose}");
+        assert!((q * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-5), "up {}", q * Vec3::Y);
+    }
 
     fn keys(held: &[KeyCode]) -> ButtonInput<KeyCode> {
         let mut k = ButtonInput::<KeyCode>::default();
