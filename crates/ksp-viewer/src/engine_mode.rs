@@ -47,6 +47,25 @@ pub fn engine_model(mode: Option<Res<EngineMode>>) -> bool {
     mode.is_some()
 }
 
+/// Whether the old timeline draws the wave: in the old model, and under a
+/// playing demo in engine mode (the demo's rider rides the old wave, not
+/// the session's).
+fn old_wave_shown(engine: bool, demo_playing: bool) -> bool {
+    !engine || demo_playing
+}
+
+/// Run condition: the old timeline and its warped surface.
+pub fn old_wave(mode: Option<Res<EngineMode>>, demo: Option<Res<demo::Demo>>) -> bool {
+    old_wave_shown(mode.is_some(), demo.is_some_and(|d| d.playing))
+}
+
+/// Whether the rig takes its clips' root track: in engine mode the rig hangs
+/// from the engine's rider node, which the clips were authored against; a
+/// playing demo hangs it from the old board, as the old model does.
+fn engine_root_motion(demo_playing: bool) -> bool {
+    !demo_playing
+}
+
 /// The fixed step: `FixedUpdate` at [`TICK_HZ`], and the virtual clock
 /// capped so one frame never runs more than [`MAX_TICKS_PER_FRAME`] ticks.
 pub fn configure_fixed_step(app: &mut App) {
@@ -58,6 +77,12 @@ pub fn configure_fixed_step(app: &mut App) {
     // dropped, as a game drops it, rather than run later in a burst.
     let mut virt = Time::<Virtual>::default();
     // In whole timesteps, so rounding cannot drop a tick.
+    //
+    // In engine mode this cap is app-wide: `Time<Virtual>` is the clock every `Update`
+    // system reads as `Res<Time>`, so after a frame longer than four ticks
+    // (66.7 ms) every system's delta is clamped too (the old timeline, the
+    // demo, the camera and the animation run slow rather than jump). Bevy's
+    // own default cap is 250 ms.
     virt.set_max_delta(step * MAX_TICKS_PER_FRAME);
     app.insert_resource(virt);
 }
@@ -98,8 +123,9 @@ fn parse_seed(s: &str) -> Option<u32> {
 }
 
 /// The `.BEACH` id of a beach stash: `BEACHDATA.DAT`'s row whose stash
-/// column is the file's stem (`SEBASTIA.ST2` is `SEBASTIAN`), else the stem.
-fn beach_id(root: &Path, stash: &Path) -> String {
+/// column is the file's stem (`SEBASTIA.ST2` is `SEBASTIAN`), else the stem;
+/// and whether a row matched (the stash is a beach).
+fn beach_id(root: &Path, stash: &Path) -> (String, bool) {
     let stem = stash
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().to_ascii_uppercase());
@@ -107,9 +133,9 @@ fn beach_id(root: &Path, stash: &Path) -> String {
         .and_then(|t| {
             t.iter()
                 .find(|b| b.stash().eq_ignore_ascii_case(&stem))
-                .map(|b| b.id().to_ascii_uppercase())
+                .map(|b| (b.id().to_ascii_uppercase(), true))
         })
-        .unwrap_or(stem)
+        .unwrap_or((stem, false))
 }
 
 /// Clip id to name from the install's `REPLAY8.RPL`.
@@ -143,11 +169,11 @@ fn clip_names(root: &Path) -> BTreeMap<u16, String> {
     BTreeMap::new()
 }
 
-/// Start a session on the beach `stash` holds. `None` (with the reason on
-/// stderr) when it cannot: the stash is not a beach, or a table the session
-/// needs is missing.
+/// Start a session on the beach `stash` holds. `None` when it cannot: the
+/// stash is not a beach (said nowhere: a surfer or front-end stash is not an
+/// error), or a beach's table the session needs is missing (said on stderr).
 pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
-    let beach = beach_id(root, stash);
+    let (beach, is_beach) = beach_id(root, stash);
     let seed = std::env::var("KSP_SEED").ok().and_then(|s| parse_seed(&s));
     let started = match seed {
         Some(s) => Session::with_seed(root, &beach, s),
@@ -156,9 +182,11 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
     let session = match started {
         Ok(s) => s,
         Err(e) => {
-            eprintln!(
-                "engine mode: no session on {beach} ({e}); falling back to the old rider model"
-            );
+            if is_beach {
+                eprintln!(
+                    "engine mode: no session on {beach} ({e}); falling back to the old rider model"
+                );
+            }
             return None;
         }
     };
@@ -588,11 +616,13 @@ const ROW_SUBDIV: usize = 4;
 fn draw_wave(
     engine: NonSend<Engine>,
     view: Res<View>,
+    demo: Option<Res<demo::Demo>>,
     warp: Option<Res<wave::WarpState>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(warp) = warp else { return };
-    if view.wave_surface != 3 {
+    // Under a playing demo the old timeline draws the wave (`old_wave`).
+    if view.wave_surface != 3 || demo.is_some_and(|d| d.playing) {
         return;
     }
     let mesh = wave_mesh(engine.session.setup(), engine.session.wave());
@@ -726,17 +756,22 @@ fn pick_clip(
     demo: Option<Res<demo::Demo>>,
     mut view: ResMut<ClipView>,
 ) {
-    if demo.is_some_and(|d| d.playing) {
-        return;
-    }
-    let (Some(clips), Some(index), Some(mut rig)) = (clips, index.as_mut(), rig) else {
+    let Some(mut rig) = rig else {
         return;
     };
-    // The rig hangs from the engine's node, so the clip's root track (the
-    // pelvis relative to the node) applies, as in the game.
-    if !rig.root_motion {
-        rig.root_motion = true;
+    // Set every frame from the demo state: a demo toggled on mid-run drives
+    // the rig without root motion, and toggled off gives it back.
+    let demo_on = demo.is_some_and(|d| d.playing);
+    let root = engine_root_motion(demo_on);
+    if rig.root_motion != root {
+        rig.root_motion = root;
     }
+    if demo_on {
+        return;
+    }
+    let (Some(clips), Some(index)) = (clips, index.as_mut()) else {
+        return;
+    };
     let id = clip_id(&engine.session.rider().raw_player);
     let named = engine
         .clip_names
@@ -1077,6 +1112,42 @@ mod tests {
         out
     }
 
+    /// A beach the timeline port was not checked on loads, and is marked
+    /// unchecked (the overlay's "timeline unchecked on this beach"); a
+    /// checked one is not; a non-beach stash gives no session.
+    #[test]
+    fn load_marks_unchecked_beaches() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Kelly Slater's Pro Surfer/Game/Data");
+        if !root.join("BEACHES/PIPELINE.ST2").exists() {
+            eprintln!("SKIP: no game install");
+            return;
+        }
+        let pipe = load(&root, &root.join("BEACHES/PIPELINE.ST2")).expect("PIPELINE session");
+        assert_eq!(pipe.beach, "PIPELINE");
+        assert!(!pipe.checked);
+        assert!(pipe.said[0].contains("timeline UNCHECKED on this beach"));
+        let seb = load(&root, &root.join("BEACHES/SEBASTIA.ST2")).expect("SEBASTIAN session");
+        assert_eq!(seb.beach, "SEBASTIAN");
+        assert!(seb.checked);
+        assert!(load(&root, &root.join("SURFERS/BCHBRD/PIPE_BRD.ST2")).is_none());
+        assert!(!beach_id(&root, &root.join("SURFERS/BCHBRD/PIPE_BRD.ST2")).1);
+    }
+
+    /// A demo toggled on in engine mode takes the rig's root motion off
+    /// and hands the wave to the old timeline; toggled off, both come back.
+    #[test]
+    fn demo_switches_root_motion_and_wave() {
+        assert!(engine_root_motion(false));
+        assert!(!engine_root_motion(true));
+        assert!(old_wave_shown(false, false));
+        assert!(old_wave_shown(false, true));
+        assert!(!old_wave_shown(true, false));
+        assert!(old_wave_shown(true, true));
+    }
+
+    /// The cap is app-wide. `Time<Virtual>`'s `max_delta` bounds every
+    /// system's virtual delta, not only the fixed step's catch-up.
     #[test]
     fn fixed_step_caps_catch_up_at_four() {
         // A half-second frame (a slow machine) runs four ticks, not thirty.

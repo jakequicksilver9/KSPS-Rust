@@ -1683,9 +1683,10 @@ fn main() -> AppExit {
                 isolate,
                 wave_view,
                 // The old rider model's systems; engine mode replaces them.
-                run_timeline.run_if(engine_mode::old_model),
+                // The old timeline also draws the wave under a playing demo.
+                run_timeline.run_if(engine_mode::old_wave),
                 break_band,
-                warp_surface.run_if(engine_mode::old_model),
+                warp_surface.run_if(engine_mode::old_wave),
                 ride.run_if(engine_mode::old_model),
                 score_tricks.run_if(engine_mode::old_model),
                 play_demo,
