@@ -10,7 +10,8 @@ Addresses (CARRIED.md section 1):
   (0x62e2d0) into the table 0x6d21c8 built by FUN_004a35a0 as
   acos((i - 8192) / 8192); |angle| < 1e-7 (0x632f80) -> start; sin/cos by
   FUN_004a3580 (fsin); no renormalisation here;
-- FUN_004d6000: renormalise when |q|^2 > 1e-10;
+- FUN_004d6000: renormalise when |q|^2 > 1e-10, summed q0..q3 in order,
+  called by FUN_004d5bc0 (0x4d5f63) on every slerp result;
 - FUN_0049ee20: quaternion -> rows.
 """
 import math
@@ -78,8 +79,21 @@ def rows_game(q):
     ], dtype=np.float32)
 
 
+def normalise(q):
+    """FUN_004d6000 (0x4d6000..): s = ((q0 q0 + q1 q1) + q2 q2) + q3 q3; when
+    s > 9.9999994e-11, q *= 1 / sqrt(s). FUN_004d5bc0 calls it on every
+    slerp result (0x4d5f63), the slerp's early returns included."""
+    q = np.asarray(q, np.float32)
+    n2 = f(f(f(f(q[0] * q[0]) + f(q[1] * q[1])) + f(q[2] * q[2])) + f(q[3] * q[3]))
+    if n2 > f(9.9999994e-11):
+        k = f(f(1.0) / f(math.sqrt(float(n2))))
+        q = np.array([f(k * v) for v in q], dtype=np.float32)
+    return q
+
+
 def slerp_game(a, b, u, dot64=False, plain_acos=False):
-    """FUN_0049ef10(out, a, b, u) then FUN_004d6000. dot64: the dot in f64
+    """FUN_0049ef10(out, a, b, u) then FUN_004d6000 (normalise, on every
+    path). dot64: the dot in f64
     (EXTRA.md 1.6's choice) instead of the f32 chain. plain_acos: acos(d)
     instead of the table (to see whether the recordings tell them apart)."""
     a = np.asarray(a, np.float32); b = np.asarray(b, np.float32); u = f(u)
@@ -92,8 +106,8 @@ def slerp_game(a, b, u, dot64=False, plain_acos=False):
         d = f(f(f(f(a[0] * b[0]) + f(b[3] * a[3])) + f(b[2] * a[2])) + f(b[1] * a[1]))
         dead = d > DEAD
     if dead:
-        return a.copy()
-    if not d >= 0:      # 0x49efe9: JP taken when d >= 0
+        return normalise(a)
+    if not d >= 0:      # 0x49efe5..0x49eff4: JP taken when d >= 0
         d = f(-d)
         if d > 1:
             d = f(1.0)
@@ -101,17 +115,13 @@ def slerp_game(a, b, u, dot64=False, plain_acos=False):
     i = int(f(f(d + f(1.0)) * f(-8192.0)))      # __ftol truncates
     th = f(math.acos(float(d))) if plain_acos else table()[-i]
     if abs(th) < MIN_ANGLE:
-        return a.copy()
+        return normalise(a)
     s = f(math.sin(float(th)))
     inv = f(f(1.0) / s)
     k0 = f(f(math.sin(float(f(f(f(1.0) - u) * th)))) * inv)
     k1 = f(f(math.sin(float(f(th * u)))) * inv)
     r = np.array([f(f(b[j] * k1) + f(k0 * a[j])) for j in range(4)], dtype=np.float32)
-    n2 = f(f(f(f(r[3] * r[3]) + f(r[2] * r[2])) + f(r[1] * r[1])) + f(r[0] * r[0]))
-    if n2 > f(9.9999994e-11):
-        k = f(f(1.0) / f(math.sqrt(float(n2))))
-        r = np.array([f(k * v) for v in r], dtype=np.float32)
-    return r
+    return normalise(r)
 
 
 def slerp_plain(a, b, u):

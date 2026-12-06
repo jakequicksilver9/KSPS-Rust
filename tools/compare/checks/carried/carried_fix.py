@@ -76,9 +76,25 @@ const SLERP_MIN_ANGLE: f32 = 1e-7;
 /// `FUN_0049ef10` then `FUN_004d6000` (CARRIED.md 1): the dot in the order
 /// 0, 3, 2, 1, in f32; above 0.999999 the start unchanged; the shorter arc;
 /// the angle from the table `0x6d21c8` (`FUN_004a35a0`: `acos((i - 8192) /
-/// 8192)`) at `i = trunc((d + 1) 8192)`; below 1e-7 the start again; the
-/// result renormalised when its square exceeds 1e-10.
+/// 8192)`) at `i = trunc((d + 1) 8192)`; below 1e-7 the start again. The
+/// settle normalises every result, the early returns included (`0x4d5f63`).
 fn slerp(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
+    norm_quat(slerp_raw(a, b, u))
+}
+
+/// `FUN_004d6000`: `s = ((q0 q0 + q1 q1) + q2 q2) + q3 q3`; when `s` exceeds
+/// `9.9999994e-11`, `q *= 1 / sqrt(s)`.
+fn norm_quat(q: [f32; 4]) -> [f32; 4] {
+    let n2 = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+    if n2 > 9.999_999_4e-11 {
+        let k = 1.0 / n2.sqrt();
+        return q.map(|c| k * c);
+    }
+    q
+}
+
+/// `FUN_0049ef10` alone (no normalisation).
+fn slerp_raw(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
     let mut d = ((a[0] * b[0] + b[3] * a[3]) + b[2] * a[2]) + b[1] * a[1];
     if d > SLERP_DEAD {
         return a;
@@ -96,13 +112,7 @@ fn slerp(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
     let sin = |v: f32| f64::from(v).sin() as f32;
     let inv = 1.0 / sin(th);
     let (k0, k1) = (sin((1.0 - u) * th) * inv, sin(th * u) * inv);
-    let r = [0, 1, 2, 3].map(|j| b[j] * k1 + k0 * a[j]);
-    let n2 = ((r[3] * r[3] + r[2] * r[2]) + r[1] * r[1]) + r[0] * r[0];
-    if n2 > 9.999_999_4e-11 {
-        let k = 1.0 / n2.sqrt();
-        return r.map(|c| k * c);
-    }
-    r
+    [0, 1, 2, 3].map(|j| b[j] * k1 + k0 * a[j])
 }
 
 '''

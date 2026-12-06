@@ -72,9 +72,11 @@ The quaternion routines, all f32 (the FPU runs at 24-bit precision, WAVE_QUERY.m
      (`0x49f0b8..0x49f0c2`);
   4. `|angle| < 1e-7` (`[0x632f80]`) returns `a`;
   5. `FUN_004a3580` is `fsin`/`fcos`; `k0 = sin((1 - u) th) / sin th`,
-     `k1 = sin(u th) / sin th`; `out = b k1 + k0 a`. **No normalisation here**:
-     `FUN_004d6000` does it after, `k = 1 / sqrt(((q3 q3 + q2 q2) + q1 q1) + q0 q0)` when
-     that square exceeds `9.9999994e-11`.
+     `k1 = sin(u th) / sin th`; `out = b k1 + k0 a`. **No normalisation here.**
+- **`FUN_004d6000`** (`0x4d6000..0x4d6027`): `s = ((q0 q0 + q1 q1) + q2 q2) + q3 q3`;
+  when `s > 9.9999994e-11`, `q *= 1 / sqrt(s)`. `FUN_004d5bc0` calls it at `0x4d5f63`
+  on whatever the slerp returned, **its two early returns included** (dead zone, angle
+  below 1e-7): the held rows are renormalised too.
 - **The table** `0x6d21c8`, `FUN_004a35a0` (`0x4a35b4..0x4a35db`):
   `table[i] = acos((i - 0x2000) * [0x633004])` for `i = 0..0x4000`, `[0x633004]` =
   1/8192, `FUN_006087f0` the CRT `acos`, stored f32.
@@ -119,18 +121,21 @@ Every port of a mode-6 arm that settles should call the same routine.
 
 | row | pairs | the binary's slerp, f32 | f64 dot | `limits.rs`'s slerp | holding the rows | recordings |
 |---|---|---|---|---|---|---|
-| 1a flight settle `0x4b5d27` | 823 | **823/823** within 1e-6, max 4.8e-7 | 822/823 (max 4.5e-4) | 129/823, p50 1.9e-3, max 2.9e-3 | 693/823, max 8.0e-2 | query_sebastian_1, query_wavehouse_1, takeoff_sebastian_1 |
-| 1d jump settle `0x4d0ce0` | 483 | **483/483**, max 4.8e-7 | 483/483 | 263/483, p95 2.2e-3 | 176/483 | the three above, takeoff_sebastian_2, takeoff_wavehouse_1, takeoff_trestles_1 |
+| 1a flight settle `0x4b5d27` | 823 | **823/823** within 1e-6, max 3.6e-7 | 822/823 (max 4.5e-4) | 129/823, p50 1.9e-3, max 2.9e-3 | 693/823, max 8.0e-2 | query_sebastian_1, query_wavehouse_1, takeoff_sebastian_1 |
+| 1d jump settle `0x4d0ce0` | 483 | **483/483**, max 3.6e-7 | 483/483 | 263/483, p95 2.2e-3 | 176/483 | the three above, takeoff_sebastian_2, takeoff_wavehouse_1, takeoff_trestles_1 |
 | 1e duck settle `0x4ce7cf` | 298 | **298/298**, max 1.2e-7 | 297/298 (max 1.3e-3) | 19/298, p50 1.5e-3 | 279/298 | plan5_duck_sebastian_1 |
 
-The misses of `limits.rs`'s slerp are the dead zone: it moves the rows by up to
+Of 1a's 823 pairs, 693 keep the rows within 1e-6 of record N (*inference*: the dead
+zone), so they test the dead zone and the renormalisation; only the **130** pairs where the rows move (row 1b's frames) test the
+angle path, and the binary's slerp has all 130 as well. The misses of `limits.rs`'s
+slerp are the dead zone: it moves the rows by up to
 `2 acos(0.999999)` = 2.8e-3 rad where the binary leaves them. The f64 dot's misses sit on
 the threshold (dot 0.999998984 against 0.99999899): only the whole f32 chain, with the
 binary's own matrix-to-quaternion conversion, decides them as the game did. **This is
 the "flight-settle suspect" of plan 5: the flight settle is the ordinary settle, and
 the ORACLE-FED `flight_orientation` read is not needed.** The acos table shows only
 at 1e-6: the same chain with a plain `acos` in place of the table gives 822/823 (max
-1.1e-6), 439/483 (max 2.2e-6) and 298/298 (max 1.8e-7) (`check_carried.py`, "game,
+1.1e-6), 438/483 (max 2.2e-6) and 298/298 (max 1.2e-7) (`check_carried.py`, "game,
 plain acos"), so the table is the binary's and the port should keep it.
 
 The engine, by `carried_probe` in replay (record N's rider and controller, N+1's inputs,
@@ -140,9 +145,9 @@ query_wavehouse_1 and takeoff_sebastian_1:
 
 | row | as committed | fixed | oracle reads gone |
 |---|---|---|---|
-| flight body rows (250 pairs) | 250/250 (ORACLE-FED) | 250/250, max 3.6e-7 | `flight_orientation` 250 |
+| flight body rows (250 pairs) | 250/250 (ORACLE-FED) | 250/250, max 1.8e-7 | `flight_orientation` 250 |
 | launch body rows (6) | 6/6 (ORACLE-FED) | 6/6 | `flight_orientation` 6 |
-| `0xe` body rows (147) | 147/147 (ORACLE-FED) | 147/147, max 3.6e-7 | `jump_settle` 147 |
+| `0xe` body rows (147) | 147/147 (ORACLE-FED) | 147/147, max 1.8e-7 | `jump_settle` 147 |
 | `0x07` body rows (298) | 297/298, max 1.3e-3 | 298/298, max 1.2e-7 | - |
 | rider node rows while wiped (2635) | 1343/2635, p95 2.2e-3 | 2601/2635, p95 2.5e-7 | - |
 
@@ -158,7 +163,9 @@ misses (max 0.38 either way) are the pelvis point's own ORACLE-FED and unported 
   renormalised in the slerp): **replace** with `FUN_0059b0d0`+`FUN_0049ece0`,
   `FUN_0049ee20` and `FUN_0049ef10`+`FUN_004d6000` exactly as 1.1, in f32 (the angle:
   `acos` of `((i - 8192) as f32) * (1/8192)` computed in f64 and rounded, the sines in
-  f64 and rounded; `carried_fix.py` section 1). `takeoff.rs:1329` `slerp_game` (f64 dot
+  f64 and rounded, which stands in for the 24-bit FPU's `fsin` and the CRT `acos`
+  (*inference*; the checks below agree to 3.6e-7); `FUN_004d6000` on every result,
+  the early returns included; `carried_fix.py` section 1). `takeoff.rs:1329` `slerp_game` (f64 dot
   over the textbook conversion) then has no caller.
 - `limits.rs:1203-1205`: `node_from_body()` and the node translation first, then the
   settle.
@@ -179,9 +186,11 @@ Read: `0x4d6f50..0x4d6f72`, once per frame before the loop: `sm_clock 0x15dc += 
   instruction in the export reads it at a fixed offset (`grep "0x1824]"` over every
   function: writes only), so it is a one-frame flag for code that reads it through
   another base (*inference*), or for nothing.
-- `0x1828` is written 1 at eleven sites of `FUN_004cf580` (`0x4d20f9..0x4d452d`) and
-  one of `FUN_004d6620` (`0x4d6647`), 0 by the reset (`0x4ca1ee`), and **read** by the board updates `FUN_004b11f0`
-  (`0x4b1205`) and `FUN_004b19e0` (`0x4b1a1d`, with `0x15d8`). Not in the field map.
+- `0x1828` is written 1 at eleven sites of `FUN_004cf580` (`0x4d20f9..0x4d452d`), one of
+  `FUN_004d6620` (`0x4d6647`) and one of `FUN_004da400` (`0x4da67a`); 0 at `0x4da56a`;
+  copied from `AL` at `0x4da4fb`; 0 by the reset (`0x4ca1ee`). It is **read** by the
+  board updates `FUN_004b11f0` (`0x4b1205`) and `FUN_004b19e0` (`0x4b1a1d`, with
+  `0x15d8`) and by `FUN_004d9690` (`0x4d96c2`). Not in the field map.
   None of its writers is ported yet; it matters to the mode-6 lanes.
 - `0x1844` is a byte everywhere (77 writes, 2 reads, all `byte ptr`).
 
@@ -224,7 +233,7 @@ Measured (`check_carried.py`, the one call in plan5_duck_sebastian_1, frame 1647
 |---|---|---|
 | state, base, clip | 5, 5, `0xff` (as recorded) | the same |
 | rows | 1.72 off (`Ry(pi)`) | 4.95e-4 off |
-| momentum | (2.0647, 0, 0.0630) | (0.19486, 0, -0.05542): 5.2e-3 off |
+| momentum | (2.0647, 0, 0.0630) | (0.19486, 0, -0.05542): 5.2e-3 off in x, 5.4e-3 as a distance |
 | `pos.y` | 4.7e-5 off (`pos.y = solved.y`) | 2.5e-4 off (`pos.y - solved.y` = 2.95e-4) |
 | x, z | exact, 9.5e-7 | the same |
 
@@ -262,8 +271,9 @@ Read:
 - `FUN_005778c0(v)` is `0x71c07c := v`. Its callers: the duck's entry `0x4ce63c..0x4ce64c`
   (single player: `0x71c07c + [0x633150]` = +5.0); the crash `FUN_004b0520`
   `0x4b06e6..0x4b0705` (single player: `+ [0x633128]` = +10.0), reached unless
-  `FUN_004db4b0` (player 2) at `0x4b0633`, and **whether or not the crash launches**: the
-  crash row's `0x20` flag (`0x4b061c`) skips only the launch `FUN_004b07c0`;
+  `FUN_004db4b0` (player 2) at `0x4b0633`, and **whether or not the crash launches**: it
+  comes after the `0x20` test (`0x4b061c`) and the launch `FUN_004b07c0` (`0x4b0628`),
+  but that test gates only the launch, not the penalty;
   `FUN_004ed3e0` `0x4ed619` (a computed value; not read).
 - The restart gate `0x5be040..0x5be060` reads `T = [0x71c080] - [0x71c07c]` and
   `[0x71c084]` (EXTRA.md 1.4, LIMITS.md 4.2). TAKEOFF.md 3.5 read `0x71c084 = 1` live.
@@ -273,15 +283,19 @@ None of these words is in the snapshot, so nothing here is checked on a recordin
 **Engine today**: `Timeline::remaining` (`timeline.rs:734`) is `T`, but nothing advances
 it; `infinite` is true in every session (`timeline.rs:786`, `Timeline::from_wave`).
 `takeoff.rs:762` is a TODO; `limits.rs:832` is a comment, placed after the `0x20`
-return, where the binary's penalty is before it. While `infinite` holds, `T` is read
+return, so a penalty put there would miss the crashes that do not launch (the binary
+applies it after the launch, on both branches). While `infinite` holds, `T` is read
 nowhere that changes play, so this is not observable today (*inference* from
 `restart_allowed`, `install` and `stages`, which all test `infinite` first).
 
 **Fix** (`carried_fix.py` section 4, about 40 lines): `Timeline::session_clock(dt,
-frozen)` (`remaining -= dt` unless frozen); `Session::tick` calls it before the wave
+frozen)` (`remaining -= dt` unless frozen; the binary's step is a fixed 1/60 when
+`0x71c088 & 1`, else `dt`, and the session's `dt` is always 1/60, so the two agree in
+the port); `Session::tick` calls it before the wave
 tick with `frozen = mode(N) == 3 || state(N) == 7`; a thread-local penalty (as
-`WAVE_CALL`) that the duck's entry adds 5 to and `crash` adds 10 to (before its `0x20`
-test), which `Session::tick` takes after the final step (cleared before each step, so
+`WAVE_CALL`) that the duck's entry adds 5 to and `crash` adds 10 to (placed before its
+`0x20` return so both branches pay it; the order against the launch does not matter,
+since the launch does not read the clock), which `Session::tick` takes after the final step (cleared before each step, so
 the respawn's rerun does not count it twice) and subtracts from `remaining`. Single
 player only, as the session is.
 
@@ -328,7 +342,7 @@ exact on the duck (row 1e: 298/298; `carried_probe` fixed: 298/298). **Fix**:
 
 | headline | value | from N | from N+1 | script |
 |---|---|---|---|---|
-| flight settle, binary's slerp | 823/823 within 1e-6 | body rows, `0x1960`, `0x1964`, `0xd60`, `0x1838` | `h` | `check_carried.py` 1a |
+| flight settle, binary's slerp | 823/823 within 1e-6 (130 of them move the rows) | body rows, `0x1960`, `0x1964`, `0xd60`, `0x1838` | `h` | `check_carried.py` 1a |
 | flight node before the settle | 130/130 to 8.2e-8 (post-settle 0/130) | body rows | lean `0xd20` (its relax is LIMITS.md 3.2's) | `check_carried.py` 1b |
 | launch frame holds the rows | 16/20 (3 turning, 1 wiped-ride launch = settle 6e-8) | body rows | `h` | `check_carried.py` 1c |
 | jump settle | 483/483 | rows, clock, time | `h` | `check_carried.py` 1d |
