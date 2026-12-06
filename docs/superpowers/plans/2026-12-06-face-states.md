@@ -134,3 +134,15 @@ Ruling in the plan: `engine/<family>.rs` and the registration lines are created 
 **Owns:** the "Errata for other docs" items named in the four RE reports, applied to RIDER_STEP.md, LIMITS.md, TAKEOFF.md, PRIMER.md (Sonnet)
 
 - [ ] Apply each erratum with its proving address; one commit.
+
+---
+
+## Outcome (2026-12-06)
+
+Ported: fturn 0x29, 0x2a, 0x2b, 0x2c (finish line 1 met where recorded); mode 5 (jturn) 0x1d, 0x3e, 0x2f, 0x23 (next state 100 %; position/speed short only on the hand-overs to unported mode 6); 0x07 and 0x56 in takeoff.rs (0x07 meets finish line 1; 0x56 scored only on a forced-entry recording). Cross-family hand-overs 928/928. Soak unported share 14.0 / 9.6 / 8.8 % (Sebastian / Trestles / Wave House; plan 4: 22 / 32 / 29), 91-96 % of it mode 6. Gate baseline: captures/compare/scoreboard-base-plan5b.md. Task C2 was folded into B2 (0x23 shares mode 5's handler); 0x25 left for the air plan.
+
+Carried to the next plan:
+- Mode 6 (FUN_004d48d0: 1, 2, 0xb, 0xc, 0x11, 0x12, 0x25, 0x58, 0x59, 0x5e) — the whole remaining soak gap.
+- Live: the wave-restart gate's closed branch (0x71c084 := 0 with 0x71c07c > 0x71c080); a natural 0x56 entry; the duck dive's clip-end exit (the port lands it under water and crashes 0xc — verify); lane B's J-turn releases in zones 0, 0xc, 7, 0x10, 8, 2, 0xf and the 0x57 exit; lane C's J held along +z in zones 0/5/0xc; Trestles counterparts of the snap/ plan5 files; commit the live drivers.
+- Engine: ride.rs pick 0x30/0x31 omits clip calls (looped F-turn clip never starts in play); 0x1824 never cleared per frame; respawn momentum/y/rows after the duck dive's wave call; +5 s and the clock freeze (EXTRA.md §5); limits.rs slerp lacks the game's dead zone/acos table (flight-settle suspect); duck_settle still separate from limits' settle; final-review M5 (ride.rs store points), M6 (World API), M8 mirror-table half; j_frame_runs_the_clip_swap should check each of 0x29/0x2a.
+- Docs: EXTRA.md:15/38 still say extra.rs; FTURN.md 2.0 "third and fourth copy" wording.
