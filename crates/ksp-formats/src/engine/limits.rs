@@ -13,8 +13,6 @@
 //!
 //! What the snapshot does not hold is read from record N+1 and marked
 //! `ORACLE-FED` (counted, [`ORACLE_READS`]):
-//! - `flight_orientation`: the orientation settle `FUN_004d5bc0` (unread) in
-//!   the launch frame and the flight;
 //! - `duck_ratio`: `FUN_004d9ad0`'s break-segment ratio for `0x47` (the
 //!   run-time table `0x90cd2c` is not recorded);
 //! - `clip_finished`: "the clip has ended" (`FUN_004cd070`) in recordings
@@ -84,7 +82,6 @@ fn chain(state: u32) -> Option<Handler> {
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.
 pub const ORACLE_READS: &[&str] = &[
-    "flight_orientation",
     "duck_ratio",
     "clip_finished",
     "pelvis_bone",
@@ -437,84 +434,135 @@ fn cross(a: V, b: V) -> V {
     ]
 }
 
-/// The unit quaternion `(w, x, y, z)` of rows `m` (row vectors).
+/// `FUN_0059b0d0` then `FUN_0049ece0` (CARRIED.md 1.1): the rows scaled by
+/// `1 / |row 0|` (`|row 0|` = 0 scales by 1), then the quaternion
+/// `(w, x, y, z)`, trace branch first, every operation in f32 in the
+/// binary's order (as `checks/carried/carried_model.py` `quat_game`).
 pub(super) fn rows_quat(m: [V; 3]) -> [f32; 4] {
-    let tr = m[0][0] + m[1][1] + m[2][2];
+    let l = ((m[0][0] * m[0][0] + m[0][1] * m[0][1]) + m[0][2] * m[0][2]).sqrt();
+    let inv = if l == 0.0 { 1.0 } else { 1.0 / l };
+    let m = m.map(|r| r.map(|c| c * inv));
+    let tr = (m[1][1] + m[0][0]) + m[2][2];
     if tr > 0.0 {
-        let s = (tr + 1.0).sqrt() * 2.0;
-        [
-            0.25 * s,
-            (m[1][2] - m[2][1]) / s,
-            (m[2][0] - m[0][2]) / s,
-            (m[0][1] - m[1][0]) / s,
-        ]
-    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
-        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
-        [
-            (m[1][2] - m[2][1]) / s,
-            0.25 * s,
-            (m[0][1] + m[1][0]) / s,
-            (m[2][0] + m[0][2]) / s,
-        ]
-    } else if m[1][1] > m[2][2] {
-        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
-        [
-            (m[2][0] - m[0][2]) / s,
-            (m[0][1] + m[1][0]) / s,
-            0.25 * s,
-            (m[1][2] + m[2][1]) / s,
-        ]
-    } else {
-        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
-        [
-            (m[0][1] - m[1][0]) / s,
-            (m[2][0] + m[0][2]) / s,
-            (m[1][2] + m[2][1]) / s,
-            0.25 * s,
-        ]
+        let s = (tr + 1.0).sqrt();
+        let w = s * 0.5;
+        let s = 0.5 / s;
+        return [
+            w,
+            (m[2][1] - m[1][2]) * s,
+            (m[0][2] - m[2][0]) * s,
+            (m[1][0] - m[0][1]) * s,
+        ];
     }
+    // The largest diagonal `u`, and the two after it `(i6, i4)`.
+    let (mut u, mut i6, mut i4) = (0, 1, 2);
+    if m[0][0] < m[1][1] {
+        (u, i6, i4) = (1, 2, 0);
+    }
+    if m[u][u] < m[2][2] {
+        (u, i6, i4) = (2, 0, 1);
+    }
+    let mut s = (((m[u][u] - m[i6][i6]) - m[i4][i4]) + 1.0).sqrt();
+    let mut c = [0.0f32; 3];
+    c[u] = s * 0.5;
+    if s != 0.0 {
+        s = 0.5 / s;
+    }
+    c[i6] = (m[i6][u] + m[u][i6]) * s;
+    c[i4] = (m[i4][u] + m[u][i4]) * s;
+    [(m[i4][i6] - m[i6][i4]) * s, c[0], c[1], c[2]]
 }
 
-/// The rows of unit quaternion `q`.
+/// `FUN_0049ee20`: the rows of quaternion `q` (`(w, x, y, z)`), f32, with
+/// `x2 = x + x` (and `y2`, `z2`), as `carried_model.py` `rows_game`.
 pub(super) fn quat_rows(q: [f32; 4]) -> [V; 3] {
     let [w, x, y, z] = q;
+    let (x2, y2, z2) = (x + x, y + y, z + z);
+    let (wx2, xx2) = (x2 * w, x2 * x);
     [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y + w * z),
-            2.0 * (x * z - w * y),
-        ],
-        [
-            2.0 * (x * y - w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z + w * x),
-        ],
-        [
-            2.0 * (x * z + w * y),
-            2.0 * (y * z - w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
+        [1.0 - (z2 * z + y2 * y), y2 * x - z2 * w, z2 * x + y2 * w],
+        [y2 * x + z2 * w, 1.0 - (z2 * z + xx2), z2 * y - wx2],
+        [z2 * x - y2 * w, z2 * y + wx2, 1.0 - (y2 * y + xx2)],
     ]
 }
 
-/// Spherical interpolation along the shorter arc, renormalised.
-fn slerp(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
-    let mut b = b;
-    let mut d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    if d < 0.0 {
-        b = b.map(|c| -c);
-        d = -d;
+/// `0x632f84` (0x3f7fffef): above this dot the slerp returns its start.
+const SLERP_DEAD: f32 = 0.999_999;
+/// `0x632f80`: below this angle the slerp returns its start.
+const SLERP_MIN_ANGLE: f32 = 1e-7;
+/// `0x62e2d0`: the table index's scale (`__ftol((d + 1) * -8192)`).
+const SLERP_INDEX: f32 = -8192.0;
+/// `0x633004`: the table's step (1/8192).
+const ACOS_STEP: f32 = 1.0 / 8192.0;
+
+/// The table `0x6d21c8` as `FUN_004a35a0` (`0x4a35b4..0x4a35db`) builds
+/// it: `table[i] = acos((i - 0x2000) * [0x633004])` for `i = 0..=0x4000`
+/// (FILD, FMUL, the CRT `acos`, FSTP f32). The CRT `acos` on the 24-bit
+/// FPU is taken as f64 `acos` rounded to f32 (*inference*, CARRIED.md 1.5;
+/// the checks agree to 3.6e-7).
+fn acos_table() -> &'static [f32] {
+    static TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..=0x4000i32)
+            .map(|i| f64::from((i - 0x2000) as f32 * ACOS_STEP).acos() as f32)
+            .collect()
+    })
+}
+
+/// `FUN_0049ef10(out, a, b, u)` (`0x49efb2..0x49f1fd`), the game's slerp,
+/// no normalisation (CARRIED.md 1.1):
+/// 1. `d = ((a0 b0 + b3 a3) + b2 a2) + b1 a1`; above 0.999999 the start,
+///    before any sign flip;
+/// 2. `d < 0`: `d := min(-d, 1)`, `b := -b`;
+/// 3. the angle `table[-__ftol((d + 1) * -8192)]`;
+/// 4. below 1e-7 the start;
+/// 5. `out = b k1 + k0 a`, `k0 = sin((1 - u) th) / sin th`,
+///    `k1 = sin(th u) / sin th` (`fsin` as f64 `sin` rounded, *inference*).
+pub(super) fn slerp_raw(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
+    let mut d = ((a[0] * b[0] + b[3] * a[3]) + b[2] * a[2]) + b[1] * a[1];
+    if d > SLERP_DEAD {
+        return a;
     }
-    let (k0, k1) = if d > 0.9999 {
-        (1.0 - u, u)
-    } else {
-        let th = d.acos();
-        let s = th.sin();
-        (((1.0 - u) * th).sin() / s, (u * th).sin() / s)
-    };
-    let r = [0, 1, 2, 3].map(|i| k0 * a[i] + k1 * b[i]);
-    let l = r.iter().map(|c| c * c).sum::<f32>().sqrt();
-    r.map(|c| c / l)
+    let mut b = b;
+    // 0x49efe5..0x49eff4: the flip is skipped only when `d >= 0`.
+    if !(d >= 0.0) {
+        d = -d;
+        if d > 1.0 {
+            d = 1.0;
+        }
+        b = b.map(|c| -c);
+    }
+    // `__ftol` truncates toward zero; the table is read backwards from
+    // `0x6d21c8`, so the entry is `-i`.
+    let i = ((d + 1.0) * SLERP_INDEX) as i32;
+    let table = acos_table();
+    let th = table[(-i).clamp(0, table.len() as i32 - 1) as usize];
+    if th.abs() < SLERP_MIN_ANGLE {
+        return a;
+    }
+    let sin = |v: f32| f64::from(v).sin() as f32;
+    let inv = 1.0 / sin(th);
+    let k0 = sin((1.0 - u) * th) * inv;
+    let k1 = sin(th * u) * inv;
+    [0, 1, 2, 3].map(|j| b[j] * k1 + k0 * a[j])
+}
+
+/// `FUN_004d6000` (`0x4d6000..0x4d6027`): `s = ((q0 q0 + q1 q1) + q2 q2) +
+/// q3 q3`; when `s > 9.9999994e-11`, `q *= 1 / sqrt(s)`.
+pub(super) fn norm_quat(q: [f32; 4]) -> [f32; 4] {
+    let s = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+    if s > 9.999_999_4e-11 {
+        let k = 1.0 / s.sqrt();
+        return q.map(|c| k * c);
+    }
+    q
+}
+
+/// The settle's slerp: `FUN_0049ef10` then `FUN_004d6000`, which
+/// `FUN_004d5bc0` calls (`0x4d5f63`) on whatever the slerp returned, its
+/// two early returns included (`carried_model.py` `slerp_game`).
+pub(super) fn slerp(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
+    norm_quat(slerp_raw(a, b, u))
 }
 
 /// A controller time as the pose samples it: wrapped for a looped clip
@@ -1200,9 +1248,11 @@ impl Sim<'_> {
         let lean = self.f(p::LEAN);
         let lean = (-lean * self.f(p::LEAN_RATE)) * h + lean;
         self.set_f(p::LEAN, lean);
-        self.flight_orientation();
+        // 0x4b5cfe: the node takes the rows before the settle (0x4b5d27,
+        // CARRIED.md 1.3).
         self.node_from_body();
         self.node_t = new_pos;
+        self.flight_settle(false);
     }
 
     /// `FUN_004d5bc0(up, h, which)`: the orientation settle (LIMITS.md 3.6).
@@ -1224,10 +1274,13 @@ impl Sim<'_> {
         } else {
             normalize(rv(&self.pl, p::NORMAL))
         };
+        // `0x4d5d4c..`: the binary's sum orders.
         let f = r[2];
-        let fp = normalize(sub(f, mul(t, dot(f, t))));
+        let d = (f[0] * t[0] + t[1] * f[1]) + t[2] * f[2];
+        let fp = normalize(sub(f, mul(t, d)));
         if !up {
-            let d = dot(t, rv(&self.pl, p::SOLVED_COPY_PREV));
+            let c = rv(&self.pl, p::SOLVED_COPY_PREV);
+            let d = (t[0] * c[0] + t[1] * c[1]) + t[2] * c[2];
             if d < SETTLE_TURN {
                 clock = h;
             }
@@ -1238,26 +1291,14 @@ impl Sim<'_> {
         quat_rows(slerp(rows_quat(r), rows_quat(target), u))
     }
 
-    /// `FUN_004d5bc0`, the orientation settle after a launch
-    /// (`0x4b5d27`: `up` = 0, `which` = 1, the body): the body rows are
-    /// record N+1's (also in the launch frame); without it (play) they are
-    /// held. [`Sim::settle`] is the same routine, but on the flight it does
-    /// not match: against record N+1 over 1615 flight frames it is off by
-    /// p50 1.6e-3 (max 3.0e-2) where holding is exact at p50 (p95 1.0e-2,
-    /// max 8.0e-2); the rows the flight hands it are not traced.
-    pub(super) fn flight_orientation(&mut self) {
-        let Some(o) = self.oracle() else {
-            note("unported:flight orientation (FUN_004d5bc0)");
-            return;
-        };
-        note("oracle:flight_orientation");
-        let ob = &o.raw_body;
-        let o_rows = [
-            rv(ob, b::ORIENTATION), // ORACLE-FED: flight_orientation
-            rv(ob, b::ORIENTATION + 16),
-            rv(ob, b::ORIENTATION + 32),
-        ];
-        self.set_rows(o_rows);
+    /// `FUN_004d5bc0(up, h, [0x669f48])` (`which` = 1): the settle on the
+    /// body rows, written back to the body. Its callers: the wipe-out
+    /// flight `0x4b5d27` (`up` = 0), the duck dive `0x4ce7cf` and the jump
+    /// `0x4d0ce0` (`up` = 1; the jump's `which & 4` copy is the body's own
+    /// rows), mode 6 `0x4d56eb` (`up` = 1). CARRIED.md 1.
+    pub(super) fn flight_settle(&mut self, up: bool) {
+        let rows = self.settle(up, self.rows());
+        self.set_rows(rows);
     }
 
     /// `FUN_004b0110` and `FUN_004cbf80`: the respawn (LIMITS.md 4.1).
@@ -2068,6 +2109,74 @@ mod tests {
         assert!(offsets.len() > 10, "{offsets:?}");
         assert!(exact * 2 > offsets.len(), "{offsets:?}");
         assert!(offsets.iter().all(|d| (0..=5).contains(d)), "{offsets:?}");
+    }
+
+    /// CARRIED.md 1: the settle's quaternion chain (`FUN_0059b0d0`,
+    /// `FUN_0049ef10`, `FUN_004d6000`, `FUN_0049ee20`) is
+    /// `checks/carried/carried_model.py`'s to the bit, and the flight settle
+    /// (`0x4b5d27`, no oracle read) gives record N+1's body rows.
+    #[test]
+    fn settle_matches_account() {
+        // Generated by carried_model.py (quat_game, slerp_game, rows_game).
+        let cases: [([V; 3], [V; 3], f32, [f32; 4], [f32; 4], [V; 3]); 7] = [
+            ([[f32::from_bits(0x3f7490ef), f32::from_bits(0x3d707abd), f32::from_bits(0xbe944a51)], [f32::from_bits(0x00000000), f32::from_bits(0x3f7ae5a5), f32::from_bits(0x3e4b6ff9)], [f32::from_bits(0x3e974e6d), f32::from_bits(0xbe4259e6), f32::from_bits(0x3f6fb0ed)]], [[f32::from_bits(0x3f7490ef), f32::from_bits(0x00000000), f32::from_bits(0xbe974e6d)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3e974e6d), f32::from_bits(0x00000000), f32::from_bits(0x3f7490ef)]], f32::from_bits(0x3f000000), [f32::from_bits(0x3f7bdc5f), f32::from_bits(0xbdca29ba), f32::from_bits(0xbe18429b), f32::from_bits(0xbc746e7d)], [f32::from_bits(0x3f7ccf1e), f32::from_bits(0xbd4a6a7d), f32::from_bits(0xbe18d55b), f32::from_bits(0xbbf4bccb)], [[f32::from_bits(0x3f7490ee), f32::from_bits(0x3cf1afda), f32::from_bits(0xbe968ceb)], [f32::from_bits(0x30800000), f32::from_bits(0x3f7eb898), f32::from_bits(0x3dcc7578)], [f32::from_bits(0x3e974e6d), f32::from_bits(0xbdc353b6), f32::from_bits(0x3f735826)]]),
+            ([[f32::from_bits(0xbf79b463), f32::from_bits(0xbb8aa7ed), f32::from_bits(0xbe61a6e6)], [f32::from_bits(0xbdbc51ad), f32::from_bits(0x3f6a9d17), f32::from_bits(0x3ec761d7)], [f32::from_bits(0x3e4d1d10), f32::from_bits(0x3eccda91), f32::from_bits(0xbf64f19c)]], [[f32::from_bits(0xbf7890b7), f32::from_bits(0x00000000), f32::from_bits(0xbe74fdc7)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3e74fdc7), f32::from_bits(0x00000000), f32::from_bits(0xbf7890b7)]], f32::from_bits(0x3d088880), [f32::from_bits(0xbddd6186), f32::from_bits(0xbcca788d), f32::from_bits(0x3f791055), f32::from_bits(0x3e4fbf2d)], [f32::from_bits(0xbdde62d0), f32::from_bits(0xbcc3d014), f32::from_bits(0x3f7967b3), f32::from_bits(0x3e48ea49)], [[f32::from_bits(0xbf79aba4), f32::from_bits(0xbb81dfe8), f32::from_bits(0xbe62430e)], [f32::from_bits(0xbdb6a6b6), f32::from_bits(0x3f6bff40), f32::from_bits(0x3ec114dc)], [f32::from_bits(0x3e4f0d56), f32::from_bits(0x3ec665ac), f32::from_bits(0xbf6640ac)]]),
+            ([[f32::from_bits(0x3e81420e), f32::from_bits(0x3e8516cc), f32::from_bits(0x3f6e9a1d)], [f32::from_bits(0xbf37a4a6), f32::from_bits(0x3f325b5f), f32::from_bits(0x00000000)], [f32::from_bits(0xbf263c51), f32::from_bits(0xbf2b29a0), f32::from_bits(0x3eb986f5)]], [[f32::from_bits(0x3eb986f5), f32::from_bits(0x00000000), f32::from_bits(0x3f6e9a1d)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0xbf6e9a1d), f32::from_bits(0x00000000), f32::from_bits(0x3eb986f5)]], f32::from_bits(0x3f800000), [f32::from_bits(0x3f429b73), f32::from_bits(0xbe6128c8), f32::from_bits(0x3f052351), f32::from_bits(0xbea48ea6)], [f32::from_bits(0x3f534932), f32::from_bits(0x00000000), f32::from_bits(0x3f108c69), f32::from_bits(0x00000000)], [[f32::from_bits(0x3eb986f4), f32::from_bits(0x00000000), f32::from_bits(0x3f6e9a1e)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0xbf6e9a1e), f32::from_bits(0x00000000), f32::from_bits(0x3eb986f4)]]),
+            ([[f32::from_bits(0x3f7ffcb9), f32::from_bits(0x36a7c4f4), f32::from_bits(0xbc23d656)], [f32::from_bits(0x00000000), f32::from_bits(0x3f7ffffe), f32::from_bits(0x3a03126e)], [f32::from_bits(0x3c23d657), f32::from_bits(0xba0310c0), f32::from_bits(0x3f7ffcb7)]], [[f32::from_bits(0x3f7ffcb9), f32::from_bits(0x00000000), f32::from_bits(0xbc23d657)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3c23d657), f32::from_bits(0x00000000), f32::from_bits(0x3f7ffcb9)]], f32::from_bits(0x3ecccccd), [f32::from_bits(0x3f7fff2e), f32::from_bits(0xb9831203), f32::from_bits(0xbba3d6dc), f32::from_bits(0xb5a7c57e)], [f32::from_bits(0x3f7fff2e), f32::from_bits(0xb9831203), f32::from_bits(0xbba3d6dc), f32::from_bits(0xb5a7c57e)], [[f32::from_bits(0x3f7ffcb9), f32::from_bits(0x36a7c4f4), f32::from_bits(0xbc23d655)], [f32::from_bits(0xaa800000), f32::from_bits(0x3f7ffffe), f32::from_bits(0x3a03126e)], [f32::from_bits(0x3c23d657), f32::from_bits(0xba0310c0), f32::from_bits(0x3f7ffcb7)]]),
+            ([[f32::from_bits(0x3f43ccb3), f32::from_bits(0x00000000), f32::from_bits(0xbf24eb73)], [f32::from_bits(0x3ec56654), f32::from_bits(0xbf4d17bf), f32::from_bits(0x3eea5c78)], [f32::from_bits(0xbf041fd7), f32::from_bits(0xbf193578), f32::from_bits(0xbf1cdd15)]], [[f32::from_bits(0x3f43ccb3), f32::from_bits(0x00000000), f32::from_bits(0xbf24eb73)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3f24eb73), f32::from_bits(0x00000000), f32::from_bits(0x3f43ccb3)]], f32::from_bits(0x3e800000), [f32::from_bits(0xbe97a835), f32::from_bits(0x3f643616), f32::from_bits(0x3ddd6fc5), f32::from_bits(0xbea69b72)], [f32::from_bits(0xbf0e512e), f32::from_bits(0x3f41d886), f32::from_bits(0x3e4fcc97), f32::from_bits(0xbe8d84b8)], [[f32::from_bits(0x3f43ccb4), f32::from_bits(0x33800000), f32::from_bits(0xbf24eb72)], [f32::from_bits(0x3f1d58fe), f32::from_bits(0xbe995c3c), f32::from_bits(0x3f3acf4a)], [f32::from_bits(0xbe459842), f32::from_bits(0xbf743f00), f32::from_bits(0xbe6a97c8)]]),
+            ([[f32::from_bits(0xbf08eee4), f32::from_bits(0x3e1081c3), f32::from_bits(0x3f5542c3)], [f32::from_bits(0xbd9c27a1), f32::from_bits(0xbf7d7026), f32::from_bits(0x3df3325a)], [f32::from_bits(0x3f576aa4), f32::from_bits(0x00000000), f32::from_bits(0x3f0a5140)]], [[f32::from_bits(0xbed51133), f32::from_bits(0x00000000), f32::from_bits(0x3f68c7b7)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0xbf68c7b7), f32::from_bits(0x00000000), f32::from_bits(0xbed51133)]], f32::from_bits(0x3f19999a), [f32::from_bits(0xbd7e4538), f32::from_bits(0x3ef4d9db), f32::from_bits(0x3d0ae896), f32::from_bits(0x3f60192f)], [f32::from_bits(0xbef1f21d), f32::from_bits(0x3e8f86b1), f32::from_bits(0xbf28ce9a), f32::from_bits(0x3f035c85)], [[f32::from_bits(0xbecade88), f32::from_bits(0x3dec10e4), f32::from_bits(0x3f692ff0)], [f32::from_bits(0xbf5aca8e), f32::from_bits(0x3ea1e8fa), f32::from_bits(0xbed2d562)], [f32::from_bits(0xbeabc8b3), f32::from_bits(0xbf71103b), f32::from_bits(0xbcdb7040)]]),
+            ([[f32::from_bits(0x3f7fffde), f32::from_bits(0x368637b2), f32::from_bits(0xbb031258)], [f32::from_bits(0x00000000), f32::from_bits(0x3f7fffde), f32::from_bits(0x3b031269)], [f32::from_bits(0x3b031269), f32::from_bits(0xbb031258), f32::from_bits(0x3f7fffbc)]], [[f32::from_bits(0x3f800000), f32::from_bits(0x00000000), f32::from_bits(0x80000000)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x3f800000)]], f32::from_bits(0x3f000000), [f32::from_bits(0x3f7ffff0), f32::from_bits(0xba83126a), f32::from_bits(0xba83126a), f32::from_bits(0xb58637bb)], [f32::from_bits(0x3f7ffff0), f32::from_bits(0xba83126a), f32::from_bits(0xba83126a), f32::from_bits(0xb58637bb)], [[f32::from_bits(0x3f7fffde), f32::from_bits(0x368637b4), f32::from_bits(0xbb031259)], [f32::from_bits(0x2a800000), f32::from_bits(0x3f7fffde), f32::from_bits(0x3b03126b)], [f32::from_bits(0x3b03126b), f32::from_bits(0xbb031259), f32::from_bits(0x3f7fffbd)]]),
+        ];
+        for (i, (r, t, u, qa, q, out)) in cases.iter().enumerate() {
+            assert_eq!(rows_quat(*r).map(f32::to_bits), qa.map(f32::to_bits), "case {i} quat");
+            let got = slerp(rows_quat(*r), rows_quat(*t), *u);
+            assert_eq!(got.map(f32::to_bits), q.map(f32::to_bits), "case {i} slerp");
+            let rows = quat_rows(got);
+            assert_eq!(rows.map(|v| v.map(f32::to_bits)), out.map(|v| v.map(f32::to_bits)), "case {i} rows");
+        }
+        // The table: FUN_004a35a0's ends and middle.
+        let table = acos_table();
+        assert_eq!(table.len(), 0x4001);
+        assert_eq!(table[0x2000], std::f32::consts::FRAC_PI_2);
+        assert_eq!(table[0x4000], 0.0);
+        assert_eq!(table[0], std::f32::consts::PI);
+        // The flight (steer_mode 8) on two recordings: record N's rows and
+        // clock, N+1's `h`; nothing of N+1's rider is read for the rows.
+        let (mut n, mut good, mut worst) = (0usize, 0usize, 0f32);
+        for name in ["query_sebastian_1.snap", "takeoff_sebastian_1.snap"] {
+            let Some((mut setups, v)) = load(name) else {
+                return;
+            };
+            for w in v.windows(2) {
+                let (a, b) = (&w[0], &w[1]);
+                let (pa, pb) = (&a.rider.raw_player, &b.rider.raw_player);
+                if !consecutive(a, b)
+                    || ru(pa, p::MODE_COPY) != 3
+                    || ru(pa, p::STEER_MODE) != 8
+                    || ru(pb, p::STEER_MODE) != 8
+                {
+                    continue;
+                }
+                let setup = setups.get(b);
+                let next = predict(setup, a, b, false);
+                let e = (0..3)
+                    .flat_map(|r| {
+                        let (x, y) = (
+                            rv(&next.raw_body, b::ORIENTATION + 16 * r),
+                            rv(&b.rider.raw_body, b::ORIENTATION + 16 * r),
+                        );
+                        (0..3).map(move |c| (x[c] - y[c]).abs())
+                    })
+                    .fold(0f32, f32::max);
+                n += 1;
+                worst = worst.max(e);
+                if e <= 1e-6 {
+                    good += 1;
+                }
+            }
+        }
+        assert!(n > 600, "{n} flight pairs");
+        assert_eq!(good, n, "{good} of {n} within 1e-6, worst {worst}");
     }
 
     #[test]

@@ -22,9 +22,6 @@
 //! - `clip_finished` (limits.rs's): "the clip has ended" in states 4, 2 and
 //!   `0xe` when there is no controller to read (no `timers` region and no
 //!   clip set in view, TAKEOFF.md 3.6);
-//! - `jump_settle`: the orientation settle `FUN_004d5bc0(1, h, 1)` of the
-//!   jump's board update; without record N+1 the ported settle
-//!   (`Sim::settle`, the routine the wipe-out uses) runs instead.
 //!
 //! The duck dive's wave call (EXTRA.md 1.4) asks for the wave restart; the
 //! session's clock gate decides it ([`hold_restart_gate`], default open,
@@ -111,7 +108,7 @@ const SLERP_MIN_ANGLE: f32 = 1e-7;
 
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.
-pub const ORACLE_READS: &[&str] = &["jump_settle"];
+pub const ORACLE_READS: &[&str] = &[];
 
 /// Player-object offsets of the take-off words (FIELD_MAP.md).
 pub(super) mod t {
@@ -1277,24 +1274,10 @@ impl Sim<'_> {
         // the clock and time are `0x1960`/`0x1964` for every `which` (the
         // jump's entry sets them to 0 and 1), so the wipe-out's settle
         // (`Sim::settle`, `which` = 2, the rider node) is the same routine.
-        // With record N+1 the rows are still its (the scoreboard keeps its
-        // reference); without (play), the ported settle toward the world up.
-        // Measured against record N+1 over the 508 `0xe` frames of the nine
-        // query/takeoff files: p50 8.1e-7, p95 2.2e-3, max 2.5e-3 (holding
-        // the rows: p50 1.6e-2, max 9.0e-2).
-        if let Some(o) = self.world.oracle {
-            note("oracle:jump_settle");
-            let ob = &o.raw_body;
-            let o_rows = [
-                rv(ob, b::ORIENTATION), // ORACLE-FED: jump_settle
-                rv(ob, b::ORIENTATION + 16),
-                rv(ob, b::ORIENTATION + 32),
-            ];
-            self.set_rows(o_rows);
-        } else {
-            let rows = self.settle(true, self.rows());
-            self.set_rows(rows);
-        }
+        // The `which & 4` copy (`FUN_0048f4b0`) writes the body's own rows.
+        // With the game's slerp: 483/483 `0xe` pairs within 1e-6 of record
+        // N+1 (CARRIED.md 1.4, row 1d), so no oracle read.
+        self.flight_settle(true);
         // The body and the board node go to `p` (`0x4b5653..`), no offset.
         wv(&mut self.bd, b::POSITION, at);
         self.jump_node = true;

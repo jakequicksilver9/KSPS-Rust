@@ -1315,8 +1315,10 @@ impl Sim<'_> {
                         // it launched (steer_mode 8, `0x4b2d56`), else it
                         // goes on along the general path, now wiped.
                         if self.crash(code) {
+                            // The launch frame keeps the rows: the general
+                            // board update FUN_004b2480 calls no settle
+                            // (CARRIED.md 1.3).
                             self.node_kept = true;
-                            self.flight_orientation();
                             return;
                         }
                     }

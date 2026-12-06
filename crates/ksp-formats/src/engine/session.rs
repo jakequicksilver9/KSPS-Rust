@@ -15,10 +15,6 @@
 //! path takes its port's own prediction where it has one, else holds the
 //! value it had; every firing is a note ([`Session::notes`]):
 //!
-//! - `flight_orientation` (`FUN_004d5bc0` in the flight): rows held;
-//!   `unported:flight orientation (FUN_004d5bc0)`.
-//! - `jump_settle` (the `0xe` settle, `FUN_004d5bc0`): the ported settle
-//!   (`Sim::settle` toward the world up), no note.
 //! - `duck_ratio` (`0x47`): the previous ratio held (the break-segment
 //!   table it comes from is built by the wave's breaking code, not ported),
 //!   0.8 before the first (FITTED: the clamp, far from every segment);
