@@ -1405,6 +1405,11 @@ impl Sim<'_> {
         } else {
             wb(&mut self.pl, p::OK2, 0);
         }
+        // State 7: the point's y may not exceed the RK4 y
+        // (`0x4b4b2e..0x4b4b4e`, EXTRA.md 1.5 item 6).
+        if state == 7 && local[1] > pos[1] {
+            local[1] = pos[1];
+        }
 
         // The node mirror (the board node is rebuilt from the body below),
         // the direct position write, then the lean.
@@ -1776,13 +1781,25 @@ impl Sim<'_> {
         let mut l74 = 1.0f32;
         let mut l60 = 1.0f32;
         let bl = zone == 0xa || (zone == 9 && !self.marker28_below());
-        if mode == 4 {
+        if state == 7 {
+            // The duck dive (`0x4b3297`/`0x4b3328`, before the mode-4 test;
+            // EXTRA.md 1.5 item 4): `mom += 4 h f`, its part along `f` capped
+            // at 4; no keel, no drag. The force is not integrated.
+            use super::takeoff::{DUCK_CAP, DUCK_PUSH};
+            let fl = rv(&self.pl, p::FORWARD_LOCAL);
+            let mut mo = add(self.momentum(), mul(fl, DUCK_PUSH * h));
+            let d = dot(mo, fl);
+            if d > DUCK_CAP {
+                mo = add(mo, mul(fl, DUCK_CAP - d));
+            }
+            wv(&mut self.bd, b::MOMENTUM, mo);
+            l74 = 0.0;
+            l60 = 0.0;
+        } else if mode == 4 {
             // `0x668310`, `0x668314`: 5, doubled when `bl` (TAKEOFF.md 4).
             let k = if bl { 10.0 } else { 5.0 };
             l74 = k;
             l60 = k;
-        } else if state == 7 {
-            note("unported:state-7 keel");
         } else if state == 0x57 || zone == 7 {
             note("unported:zone-7 keel");
         } else if bl {

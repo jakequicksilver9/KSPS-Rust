@@ -392,3 +392,268 @@ fn oracle_fed_reads_are_listed() {
     assert!(ORACLE_READS.iter().all(|r| all.contains(r)));
     let _ = b::MASS;
 }
+
+// ---------------------------------------------------------------------------
+// The duck dive 0x07 and the late take-off 0x56 (EXTRA.md sections 1, 2)
+// ---------------------------------------------------------------------------
+
+/// `load`, looking in `captures/compare/snap` and then `captures/compare`
+/// (the plan-5 extra recordings are not in the scoreboard's set).
+fn load_any(name: &str) -> Option<(Setups, Vec<Frame>)> {
+    if crate::engine::testdata::snap_dir().join(name).exists() {
+        return load(name);
+    }
+    load(&format!("../{name}"))
+}
+
+fn clip_of(r: &RiderState) -> u16 {
+    u16_at(&r.raw_player, 0x210)
+}
+
+/// The state-7 board update on plan5_duck_sebastian_1 (EXTRA.md 1.5, 1.6):
+/// the momentum is the account's formula exactly, x/z the RK4's, y never
+/// above the RK4's, no crash and no lip; each step against the record.
+/// The wave call's frame respawns the rider (state 5, clip `0xff`, x/z at
+/// the respawn point of record N+1's wave).
+#[test]
+fn duck_dive_board_update_skips() {
+    let Some((mut setups, v)) = load_any("plan5_duck_sebastian_1.snap") else {
+        return;
+    };
+    hold_restart_gate(true);
+    let (mut pairs, mut calls, mut rows_off) = (0, 0, 0);
+    let mut worst = 0.0f32;
+    for w in v.windows(2) {
+        let (a, bf) = (&w[0], &w[1]);
+        if a.rider.state != 7 || bf.frame != a.frame + 1 || a.timers.is_none() {
+            continue;
+        }
+        let setup = setups.get(bf).clone();
+        let _ = take_wave_call();
+        let (n, _) = advance(&setup, &a.rider, a.timers.as_deref(), a, bf);
+        assert_eq!(n.state, bf.rider.state, "{}: state", bf.frame);
+        assert_eq!(clip_of(&n), clip_of(&bf.rider), "{}: clip", bf.frame);
+        if n.state == 5 {
+            assert!(take_wave_call(), "{}: the wave call", bf.frame);
+            calls += 1;
+            let (p, q) = (n.body_pos, bf.rider.body_pos);
+            assert!(
+                (p[0] - q[0]).abs() < 1e-4 && (p[2] - q[2]).abs() < 1e-4,
+                "{}: respawn {p:?} {q:?}",
+                bf.frame
+            );
+            continue;
+        }
+        assert!(!take_wave_call());
+        pairs += 1;
+        let h = if bf.h > 0.0 { bf.h } else { a.h };
+        // The momentum: `mom += 4 h f`, capped at 4 along `f`.
+        let fl = rv(&a.rider.raw_player, p::FORWARD_LOCAL);
+        let mut mo = add(a.rider.momentum, mul(fl, 4.0 * h));
+        let d = dot(mo, fl);
+        if d > 4.0 {
+            mo = add(mo, mul(fl, 4.0 - d));
+        }
+        assert_eq!(n.momentum, mo, "{}: momentum", bf.frame);
+        assert_eq!(n.momentum, bf.rider.momentum, "{}: momentum", bf.frame);
+        // x/z: the RK4's; y at most the RK4's.
+        let rk = add(a.rider.body_pos, mul(a.rider.momentum, h / rf(&a.rider.raw_body, b::MASS)));
+        assert!((n.body_pos[0] - rk[0]).abs() < 1e-5, "{}: x", bf.frame);
+        assert!((n.body_pos[2] - rk[2]).abs() < 1e-5, "{}: z", bf.frame);
+        assert!(n.body_pos[1] <= rk[1] + 1e-6, "{}: y", bf.frame);
+        worst = worst.max(dist(n.body_pos, bf.rider.body_pos));
+        assert_eq!(rb(&n.raw_player, p::WIPED), 0, "{}: no crash test", bf.frame);
+        // The rows: the settle with the game's slerp alone.
+        let (r0, r1) = (rv(&n.raw_body, b::ORIENTATION), rv(&bf.rider.raw_body, b::ORIENTATION));
+        let (s0, s1) = (rv(&n.raw_body, b::ORIENTATION + 32), rv(&bf.rider.raw_body, b::ORIENTATION + 32));
+        if dist(r0, r1).max(dist(s0, s1)) > 1e-5 {
+            rows_off += 1;
+        }
+    }
+    assert!(pairs > 250 && calls >= 1, "{pairs} pairs, {calls} calls");
+    assert!(worst < 0.02, "position {worst}");
+    // EXTRA.md 1.6: one frame of 298 is a dead-zone decision at x87
+    // precision.
+    assert!(rows_off <= 2, "{rows_off} frames with rows off by > 1e-5");
+}
+
+/// The wave call asks for the restart; with the session's gate shut
+/// (`remaining < 0`, finite time) the rider stays in 7, `0xf9` plays on,
+/// and its end leaves by the clip-end exit into state 5 in the same frame
+/// (EXTRA.md 1.4).
+#[test]
+fn duck_dive_restart_respects_clock_gate() {
+    let Some((mut setups, v)) = load_any("plan5_duck_sebastian_1.snap") else {
+        return;
+    };
+    let i = v
+        .windows(2)
+        .position(|w| w[0].rider.state == 7 && w[1].rider.state == 5 && w[1].frame == w[0].frame + 1)
+        .expect("a wave call");
+    let (a, bf) = (&v[i], &v[i + 1]);
+    let setup = setups.get(bf).clone();
+
+    // The timeline's own gate: finite time run out refuses the restart.
+    let mut tl = crate::engine::timeline::Timeline::from_wave(
+        &[&setup],
+        &bf.wave,
+        crate::engine::timeline::Rolls::Lcg(1),
+    )
+    .expect("timeline");
+    tl.infinite = false;
+    tl.remaining = -1.0;
+    let before = tl.clock;
+    tl.next_wave(None);
+    assert_eq!(tl.clock, before, "the restart ran with the gate shut");
+
+    hold_restart_gate(false);
+    let _ = take_wave_call();
+    let (n, t) = advance(&setup, &a.rider, a.timers.as_deref(), a, bf);
+    assert!(!take_wave_call());
+    assert_eq!(n.state, 7);
+    assert_eq!(clip_of(&n), 0xf9);
+    // A later pass with the gate still shut: no call again, still 7.
+    let (n2, _) = advance(&setup, &n, t.as_deref(), bf, bf);
+    assert!(!take_wave_call());
+    assert_eq!((n2.state, clip_of(&n2)), (7, 0xf9));
+    // 0xf9 ends (record N's controller run to its end): the clip-end exit,
+    // and state 5 runs in the same frame without its entry.
+    let mut tm = a.timers.clone().expect("timers");
+    let mut tr = Track::read(&tm).expect("controller");
+    assert_eq!(clip_of(&a.rider), 0xf9);
+    tr.time = tr.end;
+    tr.elapsed = tr.end;
+    tr.write(&mut tm);
+    let (n, t) = advance(&setup, &a.rider, Some(&tm), a, bf);
+    hold_restart_gate(true);
+    assert!(!take_wave_call());
+    // The rider is under the wave here (the state-7 y bound): state 5's
+    // board update then runs the crash test, zone 0 -> code 0xc. The
+    // crash writes neither the clip nor the base, so the exit shows.
+    assert!(
+        n.state == 5 || (n.state == 0x54 && ru(&n.raw_player, p::CRASH_CODE) == 0xc),
+        "{:#x}",
+        n.state
+    );
+    assert_eq!(ru(&n.raw_player, p::BASE_STATE), 5);
+    assert_eq!(clip_of(&n), 0xff);
+    assert_eq!(u16_at(&n.raw_player, t::CLIP2), 0x59);
+    let tr = track(&t);
+    assert_eq!(tr.flags & 4, 0, "0xff once, not looped");
+    assert_eq!(tr.blend, 0.3);
+
+    // The gate open: the respawn.
+    let (n, _) = advance(&setup, &a.rider, a.timers.as_deref(), a, bf);
+    assert!(take_wave_call());
+    assert_eq!((n.state, clip_of(&n)), (5, 0xff));
+}
+
+/// The stand-up's late branch clears done: `0x56`'s entry runs in the same
+/// frame (EXTRA.md 2.1), and clip `0x151`'s end crashes with code `0xc`
+/// into the wipe-out in the same frame (2.2). EXTRA.md says no recording
+/// reaches `0x56`; plan5_extra_* do (recorded after the account), so this
+/// checks the constructed rule and then the recorded pairs.
+#[test]
+fn late_takeoff_runs_same_frame() {
+    let mut found = 0;
+    for name in ["plan5_extra_1.snap", "plan5_extra_2.snap", "plan5_extra_3.snap"] {
+        let Some((mut setups, v)) = load_any(name) else {
+            return;
+        };
+        for w in v.windows(2) {
+            let (a, bf) = (&w[0], &w[1]);
+            if bf.frame != a.frame + 1 || a.timers.is_none() {
+                continue;
+            }
+            let setup = setups.get(bf).clone();
+            if a.rider.state == 2 && bf.rider.state == 0x56 {
+                // The recorder wrote this state (LIVE log "WRITE P+0x2c :=
+                // 0x56"): the stand-up clip had not ended. Construct the
+                // rule's case instead: the same record with its clip run
+                // to the end (the take-off class is 6 here, late set).
+                found += 1;
+                assert!(rb(&a.rider.raw_player, t::LATE) != 0);
+                let mut tm = a.timers.clone().expect("timers");
+                let mut tr = Track::read(&tm).expect("controller");
+                tr.time = tr.end;
+                tr.elapsed = tr.end;
+                tr.write(&mut tm);
+                let (n, t) = advance(&setup, &a.rider, Some(&tm), a, bf);
+                assert_eq!(n.state, 0x56, "{name} {}", bf.frame);
+                // The entry ran in this frame: base 0x56, clip 0x151.
+                assert_eq!(ru(&n.raw_player, p::BASE_STATE), 0x56);
+                assert_eq!(clip_of(&n), 0x151);
+                assert_eq!(u16_at(&n.raw_player, t::CLIP2), 0x84);
+                let tr = track(&t);
+                assert_eq!((tr.blend, tr.flags & 4), (0.3, 0));
+                // And clip 0x151's end crashes with 0xc in the same frame.
+                let mut tm = t.expect("timers");
+                let mut tr = Track::read(&tm).expect("controller");
+                tr.time = tr.end;
+                tr.elapsed = tr.end;
+                tr.write(&mut tm);
+                let (n, _) = advance(&setup, &n, Some(&tm), bf, bf);
+                assert_eq!(n.state, 0x54);
+                assert_ne!(rb(&n.raw_player, p::WIPED), 0);
+                assert_eq!(ru(&n.raw_player, p::CRASH_CODE), 0xc);
+            }
+            if a.rider.state == 0x56 && bf.rider.state != 0x56 {
+                let (n, _) = advance(&setup, &a.rider, a.timers.as_deref(), a, bf);
+                assert_eq!(n.state, bf.rider.state, "{name} {}", bf.frame);
+                if bf.rider.state == 0x54 {
+                    assert_ne!(rb(&n.raw_player, p::WIPED), 0);
+                    assert_eq!(ru(&n.raw_player, p::CRASH_CODE), 0xc);
+                }
+            }
+        }
+    }
+    assert!(found >= 1, "no 0x2 -> 0x56 pair");
+}
+
+/// A session seeded in the duck dive (no recording behind it) leaves
+/// state 7 by its own clock: 0xf7, 0xf8, 0xf9 and the wave call, with no
+/// ORACLE-FED read.
+#[test]
+fn extra_runs_without_oracle() {
+    let Some(dir) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let Some((beach, v)) = frames_any("plan5_duck_sebastian_1.snap") else {
+        crate::engine::testdata::skip("no plan5_duck_sebastian_1.snap");
+        return;
+    };
+    let f = v
+        .iter()
+        .find(|f| f.rider.state == 7 && f.timers.is_some())
+        .expect("a state-7 frame");
+    hold_restart_gate(true);
+    let mut s = crate::engine::session::Session::from_frame(&dir, &beach, f, f.timers.clone(), 7)
+        .expect("session");
+    let none = crate::engine::state::Inputs {
+        stick_x: 0.0,
+        stick_y: 0.0,
+        buttons: 0,
+    };
+    let mut ticks = 0;
+    while s.rider().state == 7 && ticks < 600 {
+        s.tick(none.clone());
+        ticks += 1;
+        for n in s.notes() {
+            assert!(!n.starts_with("oracle:"), "tick {ticks}: {n}");
+            assert!(!n.starts_with("not ported"), "tick {ticks}: {n}");
+        }
+    }
+    let _ = take_wave_call();
+    assert_eq!(s.rider().state, 5, "after {ticks} ticks");
+    // 0xf7 (1.17 s) + 0xf8 (1 s) + 0.6 of 0xf9 at most, at 60 Hz.
+    assert!(ticks <= 71 + 62 + 32 + 2, "{ticks} ticks");
+    assert!(s.rider().body_pos.iter().all(|c| c.is_finite()));
+}
+
+fn frames_any(name: &str) -> Option<(String, Vec<Frame>)> {
+    if crate::engine::testdata::snap_dir().join(name).exists() {
+        return frames(name);
+    }
+    frames(&format!("../{name}"))
+}
