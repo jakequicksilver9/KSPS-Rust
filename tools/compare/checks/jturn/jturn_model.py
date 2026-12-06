@@ -16,11 +16,13 @@ lean_max 0x448, turn_scale 0x44c, maneuver 0xdd4, steer_cached 0x15c8,
 lean_step 0x15c4, input_class 0x15b8, class_zone 0x15d4, jump_axis 0xe0c,
 the body (orientation, momentum, position), node2 (board node world matrix,
 RIDER_STEP.md section 4 "Board node matrix"), M+0x3c/M+0x40/M+0x34/M+0x38
-(P+0x3a8/0x3ac/0x3a0/0x3a4), M+4 (P+0x370).
+(P+0x3a8/0x3ac/0x3a0/0x3a4), M+4 (P+0x370), jturn_clock 0x1950, the bytes the
+prologue clears, the position node (region `node`, zone 9 only) and markers
+0x28/0x35/0x36 (borrowed, zone 9 only).
 
 Pairs are extracted by streaming the .snap files once (a few GB) into a
 small cache of the records around the J-turn states
-(.superpowers/lane/jturn_cache, never under captures/).
+(.superpowers/lane/jturn_cache2, never under captures/).
 """
 import copy
 import math
@@ -82,7 +84,8 @@ def extract(path, cache_dir):
     header, recs = snapshot.read(path)
     names = [r["name"] for r in header["regions"]]
     has_t = "timers" in names
-    rows = {k: [] for k in ("H0", "H1", "P0", "P1", "B0", "B1", "N0", "N1", "W0", "W1", "T0", "T1")}
+    rows = {k: [] for k in ("H0", "H1", "P0", "P1", "B0", "B1", "N0", "N1", "Q0", "Q1", "W0", "W1",
+                            "T0", "T1")}
     prev = None
     ncontrol = 0
     for r in recs:
@@ -101,12 +104,13 @@ def extract(path, cache_dir):
                     rows["P" + tag].append(g["player"][:lm.PLAYER_SIZE])
                     rows["B" + tag].append(g["body"])
                     rows["N" + tag].append(g["node2"])
+                    rows["Q" + tag].append(g.get("node", bytes(0x40)))
                     w2 = g.get("wave2", b"")
                     rows["W" + tag].append(lm._wave2_subset(w2) if w2 else bytes(lm.W2_SIZE))
                     rows["T" + tag].append(g.get("timers", bytes(400)))
         prev = cur
     n = len(rows["H0"])
-    sizes = dict(P=lm.PLAYER_SIZE, B=0x100, N=0x40, W=lm.W2_SIZE, T=400)
+    sizes = dict(P=lm.PLAYER_SIZE, B=0x100, N=0x40, Q=0x40, W=lm.W2_SIZE, T=400)
     d = {}
     for k, L in rows.items():
         if k[0] == "H":
@@ -132,12 +136,13 @@ class PairRec(lm.Rec):
         dd = dict(hdr=g("H0", "H1"), P=g("P0", "P1"), B=g("B0", "B1"), N2=g("N0", "N1"),
                   W2=W2, T=g("T0", "T1"), has_timers=d["has_timers"])
         super().__init__(dd, str(d["beach"]))
+        self.Q = g("Q0", "Q1")   # the position node (snapshot region `node`)
 
 
 # The recordings with J-turns (coverage_*) have no wave2 region, so no
 # markers and no grid box. The board model borrows them from the first live
 # record of a query_* recording of the same beach: their x and z are the same
-# in every record of those files (measured by check_jturn --wave2-report);
+# in every extracted record of those files (check_jturn.py --wave2-report);
 # y moves with the wave height by about 0.2 and enters the forces only through
 # marker 0x1b/0x1d along A. The Rust engine rebuilds them from the game data
 # (WaveSetup) instead.
@@ -162,7 +167,7 @@ def beach_wave2(beach):
 
 def pairs(argv):
     """[(file stem, d)] for the files on the command line, default DEFAULT_FILES."""
-    cache = os.path.join(LANE, "jturn_cache")
+    cache = os.path.join(LANE, "jturn_cache2")
     names = [a for a in argv if not a.startswith("--")] or DEFAULT_FILES
     out = []
     for n in names:
@@ -227,6 +232,10 @@ class Mode5:
         s.done = False
         n2 = np.frombuffer(rec.N2[k].tobytes(), np.float32).reshape(4, 4).astype(np.float64)
         s.node_r2 = n2[2, :3].copy()  # (0,0,1) through the board node (FUN_0059a1c0)
+        s.node2_t = n2[3, :3].copy()  # the board node's translation (FUN_004da5c0)
+        q = np.frombuffer(rec.Q[k].tobytes(), np.float32).reshape(4, 4).astype(np.float64)
+        s.posnode_t = q[3, :3].copy()  # the position node's translation (FUN_004d9790)
+        s.mk = {i: rec.marker(i, k) for i in (0x28, 0x35, 0x36)}
         s.trail = []           # the states the chain passed through
         s.turned = None        # (dir, amount) of the handler's turn call
         s.exit_mode6 = False   # chained into mode 6 (0x25 / 0x12): not modelled here
@@ -264,6 +273,9 @@ def classify(s, sx, buttons, prev):
         s.man = 0; s.lmax = s.m34; s.e0 = s.m38; s.cls_changed = 1
 
 
+T174 = f32(0.174)
+
+
 def tips_to_0x12(s):
     """The J-release test of 0x1d/0x3e (0x4cef35..0x4cf07c, 0x4cf19b..0x4cf315):
     True -> 0x12, False -> 0x25 / 0x32. r2 = (0,0,1) through the board node."""
@@ -274,7 +286,7 @@ def tips_to_0x12(s):
     l2 = x * x + y * y
     if l2 > tiny2:
         y = y / math.sqrt(l2)
-    if y > 0.174:                       # 0x633634 = 0.174
+    if f32(y) > T174:                   # 0x633634: the f32 0.174 (0.17399999)
         return True
     if s.zone not in (0, 5, 0xc):
         return False
@@ -282,7 +294,7 @@ def tips_to_0x12(s):
     if l2 > tiny2:
         q = 1.0 / math.sqrt(l2)
         x, z = x * q, z * q
-    return x * s.jaxis[0] + z * s.jaxis[2] > 0.174
+    return f32(x * s.jaxis[0] + z * s.jaxis[2]) > T174
 
 
 def jturn(s, side, sx, sy, buttons, prev):
@@ -337,6 +349,26 @@ def repick(s, sx):
     s.state = 0x1d if bucket(s.sc) < 0 else 0x3e
 
 
+def zone9(s):
+    """FUN_004d9790 (0x4d9790): outside zone 9, or when FUN_004da5c0 is
+    false (marker 0x28's z above the board node's z), clear 0x19a2/0x19a3.
+    In zone 9: f = (position node - marker 0x35) . unit(marker 0x36 - 0x35);
+    first 0x19a3 := 1 when f > 0.35 L (0x66a01c) with 0x19a2 already set and
+    0x19a3 clear (sound 0x21), then 0x19a2 := 1 when f > 0.15 L (0x66a018)
+    and it is clear (score, sound 0x20). L = |marker 0x36 - 0x35|. No motion."""
+    if s.zone != 9 or not s.mk[0x28][2] <= s.node2_t[2]:
+        s.bytes[0x19a2] = 0; s.bytes[0x19a3] = 0
+        return
+    a, b = s.mk[0x35], s.mk[0x36]
+    d = b - a; L = float(np.linalg.norm(d))
+    u = d / L if L > 0 else d
+    f = float((s.posnode_t - a) @ u)
+    if f32(0.35) * L < f and not s.bytes[0x19a3] and s.bytes[0x19a2]:
+        s.bytes[0x19a3] = 1
+    if f > f32(0.15) * L and not s.bytes[0x19a2]:
+        s.bytes[0x19a2] = 1
+
+
 def prologue(s, h):
     """FUN_004ce8a0's entry (0x4ce8a0..0x4ce946). True: the chain left mode 5."""
     if not s.t1950 < 0.0:               # 0x4ce8a8: 0x1950 >= 0 -> += h
@@ -346,8 +378,7 @@ def prologue(s, h):
         for o in (0x460, 0x45f, 0x461, 0x1827, 0x15d8):
             s.bytes[o] = 0
     s.w1924 = -1; s.w1920 = -1
-    if s.zone != 9:                     # FUN_004d9790 outside zone 9
-        s.bytes[0x19a2] = 0; s.bytes[0x19a3] = 0
+    zone9(s)
     s.mode_copy = s.mode
     # FUN_004cdc80
     if not s.air and s.zone in (7, 0x10, 8, 2, 0xf) and not (s.break_45 and s.state == 0xe):

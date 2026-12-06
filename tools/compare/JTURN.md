@@ -57,17 +57,23 @@ in order:
    steer_mode `0xd14` is 1 or 2, else `-1`; bytes `0x460`, `0x45f`, `0x461`,
    `0x1827`, `0x15d8 := 0`.
 3. `0x1924 := -1`, `0x1920 := -1`.
-4. `FUN_004d9790`: outside zone 9 (or when `FUN_004da5c0` is false) clears
-   `0x19a2`, `0x19a3`; in zone 9 a score/sound flag pair (no motion).
+4. `FUN_004d9790`: outside zone 9, or when `FUN_004da5c0` is false (marker
+   `0x28`'s z above the board node's z), clears `0x19a2`, `0x19a3`. In zone
+   9, with `f` the position node's offset from marker `0x35` along the unit
+   `0x35 -> 0x36` line of length `L`: `0x19a3 := 1` when `f > 0.35 L`
+   (`0x66a01c`) and `0x19a2` is set and `0x19a3` clear; then `0x19a2 := 1`
+   when `f > 0.15 L` (`0x66a018`) and it is clear (score `FUN_004f4300`,
+   sounds `0x21` / `0x20`). No motion.
 5. `mode_copy 0x38 := mode`.
 6. `FUN_004cdc80`: grounded (`0x454 == 0`) in zone 7, `0x10`, 8, 2 or `0xf`,
    unless break flags (`0x474` set, `0x478` 4 or 5) and state `0xe`: state
    `0x57`, `0x15d8 := 0`, `0x1827 := 0`, `FUN_004c8f00`, mode 2, return
    (chains into mode 2).
 
-Not in mode 5: the upside-down test, the `0x1a04` zone-exit test, the
-wave-end crash, the jump test, the trick requests, `0x15b0 := 1`, and the
-pass timer `0x1848` (measured: `sm_pass_timer` unchanged across every
+Not in this prologue: the upside-down test, the `0x1a04` zone-exit test,
+the wave-end crash, the jump test, the trick requests, `0x15b0 := 1` (the
+`0x23` arm sets `0x15b0 := 1` itself, `0x4ce9d0`; the `0x1d`/`0x3e`/`0x2f`
+arms do not), and the pass timer `0x1848` (measured: `sm_pass_timer` unchanged across every
 mode-5 frame, 1810 pairs). The driver still zeroes thrust `P+0x384` and
 `P+0x388..0x390` before each pass and `+= h` to `sm_clock` once per frame.
 
@@ -120,10 +126,12 @@ Per pass, in order:
      world matrix (`*(*(P+0xd24)+0x4c)`, `FUN_0059a1c0`): its row 2, the
      board's forward axis.
      - **A**: `(r.x, r.y, 0)` normalised (if its length squared exceeds
-       `1e-5^2`, `0x6330e0`), dotted with `(0,1,0)`: `> 0.174` (`0x633634`)
+       `1e-5^2`, `0x6330e0`), dotted with `(0,1,0)`: `> 0.174` (`0x633634`, a 32-bit float,
+       0.17399999; compare as `0.174f32`)
        -> **`0x12`**.
      - **B**, zones 0, 5, `0xc` only: `(r.x, 0, r.z)` normalised, dotted
-       with `jump_axis` (`P+0xe0c..0xe14`): `> 0.174` -> **`0x12`**.
+       with `jump_axis` (`P+0xe0c..0xe14`): `> 0.174` (the same f32) ->
+       **`0x12`**.
    - Otherwise stick_y `<= -0.95` (`0x6338e0`, double): **`0x32`, mode 2**;
      the frame ends there (done stays 1).
    - Otherwise **`0x25`**.
@@ -131,9 +139,14 @@ Per pass, in order:
      discarded), thrust `:= M+4 * 0`, done `:= 0`. The turn below still runs,
      then **mode 6 runs in the same frame** (lane C's `FUN_004d48d0`).
 4. **J held**:
-   - `b = bucket(0x15c8)`, the stick cached the frame before (this frame's
-     refresh comes after). `0x1d` with `b >= 0`, or `0x3e` with `b <= 0`:
-     **`0x2f`**.
+   - `b = bucket(0x15c8)`, the field as it stands when the arm starts
+     (this arm's own refresh comes after). On a frame's first pass that is
+     the stick cached the frame before; on a pass chained from `0x2f` it is
+     this frame's stick, which `0x2f` has just written (with `0x15c4`), so
+     only classify can exit there (measured: every `0x2f` record's exit is
+     a class change, a release or a stay). The port reads the field; it
+     keeps no separate previous-frame copy. `0x1d` with `b >= 0`, or `0x3e`
+     with `b <= 0`: **`0x2f`**.
    - Else `FUN_004cd220() != 0x15c4` (the lean step moved): **`0x2f`**.
    - Else classify (`FUN_004cd8c0`). If class_changed `0x15c0`: `0x1d` ->
      **`0x2f`** (`0x4cf112`); `0x3e` -> **`0x32`, mode 2** (`0x4cf3ab`,
@@ -172,8 +185,10 @@ differences besides the side:
 
 The class-change asymmetry is real code (`0x4cf112` vs `0x4cf3ab`/`0x4cf3b7`)
 and measured: with `0x3e` sent to `0x2f` instead, 58 of 1970 next states
-miss (11 `0x3e`, 47 `0x2f`). The J-release branch (section 5.3) is
-instruction-for-instruction the same in both arms.
+miss (11 `0x3e`, 47 `0x2f`). The J-release branch (section 5.3) means the
+same in both arms but is not the same code: `0x1d` normalises through
+`FUN_004025b0`/`FUN_004025e0`/`FUN_004026c0` and stores f32 components,
+`0x3e` computes the same values inline on the x87; equal up to rounding.
 
 ## 7. Exits, and why next-state agreement is ~45 % today
 
@@ -270,7 +285,7 @@ stores).
 
 `python tools/compare/checks/jturn/check_jturn.py` (about a minute; the
 first run streams the 20 scored `.snap` files into
-`.superpowers/lane/jturn_cache/`), detail in
+`.superpowers/lane/jturn_cache2/`), detail in
 `.superpowers/lane/check_jturn.md`; `--ablate` for section 7's ablations.
 `jturn_model.py` is the account as code (sections 2, 4, 5, 6).
 
@@ -280,18 +295,25 @@ Per headline figure:
   the player words of section 8 and node2; from N+1: stick_x, stick_y,
   buttons, h (the step's own inputs; not oracle); N's buttons as the
   previous poll. check_jturn.py.
-- handler words 100 % (33 words incl. turn words, 1810 pairs; zone-9
-  `0x19a2`/`0x19a3` not compared): same inputs; compared with record N+1.
-  check_jturn.py.
+- handler words 100 % (33 words incl. turn words and the zone-9 flags,
+  1810 pairs): same inputs, plus record N's position node (snapshot region
+  `node`) for the zone-9 flags; compared with record N+1. check_jturn.py.
 - pos / speed / vel / rows p95 0 (max 4e-6): ORACLE-FED (section 9);
   inputs from N as above, from N+1 the query outputs; markers and box
   borrowed. check_jturn.py.
 - identity 45.0 / 46.1 / 8.4 %: recorded N+1 state equals N's.
   check_jturn.py (and `captures/compare/scoreboard.md`).
 - run lengths, exit causes, ablations: check_jturn.py (detail, `--ablate`).
+- the borrowed markers and box: `check_jturn.py --wave2-report` (box and
+  marker x/z spread 0 over every extracted live record of each `query_*`
+  file; marker y spread up to 0.24).
 
 Not covered by any recording (zones and conditions seen: zones 6, `0xe`, 3,
 `0xb`, 9; never airborne; h = 1/60 throughout): test B and zones 0, 5,
 `0xc`; the `FUN_004cdc80` -> `0x57` exit; entries from the F-turn states;
 the scored `0x1c`/`0x3d` -> J entry (only as WRITTEN first pairs); a J-turn
-with a variable h. Read from the binary only.
+with a variable h; **`jturn_clock` `0x1950`**: in all 1970 pairs it is -1
+after the step and steer_mode at N is never 1 or 2, so its `+= h` (once per
+pass, twice in a `0x2f` -> `0x1d` frame) and its `0` on entry with
+steer_mode 1 or 2 never run (the word check only sees -1 stay -1). Read
+from the binary only.

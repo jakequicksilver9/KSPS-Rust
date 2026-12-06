@@ -27,6 +27,7 @@ Output: at most 40 lines on stdout; detail in
 
 Usage: python check_jturn.py [files...]           the three measures
        python check_jturn.py --ablate [files...]  next-state misses with one rule replaced
+       python check_jturn.py --wave2-report       spread of the borrowed markers and box
 """
 import collections
 import os
@@ -86,6 +87,35 @@ def run_lengths(data):
     return out
 
 
+def wave2_report():
+    """How constant the borrowed wave2 slices are: over every extracted live
+    record of each beach's query_* file, the spread (max - min) of the grid
+    box and of the x and z of the markers the models read."""
+    out = []
+    used = (0x11, 0x1b, 0x1d, 0x28, 0x2f, 0x30, 0x33, 0x35, 0x36, 0x38, 0x39)
+    for beach, src in sorted(jm.BEACH_WAVE2.items()):
+        got = jm.pairs([src])
+        if not got:
+            continue
+        d = got[0][1]
+        boxes, mks = [], {i: [] for i in used}
+        for i in range(len(d["W0"])):
+            if not d["W0"][i, :0x60].any():
+                continue
+            rec = jm.PairRec(d, i)
+            boxes.append(rec.box(0))
+            for m in used:
+                mks[m].append(rec.marker(m, 0))
+        if not boxes:
+            continue
+        box_sp = float(np.max(np.ptp(np.array(boxes), axis=0)))
+        xz = max(float(np.max(np.ptp(np.array(v)[:, [0, 2]], axis=0))) for v in mks.values())
+        y = max(float(np.ptp(np.array(v)[:, 1])) for v in mks.values())
+        out.append("%s (%s, %d records): box spread %.6f, marker x/z spread %.6f, marker y spread %.4f"
+                   % (beach, src, len(boxes), box_sp, xz, y))
+    return out
+
+
 def ablations(argv):
     """Next-state misses with each ablation of jturn_model.ABLATIONS."""
     out = []
@@ -111,6 +141,10 @@ def ablations(argv):
 
 
 def main(argv):
+    if "--wave2-report" in argv:
+        for line in wave2_report():
+            print(line)
+        return
     if "--ablate" in argv:
         for line in ablations([a for a in argv if a != "--ablate"]):
             print(line)
@@ -164,8 +198,6 @@ def main(argv):
             o1 = jm.Mode5(rec, 1)
             if m.chain_out is None and not m.exit_mode6 and p == s1:
                 for off, wname, expr in jm.WORDS:
-                    if off in (0x19a2, 0x19a3) and m.zone == 9:
-                        continue    # FUN_004d9790's zone-9 branch (score, sound) is not modelled
                     val = eval(expr, {"m": m, "t": t})
                     wtot[s0][wname] += 1
                     if not word_ok(off, val, o1):

@@ -5,8 +5,8 @@
   "type": "f32",
   "name": "jturn_clock",
   "role": "state",
-  "confidence": "confirmed",
-  "evidence": "JTURN.md 2: FUN_004ce8a0 (mode 5) adds h on every pass while it is >= 0 (0x4ce8a8..0x4ce8c7); on entering mode 5 (mode_copy != 5, 0x4ce8cd) it is set to 0 when steer_mode 0xd14 is 1 or 2, else -1 (0x4ce8e3 / 0x4ce8ef). Other writer: the player init FUN_004c91b0 (0x4ca21c). No reader outside FUN_004ce8a0 in kspsOLD.exe. Measured: check_jturn.py predicts it from record N on 1810 of 1810 in-family pairs (coverage_*.snap)."
+  "confidence": "inferred",
+  "evidence": "JTURN.md 2: FUN_004ce8a0 (mode 5) adds h on every pass while it is >= 0 (0x4ce8a8..0x4ce8c7); on entering mode 5 (mode_copy != 5, 0x4ce8cd) it is set to 0 when steer_mode 0xd14 is 1 or 2, else -1 (0x4ce8e3 / 0x4ce8ef). Other writer: the player init FUN_004c91b0 (0x4ca21c). No reader outside FUN_004ce8a0 in kspsOLD.exe. Binary-only: in every recorded J-turn pair (coverage_*.snap) it is -1 before and after and steer_mode is never 1 or 2, so neither the += h nor the 0 branch is exercised."
  },
  {
   "region": "player",
