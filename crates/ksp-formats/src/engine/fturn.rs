@@ -156,7 +156,7 @@ impl Sim<'_> {
         let a = self.f(p::TURNED_ABS);
         self.set_u(p::BASE_STATE, me);
         if self.held(BTN_J) {
-            // 3. J: mode 5; the frame still awards, turns and ends.
+            // 3. J: mode 5; the frame still swaps, awards, turns and ends.
             self.set_u(p::STATE, t.j_target);
             self.set_u(p::MODE, 5);
         } else {
@@ -184,14 +184,16 @@ impl Sim<'_> {
                     self.set_u(p::STATE, 0x32);
                 }
             }
-            // 6. The clip swap (F-turn only).
-            let alt = self.u(q::CLIP_ALT) as i32;
-            if let Some((start, looped)) = t.clips(alt) {
-                if self.clip_finished(Fallback::None) && self.clip() == start {
-                    match u16::try_from(looped) {
-                        Ok(c) => self.set_clip(c, LOOP_BLEND, true),
-                        Err(_) => super::ride::note("unported:clip -1 played"),
-                    }
+        }
+        // 6. The clip swap (F-turn only). The J path jumps here too
+        // (0x4d1312 `JMP 0x4d1368` for 0x2a, 0x4d1497 `JMP 0x4d1518` for
+        // 0x29; FTURN.md 2.3 step 3 "Go to 6").
+        let alt = self.u(q::CLIP_ALT) as i32;
+        if let Some((start, looped)) = t.clips(alt) {
+            if self.clip_finished(Fallback::None) && self.clip() == start {
+                match u16::try_from(looped) {
+                    Ok(c) => self.set_clip(c, LOOP_BLEND, true),
+                    Err(_) => super::ride::note("unported:clip -1 played"),
                 }
             }
         }

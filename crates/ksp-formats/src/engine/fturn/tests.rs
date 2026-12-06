@@ -360,3 +360,41 @@ fn spin_crash_threshold() {
         }
     }
 }
+
+/// The J frame still runs step 6, the clip swap (0x4d1312 `JMP 0x4d1368`
+/// for 0x2a, 0x4d1497 `JMP 0x4d1518` for 0x29; FTURN.md 2.3 step 3 "Go to
+/// 6"): every recorded swap frame, stepped again with J held, leaves for
+/// the J target with the looped clip set.
+#[test]
+fn j_frame_runs_the_clip_swap() {
+    use crate::engine::ride::BTN_J;
+    let Some((mut setups, v)) = load("takeoff_sebastian_1.snap") else {
+        return;
+    };
+    let clip = |r: &RiderState| {
+        i32::from(i16::from_le_bytes([r.raw_player[0x210], r.raw_player[0x211]]))
+    };
+    let mut checked = 0;
+    for s in [0x2a, 0x29] {
+        let t = Turn::of(s).unwrap();
+        for i in mid_turn_pairs(&v, s) {
+            let (a, bf) = (&v[i], &v[i + 1]);
+            let alt = ru(&a.rider.raw_player, 0x190c) as i32;
+            let (start, looped) = t.clips(alt).unwrap();
+            if clip(&a.rider) != start || clip(&bf.rider) != looped {
+                continue;
+            }
+            let setup = setups.get(bf).clone();
+            let plain = advance(&setup, &a.rider, a, bf, &bf.inputs, a.inputs.buttons);
+            assert_eq!(clip(&plain), looped, "frame {}: no swap without J", a.frame);
+            let mut inp = bf.inputs.clone();
+            inp.buttons |= BTN_J;
+            let j = advance(&setup, &a.rider, a, bf, &inp, a.inputs.buttons | BTN_J);
+            assert_eq!(j.state, t.j_target, "frame {}", a.frame);
+            assert_eq!(ru(&j.raw_player, p::MODE), 5, "frame {}", a.frame);
+            assert_eq!(clip(&j), looped, "frame {}: J skipped the swap", a.frame);
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no recorded swap frame");
+}

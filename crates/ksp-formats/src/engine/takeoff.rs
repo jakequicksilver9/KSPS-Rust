@@ -41,7 +41,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::limits::{Fallback, Track};
+use super::limits::q::{SETTLE_CLOCK, SETTLE_TIME};
+use super::limits::{Fallback, Track, quat_rows, rows_quat};
 use super::ride::{
     BTN_F, BTN_G, BTN_J, Sim, V, add, dot, mul, normalize, note, p, rb, rf, rv, sub, wb, wf,
 };
@@ -156,8 +157,6 @@ pub(super) mod t {
     pub const P194C: usize = 0x194c;
     pub const JUMP_STICK: usize = 0x1954;
     pub const JUMP_HOLD: usize = 0x1958;
-    pub const P1960: usize = 0x1960;
-    pub const P1964: usize = 0x1964;
     /// f32: the duck dive's hold timer (`prone_g_timer`).
     pub const PRONE_G_TIMER: usize = 0x195c;
     pub const STAND_INDEX: usize = 0x19cc;
@@ -758,8 +757,8 @@ impl Sim<'_> {
             // The camera `P+0x1a44` (vtable `+0x310` clears its wave-call
             // byte `+0x2a0`) is not in the snapshot.
             wb(&mut self.pl, super::limits::q::PELVIS_IN_AIR, 0);
-            self.set_f(t::P1964, 0.5);
-            self.set_f(t::P1960, 0.0);
+            self.set_f(SETTLE_TIME, 0.5);
+            self.set_f(SETTLE_CLOCK, 0.0);
             // TODO(EXTRA.md section 5): the +5 s penalty on the session
             // clock (single player), and the clock freeze while in state 7.
         }
@@ -825,14 +824,17 @@ impl Sim<'_> {
     /// (EXTRA.md 1.6): `settle_clock := min(settle_clock + h, settle_time)`;
     /// the rows turn toward `[t x f', t, f']`, `t` the world up and `f'`
     /// row 2 less its up part, by `clock / time`. Used by the duck dive
-    /// only; [`Sim::settle`] (limits.rs) keeps the plain slerp for now.
+    /// only. It is [`Sim::settle`]`(true, ..)` (limits.rs) but for the slerp:
+    /// this one needs the game's dead zone and acos table, which limits.rs's
+    /// plain slerp lacks, so the routine stays separate until the two
+    /// slerps are unified (the quaternion conversions are limits.rs's).
     fn duck_settle(&mut self, r: [V; 3]) -> [V; 3] {
-        let mut clock = self.f(t::P1960) + self.h;
-        let time = self.f(t::P1964);
+        let mut clock = self.f(SETTLE_CLOCK) + self.h;
+        let time = self.f(SETTLE_TIME);
         if clock >= time {
             clock = time;
         }
-        self.set_f(t::P1960, clock);
+        self.set_f(SETTLE_CLOCK, clock);
         let up: V = [0.0, 1.0, 0.0];
         let f = r[2];
         let fp = normalize(sub(f, mul(up, dot(f, up))));
@@ -1002,8 +1004,8 @@ impl Sim<'_> {
         self.set_clip(0xe0, 0.3, false);
         self.set_clip2(0x3a);
         self.set_f(t::JUMP_STICK, 0.0);
-        self.set_f(t::P1960, 0.0);
-        self.set_f(t::P1964, 1.0);
+        self.set_f(SETTLE_CLOCK, 0.0);
+        self.set_f(SETTLE_TIME, 1.0);
         wb(&mut self.pl, B15B0, 1);
     }
 
@@ -1073,7 +1075,11 @@ impl Sim<'_> {
         if self.clip_finished(Fallback::StateLeft(0x56)) {
             // FUN_004b0520(0xc, 0); the sound `0xa` has no effect on the
             // rider. done := 0 (`0x4d14e4`): the chain goes on in mode 3.
-            self.crash(0xc);
+            // Row 0xc launches (clips[7] = 134): steer_mode 8, and the board
+            // update returns before the node mirror, as for the other callers.
+            if self.crash(0xc) {
+                self.node_kept = true;
+            }
             self.done = false;
         }
     }
@@ -1112,8 +1118,7 @@ impl Sim<'_> {
             self.set_clip2(0);
         }
         if self.held(BTN_J) {
-            // Chains into mode 5 (no done).
-            note("unported:chain to 0x23 (jump)");
+            // Chains into mode 5 (no done): 0x23, the jturn family's.
             self.set_u(p::STATE, 0x23);
             self.set_u(p::MODE, 5);
             return;
@@ -1333,7 +1338,9 @@ pub(super) fn slerp_game(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
         b = b.map(|c| -c);
         d = -d;
     }
-    let i = ((d.min(1.0) + 1.0) * 8192.0) as i32;
+    // 0x49f0a7: the add and the multiply by [0x62e2d0] stay on the x87
+    // stack (no f32 rounding in between).
+    let i = ((f64::from(d.min(1.0)) + 1.0) * 8192.0) as i32;
     let th = (i as f32 / 8192.0 - 1.0).acos();
     if th.abs() < SLERP_MIN_ANGLE {
         return a;
@@ -1343,67 +1350,6 @@ pub(super) fn slerp_game(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
     let r = [0, 1, 2, 3].map(|i| k0 * a[i] + k1 * b[i]);
     let l = r.iter().map(|c| c * c).sum::<f32>().sqrt();
     r.map(|c| c / l)
-}
-
-/// The quaternion `(w, x, y, z)` of rows `m` (the same conversion as
-/// limits.rs's settle, which keeps its own private copy).
-fn rows_quat(m: [V; 3]) -> [f32; 4] {
-    let tr = m[0][0] + m[1][1] + m[2][2];
-    if tr > 0.0 {
-        let s = (tr + 1.0).sqrt() * 2.0;
-        [
-            0.25 * s,
-            (m[1][2] - m[2][1]) / s,
-            (m[2][0] - m[0][2]) / s,
-            (m[0][1] - m[1][0]) / s,
-        ]
-    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
-        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
-        [
-            (m[1][2] - m[2][1]) / s,
-            0.25 * s,
-            (m[0][1] + m[1][0]) / s,
-            (m[2][0] + m[0][2]) / s,
-        ]
-    } else if m[1][1] > m[2][2] {
-        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
-        [
-            (m[2][0] - m[0][2]) / s,
-            (m[0][1] + m[1][0]) / s,
-            0.25 * s,
-            (m[1][2] + m[2][1]) / s,
-        ]
-    } else {
-        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
-        [
-            (m[0][1] - m[1][0]) / s,
-            (m[2][0] + m[0][2]) / s,
-            (m[1][2] + m[2][1]) / s,
-            0.25 * s,
-        ]
-    }
-}
-
-/// The rows of unit quaternion `q` (`(w, x, y, z)`).
-fn quat_rows(q: [f32; 4]) -> [V; 3] {
-    let [w, x, y, z] = q;
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y + w * z),
-            2.0 * (x * z - w * y),
-        ],
-        [
-            2.0 * (x * y - w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z + w * x),
-        ],
-        [
-            2.0 * (x * z + w * y),
-            2.0 * (y * z - w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
 }
 
 /// `P+0x210`, the clip id.

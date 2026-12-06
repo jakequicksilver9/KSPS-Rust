@@ -141,9 +141,10 @@ impl Sim<'_> {
     /// left mode 5 (the `0x57` exit; the chain goes on in mode 2). No
     /// upside-down, zone-exit, wave-end or jump test, no `sm_pass_timer`.
     fn mode5_prologue(&mut self) -> bool {
-        // 1. `0x4ce8a8`: jturn_clock `+= h` while `>= 0`.
+        // 1. `0x4ce8a8`: jturn_clock `+= h` while `>= 0` (a NaN clock is
+        // skipped: AND 0x100 tests C0, set on unordered).
         let c = self.f(j::CLOCK);
-        if !(c < 0.0) {
+        if c >= 0.0 {
             self.set_f(j::CLOCK, c + self.h);
         }
         // 2. Entering mode 5 (`0x4ce8cd`).

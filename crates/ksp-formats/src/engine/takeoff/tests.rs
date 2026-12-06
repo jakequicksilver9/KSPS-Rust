@@ -592,10 +592,15 @@ fn late_takeoff_runs_same_frame() {
                 tr.time = tr.end;
                 tr.elapsed = tr.end;
                 tr.write(&mut tm);
-                let (n, _) = advance(&setup, &n, Some(&tm), bf, bf);
-                assert_eq!(n.state, 0x54);
-                assert_ne!(rb(&n.raw_player, p::WIPED), 0);
-                assert_eq!(ru(&n.raw_player, p::CRASH_CODE), 0xc);
+                let (m, _) = advance(&setup, &n, Some(&tm), bf, bf);
+                assert_eq!(m.state, 0x54);
+                assert_ne!(rb(&m.raw_player, p::WIPED), 0);
+                assert_eq!(ru(&m.raw_player, p::CRASH_CODE), 0xc);
+                // Row 0xc launches: steer_mode 8, and the board update
+                // returns before the node mirror (node_kept): the rider
+                // node keeps its pose on this frame.
+                assert_eq!(ru(&m.raw_player, p::STEER_MODE), 8);
+                assert_eq!((m.pos, m.rot), (n.pos, n.rot), "node mirrored");
             }
             if a.rider.state == 0x56 && bf.rider.state != 0x56 {
                 let (n, _) = advance(&setup, &a.rider, a.timers.as_deref(), a, bf);
