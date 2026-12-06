@@ -1,0 +1,254 @@
+[
+ {
+  "region": "player",
+  "offset": 480,
+  "type": "f32",
+  "name": "air_flight_est",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 3, 4: the 0x12 first pass stores M+0xa04 (P+0xd70, the launch's flight-time estimate) here (0x4d4ef1); 0x25's clip-ended exit stores 2 FUN_004b5e80() (0x4d535d), 2 mom_y / 14.4. Exact on every scored 0x12/entry pair (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 484,
+  "type": "f32",
+  "name": "air_clock_1e4",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 3, 4: := 0 by the 0x12 first pass (0x4d4ef7) and by 0x25's clip-ended exit (0x4d5350); read by lane B's arms (FLIP.md). Exact on every scored pair (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 512,
+  "type": "f32",
+  "name": "air_stick_time",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 3: := 0 on the 0x25/0x12 first pass; += h while stick_x != 0 (0x4d538c for 0x25, 0x4d5244 for 0x12); past 0.25 (0x62e40c) it clears rot_active and rot_count (cancels the auto-yaw). Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 3436,
+  "type": "f32",
+  "name": "air_time",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 2, 5, 8: M+0xa00. := 0 by the launch FUN_004af8d0 (0x4b00e7); += h at the end of the board update while airborne and not wiped (FUN_004b2480 tail); the mode-6 prologue tests it < 0.4 (0x669fec) for 0x19c8; the 0x462 push reads air_time / air_time_total^2. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 3440,
+  "type": "f32",
+  "name": "air_time_total",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 5: M+0xa04 := 2 FUN_004b5e80() = 2 mom_y / (0.72 * 20) after the launch (0x4b0101), the flight time to the launch height. Exact on every scored first pass (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 3516,
+  "type": "f32",
+  "name": "air_spin",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.1: M+0xa50. FUN_004aeed0(rad, 0) adds each air yaw (the stick turn's 0x12 branch and the rotation driver), wrapping by pi (each wrap scores via FUN_004f4790); := 0 by the launch. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 1116,
+  "type": "u8",
+  "name": "launch_board_flag",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 5: M+0xf0. := 0 at the launch's start; := 1 by the 0x12 launch (both branches). Read by the board update (0x4b2ef4: FUN_005aea70 when set, else FUN_005aeae0); cleared with M+0xf1 when a crash launches (steer_mode 8: 0x4b2d5f, 0x4b2fbf). Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 1117,
+  "type": "u8",
+  "name": "launch_from_face",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 2, 5: M+0xf1. := 0 at the launch's start, := 1 by the 0x12 launch's non-tube branch; the mode-6 prologue needs it for 0x19c8. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 1118,
+  "type": "u8",
+  "name": "launch_near_surface",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 5, 7: M+0xf2. := 1 by the 0x12 launch when the body is within 2 (|d|^2 < 4, 0x6682e0) of the surface point 0xdf4; 0x11 skips its zone 7/0 test while it is set after a failed tube entry; FUN_004b5f60 ignores y with it. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 1122,
+  "type": "u8",
+  "name": "air_push",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 4, 8: M+0xf6. := 0 by the launch; := 1 by the 0x12 arm when 0x19c8 is set (0x4d4e91). While set and airborne the board update adds 15 k (0,0,1) and scales gravity by 0.8, k = air_time / air_time_total^2 (0 when > 1). Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6600,
+  "type": "u8",
+  "name": "air_push_req",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 2: the mode-6 prologue clears it every pass and sets it when 0x1827 is set with 0x181c == 0x27, air_time < 0.4, 0x461 clear, 0x45d set, 0x460 clear (0x4d48fe..0x4d4952). Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6172,
+  "type": "u32",
+  "name": "trick_req_code",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 2, 3, 7: FUN_004c8f10 := -1 (with 0x1814, 0x1818); the mode-6 prologue tests 0x27; FUN_004cf440 (0x11 arm) maps 3,4,6,7,8 -> 0x2e and 9..0x10 -> 0x5f. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6220,
+  "type": "u32",
+  "name": "rot_count",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: the rotation object P+0x184c (FUN_004c8070 sets it up, FUN_004c7e90(h) runs it after the state machine). o[0]: repeat count (types 0..3), 0 for 4/5. Cleared with rot_active by 0x25/0x12's stick cancel and the 0x11 exits."
+ },
+ {
+  "region": "player",
+  "offset": 6224,
+  "type": "f32",
+  "name": "rot_t",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: o[1], the rotation's clock: += h per frame; past the type's duration the rotation ends (types 4, 5) or restarts. Exact on every scored pair (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6228,
+  "type": "f32",
+  "name": "rot_button_t",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 6.2: o[2]: += h while control 0xbf or 0xbc is down, else 0 (types 0..3: > 0.2 with neither down ends the rotation)."
+ },
+ {
+  "region": "player",
+  "offset": 6232,
+  "type": "u32",
+  "name": "rot_type",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: o[3]: 0..3 spins (lane B), 4 the auto-yaw the 0x12 first pass sets over the flight time, 5 the 0x57 arm's level-out. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6236,
+  "type": "f32",
+  "name": "rot_rate",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: o[4], degrees per second (type 4: acos(2 fwd_x^2 - 1) / T * 180/pi through the acos table 0x6d21c8). Exact on every scored 0x12 first pass (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6240,
+  "type": "f32",
+  "name": "rot_dur_0",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: o[5..10] hold the duration of each rotation type t at 0x1860 + 4t; this is type 0's (spins, lane B). Type 4's is rot_dur_autoyaw, type 5's rot_dur_levelout."
+ },
+ {
+  "region": "player",
+  "offset": 6256,
+  "type": "f32",
+  "name": "rot_dur_autoyaw",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: o[9], type 4's duration; FUN_004c8070 stores the flight time 0x1e0 here on the 0x12 first pass. Exact on every scored pair (check_air.py, coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6260,
+  "type": "f32",
+  "name": "rot_dur_levelout",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 6.2: o[10], type 5's duration, set by the mode-2 0x57 arm's FUN_004c8070(.., 5, ..): FUN_004cf580 case 0x57; FUN_004c7e90 ends a type-5 rotation once rot_t passes it."
+ },
+ {
+  "region": "player",
+  "offset": 6264,
+  "type": "u8",
+  "name": "rot_active",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: o+0x2c. While set FUN_004c7e90 yaws the body each frame and 0x25/0x12 skip the stick turn FUN_004cdb30. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6268,
+  "type": "f32",
+  "name": "rot_sign",
+  "role": "state",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 6.2: o[0xc], +-1.0, the yaw's direction. Exact (check_air.py (tools/compare/checks/air), coverage/query/takeoff recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 6272,
+  "type": "vec3",
+  "name": "rot_axis",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIR.md 6.2: o[0xd..0xf]: sign x the board node's up (type 4). The yaw itself is about world up (FUN_004af740), so this is not read by the rotation."
+ },
+ {
+  "region": "player",
+  "offset": 5492,
+  "type": "u8",
+  "name": "stat_bonus",
+  "role": "param",
+  "confidence": "inferred",
+  "evidence": "AIR.md 5: FUN_004c8d20 adds (1 - k_i) 0.1 to rider_stat_i when this byte (FUN_004f6e00: P+0x1568 + 0xc) is set; k = 0.5, 0.85, 0.39 (0x669f54..0x669f5c), 0.1 = 0x669f60."
+ },
+ {
+  "region": "player",
+  "offset": 6644,
+  "type": "f32",
+  "name": "rider_stat_0",
+  "role": "param",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 5, 6.1: FUN_004c8d20(0) reads P+0x19f4 + 4 i (0x4c8d27). Scales the 0x12 launch's vertical momentum (x 0.59)."
+ },
+ {
+  "region": "player",
+  "offset": 6648,
+  "type": "f32",
+  "name": "rider_stat_1",
+  "role": "param",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 5, 6.1: FUN_004c8d20(1) reads P+0x19f4 + 4 i (0x4c8d27). Scales the grounded forces: FUN_004cf580 case 0x57."
+ },
+ {
+  "region": "player",
+  "offset": 6652,
+  "type": "f32",
+  "name": "rider_stat_2",
+  "role": "param",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 5, 6.1: FUN_004c8d20(2) reads P+0x19f4 + 4 i (0x4c8d27). The air turn's gain and cap (875 h, 30 turn_scale) and the spin rotations' rate/duration."
+ },
+ {
+  "region": "player",
+  "offset": 6656,
+  "type": "f32",
+  "name": "rider_stat_3",
+  "role": "param",
+  "confidence": "confirmed",
+  "evidence": "AIR.md 5, 6.1: FUN_004c8d20(3) reads P+0x19f4 + 4 i (0x4c8d27)."
+ }
+]
