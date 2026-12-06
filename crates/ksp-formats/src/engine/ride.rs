@@ -745,6 +745,15 @@ impl Sim<'_> {
                 }
                 continue;
             }
+            if self.mode() == 5 {
+                // FUN_004d6f30 dispatches mode 5 to FUN_004ce8a0 (jturn.rs):
+                // its own prologue, not FUN_004cf580's.
+                self.mode5();
+                if self.done {
+                    break;
+                }
+                continue;
+            }
             if self.prologue() {
                 break;
             }
@@ -844,7 +853,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004cd180`.
-    fn bucket(x: f32) -> i32 {
+    pub(super) fn bucket(x: f32) -> i32 {
         if x > 0.0 {
             if x < 0.25 {
                 1
@@ -865,7 +874,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004cd220`: the lean step.
-    fn lean_step(&self) -> i32 {
+    pub(super) fn lean_step(&self) -> i32 {
         let v = self.f(p::LEAN) / (deg() * self.f(p::LEAN_MAX)) * 9.0;
         let v = if v > 0.0 { v + 1.0 } else { v - 1.0 };
         let i = if v.is_finite() {
@@ -904,7 +913,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004cd8c0`: classify the input (`0x4cd8c0..0x4cdb26`).
-    fn classify(&mut self) {
+    pub(super) fn classify(&mut self) {
         let zone_now = self.u(p::CLASS_ZONE);
         self.set_u(p::CLASS_ZONE_PREV, zone_now);
         let zone = self.zone();
@@ -971,8 +980,6 @@ impl Sim<'_> {
         if self.held(BTN_J) {
             self.set_u(p::STATE, 0x23);
             self.set_u(p::MODE, 5);
-            note("unported:chain to 0x23");
-            self.done = true;
             return;
         }
         if rb(&self.pl, p::B1913) == 0 && self.sx == 0.0 {
@@ -2318,7 +2325,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x23, 0x4e, 0x12] {
+        for state in [0x25, 0x4e, 0x12] {
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);

@@ -6,7 +6,6 @@ use super::fturn;
 use super::jturn;
 use super::limits;
 use super::ride;
-use super::settle;
 use super::state::{Inputs, RiderState, WaveGlobals};
 use super::surface::WaveSetup;
 use super::takeoff;
@@ -127,7 +126,6 @@ pub const FAMILIES: &[Family] = &[
     takeoff::FAMILY,
     fturn::FAMILY,
     jturn::FAMILY,
-    settle::FAMILY,
     extra::FAMILY,
 ];
 

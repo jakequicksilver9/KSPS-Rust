@@ -9,7 +9,6 @@ pub mod limits;
 pub mod ride;
 pub mod score;
 pub mod session;
-pub mod settle;
 pub mod state;
 pub mod step;
 pub mod surface;
