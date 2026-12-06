@@ -492,7 +492,7 @@ a crash: each file has a frame gap before every wipe-out.
   the 50 s limit.
 - What ends runs (331): skipped pair 152 (frame gaps and pauses in the
   `takeoff_*` files), the real rider enters an unported state 139 (mostly
-  0x29 and 0x2a, the idle/paddle-wait states), the rebuild enters an
+  0x29 and 0x2a, the F-turn riding states: handlers `0x4d1427` / `0x4d12a2`, written only by `0x30` at `0x4d1296` / `0x4d1252`), the rebuild enters an
   unported state 21 (the `chain to` notes), recording ended 19.
 - Oracle or unported paths touched, runs / steps: flight orientation
   (FUN_004d5bc0 on the body) 44 / 5477; pelvis query row window 33 / 1504;
@@ -568,9 +568,9 @@ six runs of each beach:
 | 0x1d | 67 / 8040 | 25 / 3000 | 31 / 3720 | Turning(Left) |
 | 0x07 | 31 / 3720 | 23 / 2760 | 19 / 2280 | prone state 7 |
 | 0x2c | 26 / 3120 | 15 / 1800 | 20 / 2400 | |
-| 0x2a | 23 / 2760 | 12 / 1440 | 10 / 1200 | TailSlide(Left) |
+| 0x2a | 23 / 2760 | 12 / 1440 | 10 / 1200 | TailSlide(Left); by the binary the stick-right F-turn |
 | 0x2b | 17 / 2040 | 6 / 720 | 8 / 960 | |
-| 0x29 | 12 / 1440 | 12 / 1440 | 17 / 2040 | TailSlide(Right) |
+| 0x29 | 12 / 1440 | 12 / 1440 | 17 / 2040 | TailSlide(Right); by the binary the stick-left F-turn (`0x30` picks it when bucket(stick) < 0, `0x4d1205..0x4d1296`; turn direction 5) |
 | 0x30 | 4 / 480 | 6 / 720 | 8 / 960 | |
 | 0x2f | 5 / 600 | 1 / 120 | 2 / 240 | Turning(Left) |
 | 0x56 | 0 | 365 / 43648 | 291 / 34758 | |
