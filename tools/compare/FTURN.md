@@ -45,9 +45,12 @@ Decoded with a PE reader over `kspsOLD.exe`:
 
 Each of `0x29`, `0x2a`, `0x30` has its own arm; no other state shares one.
 `0x29` and `0x2a` are mirror copies (2.3). `0x2b`/`0x2c` (the G+F turn that
-`0x31` picks) are a third and fourth copy of the same shape without the
-sound and the clip (event `0x5b` instead of `0x53`); they are not covered
-here. `0x30` is already ported as one of the pick states in
+`0x31` picks) are a third and fourth copy of the same shape: no sound, no
+clip step, event `0x5b` instead of `0x53`; everything else (J targets, crash
+codes, bucket sign, turn arguments) is the same. **For the port they join
+this family through the same handler**, with those three differences as
+flags; lane D's `tools/compare/EXTRA.md` section 3 lists them. They are not
+checked here. `0x30` is already ported as one of the pick states in
 `engine/ride.rs` (`STATES` includes `0x30`; `pick()` row
 `0x30 => (4, 0x3c0, 0x3c4, false, 0x29, 0x2a)`), and that row agrees with
 2.2 except the animation calls.
@@ -60,7 +63,10 @@ Other code that tests these states: the board update `FUN_004d78b0`
 ### 2.1 The prologue exits that apply
 
 The prologue of `FUN_004cf580` runs before every pass (RIDER_STEP.md
-section 2). In address order, the parts that can end an F-turn:
+section 2). In address order (the jump test, then `FUN_004cf440` at
+`0x4cfb05`, `FUN_004cdc80`, the upside-down test, `0x1a04`,
+`FUN_004d9790` at `0x4cfe0c`, the `rw_life` test at `0x4cfe29`, then the
+dispatch), the parts that can end an F-turn:
 
 1. **The jump test** (`0x4cf6bd..0x4cfab6`, TAKEOFF.md 5.3): on an F
    change with F not held (the release), with `bl`, `b1b`, `cl`, G and J
@@ -68,12 +74,13 @@ section 2). In address order, the parts that can end an F-turn:
    route from `0x29`/`0x2a` to `0xe`. It needs the markers `0x14`, `0x17`,
    `0x1c` (`cl`), record N's surface point `0xdf4`, the board node and the
    zone (`b1b`: zone 0, 3, 5, `0xb`, `0xc`).
-2. `FUN_004cdc80` (`0x4cfd39`): not airborne in zone 7, `0x10`, 8, 2 or
+2. `FUN_004cf440` (`0x4cfb05`): trick requests, only with `0x1827` set.
+3. `FUN_004cdc80` (`0x4cfd39`): not airborne in zone 7, `0x10`, 8, 2 or
    `0xf`: state `0x57`.
-3. Upside down (`0x4cfdd7`): crash or state `0x58`, mode 6.
-4. `zone_exit_pending` `0x1a04` (`0x4cfde4`): state `0x24`.
-5. `rw_life - rw_clock < 2.5`: crash `0xc`. `FUN_004cf440` (trick requests,
-   only with `0x1827` set).
+4. Upside down (`0x4cfdd7`): crash or state `0x58`, mode 6.
+5. `zone_exit_pending` `0x1a04` (`0x4cfde4`): state `0x24`.
+6. `rw_life - rw_clock < 2.5` (`0x4cfe29`, the last test before the
+   dispatch): crash `0xc`.
 
 Only 1 is seen from `0x29`/`0x2a` in the recordings (23 pairs).
 
@@ -105,7 +112,8 @@ One handler with `side = +1` for `0x2a` (stick right, turn direction 4) and
 `0x2a` / `0x29`.
 
 1. **Entry** (`base_state != state`, `0x4d12a2` / `0x4d1427`):
-   `fturn_sound 0x15a8 := FUN_0058b220(0x4a, P+0xe1c, 0.5)` (a sound
+   `fturn_sound 0x15a8 := FUN_0058b220(0x4a, [P+0xe1c], 0.5)` (the value
+   held at `P+0xe1c`, loaded at `0x4d12a7`; a sound
    through the object `[0x71c3bc]`); `fturn_spin_latch 0x1a05 := 0`;
    `turned 0xdc4 := 0`; `turned_abs 0xdc0 := 0`.
 2. `A := turned_abs` (after the entry reset, so 0 on the entry frame);
@@ -113,7 +121,9 @@ One handler with `side = +1` for `0x2a` (stick right, turn direction 4) and
 3. **J held** (`FUN_004c8c80(0xcd) != 0`, `0x4d1304` / `0x4d1489`): state
    `0x3e` / `0x1d`, mode 5. Go to 6 (the frame still turns and ends).
 4. **Spin crash**: `A > pi * 4.6 = 14.451326` (`[0x6330e4] * [0x6338f4]`,
-   `0x4d1314` / `0x4d1499`): `FUN_004b0520(code, 0)` with
+   `0x4d1314` / `0x4d1499`; the product is formed on the x87 from two f32
+   constants and compared with the f32 `A`, so a port that rounds it to f32
+   differs only within one ulp of the threshold): `FUN_004b0520(code, 0)` with
    - `0x2a`: `code = 0x13 + (stance != 0)` (`0x4d132b`);
    - `0x29`: `code = 0x14 - (stance != 0)` (`0x4d14b0`);
 
@@ -126,7 +136,12 @@ One handler with `side = +1` for `0x2a` (stick right, turn direction 4) and
    `0x30` wrote it in this frame):
    - `b * side <= 0` (stick released, or the other way): state `0x32`;
    - else **classify** (`FUN_004cd8c0`, RIDER_STEP.md section 2, Helpers);
-     if `class_changed 0x15c0`: state `0x32`.
+     if `class_changed 0x15c0`: state `0x32`. **On this exit classify has
+     already reset the turn parameters** (`0x4cdaf9..0x4cdb1b`): maneuver
+     `0xdd4 := 0`, lean_max `0x448 := M+0x34` (45), turn_scale
+     `0x44c := M+0x38` (4). Step 8's turn and the board update's lean of
+     this same frame use those values, not the F-turn's (2.4, 2.5). This is
+     the exit after an F release, 118 of the 147 recorded exits.
 6. **Clip** (`0x4d1368` / `0x4d1518`): if the clip has ended
    (`FUN_004cd070`, TAKEOFF.md 3.4) and the clip is the start clip of 2.2
    (`0x10b - alt` / `0x10a + alt`): clip `0x10d - alt` / `0x10c + alt`,
@@ -141,7 +156,9 @@ One handler with `side = +1` for `0x2a` (stick right, turn direction 4) and
      (*inference*: the trick score's half-turn count).
 8. **Turn**: steer cache `FUN_004cd8a0` (`0x15c8 := clamp(stick_x)`,
    `0x15cc := |0x15c8|`), then `turn(4 / 5, 0x15cc, h, 4.5)`
-   (`FUN_004aefb0`, `0x4d1416` / `0x4d407c`), done `0x1844 := 1`.
+   (`FUN_004aefb0`, `0x4d1416` / `0x4d407c`), done `0x1844 := 1`. The turn
+   reads maneuver and turn_scale as they are now: the F-turn's (4, 12) when
+   the state stays, classify's (0, 4) on the class-change exit of step 5.
 
 The two copies differ only in: the bucket sign of step 5, the turn direction
 of 8, the J target of 3, the crash code of 4 and the clip ids of 6. The port
@@ -149,7 +166,11 @@ should be one function with `side`.
 
 ### 2.4 The turn with maneuver 4
 
-`FUN_004aefb0` as RIDER_STEP.md section 2 (Helpers), with `e0 = 12`:
+`FUN_004aefb0` as RIDER_STEP.md section 2 (Helpers), with `e0 = 12`, on
+every F-turn frame **except the class-change exit frame** (2.3 step 5),
+where maneuver is 0 and `e0 = M+0x38` (4): there `k` comes from the speed
+(1 or 1.5) and the "`|turned| > 8.2` -> rate 100" cap applies again
+(`0x4af5e9..0x4af5f1`). On the F-turn's own frames:
 - `k = 1.35` (maneuver 4), whatever the speed.
 - **Ramp** while `|turn_rate| < 50`: `rate += 300 * amount * h` (negated
   for direction 4), clamped to `±21 * 1.35 * 12 = ±340.2`. From rest that is
@@ -171,6 +192,9 @@ The general path (RIDER_STEP.md section 3), with:
 - the keel factor `l74 = 0.22` for maneuver 4 (3.2);
 - the lean target `steer_amount * lean_max = 3` degrees (3.5), so the lean
   stays small;
+- except on the class-change exit frame (2.3 step 5): maneuver 0 (no keel
+  reduction) and lean_max 45, so the lean starts toward the riding target
+  in that frame;
 - the sound: `FUN_004d78b0` (`0x4d7aef..0x4d7b36`) stops `fturn_sound`
   (`FUN_0058b1b0(handle, 0.3)`) and resets it when the state is not
   `0x29`/`0x2a` or the sound has ended. Measured: `0x15a8 >= 0` on all 257
@@ -291,7 +315,14 @@ the model or the recording has `0x29`, `0x2a` or `0x30` in N+1.
   steer_mode, amount and lean_max): max error 1.7e-9 over all scored pairs.
 - Next-state on the coverage files uses the ORACLE-FED `cl` on 18 pairs
   (the `0xe` exits). Without them, 1185 / 1185 (`0x29`) and 1239 / 1239
-  (`0x2a`) are from record N and the step's inputs alone.
+  (`0x2a`) come from record N and the step's inputs, with two qualifications:
+  - on the `wave2` pairs the board update runs, and its crash test reads
+    record N+1's zone and water velocity (ORACLE-FED). It can change the
+    state: both `0x53` -> `0x30` entries depend on it (the backward test
+    `w . c > 0`);
+  - on the coverage files (1905 pairs, no `wave2`) the board update is not
+    run, so its exits (crash test, backward timer) are **assumed absent,
+    not predicted**. None is recorded from these states there.
 - **Multi-frame**: 172 chains, 2428 steps with the handler fields carried
   from the previous prediction (body, node, zone and wave reloaded): next
   state 2428 / 2428, fields exact on all 2405 steps that stay in the
@@ -319,8 +350,11 @@ query fed.
 
 **Headline lines (inputs from N, inputs from N+1, script):**
 - next state `0x29`/`0x2a`/`0x30`/entry: record N fields, body, node2,
-  `wave2` markers; N+1's stick, buttons, `h` (and, on 18 coverage pairs,
-  N+1's state for `cl`); `check_fturn.py`.
+  `wave2` markers; N+1's stick, buttons, `h`; ORACLE-FED: on 18 coverage
+  pairs N+1's state for `cl`, and on the `wave2` pairs N+1's zone and water
+  velocity in the board update's crash test (the 2 `0x53` -> `0x30` entries
+  need it); on the coverage files the board update's exits are assumed
+  absent; `check_fturn.py`.
 - handler fields: record N; N+1's stick, buttons, `h`; `check_fturn.py`.
 - position, speed: record N; N+1's stick, buttons, `h` and N+1's query
   outputs (ORACLE-FED); `check_fturn.py`.

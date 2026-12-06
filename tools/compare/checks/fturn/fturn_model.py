@@ -18,7 +18,10 @@ buttons are the previous poll (button changes). ORACLE-FED, from record
 N+1, only inside limits_model.board_general: the wave query's outputs
 (solved point, normal, water velocity, zone, surface point, s2,
 tube_refused, break flags). They feed the position, the momentum and the
-board-update crash test; the state machine reads none of them.
+board-update crash test; the handlers read none of them, but the crash test
+can change the state (its zone and water velocity decide 0x53 -> 0x30).
+Without wave2 (coverage files) the board update is not run: its exits are
+assumed absent, not predicted.
 """
 import os
 import sys
@@ -33,6 +36,8 @@ f32 = np.float32
 BTN_F, BTN_J, BTN_G, BTN_C = 1, 2, 4, 8
 FSTATES = (0x29, 0x2a)
 PICKS = {0x2d: 1, 0x33: 0, 0x26: 2, 0x27: 0xf, 0x30: 4, 0x31: 5}
+# The binary forms these products on the x87 (extended) and compares with the
+# f32 turned_abs; rounding to f32 here differs only within one ulp.
 SPIN_LIMIT = f32(f32(3.1415927) * f32(4.6))     # [0x6330e4] * [0x6338f4], 0x4d1314
 SPIN_SCORE = f32(f32(3.1415927) * f32(0.33333))  # [0x6330e4] * [0x6338f0], 0x4d13a5
 
@@ -294,6 +299,9 @@ def crash_test(s, h, c, w, zone, mk, beach):
     """limits_model.crash_test plus the branch it leaves out: on the frame the
     backward timer sets 0x53, F and stick_x both nonzero send the state to
     0x30 (base 0x53) and zero the timer (0x4b0fb3..0x4b1018)."""
+    # The binary's gate is [0x66a26c] * [0x633020] (X * 0.65, X a writable
+    # variable read as 1.0, LIMITS.md 2.1); limits_model has already set 0x53
+    # by the same test, so the f32(0.65) below is redundant with it.
     t0 = s.tbk
     code = _crash_test(s, h, c, w, zone, mk, beach)
     i = s._inputs

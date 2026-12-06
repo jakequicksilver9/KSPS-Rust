@@ -33,7 +33,7 @@
   "name": "fturn_sound",
   "role": "output",
   "confidence": "inferred",
-  "evidence": "FTURN.md 2.3: P+0x15a8 := FUN_0058b220(0x4a, P+0xe1c, 0.5) on F-turn entry (0x4d12c0, 0x4d1445), through the sound object [0x71c3bc]. The board update FUN_004d78b0 (0x4d7aef..0x4d7b36) stops it (FUN_0058b1b0(handle, 0.3)) and resets it when the state is not 0x29/0x2a or the sound has ended. Measured: non-negative on all 257 F-turn records of takeoff_sebastian_1, negative on the other 7200."
+  "evidence": "FTURN.md 2.3: P+0x15a8 := FUN_0058b220(0x4a, [P+0xe1c], 0.5) (the value at P+0xe1c, 0x4d12a7) on F-turn entry (0x4d12c0, 0x4d1445), through the sound object [0x71c3bc]. The board update FUN_004d78b0 (0x4d7aef..0x4d7b36) stops it (FUN_0058b1b0(handle, 0.3)) and resets it when the state is not 0x29/0x2a or the sound has ended. Measured: non-negative on all 257 F-turn records of takeoff_sebastian_1, negative on the other 7200."
  },
  {
   "region": "player",
