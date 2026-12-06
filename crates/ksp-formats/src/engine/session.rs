@@ -44,7 +44,7 @@ use super::ride::{self, Markers};
 use super::state::{Frame, Inputs, RiderState, WaveGlobals};
 use super::step::{World, ported, step_with_timers};
 use super::surface::{self, WaveSetup};
-use super::takeoff::TAKEOFF_MARKERS;
+use super::takeoff::{self, TAKEOFF_MARKERS};
 use super::timeline::{DT, Rolls, Timeline, w2};
 use crate::Result;
 
@@ -537,8 +537,15 @@ impl Session {
         self.unported = 0;
         let _ = ride::take_counts();
         let _ = surface::take_iter_cap();
+        // The duck dive's wave call asks for the restart; the timeline's
+        // gate decides it (EXTRA.md 1.4, section 5).
+        takeoff::hold_restart_gate(self.timeline.restart_allowed());
+        let _ = takeoff::take_wave_call();
         let (mut next, mut timers) = self.step(&now, &inputs, &prev_wave);
-        if now.state == 0x54 && next.state == 4 {
+        let wave_call = takeoff::take_wave_call();
+        if (now.state == 0x54 && next.state == 4) || (now.state == 7 && wave_call) {
+            // The duck dive's wave call (`FUN_005bdfd0(1)`, gate open) is the
+            // same frame: the respawn, the next wave, the rerun on it.
             // The respawn (`FUN_004b0110` from the wiped branch) restarts the
             // wave (`FUN_005bdfd0(1)`) inside the board update, which goes on
             // with the new wave: run the frame again on it.
@@ -555,6 +562,7 @@ impl Session {
             let _ = ride::take_counts();
             let _ = surface::take_iter_cap();
             (next, timers) = self.step(&now, &inputs, &prev_wave);
+            let _ = takeoff::take_wave_call();
         }
         self.rider = next;
         self.timers = timers;

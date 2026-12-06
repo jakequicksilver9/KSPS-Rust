@@ -642,3 +642,71 @@ fn start_notes_last_into_the_first_tick() {
             .any(|n| n == "unported:planted at the start")
     );
 }
+
+/// The duck dive's wave call (EXTRA.md 1.4): seeded at the record whose
+/// pass makes the call (clip 0xf9 past 60 %), a session with the restart
+/// gate open starts the next wave in that tick and respawns the rider in
+/// state 5; with the gate shut (finite time, `remaining < 0`) it stays on
+/// the same wave, the rider stays in 7 and leaves by the clip-end exit.
+#[test]
+fn duck_dive_wave_call_starts_next_wave() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let snap = crate::engine::testdata::snap_dir().join("plan5_duck_sebastian_1.snap");
+    let Ok((header, records)) = crate::snapshot::open(&snap) else {
+        crate::engine::testdata::skip("no plan5_duck_sebastian_1");
+        return;
+    };
+    let beach = header.beach.to_ascii_uppercase();
+    let frames: Vec<_> = records.filter_map(|r| frame_from(&header, &r)).collect();
+    let i = frames
+        .windows(2)
+        .position(|w| {
+            w[0].rider.state == 7
+                && w[1].rider.state == 5
+                && w[1].frame == w[0].frame + 1
+                && w[0].timers.is_some()
+        })
+        .expect("a wave call");
+    let seed = &frames[i];
+    let clip = |r: &RiderState| u16::from_le_bytes([r.raw_player[0x210], r.raw_player[0x211]]);
+    assert_eq!(clip(&seed.rider), 0xf9);
+
+    // Gate open: the next wave, the respawn.
+    let mut s = Session::from_frame(&game, &beach, seed, seed.timers.clone(), 1).unwrap();
+    assert!(s.timeline().restart_allowed());
+    s.tick(NONE);
+    assert_eq!(s.rider().state, 5);
+    assert_eq!(clip(s.rider()), 0xff);
+    assert_eq!(s.seeds().len(), 2, "the next wave's reseed");
+    assert_eq!(s.timeline().clock, 0.0, "the new wave from clock 0");
+    let (p, q) = (s.rider().body_pos, frames[i + 1].rider.body_pos);
+    assert!(
+        (p[0] - q[0]).abs() < 1e-3 && (p[2] - q[2]).abs() < 1e-3,
+        "respawn {p:?} {q:?}"
+    );
+
+    // Gate shut: the same wave; 0xf9 plays out, then the clip-end exit.
+    let mut s = Session::from_frame(&game, &beach, seed, seed.timers.clone(), 1).unwrap();
+    s.timeline.infinite = false;
+    s.timeline.remaining = -1.0;
+    assert!(!s.timeline().restart_allowed());
+    let mut ticks = 0;
+    while s.rider().state == 7 && ticks < 120 {
+        s.tick(NONE);
+        ticks += 1;
+        assert_eq!(s.seeds().len(), 1, "tick {ticks}: no restart");
+        if s.rider().state == 7 {
+            assert_eq!(clip(s.rider()), 0xf9);
+        }
+    }
+    assert!(ticks > 1, "left 7 on the call's tick");
+    let r = s.rider();
+    assert_eq!(u32_at(&r.raw_player, 0x30), 5, "base 5: the clip-end exit");
+    assert_eq!(clip(r), 0xff);
+    // Under the wave the state-5 board update may crash with 0xc
+    // (task-10 report, concerns).
+    assert!(r.state == 5 || r.state == 0x54, "{:#x}", r.state);
+}
