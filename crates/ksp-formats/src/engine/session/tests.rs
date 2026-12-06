@@ -710,3 +710,63 @@ fn duck_dive_wave_call_starts_next_wave() {
     // (task-10 report, concerns).
     assert!(r.state == 5 || r.state == 0x54, "{:#x}", r.state);
 }
+
+/// CARRIED.md 4: with finite session time the clock advances 1/60 a frame
+/// unless record N's rider is in mode 3 or state 7; the duck dive's entry
+/// adds 5 s and a crash 10 s (`remaining` falls by as much). Seeded where
+/// plan5_duck_sebastian_1 enters 7 and where takeoff_sebastian_1 crashes;
+/// two ticks: one that advances, one frozen.
+#[test]
+fn session_clock_matches_account() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    // (recording, entry test, penalty)
+    let cases: [(&str, fn(&RiderState, &RiderState) -> bool, f32); 2] = [
+        ("plan5_duck_sebastian_1.snap", |a, b| a.state != 7 && b.state == 7, 5.0),
+        ("takeoff_sebastian_1.snap", |a, b| a.state != 0x54 && b.state == 0x54, 10.0),
+    ];
+    for (name, entry, penalty) in cases {
+        let snap = crate::engine::testdata::snap_dir().join(name);
+        let Ok((header, records)) = crate::snapshot::open(&snap) else {
+            crate::engine::testdata::skip(name);
+            return;
+        };
+        let beach = header.beach.to_ascii_uppercase();
+        let frames: Vec<_> = records.filter_map(|r| frame_from(&header, &r)).collect();
+        let mut checked = 0;
+        for w in frames.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if !entry(&a.rider, &b.rider) || !consecutive(a, b) {
+                continue;
+            }
+            let mut s = Session::from_frame(&game, &beach, a, a.timers.clone(), 1).unwrap();
+            s.timeline.infinite = false;
+            s.timeline.remaining = 100.0;
+            s.tick(b.inputs.clone());
+            if !entry(&a.rider, s.rider()) {
+                continue;
+            }
+            // The crash pays in its own frame; the duck's arm (and its
+            // penalty) first runs in the next, which starts in 7. Either
+            // way the frame after the entry starts frozen (7 or mode 3).
+            let mode = u32_at(&s.rider().raw_player, 0x34);
+            assert!(s.rider().state == 7 || mode == 3, "{name} {}", b.frame);
+            s.tick(NONE);
+            let want = 100.0 - DT - penalty;
+            assert_eq!(s.timeline().remaining, want, "{name} {}", b.frame);
+            checked += 1;
+        }
+        assert!(checked > 0, "{name}: no entry reproduced");
+    }
+    // A frame outside both advances by the step.
+    let mut t = Timeline::bare();
+    t.remaining = 1.0;
+    t.session_clock(DT, false);
+    assert_eq!(t.remaining, 1.0 - DT);
+    t.session_clock(DT, true);
+    assert_eq!(t.remaining, 1.0 - DT);
+    t.penalise(5.0);
+    assert_eq!(t.remaining, 1.0 - DT - 5.0);
+}

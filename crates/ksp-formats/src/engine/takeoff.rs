@@ -29,7 +29,7 @@
 //! the step respawned the rider for a restart.
 //!
 //! Not ported (counted as `unported:`): states `0x3` (no recording), `0xf`;
-//! the duck dive's +5 s and clock freeze (EXTRA.md 1.7, 5); the zone-9 stand clip;
+//! the zone-9 stand clip;
 //! in `0xe` the surface correction (step 6 of `FUN_004b50e0`), its query
 //! variant `FUN_005c25d0` (the main query stands in), the collision test
 //! `FUN_004ab790` and the marker-`0x15` exit.
@@ -73,6 +73,19 @@ fn chain(state: u32) -> Option<Handler> {
 thread_local! {
     static RESTART_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static WAVE_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PENALTY: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Seconds the last step added to the session clock `0x71c07c` (single
+/// player, `FUN_005778c0`): 5 on the duck dive's entry (`0x4ce63c`), 10 on
+/// a crash (`0x4b06f5`), CARRIED.md 4. The session subtracts them from
+/// [`super::timeline::Timeline::remaining`]. Reset by the call.
+pub fn take_penalty() -> f32 {
+    PENALTY.with(|c| c.replace(0.0))
+}
+
+pub(super) fn add_penalty(s: f32) {
+    PENALTY.with(|c| c.set(c.get() + s));
 }
 
 /// The wave restart's gate for the duck dive's wave call (`FUN_005be040`,
@@ -93,6 +106,8 @@ pub fn take_wave_call() -> bool {
     WAVE_CALL.with(|c| c.replace(false))
 }
 
+/// `0x633150`: the duck dive's session-clock penalty (seconds).
+const DUCK_PENALTY: f32 = 5.0;
 /// `0x669f1c`: how long the duck holds clip `0xf8` before it comes up.
 const DUCK_HOLD: f32 = 1.0;
 /// `0x62e478`: the share of clip `0xf9` after which the wave is called.
@@ -752,8 +767,10 @@ impl Sim<'_> {
             wb(&mut self.pl, super::limits::q::PELVIS_IN_AIR, 0);
             self.set_f(SETTLE_TIME, 0.5);
             self.set_f(SETTLE_CLOCK, 0.0);
-            // TODO(EXTRA.md section 5): the +5 s penalty on the session
-            // clock (single player), and the clock freeze while in state 7.
+            // 0x4ce63c..0x4ce64c (single player): the session clock's
+            // five-second penalty (`[0x633150]`). The clock's freeze in
+            // state 7 is the session's (`Timeline::session_clock`).
+            add_penalty(DUCK_PENALTY);
         }
         wb(&mut self.pl, p::B15D8, 0);
         self.set_u(p::BASE_STATE, 7);

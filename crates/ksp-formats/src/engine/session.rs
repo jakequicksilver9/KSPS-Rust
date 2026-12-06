@@ -508,6 +508,11 @@ impl Session {
             self.notes.clear();
         }
         let prev_wave = self.wave.clone();
+        // 0x5174a7..0x5174be, before the wave tick: the session clock,
+        // frozen in mode 3 and state 7 (record N's, CARRIED.md 4).
+        let mode = ride::ru(&self.rider.raw_player, ride::p::MODE);
+        self.timeline
+            .session_clock(DT, mode == 3 || self.rider.state == 7);
         self.timeline.tick(DT, Some(self.rider.body_pos[0]));
         self.timeline.write(&mut self.wave);
         self.notes.append(&mut self.timeline.notes);
@@ -537,6 +542,7 @@ impl Session {
         // gate decides it (EXTRA.md 1.4, section 5).
         takeoff::hold_restart_gate(self.timeline.restart_allowed());
         let _ = takeoff::take_wave_call();
+        let _ = takeoff::take_penalty();
         let (mut next, mut timers) = self.step(&now, &inputs, &prev_wave);
         let wave_call = takeoff::take_wave_call();
         if (now.state == 0x54 && next.state == 4) || (now.state == 7 && wave_call) {
@@ -557,9 +563,12 @@ impl Session {
             );
             let _ = ride::take_counts();
             let _ = surface::take_iter_cap();
+            // The rerun is the frame the game ran: only its penalties count.
+            let _ = takeoff::take_penalty();
             (next, timers) = self.step(&now, &inputs, &prev_wave);
             let _ = takeoff::take_wave_call();
         }
+        self.timeline.penalise(takeoff::take_penalty());
         self.rider = next;
         self.timers = timers;
         self.collect_counts();

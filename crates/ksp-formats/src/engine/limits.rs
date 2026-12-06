@@ -158,6 +158,8 @@ pub const LIMIT_MARKERS: [(usize, f32, f32); 4] = [M_DUCK, M_LIP28, M_FLOOR, M_R
 const CLIP_BLEND: f32 = 0.3;
 /// `0x63390c`: cos 7.5 degrees, the settle's restart turn.
 const SETTLE_TURN: f32 = 0.991_445;
+/// `0x633128`: the crash's session-clock penalty (seconds).
+const CRASH_PENALTY: f32 = 10.0;
 /// `0x62e338`: the flight's gravity.
 const FLIGHT_G: f32 = 15.0;
 /// `0x62f8c8`: the pelvis gravity (phases 0 and 2).
@@ -858,6 +860,10 @@ impl Sim<'_> {
         self.set_u(p::CRASH_CODE, code);
         wb(&mut self.pl, p::WIPED, 1);
         self.set_f(p::WIPE_LIMIT, 50.0);
+        // 0x4b06e6..0x4b0705 (single player): the session clock's
+        // ten-second penalty, after the `0x20` test and the launch but on
+        // both branches (CARRIED.md 4); nothing between reads the clock.
+        super::takeoff::add_penalty(CRASH_PENALTY);
         // The main query's record becomes the pelvis query's.
         let (a, n) = (p::RECORD, q::RECORD_LEN);
         if self.pl.len() >= q::RECORD_COPY + n && self.pl.len() >= a + n {
@@ -877,8 +883,6 @@ impl Sim<'_> {
         if row.flags1 & 0x20 != 0 {
             return false;
         }
-        // Single player: the session clock's ten-second penalty
-        // (`0x71c07c`, not in the snapshot).
         self.launch(&row)
     }
 
