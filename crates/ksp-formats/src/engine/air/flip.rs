@@ -26,7 +26,8 @@
 
 use super::super::limits::q::{SETTLE_CLOCK, SETTLE_TIME};
 use super::super::limits::{Fallback, norm_quat, quat_rows, rows_quat, slerp_raw};
-use super::super::ride::{V, add, b, deg, mul, note, p, rb, sub, wb, wv};
+use super::super::ride::{V, add, b, mul, note, p, rb, sub, wb, wv};
+use super::{BTN_SPIN_LEFT, BTN_SPIN_RIGHT};
 use super::super::ride::Sim;
 
 /// Player-object offsets the flip arms read and write (FLIP.md 7; names
@@ -42,17 +43,11 @@ mod o {
     pub const P461: usize = 0x461;
     /// Byte `air_assist`.
     pub const P462: usize = 0x462;
-    /// f32 `lean_max_mode6`, `turn_scale_mode6`.
-    pub const LEAN_MAX6: usize = 0x430;
-    pub const TURN_SCALE6: usize = 0x434;
     /// f32 `air_clock`, `air_time_est`.
     pub const AIR_CLOCK: usize = 0xd6c;
     pub const AIR_TIME_EST: usize = 0xd70;
     /// f32 `air_spin` (`M+0xa50`, `FUN_004aeed0`).
     pub const AIR_SPIN: usize = 0xdbc;
-    /// Byte `stat_bonus_on`, f32 `stat_air_turn` (`FUN_004c8d20(2)`).
-    pub const STAT_BONUS_ON: usize = 0x1574;
-    pub const STAT_AIR_TURN: usize = 0x19fc;
     pub const P15B0: usize = 0x15b0;
     /// u32 `trick_current`, `trick_event_last`, `trick_request`.
     pub const TRICK_CURRENT: usize = 0x1814;
@@ -88,16 +83,6 @@ const AIR_K: f32 = -0.72;
 /// `0x3e99999a` / `0x3dcccccd`: the clip blends pushed by these arms.
 const BLEND: f32 = 0.3;
 const BLEND_461: f32 = 0.1;
-/// `0x633618`, `0x62f8c8`: the air turn's ramp and limit (FLIP.md 3.3).
-const AIR_RAMP: f32 = 875.0;
-const AIR_LIMIT: f32 = 30.0;
-/// `FUN_004cdb30`'s lean rate argument to `FUN_004aefb0`.
-const AIR_LEAN_RATE: f32 = 4.5;
-/// `0x669f5c`, `0x669f60`: `FUN_004c8d20(2)`'s bonus `(1 - 0.39) * 0.1`.
-const BONUS_A: f32 = 0.39;
-const BONUS_B: f32 = 0.1;
-/// `0x6330e4`: pi, `FUN_004aeed0`'s wrap.
-const PI: f32 = std::f32::consts::PI;
 /// `0x6330e0` squared: the normalisations' small-length test.
 const TINY2: f32 = 1.0e-5 * 1.0e-5;
 /// `0x669fe8`: the flight orientation switch (1.0 in the image).
@@ -338,8 +323,9 @@ impl Sim<'_> {
         }
     }
 
-    /// `0x4d64b8..0x4d659e`, airborne: the spin cancel, the spin inputs and
-    /// the steering (which a `0xbc` spin start would skip, never on the PC).
+    /// `0x4d64b8..0x4d659e`, airborne: the spin cancel, the spin inputs
+    /// (Spin Left / Right, [`BTN_SPIN_LEFT`] / [`BTN_SPIN_RIGHT`]) and the
+    /// steering (which a Spin Left start skips).
     fn air_controls(&mut self) {
         // 0x4d64b8: control 0xcb (stick_x) nonzero with spin_type 4 stops
         // the spin controller (lane A's FUN_004c7e90 / FUN_004c8070).
@@ -347,11 +333,21 @@ impl Sim<'_> {
             self.set_flag(o::SPIN_ACTIVE, false);
             self.set_u(o::SPIN_COUNT, 0);
         }
-        // 0x4d64e6, 0x4d6539: controls 0xbf and 0xbc start a spin on a
-        // press edge. Neither is bound on the PC (REAL_TAP.md, "The input
-        // path"): both read 0, so neither starts one.
+        // 0x4d64e6: control 0xbf (Spin Right) on a press edge starts a
+        // half spin, FUN_004c8070(o, 0, -1) (lane A's `spin_start`); the
+        // steering test below still runs on 0x1878.
+        if self.held(BTN_SPIN_RIGHT) && self.pressed(BTN_SPIN_RIGHT) {
+            self.spin_start(0, -1.0);
+        }
+        // 0x4d6539: control 0xbc (Spin Left), FUN_004c8070(o, 0, 1); a
+        // start skips the steering this pass (`0x4d658c`).
+        if self.held(BTN_SPIN_LEFT) && self.pressed(BTN_SPIN_LEFT) {
+            self.spin_start(0, 1.0);
+            return;
+        }
+        // FUN_004cdb30, lane A's (`air/flight.rs`).
         if !self.flag(o::SPIN_ACTIVE) {
-            self.air_steer();
+            self.air_turn();
         }
     }
 
@@ -362,94 +358,6 @@ impl Sim<'_> {
         let up = self.flag(o::P462);
         if SETTLE_ON != 0.0 && (!self.flag(o::P45E) || up) {
             self.flight_settle(up);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // The steering in the air
-    // -----------------------------------------------------------------------
-
-    /// `FUN_004cdb30(h)`: maneuver `0x12`, the mode-6 lean set, then
-    /// `FUN_004aefb0(dir, amount, h, 4.5)` (FLIP.md 3.3). The `0x12` and
-    /// `0x25` arms call it too (AIR.md).
-    pub(super) fn air_steer(&mut self) {
-        self.set_u(p::MANEUVER, 0x12);
-        let (lm, ts) = (self.f(o::LEAN_MAX6), self.f(o::TURN_SCALE6));
-        self.set_f(p::LEAN_MAX, lm);
-        self.set_f(p::TURN_SCALE, ts);
-        if self.sx == 0.0 {
-            self.air_turn(4, 0.0);
-            return;
-        }
-        let c = self.clamp_stick();
-        self.set_f(p::STEER_CACHED, c);
-        let a = c.abs();
-        self.set_f(p::STEER_ABS, a);
-        self.air_turn(if c > 0.0 { 4 } else { 5 }, a);
-    }
-
-    /// `FUN_004aefb0(dir, amount, h, 4.5)` with maneuver `0x12`
-    /// (`0x4af270..0x4af3c8`), every x87 step rounded to f32 in the game's
-    /// order (FLIP.md 3.3): `rate = clamp(((s a) h) 875 + rate, +-(s e0) 30)`,
-    /// the rows turned by `h rate` degrees about the up axis, the angle
-    /// into `0xdbc` (`FUN_004aeed0`). `0xdc4` / `0xdc0` are only reset.
-    fn air_turn(&mut self, dir: u32, amount: f32) {
-        if self.wiped() {
-            return;
-        }
-        let h = self.h;
-        let stored = if self.airborne() { 0.0 } else { amount };
-        self.set_f(p::STEER_AMOUNT, stored);
-        self.set_f(p::LEAN_RATE, AIR_LEAN_RATE);
-        if self.u(p::STEER_MODE) != dir {
-            self.set_f(p::TURNED, 0.0);
-            self.set_f(p::TURNED_ABS, 0.0);
-        }
-        if amount == 0.0 {
-            self.set_u(p::STEER_MODE, 0);
-            self.set_f(p::TURN_RATE, 0.0);
-            return;
-        }
-        // 0x4af279: `[0x62e2a0]` = -1 for dir 4.
-        let a = if dir == 4 { amount * -1.0 } else { amount };
-        let s = self.stat_air_turn();
-        let lim = (s * self.f(p::TURN_SCALE)) * AIR_LIMIT;
-        let mut rate = ((s * a) * h) * AIR_RAMP + self.f(p::TURN_RATE);
-        if rate > lim {
-            rate = lim;
-        }
-        if rate < -lim {
-            rate = -lim;
-        }
-        self.set_f(p::TURN_RATE, rate);
-        // 0x4af315..0x4af33b: (pi [0x62e41c]) (h rate).
-        let rad = deg() * (h * rate);
-        let r = self.rows();
-        let (c, sn) = (rad.cos(), rad.sin());
-        self.set_rows([
-            add(mul(r[0], c), mul(r[2], sn)),
-            r[1],
-            sub(mul(r[2], c), mul(r[0], sn)),
-        ]);
-        self.set_u(p::STEER_MODE, dir);
-        // FUN_004aeed0(rad, 0): add, then wrap by pi once.
-        let mut spin = rad + self.f(o::AIR_SPIN);
-        if spin > PI {
-            spin -= PI;
-        } else if spin < -PI {
-            spin += PI;
-        }
-        self.set_f(o::AIR_SPIN, spin);
-    }
-
-    /// `FUN_004c8d20(2)`: `0x19fc`, plus `(1 - 0.39) 0.1` when
-    /// `FUN_004f6e00(P+0x1568)` (byte `0x1574`) is set.
-    fn stat_air_turn(&self) -> f32 {
-        let s = self.f(o::STAT_AIR_TURN);
-        if self.flag(o::STAT_BONUS_ON) {
-            (1.0 - BONUS_A) * BONUS_B + s
-        } else {
-            s
         }
     }
 

@@ -276,14 +276,14 @@ fn unported_state_respawns_after_two_seconds() {
     let mut s = Session::with_seed(&game, "SEBASTIAN", 3).unwrap();
     s.tick(NONE);
     // An unported state: the rider holds, the wave goes on.
-    s.rider.state = 0x01;
-    s.rider.raw_player[0x2c..0x30].copy_from_slice(&1u32.to_le_bytes());
+    s.rider.state = 0x5e;
+    s.rider.raw_player[0x2c..0x30].copy_from_slice(&0x5eu32.to_le_bytes());
     let held = s.rider.clone();
     for i in 0..119 {
         s.tick(NONE);
         assert_eq!(s.rider(), &held, "tick {i}");
         assert!(
-            s.notes().iter().any(|n| n == "not ported: state 0x1"),
+            s.notes().iter().any(|n| n == "not ported: state 0x5e"),
             "{:?}",
             s.notes()
         );

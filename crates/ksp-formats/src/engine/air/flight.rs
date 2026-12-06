@@ -511,7 +511,7 @@ impl Sim<'_> {
 
     /// `FUN_004cdb30(h)`: maneuver `0x12`, the mode-6 lean set, the stick
     /// (`FUN_004cd8a0`), then `FUN_004aefb0(d, sa, h, 4.5)`.
-    fn air_turn(&mut self) {
+    pub(super) fn air_turn(&mut self) {
         self.air_lean_set();
         if self.sx == 0.0 {
             self.turn12(4, 0.0);

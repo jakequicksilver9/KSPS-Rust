@@ -23,9 +23,9 @@ use super::step::{Family, Handler};
 mod flight;
 mod flip;
 
-/// The states this module steps: the flight arms (`air/flight.rs`). The
-/// flip arms' states join as lane B lands them.
-pub const STATES: [u32; 3] = [0x25, 0x12, 0x11];
+/// The states this module steps: the flight arms (`air/flight.rs`), then
+/// the flip arms (`air/flip.rs`).
+pub const STATES: [u32; 8] = [0x25, 0x12, 0x11, 0x58, 0x59, 0xb, 0xc, 1];
 
 /// Every field read from record N+1 instead of computed (`air/flight.rs`):
 /// the `0x12` blend test without a `timers` region.
