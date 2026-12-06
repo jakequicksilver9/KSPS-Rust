@@ -1326,8 +1326,14 @@ impl Sim<'_> {
         wv(&mut self.bd, b::VELOCITY, [0.0; 3]);
         wf(&mut self.bd, b::STEP, 0.0);
         // `Ry(pi)` applied to the matrix at `0x6e6668` (.bss, not read;
-        // taken as the identity).
-        let r = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+        // taken as the identity), unless base_state is 7: `0x4b01e4` jumps
+        // past the block, so the duck dive's wave call keeps the body's
+        // rows (CARRIED.md 3).
+        let r = if self.u(p::BASE_STATE) == 7 {
+            self.rows()
+        } else {
+            [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]
+        };
         self.set_rows(r);
         // FUN_004cbf10.
         self.set_u(p::BASE_STATE, 0);
@@ -2214,6 +2220,30 @@ mod tests {
             }
         }
         assert!(n > 0 && n28 > 0, "{n} raised 0x1824, {n28} raised 0x1828");
+    }
+
+    /// CARRIED.md 3: the duck dive's wave call (plan5_duck_sebastian_1,
+    /// 1647306 -> 1647307) respawns with the body's rows kept, not
+    /// `Ry(pi)`; the account's fixed engine leaves 4.95e-4 in the rows and
+    /// 5.4e-3 in the momentum (the nested h = 0 update is not on the
+    /// duck's path).
+    #[test]
+    fn duck_respawn_rows_matches_account() {
+        let Some((mut setups, v)) = load("plan5_duck_sebastian_1.snap") else {
+            return;
+        };
+        let i = v.iter().position(|f| f.frame == 1647306).unwrap();
+        let (a, b) = (&v[i], &v[i + 1]);
+        assert_eq!(b.frame, 1647307);
+        let setup = setups.get(b);
+        let next = predict(setup, a, b, true);
+        assert_eq!(next.state, 5);
+        let rows = |r: &[u8]| [0, 1, 2].map(|k| rv(r, b::ORIENTATION + 16 * k));
+        let (got, want) = (rows(&next.raw_body), rows(&b.rider.raw_body));
+        let e = (0..3).map(|k| dist(got[k], want[k])).fold(0f32, f32::max);
+        assert!(e < 1e-3, "rows {e}");
+        let e = dist(rv(&next.raw_body, b::MOMENTUM), rv(&b.rider.raw_body, b::MOMENTUM));
+        assert!(e < 1e-2, "momentum {e}");
     }
 
     #[test]
