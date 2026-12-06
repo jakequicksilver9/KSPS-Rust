@@ -89,7 +89,7 @@ The quaternion routines, all f32 (the FPU runs at 24-bit precision, WAVE_QUERY.m
 |---|---|---|---|
 | `0x4b5d27` (`FUN_004b58f0`, the wipe-out flight) | `(0, h, 1)` | body | `limits.rs:1248` `flight_orientation`, ORACLE-FED |
 | `0x4ce7cf` (`FUN_004cdd00`, the duck dive `0x07`) | `(1, h, 1)` | body | `takeoff.rs:831` `duck_settle` |
-| `0x4d0ce0` (`FUN_004cf580`, the jump `0xe`) | `(1, h, 1 | 4)` | body | `takeoff.rs:1285`, ORACLE-FED `jump_settle` |
+| `0x4d0ce0` (`FUN_004cf580`, case `0x57`: switch `0x4cfe81`, byte `0x4d46c8[0x55]` = 54 -> `0x4d0b8b`; not jump `0xe`, whose case goes to `0x4d04e3`) | `(1, h, 1 | 4)` | body | `takeoff.rs:1285`, ORACLE-FED `jump_settle` |
 | `0x4d8a28` (`FUN_004d7f70`, the pelvis point) | `(up, h, 2)` | rider node | `limits.rs:1606` `settle` |
 | `0x4b55db` (`FUN_004b50e0`), `0x4d56eb` (`FUN_004d48d0`, mode 6), `0x4d660e`, `0x4d6acc` | not read here | | mode 6 is lanes A/B (AIR.md, FLIP.md) |
 

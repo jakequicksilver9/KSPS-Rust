@@ -66,7 +66,7 @@ Mode handlers, called from the driver `FUN_004d6f30` through the jump table
 | 3 | `FUN_004d6ae0` | wiped out (`0x54`) |
 | 4 | `FUN_004cdd00` | paddling (TAKEOFF.md) |
 | 5 | `0x4ce8a0` | |
-| 6 | `0x4d48d0` | upside down (`0x58`) |
+| 6 | `0x4d48d0` | the air mode (`FUN_004d48d0`; erratum: not "upside down") |
 | 7 | `FUN_004da5f0` | the tube (`0x4e`, `0x4c`, `0x4f`) |
 | 8 | `0x4d61a0` | |
 
@@ -471,7 +471,9 @@ leads to state 4 (section 4).
 3. `wipe_limit` := 50.0.
 4. Copies `M+0x338` (0x21c bytes) to `P+0x15f4`.
 5. Zeroes `P+0x19d0..0x19ec`.
-6. `FUN_004d8db0(code)`.
+6. `FUN_004d8db0(code)`. (`limits_model.crash` leaves out `FUN_004b0520`'s
+   `FUN_004c8f10` call at `0x4b05f9` and `FUN_004d8db0`'s `P+0x1964 := 0.3`;
+   the model's behaviour is unchanged.)
 7. `FUN_004b07c0`, unless flags1 has `0x20`.
 8. Single player only: `0x71c07c += 10` (`FUN_005778c0`). This is the
    session clock's ten-second crash penalty (*inference* from the name of
@@ -487,7 +489,7 @@ leads to state 4 (section 4).
   set, else `+1` (stance, *inference*), and the board node's world axes
   `X`, `Z` (node `P+0xd24`, matrix at `+0x4c`):
   1. flags1 bit 1: `I := (x, y, z)` from `+0x28..+0x30`. Then, if
-     `mode_copy` (`P+0x38`) is 6 (upside down) and `P+0x45c` is 0:
+     `mode_copy` (`P+0x38`) is 6 (the air mode, `FUN_004d48d0`) and `P+0x45c` is 0:
      `I.z := 0` and **the board momentum is multiplied by 0.4**
      (`0x62f8e8`, `0x4d8fcf..0x4d9009`). This is the only write to the
      board momentum here.
@@ -605,8 +607,10 @@ Per frame, after the RK4 position step:
    4.5 in every wipe-out recorded. The lean then rotates the node about
    `M+0xf8`.
 8. `FUN_004d5bc0(P, 0, h, 1)`: the orientation settle over
-   `settle_clock`/`settle_time` (0.3 s). **Not read in full.** It is why the
-   body orientation keeps changing for the first ~18 frames after a crash.
+   `settle_clock`/`settle_time` (0.3 s). It is why the body orientation keeps
+   changing for the first ~18 frames after a crash. **Erratum:** the flight
+   settle does match, 823/823 with the binary's slerp (`FUN_0049ef10`;
+   CARRIED.md section 1).
 
 **The landing, measured** (`checks/check_chains.py`, inside the
 end-to-end chains, nothing reloaded since the crash): all 16 landings in the
@@ -780,9 +784,11 @@ rider node; `up` = phase 4 or 5, or byte `P+0x462`):
 5. when not `up` and `t · P+0x1838 < 0.991445`, clock := `h`.
 
 Measured on the rider node's rows: p50 4.8e-7, max 2.8e-3. The flight's
-call (`0x4b5d27`, `which` = 1, the body) does not match the same way (p50
-1.8e-3, the recorded rows stay constant); the engine still reads the body
-rows there (ORACLE-FED `flight_orientation`).
+call (`0x4b5d27`, `which` = 1, the body) did not match with the slerp used
+here (p50 1.8e-3, the recorded rows stay constant). **Erratum:** with the
+binary's slerp (`FUN_0049ef10`) it matches, 823/823 within 1e-6 (CARRIED.md
+section 1); the engine's ORACLE-FED `flight_orientation` is no longer needed
+for it.
 
 At the end, `FUN_004b4d60` sets **the rider node's translation** to `tp`.
 Measured: the node translation equals `pelvis_point` exactly while wiped.
@@ -863,7 +869,9 @@ The largest error in `x`/`z` is 9.5e-7.
       (`FUN_004db4b0`).
    3. The placement clamp keeps the point 5 inside the grid box.
 3. `momentum := 0`.
-4. `R := Ry(sign · π)` applied to the matrix at `0x6e6668`.
+4. `R := Ry(sign · 3.14159)` applied to the matrix at `0x6e6668`: the angle
+   is 3.14159 (`[0x633638]`), not π. The turn is skipped when the base state
+   is 7 (`0x4b01e4`).
 5. `FUN_004cbf10`:
    - base := 0;
    - if the state is not 4 or 5: mode := 4, `mode_copy` := 0, and
@@ -941,7 +949,8 @@ Measured: in the respawn record, the wave index goes 2 -> 0 (the count is
 ### 4.3 The second clock
 
 The crash's `0x71c07c += 10` is a session time penalty: ten seconds per
-crash.
+crash. It is not gated by the `0x20` test: it comes after that test
+(`0x4b061c`) and after the launch (`0x4b0628`), at `0x4b06f5`.
 
 *Inference:* once the penalty pushes `0x71c07c` past `0x71c080`, the wave
 stops restarting. This is the session's time limit. It is not exercised in
@@ -1090,8 +1099,9 @@ settle `FUN_004d5bc0` (section 3.2 item 8). Nothing else is fed.
 - Without `--feed-flight-R` the orientation after the landing inherits the
   settle's error: `R` during the flight is off by up to 0.60, and the
   wiped ride after it by up to 0.42 in momentum (query_sebastian_1
-  k = 1590). The position stays within 1.1e-2. **The settle is the one
-  piece the chains need that is not ported.**
+  k = 1590). The position stays within 1.1e-2. **The settle was the one
+  piece the chains needed that was not ported** (erratum: it matches, 823/823,
+  with the binary's slerp `FUN_0049ef10`, CARRIED.md section 1).
 - The flight's `R` against the recording, with the feed, is one settle step
   each: max 8.0e-2 (query_sebastian_1 k = 13232, two frames after a
   launch).
@@ -1116,7 +1126,7 @@ scored for its state only.
 
 - The exits `0x24 -> 0x4a` and `0x54 -> 4` in these (query) files are
   `exit:oracle`: the query files have no `timers` region.
-- (‡) The flight orientation settle `FUN_004d5bc0` is not ported.
+- (‡) The flight orientation settle `FUN_004d5bc0` is not ported here (erratum: it matches, 823/823, with `FUN_0049ef10`; CARRIED.md section 1).
 
 `0x53`'s own exits, in the order of RIDER_STEP.md's crash test, are all
 predicted:
@@ -1143,7 +1153,7 @@ The error does not grow along the chains. It stays at float32 level after
 **Not covered:**
 - the tube states `0x4e`, `0x4c`, `0x4f` (out of scope; section 2.6);
 - `0x55` and `0x4f`: not in the recordings;
-- the paddle's crash `0xb` (mode 4) and the upside-down mode 6: TAKEOFF.md.
+- the paddle's crash `0xb` (mode 4) and the air mode 6: TAKEOFF.md.
 
 ### Worked examples
 
@@ -1417,9 +1427,10 @@ over two frames, single step.
 
 ## 7. Not settled
 
-- **`FUN_004d5bc0` on the body** in the flight (`which` = 1): the port
-  that matches the rider node does not match the body's rows. The engine
-  feeds them (`flight_orientation`).
+- **`FUN_004d5bc0` on the body** in the flight (`which` = 1): settled.
+  The flight settle does match, 823/823 with the binary's slerp
+  (`FUN_0049ef10`; CARRIED.md section 1); the port that did not match used
+  a different slerp.
 - **Phase 4's 149 frames** rest on the `TUM` ANMX length alone; no `timers`
   recording covers them.
 - **The fading clip** of the first blend of a run seeded without a

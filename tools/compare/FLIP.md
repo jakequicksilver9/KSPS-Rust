@@ -143,9 +143,10 @@ conditions:
        - `0xd70 := 2 FUN_004b5e80() = 2 mom.y / 14.4` (0.4861 here);
        - steer_mode `0xd14 := 0`;
        - `0xdbc := 0`.
-     - The `0x461`-set branch of the launch is not taken from mode 2,
-       because the mode-2 prologue clears `0x461` on every pass
-       (`0x4cf6b1`).
+     - Erratum: the `0x461`-set branch of the launch is taken from mode 2:
+       the `0x57` arm sets `0x461 := 1` at `0x4d0cb3` before its launch at
+       `0x4d0cba` (494 launches checked exactly, AIR.md). The mode-2 prologue
+       clears `0x461` on every pass (`0x4cf6b1`), but the arm sets it again.
   2. done `:= 1`; base `:= 0x58`.
 - **Second pass** (state == base; the next frame), `0x4d497f`:
   1. `FUN_004f4300(0x3d)` on `P+0x1008`: a score event, *inference*.

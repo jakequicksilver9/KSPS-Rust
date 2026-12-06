@@ -5477,7 +5477,7 @@
  {
   "region": "player",
   "offset": 6212,
-  "type": "u32",
+  "type": "u8",
   "name": "sm_done",
   "role": "state",
   "confidence": "inferred",

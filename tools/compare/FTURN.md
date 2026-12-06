@@ -58,7 +58,7 @@ checked here. `0x30` is already ported as one of the pick states in
 Other code that tests these states: the board update `FUN_004d78b0`
 (`0x4d7afc`, `0x4d7b01`) keeps the F-turn sound playing only in
 `0x29`/`0x2a`; the mode-6 handler's helper `FUN_004d6620` (`0x4d6911`,
-`0x4d6958`) compares with `0x29` (not read; mode 6 is upside down).
+`0x4d6958`) compares with `0x29` (not read; mode 6 is the air mode, `FUN_004d48d0`).
 
 ### 2.1 The prologue exits that apply
 
