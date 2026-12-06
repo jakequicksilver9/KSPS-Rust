@@ -35,7 +35,11 @@ fn put_u(r: &mut RiderState, o: usize, v: u32) {
 }
 
 fn load(name: &str) -> Option<(String, Vec<Frame>)> {
-    let snap = crate::engine::testdata::snap_dir().join(name);
+    let snap = if name.starts_with("plan6_") {
+        crate::engine::testdata::captures().join("compare").join(name)
+    } else {
+        crate::engine::testdata::snap_dir().join(name)
+    };
     let Ok((header, records)) = crate::snapshot::open(&snap) else {
         crate::engine::testdata::skip(&format!("no {name}"));
         return None;
@@ -447,5 +451,75 @@ fn spin_keys_start_no_spin_in_0xb_under_auto_yaw() {
             break;
         }
         assert_eq!(u32_at(pl, ROT_COUNT), 0, "0xb tick {i}: a spin started");
+    }
+}
+
+/// The first touchdown from mode 6 in a run of rider states: its record
+/// index, outcome, grade `0xd9c`, crash code `0xda0`, `landing_ref_dir`
+/// `0xdc8` and heading `0x378` after the test.
+type Touchdown = (usize, &'static str, u32, u32, [f32; 3], [f32; 3]);
+fn first_touchdown(rs: &[RiderState]) -> Option<Touchdown> {
+    let v3 = |b: &[u8], o: usize| [f32_at(b, o), f32_at(b, o + 4), f32_at(b, o + 8)];
+    for k in 0..rs.len().saturating_sub(1) {
+        let (a, b) = (&rs[k], &rs[k + 1]);
+        let (pa, pb) = (&a.raw_player, &b.raw_player);
+        if u32_at(pa, 0x34) != 6 || pa[0x454] == 0 || !matches!(a.state, 0xb | 0xc | 0x59 | 1) {
+            continue;
+        }
+        let crash = b.state == 0x54 && u32_at(pb, 0x34) == 3;
+        if pb[0x454] != 0 && !crash {
+            continue;
+        }
+        let out = if crash { "crash" } else { "clean" };
+        return Some((k, out, u32_at(pb, 0xd9c), u32_at(pb, 0xda0), v3(pb, 0xdc8), v3(pb, 0x378)));
+    }
+    None
+}
+
+/// The owner's play-test (plan 6): every air from the face crashed on
+/// landing. The launch's `0x12` branch copies the heading into
+/// `landing_ref_dir` (`0xdc8`), which `FUN_004b19e0` mirrors and grades the
+/// landing heading against; the port never wrote it, so in play the test
+/// graded against zero (dot 0: the crash band). Each trial of the real
+/// game's `plan6_land_seb_jumps12` / `plan6_land_seb_jumps` (Sebastian,
+/// `land.py`) is free-run in a `Session` from its start record with the
+/// recorded inputs only: the touchdown's record, outcome and grade match
+/// the recording, and `landing_ref_dir` to 1e-5.
+#[test]
+fn air_landing_clean_in_play() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    for name in ["plan6_land_seb_jumps12.snap", "plan6_land_seb_jumps.snap"] {
+        let Some((beach, v)) = load(name) else {
+            return;
+        };
+        let mut starts = vec![0];
+        starts.extend((0..v.len() - 1).filter(|&i| !consecutive(&v[i], &v[i + 1])).map(|i| i + 1));
+        starts.push(v.len());
+        let mut n = 0;
+        for w in starts.windows(2).filter(|w| w[1] - w[0] >= 10) {
+            let (s0, e) = (w[0], w[1]);
+            let rec: Vec<RiderState> = v[s0..e].iter().map(|f| f.rider.clone()).collect();
+            let mut s = Session::from_frame(&game, &beach, &v[s0], v[s0].timers.clone(), 1).unwrap();
+            let mut eng = vec![s.rider().clone()];
+            for f in &v[s0 + 1..e] {
+                s.tick(f.inputs.clone());
+                eng.push(s.rider().clone());
+            }
+            let at = format!("{name} trial at record {s0}");
+            let tr = first_touchdown(&rec).unwrap_or_else(|| panic!("{at}: no recorded touchdown"));
+            let te = first_touchdown(&eng).unwrap_or_else(|| panic!("{at}: the engine never touched down"));
+            assert_eq!((te.0, te.1), (tr.0, tr.1), "{at}: touchdown {te:?} vs recorded {tr:?}");
+            if tr.1 == "clean" {
+                assert_eq!(te.2, tr.2, "{at}: grade");
+            } else {
+                assert_eq!(te.3, tr.3, "{at}: crash code");
+            }
+            assert!(dist(te.4, tr.4) < 1e-5, "{at}: landing_ref_dir {:?} vs {:?}", te.4, tr.4);
+            n += 1;
+        }
+        assert!(n >= 20, "{name}: {n} trials");
     }
 }

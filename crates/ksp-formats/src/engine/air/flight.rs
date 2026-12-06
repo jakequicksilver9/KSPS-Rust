@@ -24,6 +24,9 @@ use super::{BTN_SPIN_LEFT, BTN_SPIN_RIGHT};
 
 /// Offsets of the words these arms read and write (AIR.md 12).
 mod a {
+    /// vec3 `landing_ref_dir` (`M+0xa5c`, `P+0xdc8`): the launch heading
+    /// `FUN_004b19e0` mirrors and grades the landing against.
+    pub const LANDING_REF: usize = 0xdc8;
     /// `P+0xfc` / `P+0x100`: `FUN_004d6110(1)`'s word and its previous value.
     pub const PFC: usize = 0xfc;
     pub const P100: usize = 0x100;
@@ -615,6 +618,17 @@ impl Sim<'_> {
                 let tube = n[1] > 0.93 && self.in_tube_window();
                 if tube || !(matches!(steer, 1 | 2) || b461) {
                     generic = false;
+                    // landing_ref_dir := the heading `M+0xc` (`P+0x378`,
+                    // record N's: the board update's heading copy comes
+                    // later). The field map's "face branches" (FLIP.md 4);
+                    // measured on every recorded 0x12 launch with 0x461
+                    // clear (95 of 95: record N+1's 0xdc8 is record N's
+                    // 0x378, bit for bit). No other recorded launch writes
+                    // it (0 of 728 0x25, 0x58 and 0x57-arm launches). The
+                    // field map's "slide branch (from P+0x1934)" is not
+                    // seen in the recordings and is not ported.
+                    let hd = rv(&self.pl, p::HEADING);
+                    wv(&mut self.pl, a::LANDING_REF, hd);
                     let w = rv(&self.pl, p::WATER_VELOCITY);
                     mo[0] -= WATER_SHARE * w[0];
                     mo[2] = 0.0;
