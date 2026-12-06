@@ -174,6 +174,13 @@ fn sec_val(s: &Section, knots: &[f32], n: usize, base: usize, t: f32) -> f32 {
     ((s[base + i] * u + s[base + 16 + i]) * u + s[base + 32 + i]) * u + s[base + 48 + i]
 }
 
+/// A section's `(y, z)` at row parameter `t`: the point `FUN_005be520`'s
+/// splines give there (for drawing the surface the query solves on).
+pub fn section_point(setup: &WaveSetup, s: &Section, t: f32) -> (f32, f32) {
+    let (k, n) = (&setup.row_knots, setup.rows);
+    (sec_val(s, k, n, Y3, t), sec_val(s, k, n, Z3, t))
+}
+
 /// First derivative, `((u c3) 3 + 2 c2) u + c1`.
 fn sec_d1(s: &Section, knots: &[f32], n: usize, base: usize, t: f32) -> f32 {
     let i = seg(knots, n, t);

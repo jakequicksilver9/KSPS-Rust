@@ -17,6 +17,7 @@
 
 mod anim;
 mod demo;
+mod engine_mode;
 mod fall;
 mod level;
 mod mirror;
@@ -1636,6 +1637,15 @@ fn main() -> AppExit {
     let beach = stash
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().to_ascii_uppercase());
+    // Engine mode, the default: the ported engine's session rides this beach
+    // (`engine_mode`). `KSP_OLD_RIDER=1` keeps the viewer's own rider model.
+    let old_rider =
+        engine_mode::wants_old_rider(std::env::var(engine_mode::OLD_RIDER_ENV).ok().as_deref());
+    let engine = if old_rider {
+        None
+    } else {
+        engine_mode::load(&root, &stash)
+    };
     let mut app = App::new();
     app.add_plugins(DefaultPlugins
         .set(AssetPlugin {
@@ -1672,19 +1682,20 @@ fn main() -> AppExit {
                 orbit,
                 isolate,
                 wave_view,
-                run_timeline,
+                // The old rider model's systems; engine mode replaces them.
+                run_timeline.run_if(engine_mode::old_model),
                 break_band,
-                warp_surface,
-                ride,
-                score_tricks,
+                warp_surface.run_if(engine_mode::old_model),
+                ride.run_if(engine_mode::old_model),
+                score_tricks.run_if(engine_mode::old_model),
                 play_demo,
-                carry_rider,
+                carry_rider.run_if(engine_mode::old_model),
                 rider_clip,
-                rider_pose,
+                rider_pose.run_if(engine_mode::old_model),
                 pad::announce,
-                pad::trace,
+                pad::trace.run_if(engine_mode::old_model),
                 wave::run_foam,
-                run_spray,
+                run_spray.run_if(engine_mode::old_model),
                 run_sound,
             )
                 .chain(),
@@ -1695,10 +1706,17 @@ fn main() -> AppExit {
                 .chain()
                 .run_if(resource_exists::<anim::Rig>),
         );
-    let stats = RideStats::from_env();
+    // The harness, telemetry and `KSP_INPUT_REPLAY` as the old model reads
+    // it; engine mode reads `KSP_INPUT_REPLAY` itself.
+    let stats = if engine.is_none() {
+        RideStats::from_env()
+    } else {
+        None
+    };
     // Telemetry, when asked for. Opened after the harness so the header can
     // say what drove the ride and on what step.
-    if let Some(t) = telemetry::Telemetry::from_env(
+    if engine.is_none()
+        && let Some(t) = telemetry::Telemetry::from_env(
         &beach,
         stats.is_some(),
         stats
@@ -1710,6 +1728,9 @@ fn main() -> AppExit {
     }
     if let Some(stats) = stats {
         app.insert_resource(stats);
+    }
+    if let Some(engine) = engine {
+        engine_mode::install(&mut app, engine);
     }
     // `KSP_WAVE_FIT=<real csv>`: fit the wave clock to a real recording and
     // exit. See `wavefit`.

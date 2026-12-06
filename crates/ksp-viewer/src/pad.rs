@@ -415,3 +415,251 @@ pub fn announce(mut events: MessageReader<GamepadConnectionEvent>) {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The real game's input form, for engine mode
+// ---------------------------------------------------------------------------
+
+/// Where a stick or d-pad counts as pushed in engine mode: the engine was
+/// checked against keyboard recordings, whose axes are -1, 0 or 1, so the
+/// pad is quantised to the same three values at this threshold.
+pub const STICK_THRESHOLD: f32 = 0.5;
+
+/// One `buttons` bit of the engine's `Inputs`, and what presses it.
+///
+/// From `tools/compare/SESSION_START.md` section 4: the slot labels are
+/// Start.exe's, the default keys are key set 0 of its table at `0x426658`,
+/// and the bits are the tap's (`tools/compare/tap_real.py`,
+/// `BUTTON_CONTROLS`).
+#[derive(Debug, Clone, Copy)]
+pub struct RealButton {
+    pub bit: u32,
+    /// The PlayStation button the slot's glyph shows, or "-".
+    pub playstation: &'static str,
+    /// Start.exe's label for the slot.
+    pub label: &'static str,
+    /// The default key (set 0).
+    pub key: KeyCode,
+    pub key_name: &'static str,
+    /// The pad button: the PlayStation button's place on the pad.
+    pub pad: Option<GamepadButton>,
+    pub pad_name: &'static str,
+}
+
+/// Every `buttons` bit the rider reads, in bit order.
+pub const REAL_BUTTONS: [RealButton; 8] = [
+    RealButton {
+        bit: 0,
+        playstation: "Triangle",
+        label: "Floater (stand up: F held)",
+        key: KeyCode::Numpad8,
+        key_name: "KP8",
+        pad: Some(GamepadButton::North),
+        pad_name: "Y / Triangle",
+    },
+    RealButton {
+        bit: 1,
+        playstation: "Cross",
+        label: "Jump",
+        key: KeyCode::Numpad2,
+        key_name: "KP2",
+        pad: Some(GamepadButton::South),
+        pad_name: "A / Cross",
+    },
+    RealButton {
+        bit: 2,
+        playstation: "Circle",
+        label: "Grab Turns",
+        key: KeyCode::Numpad6,
+        key_name: "KP6",
+        pad: Some(GamepadButton::East),
+        pad_name: "B / Circle",
+    },
+    RealButton {
+        bit: 3,
+        playstation: "Square",
+        label: "Carve/Snaps",
+        key: KeyCode::Numpad4,
+        key_name: "KP4",
+        pad: Some(GamepadButton::West),
+        pad_name: "X / Square",
+    },
+    RealButton {
+        bit: 4,
+        playstation: "L1",
+        label: "Spin Left",
+        key: KeyCode::Delete,
+        key_name: "Del",
+        pad: Some(GamepadButton::LeftTrigger),
+        pad_name: "LB / L1",
+    },
+    RealButton {
+        bit: 5,
+        playstation: "R1",
+        label: "Spin Right",
+        key: KeyCode::PageDown,
+        key_name: "PgDn",
+        pad: Some(GamepadButton::RightTrigger),
+        pad_name: "RB / R1",
+    },
+    RealButton {
+        bit: 6,
+        playstation: "-",
+        label: "Camera Mode",
+        key: KeyCode::Numpad7,
+        key_name: "KP7",
+        pad: None,
+        pad_name: "-",
+    },
+    RealButton {
+        bit: 7,
+        playstation: "-",
+        label: "Rear View",
+        key: KeyCode::Numpad9,
+        key_name: "KP9",
+        pad: None,
+        pad_name: "-",
+    },
+];
+
+/// Keys the owner device also reads for a control (`FUN_004a1530`, the
+/// switch at `0x4a1be0`; `tap_real.py`): control `0x0a` (Jump, bit 1) reads
+/// Enter and keypad Enter, control `0x0b` (Grab Turns, bit 2) reads Esc.
+pub const OWNER_EXTRA_KEYS: [(KeyCode, u32, &str); 3] = [
+    (KeyCode::Enter, 1, "Enter"),
+    (KeyCode::NumpadEnter, 1, "KP Enter"),
+    (KeyCode::Escape, 2, "Esc"),
+];
+
+/// What a pad reports, as plain data, so the mapping can be tested without
+/// a device.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PadState {
+    /// The left stick, Bevy's sense: +y is up.
+    pub stick: Vec2,
+    /// The d-pad, the same sense.
+    pub dpad: Vec2,
+    /// Held buttons, in [`REAL_BUTTONS`] order (bits 0..7).
+    pub held: [bool; 8],
+}
+
+impl PadState {
+    pub fn of(pad: &Gamepad) -> PadState {
+        let mut held = [false; 8];
+        for (i, b) in REAL_BUTTONS.iter().enumerate() {
+            if let Some(button) = b.pad {
+                held[i] = pad.pressed(button);
+            }
+        }
+        PadState {
+            stick: pad.left_stick(),
+            dpad: pad.dpad(),
+            held,
+        }
+    }
+}
+
+/// The engine's inputs for one frame, and where they came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RealInput {
+    /// Control 2: -1 left, +1 right.
+    pub stick_x: f32,
+    /// Control 3: **-1 up** (paddle, speed up), +1 down.
+    pub stick_y: f32,
+    pub buttons: u32,
+    pub from_pad: bool,
+}
+
+impl RealInput {
+    pub fn inputs(&self) -> ksp_formats::engine::state::Inputs {
+        ksp_formats::engine::state::Inputs {
+            stick_x: self.stick_x,
+            stick_y: self.stick_y,
+            buttons: self.buttons,
+        }
+    }
+}
+
+/// Pad and keyboard in the real game's input form: the stick quantised to
+/// -1/0/1 at [`STICK_THRESHOLD`] (the d-pad first), stick y negated to the
+/// engine's sense, and the buttons as [`REAL_BUTTONS`] bits. Keyboard and
+/// pad buttons are or-ed; a pushed pad axis overrides the arrow keys.
+pub fn real_form(pad: Option<&PadState>, keys: &ButtonInput<KeyCode>) -> RealInput {
+    let key = |k: KeyCode| keys.pressed(k) as i32 as f32;
+    // Slots 0..3 (Up, Down, Left, Right): control 2 is right minus left,
+    // control 3 down minus up.
+    let mut r = RealInput {
+        stick_x: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
+        stick_y: key(KeyCode::ArrowDown) - key(KeyCode::ArrowUp),
+        ..default()
+    };
+    for b in &REAL_BUTTONS {
+        if keys.pressed(b.key) {
+            r.buttons |= 1 << b.bit;
+        }
+    }
+    for (k, bit, _) in OWNER_EXTRA_KEYS {
+        if keys.pressed(k) {
+            r.buttons |= 1 << bit;
+        }
+    }
+    let Some(pad) = pad else {
+        return r;
+    };
+    let quantise = |v: f32| {
+        if v > STICK_THRESHOLD {
+            1.0
+        } else if v < -STICK_THRESHOLD {
+            -1.0
+        } else {
+            0.0
+        }
+    };
+    let pick = |d: f32, s: f32| {
+        let d = quantise(d);
+        if d != 0.0 { d } else { quantise(s) }
+    };
+    let x = pick(pad.dpad.x, pad.stick.x);
+    // Bevy's +y is up; the engine's control 3 is -1 for up.
+    let y = -pick(pad.dpad.y, pad.stick.y);
+    if x != 0.0 {
+        r.stick_x = x;
+        r.from_pad = true;
+    }
+    if y != 0.0 {
+        r.stick_y = y;
+        r.from_pad = true;
+    }
+    for (b, &held) in REAL_BUTTONS.iter().zip(&pad.held) {
+        if held {
+            r.buttons |= 1 << b.bit;
+            r.from_pad = true;
+        }
+    }
+    r
+}
+
+/// [`real_form`] from the first connected pad, if any.
+pub fn read_real(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> RealInput {
+    let pad = pads.iter().next().map(PadState::of);
+    real_form(pad.as_ref(), keys)
+}
+
+/// The mapping as a table, for the F1 panel and the log.
+pub fn real_mapping_table() -> String {
+    let row = |a: &str, b: &str, c: &str, d: &str, e: &str| {
+        format!("{a:<3}  {b:<11}  {c:<26}  {d:<11}  {e}\n")
+    };
+    let mut s = String::from(
+        "controls (the real game's defaults, SESSION_START.md section 4)   [F1] hides\n",
+    );
+    s.push_str(&row("bit", "PlayStation", "Start.exe slot", "key (set 0)", "pad"));
+    s.push_str(&row(" -", "stick", "Speed Up/Stall/Turn L/R", "arrows", "left stick, d-pad (+-0.5)"));
+    for b in &REAL_BUTTONS {
+        let bit = format!(" {}", b.bit);
+        s.push_str(&row(&bit, b.playstation, b.label, b.key_name, b.pad_name));
+    }
+    s.push_str("also: Enter / KP Enter = Jump, Esc = Grab Turns (the owner device's extra keys)\n");
+    s.push_str("stick y is -1 for up: up paddles; Triangle (KP8 / Y) held while paddling stands up");
+    s
+}

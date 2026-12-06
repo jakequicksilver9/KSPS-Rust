@@ -92,6 +92,11 @@ pub struct Rig {
     /// note — and `[p]` drops back to the bind pose for comparison.
     pub animate: bool,
     pub time: f32,
+    /// Whether the root bone takes its clip track's position. Off when the
+    /// rig hangs from the old model's board (see [`pose`]); on in engine
+    /// mode, where the rig hangs from the engine's own rider node, which is
+    /// what the clips were authored against.
+    pub root_motion: bool,
 }
 
 /// Read an entity file's bone bindings: `(bone index, animid, parent bone)`.
@@ -225,6 +230,7 @@ pub fn build(
             playing: true,
             animate: true,
             time: 0.0,
+            root_motion: false,
         },
         inverse,
     ))
@@ -304,7 +310,7 @@ pub fn pose(mut rig: ResMut<Rig>, time: Res<Time>, mut joints: Query<&mut Transf
             // the figure's path through the world; with the rig hanging off a
             // board, both are offsets from a place the board already decides,
             // and either one leaves the surfer standing beside his board.
-            if bone.parent.is_none() {
+            if bone.parent.is_none() && !rig.root_motion {
                 transform.translation = Vec3::ZERO;
             }
             if let Some(node) = bone.node.and_then(|i| clip.nodes.get(i))
@@ -323,7 +329,7 @@ pub fn pose(mut rig: ResMut<Rig>, time: Res<Time>, mut joints: Query<&mut Transf
                 // the board. Taking both walks the surfer off his own board,
                 // which is exactly what he was doing: standing a stride
                 // behind it and a foot above it.
-                if bone.parent.is_some()
+                if (bone.parent.is_some() || rig.root_motion)
                     && let Some(anmx::Value::Position(p)) = track
                         .stream(anmx::Channel::Position)
                         .and_then(|s| s.sample(at))
