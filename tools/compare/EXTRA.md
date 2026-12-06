@@ -13,7 +13,7 @@ controller (PRIMER.md; TAKEOFF.md 1).
 |---|---|---|---|
 | `0x07` | the **duck dive** from the prone states (`ALL_BAS_DUCKDIVE_DOWN_1 / IDLE_1 / UP_1`) | mode **4**, the prone handler `FUN_004cdd00`, arm `0x4ce5c7` | `takeoff.rs` (section 1.1) |
 | `0x56` | the **late take-off**: the stand-up ends too late, the rider wobbles (`ALL_W_1_TAK_FLAT_WOBBLE`) and wipes out | mode 2, `FUN_004cf580` arm `0x4d0059` | `extra.rs` |
-| `0x2c` | the **rail grab** to the right (`ALL_BAS_R_GRAB`); `0x2b` is its mirror (`ALL_BAS_L_GRAB`) | mode 2, arms `0x4d15b0` (`0x2c`), `0x4d16cb` (`0x2b`) | `extra.rs`, one handler with a side argument for both |
+| `0x2c` | the **rail grab** to the right (`ALL_BAS_R_GRAB`); `0x2b` is its mirror (`ALL_BAS_L_GRAB`) | mode 2, arms `0x4d15b0` (`0x2c`), `0x4d16cb` (`0x2b`) | the F-turn family (controller's ruling); section 3 lists only the differences from FTURN.md |
 
 The names come from `checks/extra/examples/extra_clips.rs` (build with
 `checks/extra/build.sh`), which also prints the lengths used below.
@@ -260,59 +260,41 @@ mode-2 state: the zone-`0x57` entry, the upside-down crash or `0x58`, `zone_exit
 during `0x56` can start a jump), the wave-end crash. The board update's crash test runs
 too (zone 0 or behind marker `0x2f` -> `0xc`).
 
-## 3. State `0x2c` (and `0x2b`): the rail grab
+## 3. States `0x2c` and `0x2b`: the rail grab, as differences from the F-turn
 
-### 3.1 Entry
+**Ruling:** the port of `0x2b`/`0x2c` goes to the F-turn family (lane A). This section
+gives only what differs from lane A's account of `0x29`/`0x2a` (FTURN.md 2.3, steps 1-8);
+everything not listed here is the same, including the prologue exits (FTURN.md 2.1).
+Addresses are given `0x2c` / `0x2b`. Read from `captures/re/disasm/FUN_004cf580.asm`.
 
-Only from the pick `0x31` (`0x4d115d` is the one immediate write of `0x2c` to the state;
-the arm is `0x4d10c4`, reached from `0x32` with class 5: G held with an F
-edge, or with the stick and F held; already in `ride.rs`'s `pick`): stick held, maneuver 5, `lean_max := P+0x3c8`, `turn_scale := P+0x3cc`,
-`steer_cached := clamp(stick_x)`; bucket not negative -> clip `0xc + clip_alt`
-(`P+0x190c`; blend 0.175 `0x3e333333`, looped), clip2 0 (blend 0.175), `state := 0x2c`;
-negative -> clip `0xd - clip_alt`, `state := 0x2b`. No done: the grab's arm runs in the
-same frame. `ride.rs`'s `pick` leaves the clip calls out.
+| | F-turn `0x2a` / `0x29` (FTURN.md) | rail grab `0x2c` / `0x2b` | address (`0x2c` / `0x2b`) |
+|---|---|---|---|
+| arm | `0x4d12a2` / `0x4d1427` | `0x4d15b0` / `0x4d16cb` | |
+| written by | `0x30` (`0x4d1252`, `0x4d1296`) | `0x31` only (`0x4d115d`, from `0x32` with class 5: G held with an F edge, or with the stick and F held; already a row of `ride.rs`'s `pick`) | `0x4d10c4` (the `0x31` arm) |
+| entry clip (set by the pick) | `0x10b - alt` / `0x10a + alt` | `0xc + alt` / `0xd - alt` (`alt = P+0x190c`), blend 0.175 (`0x3e333333`), looped; clip2 0 | `0x4d10c4..0x4d115d` |
+| maneuver set by the pick | 4 | 5 (`lean_max := P+0x3c8`, `turn_scale := P+0x3cc`) | `0x31` arm |
+| step 1, entry | sound `0x15a8 := FUN_0058b220(0x4a, ...)`, latch, `0xdc4`, `0xdc0` | **no sound**: latch `0x1a05`, `0xdc4`, `0xdc0` only | `0x4d15b7` / `0x4d16d2` |
+| step 3, J | `0x3e` / `0x1d`, mode 5 | same targets | `0x4d15f3` / `0x4d170e` |
+| step 4, spin crash | `0x13 + stance` / `0x14 - stance`, sound `0xe`, done 0 | same codes and threshold | `0x4d1636` / `0x4d174e`; done 0 at `0x4d1659` / `0x4d1771` |
+| step 5, bucket | `<= 0` / `>= 0` -> `0x32`, else classify | same | `JLE 0x4d1675` / `JGE 0x4d178d`; `0x32` at `0x4d1686` / `0x4d179e` |
+| step 6, clip swap on clip end | start clip -> `0x10d - alt` / `0x10c + alt` | **none**: the pick's looped clip stays | |
+| step 7, first award event | `FUN_004c8ec0(0x53)` | `FUN_004c8ec0(0x5b)` | `0x4d16b6` / `0x4d17c6` |
+| step 7, later awards | `FUN_004f46a0(P+0x1008, 10, ftol(A/pi), 0)` | same; `0x2c` jumps into `0x2a`'s code, `0x2b` has its own copy | `0x4d16b0 -> 0x4d13d8` / `0x4d17d8..0x4d17f2` |
+| step 8, turn | `turn(4 / 5, 0x15cc, h, 4.5)` | same directions; `0x2c` jumps into `0x2a`'s tail, `0x2b` pushes 4.5 (`0x40900000`) and jumps to `0x4d4078` | `0x4d16a2 / 0x4d16c6 -> 0x4d13f7` / `0x4d180b`, `0x4d1812` |
+| board update | sound kept only in `0x29`/`0x2a` (`FUN_004d78b0`) | no sound to keep; push 0; maneuver 5 in the turn and the keel | |
 
-### 3.2 The arm (`0x2c` at `0x4d15b0`; `0x2b` at `0x4d16cb`, the mirror)
-
-- Entry (`P+0x30 != state`): `grab_award_latch` byte `P+0x1a05 := 0`; `turned`
-  `P+0xdc4 := 0`, `turned_abs` `P+0xdc0 := 0`.
-- `a := turned_abs` (after the entry reset); `base_state := state`.
-- **J held** (`0xcd`): `state := 0x3e` (`0x2b`: `0x1d`), `mode := 5` (lane B's J-turn).
-- **Else**:
-  - if `turned_abs > 4.6 π` (`0x6330e4 · 0x6338f4` = 14.4513): the crash
-    `FUN_004b0520(code, 0)` with code `0x13 + (stance P+0x1dc != 0)` (`0x2b`:
-    `0x14 - (stance != 0)`), the sound `0xe` unless player 2, done `:= 0`: the wipe-out
-    runs in the same frame. Nothing below runs;
-  - bucket of `steer_cached` `P+0x15c8` (record N's: the arm refreshes it only at its end)
-    `<= 0` (`0x2b`: `>= 0`): `state := 0x32`;
-  - otherwise the classifier `FUN_004cd8c0` (RIDER_STEP.md 2, Helpers); class changed ->
-    `state := 0x32` (the classifier has already reset maneuver, lean_max, turn_scale).
-- **The award** (whatever the outcome above, crash excepted): if `a > π · 0.33333`
-  (`0x6330e4 · 0x6338f0` = 1.0472): the first time (latch clear) latch `:= 1` and
-  `FUN_004c8ec0(0x5b)` (`trick_event_last P+0x1818 := 0x5b`, `trick_event_new P+0x1824
-  := 1`, when `P+0x1814` differs); afterwards, every pass, `FUN_004f46a0(P+0x1008; 0xa,
-  trunc(a / π), 0)` (*inference*: the trick score; no rider field).
-- **Tail**: `FUN_004cd8a0` (`steer_cached := clamp(stick_x)`, `steer_abs :=
-  |steer_cached|`); `turn(4, steer_abs, h, 4.5)` (`0x2b`: `turn(5, ...)` at `0x4d4078`);
-  done `:= 1`. A state change to `0x32` or `0x3e` therefore takes effect next frame, after
-  this frame's turn.
-
-The `0x2c` arm is the `0x2a` arm (lane A, `0x4d12a2`) without the entry sound
-(`FUN_0058b220(0x4a, ...)`, `P+0x15a8`) and without the clip swap on clip end
-(`0x10b - clip_alt` -> `0x10d - clip_alt`), with event `0x5b` instead of `0x53`; it jumps
-into `0x2a`'s tail at `0x4d13d8` (award) / `0x4d13f7` (steer cache and turn). Same crash
-codes, same thresholds. One helper can serve `0x29`, `0x2a`, `0x2b`, `0x2c`.
-
-The board update is the mode-2 general path (RIDER_STEP.md 3) with push 0 (no arm
-writes `P+0x384`) and maneuver 5 (`k = 1.35` in the turn).
+So one helper with `side` and a `grab` flag (no sound, no clip swap, event `0x5b`) serves
+all four states. The J exit (`0x4d1601` / `0x4d171c`) jumps past the bucket test to the
+award, as in the F-turn.
 
 Measured (`check_extra.py`, plan5_spin_sebastian_1, 6 entries, 300 records in `0x2c`):
 next state 299/299 (4 exits to `0x32`, 1 crash `0xc` from the board's crash test, the
-rest stay); `turned_abs`, `steer_cached` and the latch 299/299 (4 first awards, 211
-later awards); with the board update fed record N+1's query outputs (ORACLE-FED, as
-LIMITS.md's checkers): position max 1.7e-6, speed max 1.6e-7 on 298 pairs. Not reached:
-J, the spin crash (`turned_abs` peaked at 7.27), the classifier's change, and `0x2b`
-(LIVE_REQUEST 3).
+rest stay); `turned_abs`, `steer_cached` and the latch 299/299 (4 first awards with
+`trick_event_last = 0x5b`, 211 later awards); with the board update fed record N+1's
+query outputs (ORACLE-FED, as LIMITS.md's checkers): position max 1.7e-6, speed max
+1.6e-7 on 298 pairs. Not reached: J, the spin crash (`turned_abs` peaked at 7.27), the
+classifier's change, and `0x2b` (LIVE_REQUEST 3). These rows check lane A's shape on
+`0x2c`; FTURN.md's own checker does not cover `0x2b`/`0x2c` (FTURN.md 9).
 
 ## 4. Fields read and written
 
@@ -327,7 +309,7 @@ J, the spin crash (`turned_abs` peaked at 7.27), the classifier's change, and `0
 | body orientation | r/w (settle) | - | via the turn |
 | body momentum / position | board update (1.5) | general path | general path |
 | `turned_abs` `0xdc0`, `turned` `0xdc4` | - | - | r/w (entry 0; the turn adds) |
-| `grab_award_latch` `0x1a05`, `trick_event_*` `0x1818`/`0x1824` | - | - | r/w |
+| `fturn_spin_latch` `0x1a05` (lane A's name), `trick_event_*` `0x1818`/`0x1824` | - | - | r/w |
 | `steer_cached` `0x15c8`, `steer_abs` `0x15cc` | - | - | r/w |
 | classifier fields `0x15b8..0x15d4`, maneuver, lean_max, turn_scale | - | - | r/w |
 | stance `0x1dc`, `takeoff_late` `0x16c` | - | `0x16c` r (entry) | stance r (crash code) |

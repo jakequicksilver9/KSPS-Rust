@@ -28,15 +28,6 @@
  },
  {
   "region": "player",
-  "offset": 6661,
-  "type": "u8",
-  "name": "grab_award_latch",
-  "role": "state",
-  "confidence": "confirmed",
-  "evidence": "EXTRA.md 3.2: the 0x2c/0x2b (and 0x2a/0x29) arms clear it on entry and set it on the first pass with turned_abs > pi * 0.33333 (0x6330e4 * 0x6338f0), calling FUN_004c8ec0 once; later passes call the award FUN_004f46a0(P+0x1008; 0xa, trunc(turned_abs / pi), 0). Measured: predicted from record N on 299/299 0x2c pairs of plan5_spin_sebastian_1. Note: the u32 zone_exit_pending entry at 0x1a04 spans this byte; that flag is the byte at 0x1a04 only (RIDER_STEP.md calls it a byte)."
- },
- {
-  "region": "player",
   "offset": 6724,
   "type": "ptr",
   "name": "duck_camera",
