@@ -6309,7 +6309,7 @@
   "name": "landing_grade",
   "role": "output",
   "confidence": "inferred",
-  "evidence": "LANDING.md 3, 7: M+0xa30. Written by the landing tests FUN_004b19e0 (0 at 0x4b1eb6 for state 0x59 and the gates; 1, 2, 0x10, 0x11, 0x12 by the heading bands 0x4b1d74..0x4b1e2d) and FUN_004b11f0 (1, 0, 0x11, 0x10 at 0x4b1429..0x4b149f); not written on a crash or when 0x460 and 0x45f are both set. Read by the 0x11 arm's first pass with TEST AL,0x4 (0x4d5441): no written grade has bit 0x4, so the landing clip is always 0x13; the arm passes the grade to FUN_0059b810(0, player, grade) (0x4d54e9). Also read by the unreachable 0x5e arm (0x4d588c). Only grade 0 is recorded (228 touchdowns, predicted equal by check_landing.py); the other values are read from the binary."
+  "evidence": "LANDING.md 3, 7: M+0xa30. Written by the landing tests FUN_004b19e0 (0 at 0x4b1eb6 for state 0x59 and the gates; 1, 2, 0x10, 0x11, 0x12 by the heading bands 0x4b1d74..0x4b1e2d) and FUN_004b11f0 (1, 0, 0x11, 0x10 at 0x4b1429..0x4b149f); not written on a crash or when 0x460 and 0x45f are both set. Read by the 0x11 arm's first pass with TEST AL,0x4 (0x4d5441): no written grade has bit 0x4, so the landing clip is always 0x13; the arm passes the grade to FUN_0059b810(0, player, grade) (0x4d54e9). Also read by the unreachable 0x5e arm (0x4d588c). Recorded: 0 (311 touchdowns), 2 (2) and 0x11 (3), all predicted equal by check_landing.py --all --land, with and without --from-n; 1, 0x10 and 0x12 are read from the binary only."
  },
  {
   "region": "player",
