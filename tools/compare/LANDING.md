@@ -176,8 +176,9 @@ In order:
    outside zones 7, 8 and 0.
 6. **The launch-heading rewrite** (`0x4b1b2b..0x4b1d47`). Let
    `ref = landing_ref_dir`:
-   1. `ref.x := |ref.x|`, negated when the beach's break flag
-      `0x6e9910[level]` is set.
+   1. `ref.x := |ref.x|`, negated when the beach's break flag is set. The
+      flag is the dword at `0x6e9910 + 0x214 * level` (stride 532 bytes,
+      133 dwords; level = `*(0x71bff4)+0x268`, `0x4b1b2b..0x4b1b49`).
    2. If `|ref.y| ≥ |ref.z|` (a tie or a NaN counts here too): `ref.y :=
       −ref.y`, `ref.z := 0`. Otherwise `ref.z := −ref.z`, `ref.y := 0`.
    3. `ref` is normalised when `|ref|² > 1e-10` (`0x6330e0` squared) and
@@ -196,7 +197,9 @@ In order:
    The grade measures how close the landing heading is to that mirror.
    *Inference*: a turn that brings the nose round to face back the way it
    came scores best.
-7. **The bands** (`0x4b1d65..0x4b1e2b`):
+7. **The bands** (`0x4b1d65..0x4b1e2b`). Read from the binary. The
+   recordings exercise only the crash band (one touchdown); grades 1, 2,
+   `0x10`, `0x11` and `0x12` are never recorded:
 
    | `dot` | angle to the mirrored launch heading | grade `0xd9c` | result |
    |---|---|---|---|
@@ -222,6 +225,9 @@ is 0 in play.
 
 ## 4. `FUN_004b11f0`: the test when `0x460` is set and `0x45f` clear
 
+**Read from the binary only.** `0x460` is never set at a recorded
+touchdown.
+
 `0x460` is set by `0x23`'s exit to mode 6 when steer_mode is 1 or 2
 (`0x4ceb76`; the field map, `unk_player_0460`). That is a jump from the
 J-turn's settle state while turning. The test, in order:
@@ -230,6 +236,8 @@ J-turn's settle state while turning. The test, in order:
 2. **`0x1828` or `0x15d8` set** (`0x4b1205..0x4b1217`):
    `0x19d0..0x19ec` := 0. If `DAT_006ecfdc` is 0: `FUN_004b1520()` and
    **return 1** (`0x4b14cf`). There is no hint call, and no `0x462` branch.
+   If `DAT_006ecfdc` is set, the test falls through to step 3, the rebuild
+   (`landing_model` does the same).
 3. **The reference is rebuilt from the wave axis** `A = M+0xa94..0xa9c`
    (`0xe00..0xe08`; only `A.x` and `A.z` are read):
    1. `d = (−Z)·(A.x, 0, A.z)`, and `v = −Z − d (A.x, 0, A.z)`, with
@@ -302,6 +310,8 @@ All eight rows have flags1 `0x11` and launch `0x3` (LIMITS.md 3.1).
 
 ### 6.2 `FUN_004b0c10(0x140, 0x141)`: the crash with `0x462` set
 
+**Read from the binary only.** `0x462` is never set in the recordings.
+
 `0x462` (air_assist) is set when the prologue's `0x19c8` is: a trick `0x27`
 request early in the flight (FLIP.md 3.3, AIR.md 2). It is never set in the
 recordings. In order (`0x4b0c10..0x4b0dca`):
@@ -368,14 +378,21 @@ touchdown, so their zeroing cannot be seen in the recordings.
 `0xd9c` is written only by the two tests: by the gate and the bands, never
 on a crash. Its readers are:
 
-- **The `0x11` arm's first pass**, in the next frame. When the grade has bit
-  `0x4` set (grades `0x10`, `0x11`, `0x12`, the "more than 120°" bands), it
-  plays clip `0x14` instead of `0x13` (`0x4d5441..0x4d545b`; AIR.md 7). It
-  then broadcasts `FUN_0059b810(0, player, grade)` (`0x4d54e9`).
+- **The `0x11` arm's first pass**, in the next frame. It tests the low byte
+  of the grade with `TEST AL,0x4` (`0x4d5441..0x4d545b`; AIR.md 7) and plays
+  clip `0x14` when that bit is set, else `0x13`. **No value a test writes
+  (0, 1, 2, `0x10`, `0x11`, `0x12`) has bit `0x4` set**, so a landing always
+  plays clip `0x13`: the grade never selects `0x14`. The arm then
+  broadcasts `FUN_0059b810(0, player, grade)` (`0x4d54e9`), which passes
+  the grade on to the listeners (*inference*: score and HUD).
 - The unreachable `0x5e` arm (`0x4d588c`).
 
 It persists: a landing with `0x460` and `0x45f` both set, or a crash, leaves
 the previous value.
+
+Every recorded grade is 0. The test writes it on 228 touchdowns, and the
+229th is the crash. Grades 1, 2 and `0x10`..`0x12` are read from the binary
+only.
 
 **Relation to the turn in the air.** The grade compares two things:
 
@@ -431,13 +448,14 @@ The table lists what else it reads.
 | read | where | checker input | play-time rule |
 |---|---|---|---|
 | contact (solved point `0xcfc`) | entry to the branch | record N+1 (FLIP.md 8) | FLIP.md 8: the ported wave query |
-| zone `0xdb4` | the gate, `0x4b1ad4` | record N+1; record N under `--from-n`, with the same result | this frame's first query (`0x4b2b08`), before the test. It always answers |
-| `surface_point` `0xdf4` | `FUN_004b5f60` through `FUN_004db420` | record N+1 / record N | the same query (`FUN_005c22b0`) |
+| zone `0xdb4` | the gate, `0x4b1ad4` | record N+1; record N under `--from-n`, with the same result | this frame's first query (`0x4b2b08`), before the test. Inside the wave extent it always answers. Outside it (RIDER_STEP.md 3.1) the flat-water path at `0x4b2c07` sets zone 2 and does not rewrite `0xdf4` or `0xd54`, so the test reads the previous values of those two. States `0x58`, `0x12` and `0x25` skip the query, but they are not landing states |
+| `surface_point` `0xdf4` | `FUN_004b5f60` through `FUN_004db420` | record N+1 / record N | the same query (`FUN_005c22b0`); on flat water, the previous value |
 | water velocity x `0xd54` | `FUN_004b1520` | record N+1 / record N | the same query's out-pointer. The second query (`0x4b4595`) writes it again after the test, but a `FUN_004b19e0` crash returns before that |
 | heading and `row1` when `FUN_004d5bc0` or the spin controller turned the body (173 touchdowns, all `0x461` gated) | the tilt gate and the bands | record N+1's `0x378` (exact: the board update's own copy) and `row1` (after the grounded path's turn) / record N's rows after the arm | the port's own rows after the arm, `FUN_004d5bc0` and `FUN_004c7e90`. There is no oracle in play |
 
 No read stalls play. With no recording, the port has every input at the
-moment of the test.
+moment of the test, as long as it keeps `0xdf4` and `0xd54` across a
+flat-water frame.
 
 ## 10. Verification and worked examples
 
@@ -485,7 +503,17 @@ Default run (zone, surface point and water velocity from record N+1):
 `--from-n` takes every one of those inputs from record N, and the rows from
 record N after the arm. **It gives the same 229 of 229 on every line**, so
 the outcomes are predicted from record N plus the step's inputs, given the
-touchdown frame. Which frames are touchdowns is decided by the contact test,
+touchdown frame.
+
+**How much these figures test.** Less than 229 suggests:
+
+- 228 of the 229 are settled by the `0x59` exit or the `0x461` gate;
+- every grade they write is 0;
+- on the same 228, `landing_ref_dir` matches only because it is carried
+  over unchanged.
+
+Only record 7025 computes the mirror, the dot product, the band and the
+crash code. Which frames are touchdowns is decided by the contact test,
 which is ORACLE-FED (FLIP.md 8).
 
 **Ablations** (`--ablate`; each drops or inverts one gate):
@@ -582,7 +610,8 @@ codes `0xd..0xf` belong to `FUN_004b1830` (LIMITS.md 3.1).
     the test. So a flag-`0x20` trick entered in the air makes the landing a
     trick crash. It is 0 at every recorded touchdown.
 - **Return values and side effects.** Port both tests with every branch in
-  sections 3 and 4. A test that returns 1 must not write the grade. The
+  sections 3 and 4. Only these are recorded: the `0x59` exit, the `0x461`
+  gate and the crash band. Every other branch is binary-only (section 10). A test that returns 1 must not write the grade. The
   crash band and the trick branch zero `0x19d0..0x19ec`; the `0x462` branch
   zeroes nothing.
 - **State the port must keep.** The rewrite of `landing_ref_dir` is stored,
@@ -608,7 +637,10 @@ codes `0xd..0xf` belong to `FUN_004b1830` (LIMITS.md 3.1).
 ## 12. Not settled
 
 - The meaning of the grade values, and of the mirror (*inference* in
-  section 3). The `0x11` arm's clip choice is the only state-visible use.
+  section 3). The grade changes no state the snapshot holds: the `0x11`
+  arm's mask `0x4` never matches a written grade (section 7), so its only
+  use is the event `FUN_0059b810(0, player, grade)`, whose listeners are
+  not read.
 - Every branch listed under "Not exercised" (section 10).
 - `0x1924` holds values such as `0x5c79a002` in the coverage recordings,
   where the field map expects −1 or `0x41..0x44`. Those recordings are
