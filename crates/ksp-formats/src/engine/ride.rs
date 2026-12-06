@@ -170,6 +170,8 @@ pub(super) mod p {
     pub const SM_PASS_TIMER: usize = 0x1848;
     pub const IDLE_TIMER: usize = 0x18e0;
     pub const B1913: usize = 0x1913;
+    /// The alternate-clip word (`0x190c`).
+    pub const CLIP_ALT: usize = 0x190c;
     /// `trick_event_new`: a one-frame flag the trick awards raise.
     pub const TRICK_EVENT: usize = 0x1824;
     /// A byte mode 6 raises, the board updates read (not in the field map).
@@ -239,6 +241,8 @@ const FALLBACK_FRAMES: i32 = 15;
 const LEAN_TAU: f32 = 0.4;
 /// `0x6330e0`: the normalisation guard.
 pub(super) const TINY: f32 = 1.0e-5;
+/// `0x3e333333`: the blend of the `0x30`/`0x31` picks' clip calls.
+const PICK_BLEND: f32 = 0.175;
 /// `0x66a26c`: the backward timer's scale, 1.0 in the image. Read only at
 /// `0x4b0efd`, `0x4b0f83` and `0x4b10ee`; no instruction stores to it. The
 /// one other reference, `push 0x66a26c` at `0x4e8f98`, registers it with a
@@ -1034,7 +1038,9 @@ impl Sim<'_> {
     /// (class `0xf`, `0x4d1ad3`), `0x30` (class 4, `0x4d11a7`) and `0x31`
     /// (class 5, `0x4d10c4`). Each sets the maneuver and its lean/turn pair
     /// (`M+0x34..`, `P+0x3a0..`), caches the stick and picks a direction by
-    /// its bucket; all chain. The animation clip calls are left out.
+    /// its bucket; all chain. `0x30` and `0x31` also start the F-turn's or
+    /// the rail grab's clip (CARRIED.md 5); the other picks' clip calls are
+    /// not read.
     fn pick(&mut self) {
         let me = self.state();
         self.set_u(p::BASE_STATE, me);
@@ -1063,6 +1069,21 @@ impl Sim<'_> {
             self.set_u(p::LEAN_STEP, ls as u32);
         }
         let next = if Self::bucket(st) < 0 { left } else { right };
+        // The clip calls of `0x30` and `0x31` (CARRIED.md 5): FUN_004ccc70
+        // (id, 0.175, looped) and FUN_004ccdf0 (id2), `alt` = `0x190c`.
+        // `0x31`: `0x4d1131..0x4d119b`, looped; `0x30`: `0x4d1214..0x4d1296`.
+        let alt = self.u(p::CLIP_ALT) as u16;
+        let clips = match next {
+            0x29 => Some((0x10a_u16.wrapping_add(alt), 0x66_u16.wrapping_add(alt), false)),
+            0x2a => Some((0x10b_u16.wrapping_sub(alt), 0x67_u16.wrapping_sub(alt), false)),
+            0x2b => Some((0xd_u16.wrapping_sub(alt), 0, true)),
+            0x2c => Some((0xc_u16.wrapping_add(alt), 0, true)),
+            _ => None,
+        };
+        if let Some((id, id2, looped)) = clips {
+            self.set_clip(id, PICK_BLEND, looped);
+            self.set_clip2(id2);
+        }
         self.set_u(p::STATE, next);
     }
 

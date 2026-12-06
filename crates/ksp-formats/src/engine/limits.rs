@@ -2246,6 +2246,43 @@ mod tests {
         assert!(e < 1e-2, "momentum {e}");
     }
 
+    /// CARRIED.md 5: the picks `0x30`/`0x31` set the clip and clip2 of the
+    /// state they choose (`0x29`/`0x2a` once, `0x2b`/`0x2c` looped).
+    #[test]
+    fn pick_clips_matches_account() {
+        use crate::engine::takeoff::t::CLIP2;
+        let u16_at = |r: &[u8], o: usize| u16::from_le_bytes([r[o], r[o + 1]]);
+        let mut n = 0;
+        for name in [
+            "plan5_spin_sebastian_1.snap",
+            "takeoff_sebastian_1.snap",
+            "takeoff_sebastian_2.snap",
+            "takeoff_wavehouse_1.snap",
+            "takeoff_trestles_1.snap",
+        ] {
+            let Some((mut setups, v)) = load(name) else {
+                return;
+            };
+            for w in v.windows(2) {
+                let (a, b) = (&w[0], &w[1]);
+                let into = |s: u32| (0x29..=0x2c).contains(&s);
+                if !consecutive(a, b) || into(a.rider.state) || !into(b.rider.state) {
+                    continue;
+                }
+                let setup = setups.get(b);
+                let next = predict(setup, a, b, true);
+                if next.state != b.rider.state {
+                    continue;
+                }
+                n += 1;
+                let (g, r) = (&next.raw_player, &b.rider.raw_player);
+                assert_eq!(u16_at(g, q::CLIP), u16_at(r, q::CLIP), "{}: clip", b.frame);
+                assert_eq!(u16_at(g, CLIP2), u16_at(r, CLIP2), "{}: clip2", b.frame);
+            }
+        }
+        assert!(n >= 20, "{n} entries");
+    }
+
     #[test]
     fn oracle_fed_reads_are_listed() {
         let src = include_str!("limits.rs");

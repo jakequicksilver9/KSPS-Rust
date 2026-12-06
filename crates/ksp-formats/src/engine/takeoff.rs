@@ -563,7 +563,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004ccdf0`: the second channel's clip (nothing here reads it back).
-    fn set_clip2(&mut self, id: u16) {
+    pub(super) fn set_clip2(&mut self, id: u16) {
         if let Some(s) = self.pl.get_mut(t::CLIP2..t::CLIP2 + 2) {
             s.copy_from_slice(&id.to_le_bytes());
         }
