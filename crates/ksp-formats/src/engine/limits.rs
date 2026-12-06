@@ -2179,6 +2179,43 @@ mod tests {
         assert_eq!(good, n, "{good} of {n} within 1e-6, worst {worst}");
     }
 
+    /// CARRIED.md 2: the driver clears the bytes `0x1824` and `0x1828`
+    /// every frame, so a raised trick event lasts one frame.
+    #[test]
+    fn per_frame_clears_matches_account() {
+        let (mut n, mut n28) = (0usize, 0usize);
+        for name in ["plan5_spin_sebastian_1.snap", "takeoff_sebastian_1.snap"] {
+            let Some((mut setups, v)) = load(name) else {
+                return;
+            };
+            for w in v.windows(2) {
+                let (a, b) = (&w[0], &w[1]);
+                if !consecutive(a, b) || !crate::engine::step::ported(a.rider.state) {
+                    continue;
+                }
+                let setup = setups.get(b);
+                let mut now = a.clone();
+                // 0x1828 has no ported writer: raised in N, it must clear.
+                let raised = rb(&now.rider.raw_player, p::B1828) == 0 && n28 < 200;
+                if raised {
+                    now.rider.raw_player[p::B1828] = 1;
+                    n28 += 1;
+                }
+                let next = predict(setup, &now, b, true);
+                if raised {
+                    assert_eq!(rb(&next.raw_player, p::B1828), 0, "{}: 0x1828", b.frame);
+                }
+                if rb(&a.rider.raw_player, p::TRICK_EVENT) == 1
+                    && rb(&b.rider.raw_player, p::TRICK_EVENT) == 0
+                {
+                    n += 1;
+                    assert_eq!(rb(&next.raw_player, p::TRICK_EVENT), 0, "{}: 0x1824", b.frame);
+                }
+            }
+        }
+        assert!(n > 0 && n28 > 0, "{n} raised 0x1824, {n28} raised 0x1828");
+    }
+
     #[test]
     fn oracle_fed_reads_are_listed() {
         let src = include_str!("limits.rs");

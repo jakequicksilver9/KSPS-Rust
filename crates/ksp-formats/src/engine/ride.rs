@@ -170,6 +170,10 @@ pub(super) mod p {
     pub const SM_PASS_TIMER: usize = 0x1848;
     pub const IDLE_TIMER: usize = 0x18e0;
     pub const B1913: usize = 0x1913;
+    /// `trick_event_new`: a one-frame flag the trick awards raise.
+    pub const TRICK_EVENT: usize = 0x1824;
+    /// A byte mode 6 raises, the board updates read (not in the field map).
+    pub const B1828: usize = 0x1828;
     pub const STAT: usize = 0x19f8;
     pub const ZONE_EXIT: usize = 0x1a04;
 }
@@ -726,7 +730,13 @@ impl Sim<'_> {
         let h = self.h;
         let clock = self.f(p::SM_CLOCK) + h;
         self.set_f(p::SM_CLOCK, clock);
-        self.set_u(p::SM_DONE, 0);
+        // 0x4d6f56..0x4d6f6b: four byte clears, once per frame
+        // (CARRIED.md 2): done, the trick-event flag `0x1824`, `0x1828`
+        // (read by the board updates FUN_004b11f0/FUN_004b19e0, its writers
+        // are mode 6's) and `0x1913`.
+        wb(&mut self.pl, p::SM_DONE, 0);
+        wb(&mut self.pl, p::TRICK_EVENT, 0);
+        wb(&mut self.pl, p::B1828, 0);
         wb(&mut self.pl, p::B1913, 0);
         self.done = false;
         for _ in 0..16 {
@@ -784,7 +794,7 @@ impl Sim<'_> {
                 break;
             }
         }
-        self.set_u(p::SM_DONE, 1);
+        wb(&mut self.pl, p::SM_DONE, 1);
     }
 
     /// The prologue of `FUN_004cf580`. True when it ends the chain in a
