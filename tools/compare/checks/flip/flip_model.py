@@ -39,6 +39,7 @@ f32 = np.float32
 # Image constants (FLIP.md section 7)
 G_AIR = 20.0           # 0x66829c, times 0.72 (immediate) in the board update and FUN_004b5e80
 AIR_K = 0.72
+PULL = True          # FUN_004b5d40's pull; check_flip --no-pull turns it off (ablation)
 CONTACT = 0.05         # 0x62e5ac
 ACOS_STEP = 1.0 / 8192  # 0x633004; the acos table 0x6d21c8 has 0x4001 entries (FUN_004a35a0)
 SLERP_SAME = float(np.float32(0.999999))  # 0x632f84 (f32), compared with the unrounded dot
@@ -183,7 +184,7 @@ def target_rows(breaks, b461):
 # The arms
 
 def launch58(s):
-    """FUN_004af8d0, the state-0x58 branch (0x4af9d0..) and its tail 0x4b00e5."""
+    """FUN_004af8d0, the state-0x58 branch (0x4af9e2..) and its tail 0x4b00e5."""
     for o in (0x462, 0x45e, 0x45f, 0x45c, 0x45d):
         s.b[o] = 0
     if not s.b[0x461]:
@@ -260,7 +261,7 @@ def steer(s, sx, h, beach):
 
 
 def air_turn(s, d, amount, h, rate_k=4.5):
-    """FUN_004aefb0 with maneuver 0x12 (0x4af0f5..0x4af1c9): the rate ramps
+    """FUN_004aefb0 with maneuver 0x12 (0x4af270..0x4af3c8): the rate ramps
     by stat2 * amount * h * 875 (negated for dir 4) up to +-stat2 * e0 * 30;
     the rows turn by h * rate degrees about (0,1,0); the spin angle 0xdbc
     accumulates (FUN_004aeed0). turned/0xdc0 are only reset."""
@@ -383,7 +384,7 @@ def step(rec, k, beach=None, s=None):
     if s.state in (0x58, 0x12, 0x25):
         contact = False
     else:
-        if s.air and s.b[0x45c] and s.b[0x45e] and not s.b[0x462]:
+        if PULL and s.air and s.b[0x45c] and s.b[0x45e] and not s.b[0x462]:
             # FUN_004b5d40 (0x4b2c05): x, z eased at 4/s towards record
             # N+1's surface point 0xdf4 (ORACLE-FED), z - 0.5 unless the
             # break test (0x474, 0x478 in 4/5) holds.
@@ -400,11 +401,11 @@ def step(rec, k, beach=None, s=None):
         info["placed"] = solved - off
     info["contact"] = contact
     if contact:
-        s.pos = info["placed"]                                  # 0x4b30cc (ORACLE-FED)
+        s.pos = info["placed"]                                  # 0x4b301d (ORACLE-FED)
         if s.mom[1] / s.mass < 0:
-            # 0x4b2e3a..: the body descends: in 0xb, 0xc, 0x59, 1 the landing
-            # (turn_rate 0xdd8 := 0, the landing test FUN_004b19e0 unless 0x59,
-            # momentum.y *= 0.25); airborne cleared; then the grounded path
+            # 0x4b2eab..: the body descends: in 0xb, 0xc, 0x59, 1 the landing
+            # (turn_rate 0xdd8 := 0, the landing test FUN_004b19e0, which returns 0 in 0x59,
+            # then momentum.y *= 0.25 unless it crashed); airborne cleared; then the grounded path
             # (limits_model.board_general), not modelled here.
             if s.air:
                 s.a70 = 1.0
@@ -413,9 +414,9 @@ def step(rec, k, beach=None, s=None):
                 info["landing"] = True
             s.air = 0
     else:
-        s.air = 1                                               # 0x4b2e1c
+        s.air = 1                                               # 0x4b3005
     if s.air:
-        s.mom = s.mom + h * F                                   # 0x4b4094
+        s.mom = s.mom + h * F                                   # airborne at 0x4b30d6
         if not s.wiped:
-            s.d6c = float(f32(f32(s.d6c) + f32(h)))             # 0x4b4cfa
+            s.d6c = float(f32(f32(s.d6c) + f32(h)))             # 0x4b4d06
     return s, o, info

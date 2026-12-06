@@ -25,12 +25,14 @@ contact test calls free flight, |dmom|/|mom| (the test is oracle-fed);
 words exact (base, 0x1960, 0x1964, clip 0x210, maneuver, lean set, the
 turn's words, 0xd6c, 0xd70 at the entry); body rows (0x58, entry, 0x59).
 
-Usage: python check_flip.py [files...] [--cache DIR] [--detail FILE] [--exact-acos]
+Usage: python check_flip.py [files...] [--cache DIR] [--detail FILE] [--exact-acos] [--no-pull]
+       python check_flip.py --examples [--cache DIR]   (FLIP.md section 9)
 Default files: the recordings with flip states (census_flip.py).
 Prints at most 40 lines; per-pair detail goes to --detail (default
 .superpowers/lane/flip_detail.txt).
 --exact-acos replaces the 8192-step acos table of the slerp by acos (the
 ablation: the recordings tell them apart on 0x59's rows).
+--no-pull drops FUN_004b5d40's pull (the ablation for 0xb's free-flight position).
 """
 import collections
 import os
@@ -106,13 +108,40 @@ def args(argv):
             detail = next(it)
         elif a == "--exact-acos":
             exact = True
+        elif a == "--no-pull":
+            fm.PULL = False
         else:
             names.append(a)
     return names or DEFAULT, cache, detail, exact
 
 
+EXAMPLES = [("coverage_trestles_1_lib", 12202), ("coverage_trestles_1_lib", 12203),
+            ("coverage_trestles_1_lib", 12225), ("takeoff_sebastian_1", 6979)]
+
+
+def examples(cache):
+    """--examples: the worked examples of FLIP.md section 9."""
+    for name, k in EXAMPLES:
+        (nm, rec), = lm.recordings([name, "--cache", cache])
+        s0 = fm.Flip(rec, k)
+        s, o, info = fm.step(rec, k, lm.beach_constants(rec.beach))
+        f = lambda v: "(" + ", ".join("%.7g" % x for x in v) + ")"
+        print("%s rec %d frame %d -> %d, h %.7g, stick_x %g" % (
+            nm, k, int(rec.H[k, 0]), int(rec.H[k + 1, 0]), rec.H[k + 1, 2], rec.H[k + 1, 4]))
+        print("  N: state %#x base %#x mode %d air %d zone %d pos %s mom %s row1 %s row2 %s" % (
+            s0.state, s0.base, s0.mode, s0.air, s0.zone, f(s0.pos), f(s0.mom), f(s0.Rm[1]), f(s0.Rm[2])))
+        print("     node2 row1.y %.7g normal.y %.7g clock %.7g rate %.7g stat2 %.7g e0 %.7g" % (
+            s0.node_rows[1][1], s0.normal[1], s0.f1960, s0.rate, s0.stat2, s0.e06))
+        print("  pred: state %#x/%d base %#x pos %s mom %s row2 %s clock %.7g rate %.7g d6c %.7g d70 %.7g clip %#x" % (
+            s.state, s.mode, s.base, f(s.pos), f(s.mom), f(s.Rm[2]), s.f1960, s.rate, s.d6c, s.d70, s.clip))
+        print("  rec:  state %#x/%d base %#x pos %s mom %s row2 %s clock %.7g rate %.7g d6c %.7g d70 %.7g clip %#x" % (
+            o.state, o.mode, o.base, f(o.pos), f(o.mom), f(o.Rm[2]), o.f1960, o.rate, o.d6c, o.d70, o.clip))
+
+
 def main(argv):
     names, cache, detail, exact = args(argv)
+    if "--examples" in names:
+        return examples(cache)
     if exact:
         orig = fm.slerp
         fm.slerp = lambda a, b, t, exact=False: orig(a, b, t, True)
@@ -152,6 +181,8 @@ def main(argv):
             if info.get("landing"):
                 d["landing"].append(1)
             d["contact"].append(bool(info["contact"]))
+            if s.b[0x1878]:
+                d["spin"].append(1)
             if info["contact"]:
                 d["dp_placed"].append(float(np.linalg.norm(info["placed"] - o.pos)))
             if s.air and s.mode == 6 and s.state not in (0x11, 0x57) and not info["contact"]:
@@ -179,7 +210,8 @@ def main(argv):
                 if e > 1e-4 and len(d["rowmiss"]) < 8:
                     d["rowmiss"].append("%s rec %d: rows err %.2e clock %.4f/%.4f" % (
                         name, k, e, s.f1960, s.f1964))
-    out = ["check_flip: %d files; detail %s%s" % (nfiles, detail, " (--exact-acos)" if exact else "")]
+    out = ["check_flip: %d files; detail %s%s%s" % (nfiles, detail, " (--exact-acos)" if exact else "",
+                                                 "" if fm.PULL else " (--no-pull)")]
     out.append("group   pairs  next%  pos p95/max: N only | +oracle contact&pull (landings out)  "
                "|dv|/|v| p95  rows max (>1e-6)")
     det = []
@@ -197,8 +229,8 @@ def main(argv):
             "%.1e" % pct(d["dv"], 95) if d["dv"] else "-",
             ("%.1e (%d)" % (max(d["rows"]), sum(1 for e in d["rows"] if e > 1e-6)))
             if d["rows"] else "-"))
-        det.append("== %s: %d contact frames, placed max %s" % (
-            lab, sum(d["contact"]), "%.1e" % max(d["dp_placed"]) if d["dp_placed"] else "-"))
+        det.append("== %s: %d contact frames, %d pairs with 0x1878 set, placed max %s" % (
+            lab, sum(d["contact"]), len(d["spin"]), "%.1e" % max(d["dp_placed"]) if d["dp_placed"] else "-"))
         bad = ["%s %d/%d" % (key[2:], len(v) - sum(v), len(v)) for key, v in d.items()
                if key.startswith("w:") and sum(v) < len(v)]
         nw = sum(1 for key in d if key.startswith("w:"))
