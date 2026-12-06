@@ -95,14 +95,25 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
 ## Learned in plan 6
 
 - Carve: C (Square) gives maneuver 0xf: lean_max 59 / turn_scale 7.5 (turn: 52 / 6),
-  turn-rate cap 225 (180), |lean| -> 1.028 (0.907), thrust 8.5 both. Placement
-  (`coverage_real.place`) reproduces a 90-frame trial exactly. Release keys and step
-  ~4 frames before placing, or the previous trial's button carries into record 1.
+  turn-rate cap 225 (180), |lean| -> 1.028 (0.907), thrust 8.5 both; yaw swept in
+  90 frames +2.8..+51.1 % (seb_c 3.091 vs 4.672 rad). Placement
+  (`coverage_real.place`) reproduces a 90-frame trial exactly (turn2 == turn in
+  tre_b, tre_c, seb_c). Release keys and step ~4 frames before placing, or the
+  previous trial's button carries into record 1: `plan6_carve_tre_a_turn2` shows
+  it (C carried, maneuver 0xf in record 1, lean off by ~1e-4 to record ~30);
+  tre_a predates that 4-step release.
+- Which carve trials the committed `carve.py` recorded: tre_a, tre_b, tre_c, seb_a
+  and seb_b came from earlier versions (tre_a: no 4-step release; all five: no
+  start check, so seb_b's start S is prone, state 4 mode 4, not a valid start).
+  Only seb_c came from the committed driver (4-step release, start only in
+  0x4a/0x32 grounded at speed > 4).
 - 0x58 is entered from mode 2 riding (0x1c/0x3d/0x32/0x4a) high on the face in zone
   0xb (or 5), turning, when P+0xd64 goes negative; 1 record of 0x58, then 0x59.
   Rare by riding (0 in 9000 frames at SEB, 1-2 per 20000 at TRE/IND); use `hunt58.py`.
-- 0x25 always lasts 24 records (0.4 s of h) and leaves to 0xc (clip end), 1 (trick key
-  in the air) or 0x54. State 1 comes from trick keys in the air (0x25/0x12/0xb).
+- 0x25 lasted 24 records (0.4 s of h at h = 1/60) in all 131 recorded runs and left
+  to 0xc (clip end), 1 (trick key in the air) or 0x54. That is a clip-time
+  threshold, not a record count: with lane A1's demo runs (23 steps = 0.3836 s)
+  the exit lies in (0.3833, 0.3836] s; a port tests the clip length with >=. State 1 comes from trick keys in the air (0x25/0x12/0xb).
 - Writing the byte 0x71c084 := 0 in free surf restarts the session at once (77 frames
   with no stop, clock to ~0.6, rider at the spawn, byte back to 1), with or without
   0x71c080 moved past the clock: the closed restart gate and the duck dive's clip-end
@@ -110,7 +121,9 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
 - 0x56 occurs naturally at Trestles when the stand-up follows a duck dive (4/4).
 - Zones 0, 2, 7, 8, 0xf, 0x10 are the curl at TRE x > 53; the feedback steer with
   x range 50..95 never reached them grounded in 15000 frames (no J releases there).
-- Action map: actions 0xbc/0xbf map to controls 0x10/0x11 (Spin Left N / Spin Right M)
-  on this install (`bindings.py`, read live).
+- Action map: actions 0xbc/0xbf map to controls 0x10/0x11 (Spin Left N / Spin Right M),
+  device 1, on this install (`bindings.py`, read live; its output was not saved).
+  Static source: FUN_00513730 registers them (PUSH 0xbc at 0x51386b, PUSH 0xbf at
+  0x51389b, device 1). N/M have not been pressed live yet.
 - The step loop must not hold the game while a background shell times out: use
   `timeout` < the tool limit for long runs.
