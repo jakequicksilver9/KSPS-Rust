@@ -62,3 +62,6 @@ desktop.ini
 
 # Scratch for plan execution
 .superpowers/
+
+# Agent lanes: worktrees Claude Code creates for isolated subagents
+.claude/worktrees/
