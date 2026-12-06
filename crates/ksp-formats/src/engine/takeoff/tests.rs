@@ -364,6 +364,40 @@ fn clip_lengths_come_from_the_data() {
     assert_eq!(l[&0x103], 1.0);
 }
 
+/// CARRIED.md 6: the duck dive's settle (`0x4ce7cf`) is limits' settle
+/// `Sim::flight_settle(true)`; with the game's slerp it gives record N+1's
+/// body rows on every state-7 pair of plan5_duck_sebastian_1 (298/298
+/// within 1e-6 in the account).
+#[test]
+fn duck_settle_matches_account() {
+    let Some((mut setups, v)) = load_any("plan5_duck_sebastian_1.snap") else {
+        return;
+    };
+    let (mut n, mut good, mut worst) = (0usize, 0usize, 0f32);
+    for w in v.windows(2) {
+        let (a, bf) = (&w[0], &w[1]);
+        if !consecutive(a, bf) || a.rider.state != 7 || bf.rider.state != 7 {
+            continue;
+        }
+        let setup = setups.get(bf).clone();
+        let (next, _) = advance(&setup, &a.rider, a.timers.as_deref(), a, bf);
+        let e = (0..3)
+            .map(|k| {
+                let o = b::ORIENTATION + 16 * k;
+                let (x, y) = (rv(&next.raw_body, o), rv(&bf.rider.raw_body, o));
+                (0..3).map(|c| (x[c] - y[c]).abs()).fold(0f32, f32::max)
+            })
+            .fold(0f32, f32::max);
+        n += 1;
+        worst = worst.max(e);
+        if e <= 1e-6 {
+            good += 1;
+        }
+    }
+    assert!(n > 250, "{n} duck pairs");
+    assert_eq!(good, n, "{good} of {n} within 1e-6, worst {worst}");
+}
+
 #[test]
 fn oracle_fed_reads_are_listed() {
     let src = include_str!("../takeoff.rs");

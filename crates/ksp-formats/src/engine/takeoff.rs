@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::limits::q::{SETTLE_CLOCK, SETTLE_TIME};
-use super::limits::{Fallback, Track, quat_rows, rows_quat};
+use super::limits::{Fallback, Track};
 use super::ride::{
     BTN_F, BTN_G, BTN_J, Sim, V, add, dot, mul, normalize, note, p, rb, rf, rv, sub, wb, wf,
 };
@@ -101,10 +101,6 @@ const DUCK_CALL: f32 = 0.6;
 /// `forward_local` (ride.rs `forces`).
 pub(super) const DUCK_PUSH: f32 = 4.0;
 pub(super) const DUCK_CAP: f32 = 4.0;
-/// `0x632f84`: the game slerp's dead zone.
-const SLERP_DEAD: f32 = 0.999999;
-/// `0x632f80`: below this angle the slerp returns its start.
-const SLERP_MIN_ANGLE: f32 = 1e-7;
 
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.
@@ -803,9 +799,9 @@ impl Sim<'_> {
                 }
             }
         }
-        // FUN_004d5bc0(1, h, 1): the settle on the body (EXTRA.md 1.6).
-        let rows = self.duck_settle(self.rows());
-        self.set_rows(rows);
+        // FUN_004d5bc0(1, h, 1): the settle on the body (EXTRA.md 1.6,
+        // CARRIED.md 6), the same routine as the flight's and the jump's.
+        self.flight_settle(true);
     }
 
     /// `FUN_004cd020`: channel 0's `t / dur`; 1 when `dur` is 0 or there is
@@ -815,29 +811,6 @@ impl Sim<'_> {
             Some(tr) if tr.end != 0.0 => tr.time / tr.end,
             _ => 1.0,
         }
-    }
-
-    /// `FUN_004d5bc0(1, h, 1)` with the game's slerp `FUN_0049ef10`
-    /// (EXTRA.md 1.6): `settle_clock := min(settle_clock + h, settle_time)`;
-    /// the rows turn toward `[t x f', t, f']`, `t` the world up and `f'`
-    /// row 2 less its up part, by `clock / time`. Used by the duck dive
-    /// only. It is [`Sim::settle`]`(true, ..)` (limits.rs) but for the slerp:
-    /// this one needs the game's dead zone and acos table, which limits.rs's
-    /// plain slerp lacks, so the routine stays separate until the two
-    /// slerps are unified (the quaternion conversions are limits.rs's).
-    fn duck_settle(&mut self, r: [V; 3]) -> [V; 3] {
-        let mut clock = self.f(SETTLE_CLOCK) + self.h;
-        let time = self.f(SETTLE_TIME);
-        if clock >= time {
-            clock = time;
-        }
-        self.set_f(SETTLE_CLOCK, clock);
-        let up: V = [0.0, 1.0, 0.0];
-        let f = r[2];
-        let fp = normalize(sub(f, mul(up, dot(f, up))));
-        let target = [super::ride::cross(up, fp), up, fp];
-        let u = if time > 0.0 { clock / time } else { 1.0 };
-        quat_rows(slerp_game(rows_quat(r), rows_quat(target), u))
     }
 
     /// The take-off (`0x4cde9f..`, `0x4ce25f..`; TAKEOFF.md 2.1). The score
@@ -1299,41 +1272,6 @@ impl Sim<'_> {
         // with code 0xc) is not read.
         note("unported:0xe collision test FUN_004ab790");
     }
-}
-
-/// `FUN_0049ef10`, the game's slerp of unit quaternions `(w, x, y, z)`
-/// (EXTRA.md 1.6): the start unchanged when the dot exceeds 0.999999
-/// (compared before the sign flip; the game sums it on the x87 stack in
-/// the order 0, 3, 2, 1, so f64 here); the angle from the table
-/// `0x6d21c8` (`FUN_004a35a0`: `acos(i / 8192 - 1)`, `i = 0..0x4000`) at
-/// `i = trunc((|d| + 1) 8192)`; the start again below 1e-7; the result
-/// renormalised. limits.rs's `slerp` differs (no dead zone, `acos`); it is
-/// left for a later plan.
-pub(super) fn slerp_game(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
-    let wide = |i: usize| f64::from(a[i]) * f64::from(b[i]);
-    // f64 departs from the 24-bit x87 model on purpose: measured, 1 of 298
-    // 0x7 frames needs the wide dot to hit the dead zone as the game did.
-    let d64 = ((wide(0) + wide(3)) + wide(2)) + wide(1);
-    if d64 > f64::from(SLERP_DEAD) {
-        return a;
-    }
-    let mut b = b;
-    let mut d = d64 as f32;
-    if d < 0.0 {
-        b = b.map(|c| -c);
-        d = -d;
-    }
-    // 0x49f0a7: f32, per the 24-bit x87 model (WAVE_QUERY.md).
-    let i = ((d.min(1.0) + 1.0) * 8192.0) as i32;
-    let th = (i as f32 / 8192.0 - 1.0).acos();
-    if th.abs() < SLERP_MIN_ANGLE {
-        return a;
-    }
-    let s = th.sin();
-    let (k0, k1) = (((1.0 - u) * th).sin() / s, (u * th).sin() / s);
-    let r = [0, 1, 2, 3].map(|i| k0 * a[i] + k1 * b[i]);
-    let l = r.iter().map(|c| c * c).sum::<f32>().sqrt();
-    r.map(|c| c / l)
 }
 
 /// `P+0x210`, the clip id.
