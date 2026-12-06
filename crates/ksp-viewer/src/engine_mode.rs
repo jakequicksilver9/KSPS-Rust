@@ -554,8 +554,12 @@ pub struct CamFocus {
 
 impl CamFocus {
     /// The point to look at: the board, or the rider while `weight` is up.
+    /// Never below the board: a wipe-out drags the rider node under the
+    /// water, and the camera hangs off this point, so following him down put
+    /// the camera inside the wave and under the surface. The board floats.
     pub fn target(&self, board: Vec3) -> Vec3 {
-        board.lerp(self.node, self.weight.clamp(0.0, 1.0))
+        let p = board.lerp(self.node, self.weight.clamp(0.0, 1.0));
+        Vec3::new(p.x, p.y.max(board.y), p.z)
     }
 
     /// Ease `weight` toward its goal over `dt` seconds.
@@ -987,6 +991,20 @@ mod tests {
     use crate::pad::{PadState, REAL_BUTTONS, RealInput, real_form};
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
+
+    /// A wipe-out drags the rider node under the water; the camera follows
+    /// him across but not below the board, which floats at the surface.
+    #[test]
+    fn wipeout_focus_stays_above_the_board() {
+        let f = CamFocus { node: Vec3::new(10.0, -6.0, 4.0), on_rider: true, weight: 1.0 };
+        let board = Vec3::new(0.0, 2.0, 0.0);
+        let t = f.target(board);
+        assert_eq!((t.x, t.z), (10.0, 4.0));
+        assert_eq!(t.y, 2.0);
+        // A rider above the board is followed up.
+        let up = CamFocus { node: Vec3::new(0.0, 5.0, 0.0), ..f };
+        assert_eq!(up.target(board).y, 5.0);
+    }
 
     /// The engine's board points along its local +Z (`FORWARD_LOCAL`, up
     /// +Y); the mesh's nose is its -X. A board yawed to face world +X must
