@@ -28,7 +28,7 @@ The driver `FUN_004d6f30` dispatches on the mode through the table at `0x4d740c`
 (`FUN_004cdd00`, prone)**, 5 `FUN_004ce8a0`, 6 `FUN_004d48d0`, 7 `FUN_004da5f0`,
 8 `FUN_004d61a0`. So the arm `0x4ce5c7` belongs to **mode 4**, the prone handler whose
 other arms are states 3, 4, 5, 6 (jump table `0x4ce88c`, TAKEOFF.md 2). It is not in the
-wipe-out's function and not in mode 3 (the scout's table says mode 3: erratum, section 8).
+wipe-out's function and not in mode 3 (the scout's table says mode 3; that erratum is in the lane report).
 State 7 never leaves mode 4.
 
 **Placement.** The port belongs in `takeoff.rs`, beside states 4, 5, 6: the same
