@@ -1,8 +1,12 @@
 //! The rider's step: one game frame of the player update, for the states
 //! ported so far, and the identity for every other state.
 
+use super::extra;
+use super::fturn;
+use super::jturn;
 use super::limits;
 use super::ride;
+use super::settle;
 use super::state::{Inputs, RiderState, WaveGlobals};
 use super::surface::WaveSetup;
 use super::takeoff;
@@ -117,7 +121,15 @@ pub struct Family {
 
 /// Every ported family, in scoreboard order. A port lane adds its family's
 /// `FAMILY` here, one line.
-pub const FAMILIES: &[Family] = &[ride::FAMILY, limits::FAMILY, takeoff::FAMILY];
+pub const FAMILIES: &[Family] = &[
+    ride::FAMILY,
+    limits::FAMILY,
+    takeoff::FAMILY,
+    fturn::FAMILY,
+    jturn::FAMILY,
+    settle::FAMILY,
+    extra::FAMILY,
+];
 
 /// Whether `step` runs the ported update from `state`.
 pub fn ported(state: u32) -> bool {
