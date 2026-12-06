@@ -734,6 +734,8 @@ def main():
         ap.error("-o is required")
     frames = a.frames or int(round(a.seconds * 60))
     keys = load_keys(a.keys) if a.keys else None
+    import lease
+    lease.guard("snap_real")
     g = gamectl.Game().attach()
     try:
         n, last = record(g, a.out, frames, keys, a.csv)

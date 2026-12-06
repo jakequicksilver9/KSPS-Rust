@@ -374,6 +374,8 @@ def main():
     ap.add_argument("--left-sign", type=float, default=1.0,
                     help="ride: +1 if Left raises yaw (measured), -1 to flip")
     a = ap.parse_args()
+    import lease
+    lease.guard("drive_real")
 
     disp = Display()
     if a.to_freesurf:

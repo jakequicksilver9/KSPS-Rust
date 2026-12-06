@@ -1084,6 +1084,8 @@ def main():
         sys.exit(0 if ok == n else 1)
     if not a.out:
         ap.error("--out is required")
+    import lease
+    lease.guard("coverage_real")
     if a.query:
         rng = random.Random(a.seed)
         rig = Rig()

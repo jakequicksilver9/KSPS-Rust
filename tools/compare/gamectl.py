@@ -49,6 +49,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lease     # noqa: E402
 import tap_real  # noqa: E402
 
 G_FRAME = tap_real.G_FRAME
@@ -367,6 +368,7 @@ class Game:
         self.pending_signal = None
 
     def attach(self, pid=None):
+        lease.require("gamectl")          # before anything is touched
         pid = one_pid(pid)
         p = tap_real.Proc(pid)
         bad = tap_real.check_build(p)

@@ -436,6 +436,8 @@ def main():
                     help="while a shipped demo plays, compare every row with "
                          "the .RPL and print a summary to stderr at exit")
     args = ap.parse_args()
+    import lease
+    lease.guard("tap_real")
 
     pids = [args.pid] if args.pid else find_pid()
     if not pids:

@@ -557,6 +557,8 @@ def main():
     ap.add_argument("--room", type=float, default=10.0,
                     help="setup: face (x units) left ahead before a trial may start")
     a = ap.parse_args()
+    import lease
+    lease.guard("probe_real")
     rig = Rig(a)
     try:
         {"coast": probe_coast, "turn": probe_turn, "launch": probe_launch,

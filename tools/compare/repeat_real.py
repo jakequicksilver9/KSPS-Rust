@@ -231,6 +231,8 @@ def main():
     ap.add_argument("--data", action="store_true",
                     help="also save and restore the image's writable globals (.data, .data1)")
     a = ap.parse_args()
+    import lease
+    lease.guard("repeat_real")
     if a.data and a.condition:
         ap.error("--data cannot be used with --condition (a stale globals image hangs the game)")
     keys = snap_real.load_keys(a.keys) if a.keys else {}
