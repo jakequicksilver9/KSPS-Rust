@@ -32,6 +32,8 @@ def main():
     ap.add_argument("--passes", type=int, default=6)
     ap.add_argument("--gap", type=float, default=1.5)
     a = ap.parse_args()
+    import lease
+    lease.guard("cam_scan")
     pid = dr.find_pid()
     m = dr.Mem(pid)
     regions = []

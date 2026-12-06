@@ -1076,6 +1076,8 @@ def main():
             print(json.dumps(query_summary(path)))
         return
     if a.unpin:
+        import lease
+        lease.warn_foreign_holder()
         gamectl.recover()           # stops every thread before it writes
         return
     if a.prove:

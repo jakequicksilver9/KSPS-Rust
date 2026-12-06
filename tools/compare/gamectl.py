@@ -685,6 +685,7 @@ def main():
     elif a.selftest:
         sys.exit(selftest(a.frames))
     elif a.recover:
+        lease.warn_foreign_holder()
         recover(a.pid)
     elif a.backup:
         print(backup_profile())

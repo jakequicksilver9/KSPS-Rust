@@ -26,6 +26,8 @@ import drive_real as dr  # noqa: E402
 
 
 def main():
+    import lease
+    lease.guard("view_scan")
     pid = dr.find_pid()
     m = dr.Mem(pid)
     pl = m.u32(m.u32(dr.G_GAME) + 0x140)
