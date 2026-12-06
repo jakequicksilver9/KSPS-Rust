@@ -160,9 +160,11 @@ fn stalls(s: &Session) -> Vec<String> {
 /// Review Focus 1, the owner's case: J pressed on the face, then released.
 /// The rider leaves mode 5 for `0x25`/`0x12` in the release frame (the
 /// first pass runs there), flies (up, then down, the body moving every
-/// tick), and within 600 steps lands or wipes out, with no "not ported"
-/// freeze. Until lane B's arms land, reaching a flip arm (`0xb`, `0xc`,
-/// `0x58`, `0x59`, `1`) counts as the pass ("flip arm reached").
+/// tick) through the flip arms, and within 600 steps lands clean (mode 2,
+/// no crash), with no stall note on any tick (final review item 4). The
+/// one note allowed is the airborne crash test's collision with the level's
+/// objects, `FUN_004ab790` (`ride.rs` `crash_test`): not ported, no hit;
+/// the flight does not stop on it.
 #[test]
 fn jump_release_flies_and_lands() {
     let Some(mut s) = standing() else {
@@ -190,16 +192,15 @@ fn jump_release_flies_and_lands() {
         s.tick(NONE);
         let r = s.rider();
         let st = r.state;
-        // The frame that reaches a flip arm runs lane B's board path too.
-        if !FLIP_ARMS.contains(&st) {
-            assert!(stalls(&s).is_empty(), "tick {i} {st:#x}: {:?}", s.notes());
-        }
+        let any: Vec<_> = s
+            .notes()
+            .iter()
+            .filter(|n| n.starts_with("oracle:") || n.starts_with("not ported") || n.starts_with("unported:"))
+            .filter(|n| *n != "unported:FUN_004ab790")
+            .collect();
+        assert!(any.is_empty(), "tick {i} {st:#x}: {any:?}");
         assert!(r.body_pos.iter().chain(r.momentum.iter()).all(|v| v.is_finite()));
         top = top.max(r.body_pos[1]);
-        if FLIP_ARMS.contains(&st) {
-            outcome = Some("flip arm reached (lane B pending)");
-            break;
-        }
         let mode = u32_at(&r.raw_player, 0x34);
         if mode == 2 || mode == 3 {
             outcome = Some(if mode == 2 { "landed" } else { "wiped out" });
@@ -210,6 +211,7 @@ fn jump_release_flies_and_lands() {
     }
     let outcome = outcome.expect("still in the air after 600 steps");
     assert!(top > y0 + 0.1, "{outcome}: never rose ({y0} -> {top})");
+    assert_eq!(outcome, "landed", "crash code {:#x}", u32_at(&s.rider().raw_player, 0xda0));
 }
 
 /// Review Focus 3: mode 6 entered in play with no recording. No ORACLE-FED
