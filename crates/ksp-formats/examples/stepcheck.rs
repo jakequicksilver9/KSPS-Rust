@@ -154,11 +154,10 @@ fn main() {
     );
     md.push_str(
         "- ORACLE-FED reads (from record N+1): the query outputs only where the record has no \
-         `wave2` (the ok flags are read twice a frame, one per query); `flight_orientation` \
-         (FUN_004d5bc0 unread), `duck_ratio` (table 0x90cd2c unrecorded), `clip_finished` (no \
-         `timers` region), `pelvis_bone` (the pelvis bone, animation), `anim_offset` \
-         (FUN_004d7430, channels 1..9 unrecorded), `jump_settle` (FUN_004d5bc0 in the jump's board \
-         update) whenever the step needs them:\n",
+         `wave2` (the ok flags are read twice a frame, one per query); `duck_ratio` \
+         (table 0x90cd2c unrecorded), `clip_finished` (no `timers` region), `pelvis_bone` (the \
+         pelvis bone, animation), `anim_offset` (FUN_004d7430, channels 1..9 unrecorded) \
+         whenever the step needs them:\n",
     );
     for name in oracle_reads() {
         let n = counts.get(&format!("oracle:{name}")).copied().unwrap_or(0);
