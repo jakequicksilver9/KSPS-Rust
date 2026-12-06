@@ -341,7 +341,8 @@ def autorot_step(s, h, buttons):
     deg = float(f32(f32(rate) * f32(s.rsign) * f32(h_)))
     if typ < 5:
         spin_add(s, float(f32(f32(math.pi) * f32(1 / 180.0) * f32(deg))))
-    turn_rows(s, (0.0, 1.0, 0.0), float(f32(f32(math.pi) * f32(1 / 180.0) * f32(deg))))
+    if not s.wiped:                           # FUN_004af740 returns at once when M+0xa08 is set
+        turn_rows(s, (0.0, 1.0, 0.0), float(f32(f32(math.pi) * f32(1 / 180.0) * f32(deg))))
     return "rotation %d %.3f deg" % (typ, deg)
 
 
@@ -364,6 +365,14 @@ class Clip:
     def blending(s):
         """not FUN_004cd150: flag 0x800 and blend > elapsed."""
         return bool(s.flags & 0x800) and s.blend > s.elapsed
+
+
+def new_clip(lengths, clip_id):
+    """The clip a first pass sets: time = elapsed = 0, blend 0.1, the
+    length from the install (the untracked cache); None without it."""
+    if not lengths or clip_id not in lengths:
+        return None
+    return Clip(0.0, lengths[clip_id], CLIP_BLEND, 0.0, 0x1a11)
 
 
 def history_clip(rec, k, lengths):
@@ -475,7 +484,7 @@ def arm25(s, ctx):
     first = s.base != s.state
     if first:
         c8f10(s)                              # then FUN_004f10a0(P+0xe2c): not modelled
-        ctx["clip"] = Clip(0.0, ctx["len"].get(0x113, 0.4) if ctx["len"] else 0.4, CLIP_BLEND, 0.0, 0x1a11)
+        ctx["clip"] = new_clip(ctx["len"], 0x113)
         s.clip = 0x113
         launch(s, ctx["mk"], path)
         s.f200 = 0.0
@@ -503,7 +512,7 @@ def arm12(s, ctx):
         s.bytes_[0x462] = 1; s.f1960 = 0.0
     first = s.base != s.state
     if first:
-        ctx["clip"] = Clip(0.0, ctx["len"].get(0x10e, 1.5) if ctx["len"] else 1.5, CLIP_BLEND, 0.0, 0x1a11)
+        ctx["clip"] = new_clip(ctx["len"], 0x10e)
         s.clip = 0x10e
         launch(s, ctx["mk"], path)
         s.f1e0 = s.air_T; s.f1e4 = 0.0; s.f200 = 0.0

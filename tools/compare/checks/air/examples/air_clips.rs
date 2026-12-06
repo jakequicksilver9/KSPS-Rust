@@ -14,8 +14,8 @@ use ksp_formats::replay;
 const IDS: &[(u16, &str)] = &[
     (0x113, "0x25 first pass (blend 0.1, once)"),
     (0x10e, "0x12 first pass (blend 0.1, once)"),
-    (0x13, "0x11 first pass, 0xd9c bit 2 clear"),
-    (0x14, "0x11 first pass, 0xd9c bit 2 set"),
+    (0x13, "0x11 first pass, 0xd9c & 4 clear (0x4d544a)"),
+    (0x14, "0x11 first pass, 0xd9c & 4 set"),
     (0x10f, "0x57 first pass (mode 2, blend 0.3)"),
 ];
 

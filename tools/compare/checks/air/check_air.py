@@ -98,6 +98,7 @@ def census(cache):
     (no inputs, PAUSED-flagged: their whole runs, exits included)."""
     import glob
     per = collections.Counter(); tr = collections.Counter(); demo = collections.defaultdict(list)
+    spin = collections.Counter(); starts = 0; d25 = []
     for p in sorted(glob.glob(os.path.join(lm.SNAPS, "*.snap"))):
         try:
             rec = lm.load(p, cache)
@@ -109,7 +110,12 @@ def census(cache):
         for x in st[md == 6]:
             per[int(x)] += 1
         fr = rec.H[:, 0].astype(int)
+        act = rec.b(0x1878); typ = rec.i(0x1858); base = rec.i(0x30)
+        for k in np.nonzero((md == 6) & (act != 0) & (typ < 4))[0]:
+            spin[int(st[k])] += 1
         for k in range(len(st) - 1):
+            if fr[k + 1] == fr[k] + 1 and act[k] == 0 and act[k + 1] != 0 and typ[k + 1] < 4:
+                starts += 1
             a = (int(st[k]), int(md[k])); b = (int(st[k + 1]), int(md[k + 1]))
             if a == b or fr[k + 1] != fr[k] + 1:
                 continue
@@ -121,11 +127,17 @@ def census(cache):
                 while j > 0 and st[j - 1] == st[k] and md[j - 1] == 6 and fr[j - 1] == fr[j] - 1:
                     j -= 1
                 demo["%#x -> %#x" % (a[0], b[0])].append(k - j + 1)
+                if a[0] == 0x25:
+                    d25.append((k - j + 1, float(np.float32(rec.H[j:k + 1, 2]).sum()), int(base[j])))
     print("mode-6 records by state: " + ", ".join("%#x %d" % kv for kv in sorted(per.items())))
     for key, v in tr.most_common(28):
         print("  %s: %d" % (key, v))
     for key, v in sorted(demo.items()):
         print("demo runs %s: %d, length min %d max %d" % (key, len(v), min(v), max(v)))
+    for n_, sh, b0 in d25:
+        print("demo 0x25 run: %d records, sum of their h %.4f, base on its first record %#x" % (n_, sh, b0))
+    print("mode-6 records with a spin (type 0..3) running: " + ", ".join("%#x %d" % kv for kv in sorted(spin.items()))
+          + "; spin starts seen (0x1878 0 -> 1, type < 4): %d" % starts)
 
 
 def main(argv):
