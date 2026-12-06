@@ -36,9 +36,13 @@ The landing branch runs in the board update, in the frame the rider comes
 down. The player update calls things in this order (FLIP.md 10):
 
 1. the trick inputs;
-2. the state machine (the arm: for `0xb`/`0xc`, the stick turn and
-   `FUN_004d5bc0`);
-3. the spin controller `FUN_004c7e90`;
+2. the state machine (the arm: for `0xb`/`0xc` (`FUN_004d6380`) and 1
+   (`FUN_004d6620`), the stick turn when `0x1878` is clear, then
+   `FUN_004d5bc0(0x462, h, 1)` when `0x45e` is clear or `0x462` is set,
+   FLIP.md 3.3 step 8 and 3.4 step 6);
+3. the spin controller `FUN_004c7e90` when `0x1878` is set: the type-4
+   auto-yaw that the `0x12` launch starts, or a type 0..3 spin, each a yaw
+   about world up (AIR.md 6.2);
 4. the body step;
 5. the board update.
 
@@ -51,6 +55,15 @@ Inside the board update, these steps come before the test:
 - The heading is set: `M+0xc` (`0x378`) := `forward_local` `(0,0,1)`
   carried through the body rows (`0x4b294e..0x4b298a`). This is `row2` at
   that moment, after the arm and the spin controller have turned the body.
+  Nothing between the frame's start and `0x4b294e` turns the rows on the
+  airborne path (the calls at `0x4b2567..0x4b293f` read them;
+  `FUN_004b50e0`, which calls `FUN_004d5bc0` at `0x4b55db`, is reached only
+  with airborne clear, `0x4b2628..0x4b2641`).
+- **So the test reads the rows of this frame's spin controller step.** In
+  particular the touchdown frame's own auto-yaw step (about 0.5° at
+  `h` = 1/60 on the recorded flights) is in the heading the bands grade.
+  The yaw is about world up, so it leaves `row1.y` (the tilt gate's input)
+  unchanged.
 - The contact test runs (FLIP.md 4.4). The landing branch is entered only on
   contact, that is, height < 0.05.
 
@@ -104,7 +117,8 @@ flags1 `0x11` (LIMITS.md 3.1), so they always launch. The outcomes are:
   early with airborne 1 and steer_mode 8. This is the recorded case.
 - **`FUN_004b11f0` crash:** the update also launches, but it skips the
   test at `0x4b2fb6`, so airborne is cleared and the grounded path runs.
-  It is never recorded.
+  Recorded once (`plan6_land_seb_sm2b` record 668: code 3, steer_mode 8,
+  airborne 0).
 - **`FUN_004b0c10`:** no launch. The update goes on with wiped set
   (section 6.2).
 
@@ -390,9 +404,9 @@ on a crash. Its readers are:
 It persists: a landing with `0x460` and `0x45f` both set, or a crash, leaves
 the previous value.
 
-Every recorded grade is 0. The test writes it on 228 touchdowns, and the
-229th is the crash. Grades 1, 2 and `0x10`..`0x12` are read from the binary
-only.
+Recorded grades (section 10): 0 on 311 touchdowns, 2 on 2, `0x11` on 3
+(the test writes it on 316 of 334; the other 18 are crashes). Grades 1,
+`0x10` and `0x12` are read from the binary only.
 
 **Relation to the turn in the air.** The grade compares two things:
 
@@ -409,6 +423,12 @@ points x along the break. *Inference*: the two agree on the reversed
 component, so a flight the auto-yaw finishes should grade well, and a
 flight the stick cuts short (the stick block cancels the auto-yaw, AIR.md
 6.2) grades by wherever the stick left the nose.
+
+Measured (section 10): on the 24 recorded touchdowns with the auto-yaw
+running, the touchdown frame's own step (0.502..0.509°) is part of the
+graded heading. On 16 of them (`plan6_land_seb_spin12` 4,
+`plan6_land_seb_trick_g` 12) it moves `dot` from 0.8648164 to 0.8670786, across the 0.866
+band: grade 0 instead of 2. Leave the step out and those 16 grade wrong.
 
 The heading decides nothing in two cases:
 
@@ -438,10 +458,12 @@ New names: `landing_grade` (`0xd9c`), the `prop_hit_*` words
 In the checker, the test's inputs come from two places:
 
 - from record N: state (through the arm), flags, `0x1924`, stance,
-  `landing_ref_dir`, `A`, momentum, node2, body rows (turned by the arm's
-  stick turn);
-- from the step's own inputs: `h`, stick_x, and F, which is control `0xcf`
-  in record N+1's buttons.
+  `landing_ref_dir`, `A`, momentum, node2, body rows, turned as the frame
+  turns them before the board update (section 1: the arm's stick turn,
+  `FUN_004d5bc0`, the spin controller; `check_landing.rows_at_test`);
+- from the step's own inputs: `h`, stick_x, and the buttons in record N+1's
+  header: F (control `0xcf`) and Spin Left/Right (bits `0x10`/`0x20`,
+  actions `0xbc`/`0xbf`), which run the spin controller's button clock.
 
 The table lists what else it reads.
 
@@ -451,7 +473,8 @@ The table lists what else it reads.
 | zone `0xdb4` | the gate, `0x4b1ad4` | record N+1; record N under `--from-n`, with the same result | this frame's first query (`0x4b2b08`), before the test. Inside the wave extent it always answers. Outside it (RIDER_STEP.md 3.1) the flat-water path at `0x4b2c07` sets zone 2 and does not rewrite `0xdf4` or `0xd54`, so the test reads the previous values of those two. States `0x58`, `0x12` and `0x25` skip the query, but they are not landing states |
 | `surface_point` `0xdf4` | `FUN_004b5f60` through `FUN_004db420` | record N+1 / record N | the same query (`FUN_005c22b0`); on flat water, the previous value |
 | water velocity x `0xd54` | `FUN_004b1520` | record N+1 / record N | the same query's out-pointer. The second query (`0x4b4595`) writes it again after the test, but a `FUN_004b19e0` crash returns before that |
-| heading and `row1` when `FUN_004d5bc0` or the spin controller turned the body (173 touchdowns, all `0x461` gated) | the tilt gate and the bands | record N+1's `0x378` (exact: the board update's own copy) and `row1` (after the grounded path's turn) / record N's rows after the arm | the port's own rows after the arm, `FUN_004d5bc0` and `FUN_004c7e90`. There is no oracle in play |
+| heading `0x378` | the bands | record N+1's `0x378` (exact: the board update's own copy of `row2`); under `--from-n` the model's `row2` | the port's own rows after the arm, `FUN_004d5bc0` and `FUN_004c7e90`. There is no oracle in play |
+| `row1` (tilt) | the tilt gate | the model's in both modes. Record N+1's `row1` cannot stand in: the grounded path after the test levels the board (section 10, "the 22") | as above |
 
 No read stalls play. With no recording, the port has every input at the
 moment of the test, as long as it keeps `0xdf4` and `0xd54` across a
@@ -470,7 +493,11 @@ N -> N+1 (consecutive, both live) that meets all of these:
 - record N+1 is either not airborne or crashed (`0x54`/3).
 
 That gives **229 touchdowns: 228 clean, 1 crash**. `--all` reads all 32
-recordings over 1 MB and finds the same 229. It also counts the pairs of
+recordings over 1 MB and finds the same 229. `--land` adds lane L2's 11
+landing recordings (`captures/compare/plan6_land_seb_*.snap`, `land.py`:
+jumps, jumps12, jumps12_long, sm2, sm2b, spin, spin12, steer, trick12_gdown,
+trick_cup, trick_g): **105 touchdowns, 88 clean, 17 crashes, 38 distinct**.
+`--all --land` scores all 334. It also counts the pairs of
 the same shape that it does not score:
 
 - 556 whose record N+1 is `WRITTEN`: the coverage recorder's seed write
@@ -483,38 +510,92 @@ The coverage windows repeat one seed, so the 229 are **27 distinct
 situations** (by file and momentum): 14 in `0x59` and 13 in `0xb`.
 
 For each touchdown, `flip_model.step` runs the arm and the free flight
-(FLIP.md). Then `landing_model.landing` runs the branch and the test, in
-float32 at every x87 step.
+(FLIP.md). `check_landing.rows_at_test` then turns the rows as the rest of
+the frame does before the board update: the state-1 arm's stick turn (which
+`flip_model` leaves out, FLIP.md 3.4 step 5), `FUN_004d5bc0(0x462, h, 1)`
+where the arm calls it (`air_model.settle`), and the spin controller
+`FUN_004c7e90` (a copy of `air_model.autorot_step` with the button clock fed
+from bits `0x10`/`0x20`). Then `landing_model.landing` runs the branch and
+the test, in float32 at every x87 step.
 
 ### Results
 
-Default run (zone, surface point and water velocity from record N+1):
+Default run (zone, surface point, water velocity and the heading `0x378`
+from record N+1), `--all --land`:
 
-| score | result |
-|---|---|
-| outcome (clean or crash) | 229 of 229 |
-| grade `0xd9c` | 229 of 229 (the test writes it on 228; the crash leaves it) |
-| `landing_ref_dir` `0xdc8`, bit-equal | 229 of 229 (rewritten on 1, the crash) |
-| crash code `0xda0` | 1 of 1 (code 6) |
-| steer_mode 8 and airborne kept on the crash | 1 of 1 |
-| `0x19d0..0x19ec` zero after a zeroing test | 1 of 1 (never nonzero at N) |
-| branches taken | `0x59`: 55; `0xb` gated by `0x461`: 173; `0xb` crash band: 1 |
+| score | 12 default files | `--land` (11 files) | all 43 |
+|---|---|---|---|
+| touchdowns (distinct) | 229 (27) | 105 (38) | 334 (65) |
+| outcome (clean or crash) | 229 of 229 | 105 of 105 | 334 of 334 |
+| grade `0xd9c` | 229 of 229 (written on 228) | 105 of 105 (written on 88) | 334 of 334 |
+| `landing_ref_dir` `0xdc8`, bit-equal | 229 of 229 (rewritten on 1) | 105 of 105 (rewritten on 37) | 334 of 334 |
+| crash code `0xda0` | 1 of 1 (6) | 17 of 17 (0 x11, 2, 3 x3, 4, 6) | 18 of 18 |
+| steer_mode 8; airborne 1 after a `FUN_004b19e0` crash, 0 after a `FUN_004b11f0` crash | 1 of 1 | 17 of 17 | 18 of 18 |
+| `0x19d0..0x19ec` zero after a zeroing test | 1 of 1 | 17 of 17 | 18 of 18 |
+| model `row2` vs recorded `0x378` | max 1.3e-3 (7 at 7e-4..1.3e-3, below) | max 4.3e-7 | |
 
-`--from-n` takes every one of those inputs from record N, and the rows from
-record N after the arm. **It gives the same 229 of 229 on every line**, so
-the outcomes are predicted from record N plus the step's inputs, given the
-touchdown frame.
+`--from-n` takes zone, surface point and water velocity from record N and
+the heading from the model's `row2`. **It gives the same figures on every
+line, on all 334**, so the outcomes, grades, rewrites and codes are
+predicted from record N plus the step's inputs, given the touchdown frame.
 
-**How much these figures test.** Less than 229 suggests:
+Branches taken (all 334; the same with `--from-n`):
 
-- 228 of the 229 are settled by the `0x59` exit or the `0x461` gate;
-- every grade they write is 0;
-- on the same 228, `landing_ref_dir` matches only because it is carried
-  over unchanged.
+| state | outcome | branch | count | grades / codes |
+|---|---|---|---|---|
+| `0x59` | clean | `0x59` exit | 55 | 0 |
+| `0xb` | clean | `0x461` gate | 173 | 0 |
+| `0xb`, `0xc` | clean | tilt gate (level) | 56 | 0 |
+| `0xb` | clean | `FUN_004b19e0` bands | 27 | 0 x22, 2 x2, `0x11` x3 |
+| `0xb`, `0xc` | crash | `FUN_004b19e0` crash band | 5 | codes 2, 3, 3, 6, 6 |
+| `0xc` | clean | `FUN_004b11f0` bands | 5 | 0 |
+| `0xc` | crash | `FUN_004b11f0` crash band | 1 | code 3 |
+| 1 | crash | trick (`0x1828`) | 12 | codes 0 x11, 4 |
 
-Only record 7025 computes the mirror, the dot product, the band and the
-crash code. Which frames are touchdowns is decided by the contact test,
-which is ORACLE-FED (FLIP.md 8).
+**The 22 (round-2 finding).** The checker of the first two rounds took
+`row1` and the heading from record N+1 whenever `FUN_004d5bc0` or the spin
+controller had turned the body. On the 22 `--land` touchdowns flown with the
+auto-yaw running (`0x1878` set, type 4: trick_g 12, trick12_gdown 5,
+spin12 4, jumps12 1) the board was tilted at the test (`|row1.y|`
+0.7661, 0.8146 or 0.8591, below 0.9063), so the game graded the heading and
+rewrote `landing_ref_dir`. Record N+1's `row1` comes after the grounded
+path, which levels the board (`|row1.y|` about 0.97), so the checker took
+the level gate and kept the old ref: 22 ref misses, and one grade miss
+(jumps12 record 83, grade 2). With `--from-n` it had the tilt right but the
+heading without the touchdown frame's own auto-yaw step: `dot` 0.8648164
+instead of 0.8670786 on 16 of them, grade 2 instead of 0. The fix is the
+order of section 1: the test reads the rows after the arm, `FUN_004d5bc0`
+and the spin controller of the same frame, and the yaw about world up does
+not change `row1.y`. The "steer_mode 8 kept on 16/17 crashes" was the
+checker's metric, not the game: the 17th is the `FUN_004b11f0` crash, which
+does not return early (section 2), so airborne is 0 there as the account
+already said.
+
+**The 7 headings off by 7e-4..1.3e-3** (`coverage_sebastian_2` records
+12852, 13627, 14402, 15177, 15900, 17502, 18277; two distinct situations,
+state `0xb`, stick_x 1, `0x461` set, `FUN_004d5bc0(0)` running). The
+model's `row2` matches record N+1's `0x378` in x but not in y (0.03246
+against 0.03379 on record 12852). On the frame before each (same stick,
+same settle) it matches to 3e-7. Not explained; none of these reaches the
+bands (`0x461` gate), so no score depends on it.
+
+The spin controller's button clock: in `coverage_wavehouse_1` (10
+touchdowns, records 52837..54232) a type-0 spin is running with Spin Left
+or Right held (bits `0x10`/`0x20`) and its clock already past 0.2 s. With
+the buttons read as 0 (AIR.md 13) the spin ends there; the game turns the
+nose 4.755° that frame, and the model matches it (3e-7) only with the
+buttons fed. These touchdowns are `0x461` gated, so the scores do not
+depend on it either.
+
+**How much these figures test.** Of the 334, 228 of the old 229 are
+settled by the `0x59` exit or the `0x461` gate, and 56 of the new 105 by
+the tilt gate, and 12 by the trick branch; on those `landing_ref_dir`
+matches because it is carried over. The reference, the dot product and a
+band are computed on 38 (32 of `FUN_004b19e0`, 6 of `FUN_004b11f0`), and
+each of the 38 rewrites the ref. The closest `dot` to a band edge
+is 0.8670786 (0.0011 above 0.866, 16 touchdowns); the closest `|row1.y|`
+to 0.9063 is 0.0265 away. Which frames are touchdowns is decided by the
+contact test, which is ORACLE-FED (FLIP.md 8).
 
 **Ablations** (`--ablate`; each drops or inverts one gate):
 
@@ -525,6 +606,9 @@ which is ORACLE-FED (FLIP.md 8).
 | no tilt gate | 229 | the same 173, gated by `0x461` |
 | no `0x461` and no tilt gate | 56 of 229 (173 false crashes) | at least one of them is needed. The recordings do not separate the two |
 | tilt test reversed (grade when level) | 228 of 229 (misses the crash) | the direction of `0x4b1b18` |
+| `--land`: no tilt gate | 65 of 105 (40 false crashes) | the 56 level touchdowns need the tilt gate (`0x461` is never set in `--land`) |
+| `--land`: tilt test reversed | 61 of 105 | the direction again, now with graded touchdowns on the other side |
+| `--land`: no zone gate; or no `0x461` gate | 105 of 105 each | zone 7/8/0 and `0x461` never occur at a `--land` touchdown |
 
 Precision: computing in float64 and rounding only at the stores left the
 crash's rewritten `ref.x` one ulp off. That was measured with an earlier
@@ -532,19 +616,23 @@ float64 variant of `landing_model`, which the checker no longer has.
 Computing in float32 at every step makes it bit-equal. This agrees with FLIP.md's air turn: the game runs the
 x87 at 24-bit precision.
 
+**Now recorded** (`--land`): grades 2 and `0x11`; `FUN_004b11f0` (6
+touchdowns: 5 graded 0, 1 crash, code 3); the trick branch through `0x1828`
+(12, state 1, codes 0 and 4); the `FUN_004b19e0` crash band with codes 2,
+3 and 6; the tilt gate on its own (56).
+
 **Not exercised by any recording:**
 
-- grades 1, 2, `0x10`, `0x11`, `0x12`;
-- `FUN_004b11f0` (`0x460` is never set at a touchdown);
-- the trick branch (`0x1828`: state 1 is not recorded; `0x15d8`: 0 at every
-  touchdown);
+- grades 1, `0x10`, `0x12`;
+- the trick branch through `0x15d8` (0 at every touchdown);
+- `0x460` with `0x45f` (no test);
 - the `0x462` branch and `FUN_004b0c10`;
 - the zone gate;
 - `FUN_004db420`, which is true only on 3 `0x59` touchdowns, where it is not
-  reached.
+  reached;
+- crash codes 1, 5, 7.
 
-These branches are read from the binary only; the lane report has a
-LIVE_REQUEST for them. The crash codes other than 6 are likewise unrecorded.
+These branches are read from the binary only.
 
 ### Worked examples (`check_landing.py --examples`; `h` = 1/60)
 
@@ -585,6 +673,27 @@ LIVE_REQUEST for them. The crash codes other than 6 are likewise unrecorded.
 - The test returns 0 at `0x4b1a13`, with grade 0.
 - Record N+1: `0x59`/6, airborne 0. The next frame goes to `0x11`.
 
+**plan6_land_seb_spin12 record 87 (frame 61836): the auto-yaw decides
+the grade.**
+
+- State `0xb`, `0x461`/`0x460`/`0x462` clear, ref
+  `(−0.9353832, 0.2770938, 0.2197213)`, `0x1878` set (type 4), stick_x 0.
+- Rows: the arm leaves them (stick 0, `0x1878` set: no stick turn;
+  `0x45e` set: no `FUN_004d5bc0`); the spin controller yaws them 0.506°
+  about world up. `row1 = (0.3849698, 0.8145932, −0.4338617)`, heading
+  `(−0.8941226, 0.2126459, −0.3941124)`, equal to record N+1's `0x378`.
+- Gate: `|row1.y|` 0.8146 ≤ 0.9063, so the heading is graded. Record N+1's
+  `row1.y` is 0.9736: the grounded path levelled it after the test.
+- Rewrite: Sebastian has the break flag and `|y| ≥ |z|`, so
+  `ref = normalize(−0.9353832, −0.2770938, 0) = (−0.9588139, −0.2840348, 0)`,
+  bit-equal to record N+1.
+- `dot` = 0.8670786 > 0.866: **grade 0**, as recorded. Without this
+  frame's yaw step the heading is `(−0.896109, 0.2174055, −0.3869388)`,
+  `dot` 0.8648164: grade 2.
+
+**plan6_land_seb_jumps12 record 83**: the same flight shape, tilt 0.8591,
+`dot` 0.8633038 with the step (0.8614992 without): **grade 2**, recorded 2.
+
 The census's one `0x59 -> 0x54` pair (coverage_sebastian_2_lib record 3288)
 is not a landing test. Airborne was already 0 in record N, so the arm went
 to `0x11`, which is not a landing state. The crash came from the general
@@ -598,7 +707,11 @@ codes `0xd..0xf` belong to `FUN_004b1830` (LIMITS.md 3.1).
   copy. It runs on contact only and needs velocity y < 0. The node is the
   previous frame's.
 - **Inputs at the test:**
-  - the rows after the arm, `FUN_004d5bc0` and the spin controller;
+  - the rows after the arm, `FUN_004d5bc0` and the spin controller **of
+    the same frame** (section 1). The touchdown frame's own auto-yaw step
+    decides the band on 16 recorded touchdowns (section 7). The spin
+    controller's button clock reads Spin Left/Right (actions `0xbc`/`0xbf`,
+    controls `0x10`/`0x11`); a held spin goes on turning past 0.2 s;
   - `0x1828` = 1 only if the state-1 arm ran this frame (the driver clears
     it at `0x4d6f64`; in mode 6 only `0x4d6647` sets it);
   - `0x15d8` = 1 is stored only by the trick-input code `FUN_004f1b40`
@@ -610,8 +723,9 @@ codes `0xd..0xf` belong to `FUN_004b1830` (LIMITS.md 3.1).
     the test. So a flag-`0x20` trick entered in the air makes the landing a
     trick crash. It is 0 at every recorded touchdown.
 - **Return values and side effects.** Port both tests with every branch in
-  sections 3 and 4. Only these are recorded: the `0x59` exit, the `0x461`
-  gate and the crash band. Every other branch is binary-only (section 10). A test that returns 1 must not write the grade. The
+  sections 3 and 4. Recorded: the `0x59` exit, the `0x461` gate, the tilt
+  gate, the bands of both tests (grades 0, 2, `0x11`), both crash bands and
+  the `0x1828` trick branch. The rest is binary-only (section 10). A test that returns 1 must not write the grade. The
   crash band and the trick branch zero `0x19d0..0x19ec`; the `0x462` branch
   zeroes nothing.
 - **State the port must keep.** The rewrite of `landing_ref_dir` is stored,
@@ -627,8 +741,9 @@ codes `0xd..0xf` belong to `FUN_004b1830` (LIMITS.md 3.1).
   B2's stub ("test returns 0, clean") is exact for `0x59`. For `0xb`/`0xc`
   it is exact only when the gate of section 3 step 5 passes (`FUN_004db420`,
   `0x461`, zone 7/8/0, or the board within 25° of level) and neither
-  `0x1828` nor `0x462` is set. That covers every recorded touchdown but the
-  crash.
+  `0x1828` nor `0x462` is set. That covers 284 of the 334 recorded
+  touchdowns (the `0x59` exit and the two gates); not the 38 graded or
+  crash-band ones, nor the 12 trick crashes.
 - **Float32 at every x87 step** (the `ref` rewrite is bit-equal only that
   way).
 - `DAT_006ecfdc` ("No Wipeouts") is 0. A port may drop its branches, or keep
@@ -642,6 +757,10 @@ codes `0xd..0xf` belong to `FUN_004b1830` (LIMITS.md 3.1).
   use is the event `FUN_0059b810(0, player, grade)`, whose listeners are
   not read.
 - Every branch listed under "Not exercised" (section 10).
+- The 7 headings in `coverage_sebastian_2` off by up to 1.3e-3 in `y`
+  (section 10). Gated, so no outcome depends on it; the cause is not found
+  (`FUN_004d5bc0` with record N's or N+1's normal, a restarted clock or
+  `up` = 1 does not give it).
 - `0x1924` holds values such as `0x5c79a002` in the coverage recordings,
   where the field map expects −1 or `0x41..0x44`. Those recordings are
   seeded, which is the likely cause. It feeds `FUN_004db420`, which
@@ -672,14 +791,16 @@ No constant in this account is FITTED.
 ## 14. Headline figures: what comes from where
 
 All reproduced by `python tools/compare/checks/landing/check_landing.py`
-(default or with the flag shown) over its 12 default recordings.
+with the flags shown (no flag: the 12 default recordings; `--all`: the 32
+over 1 MB; `--land`: L2's 11 landing recordings).
 
-| figure | inputs from record N | inputs from record N+1 | label |
+| figure | inputs from record N | inputs from record N+1 | script, label |
 |---|---|---|---|
-| 229 touchdowns, 27 distinct; the same 229 over 32 files | airborne, state, mode | airborne, state, mode | counted (selection uses N+1, like the contact test); `--all` for the 32 |
-| outcome 229/229, default | state, flags, `0x1924`, ref, rows after the arm, node2, momentum, stance | `h`, stick_x, F (step inputs); zone, `0xdf4`, `0xd54`; heading/`row1` on the 173 `0x461`-gated pairs | ORACLE-FED |
-| outcome, grade, ref, code 229/229, `--from-n` | as above plus zone, `0xdf4`, `0xd54`, rows | `h`, stick_x, F | prediction (given the touchdown frame) |
-| crash code 6, steer_mode 8 | node2 row 2, momentum, stance | water velocity x (default only) | prediction (`--from-n`) |
-| ablations | as default | as default | `--ablate 0x59`, `0x461`, `tilt`, `"tilt reversed"` |
+| 334 touchdowns, 65 distinct (229 + 105) | airborne, state, mode | airborne, state, mode | `--all --land`; counted (selection uses N+1, like the contact test) |
+| outcome, grade, ref bit-equal 334/334; crash code and steer_mode/airborne 18/18; `0x19d0` zeroing 18/18, default | state, flags, `0x1924`, ref, `A`, rows turned by the arm, `FUN_004d5bc0` and the spin controller, node2, momentum, stance | `h`, stick_x, buttons (step inputs); zone, `0xdf4`, `0xd54`, heading `0x378` | `--all --land`; ORACLE-FED |
+| the same 334/334 and 18/18, `--from-n` | as above plus zone, `0xdf4`, `0xd54`; heading = model `row2` | `h`, stick_x, buttons | `--all --land --from-n`; prediction (given the touchdown frame) |
+| the 22 auto-yaw touchdowns graded and rewritten; 16 at `dot` 0.8670786 grade 0 (0.8648164 without the touchdown frame's yaw step) | as `--from-n` | `h`, buttons | `--land --from-n`; `--examples` (spin12 record 87, jumps12 record 83) |
+| model `row2` vs `0x378`: max 4.3e-7 (`--land`), 1.3e-3 (old 229; 7 unexplained) | rows as above | `0x378` (scored only) | default or `--from-n` |
+| ablations | as default | as default | `--ablate 0x59`, `0x461`, `zone`, `tilt`, `"tilt reversed"`, with and without `--land` |
 | worked examples | as default | as default | `--examples` |
 | No Wipeouts references | the image | none | `--refs` |
