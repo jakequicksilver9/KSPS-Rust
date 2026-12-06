@@ -91,6 +91,7 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
 | `clock.py --csv` | 0x71c07c/080/084/088 + state/mode per frame across duck dives and a wipe-out |
 | `jplace.py` | J-turn / J-toward-+z from placed starts in chosen zones (found no starts) |
 | `jsummary.py`, `dwell.py`, `bindings.py` | offline summaries; `bindings.py` reads the action map (read-only) |
+| `land.py --part jumps/steer/trick/spin` | landings from one start S written back per trial (`--start F.snap` = record 0 of a file of this session; `--hunt12 N --hunt-from F` finds a 0x4a start whose J release goes to 0x12); `--force-sm V` writes steer_mode at the J-release stop; logs J releases and touchdowns (flags, grade, code) |
 
 ## Learned in plan 6
 
@@ -127,3 +128,20 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
   0x51389b, device 1). N/M have not been pressed live yet.
 - The step loop must not hold the game while a background shell times out: use
   `timeout` < the tool limit for long runs.
+- Landings (L2, `land.py`, Sebastian, `captures/compare/plan6_land_seb_*`): a plain J
+  hop from a crest-parallel 0x4a goes 0x23 -> 0x25 -> 0xc and lands level (tilt gate,
+  grade 0) whatever the stick does after. A 0x4a start whose J release goes to
+  0x12 (found by `--hunt12`: an arrow held ~19 frames from S, then standing) flies
+  0x12 -> 0xb with the type-4 auto-yaw; those reach the graded branch (grades 0, 2,
+  0x11, crash codes 2, 6). `--force-sm 2` at the release stop sets 0x460 (0x45f
+  read 0 on the release record) and runs FUN_004b11f0; an arrow held through the
+  release only gives steer_mode 4/5 (no 0x460).
+- Trick keys need button + direction (C+Up, G+Down); G alone does nothing. In
+  0x25/0xc C+Up enters state 1 at once and every touchdown in state 1 crashes
+  (code 0); in 0x12/0xb the keys do nothing while the auto-yaw (0x1878) runs.
+- N/M (Spin Left/Right) reach the input model (bits 0x10/0x20) and run the
+  controller's button clock 0x1854 while it is active, but start no spin in
+  0x25/0xc/0x12/0xb (0x184c count 0, 0x1858 type unchanged).
+- `bash -c '...'` variables come through empty from Git Bash; also set
+  `MSYS_NO_PATHCONV=1` before `wsl.exe ... bash /mnt/c/...script.sh`, or Git Bash
+  rewrites the path.
