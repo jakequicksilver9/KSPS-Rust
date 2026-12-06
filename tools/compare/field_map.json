@@ -482,11 +482,11 @@
  {
   "region": "player",
   "offset": 1116,
-  "type": "ptr",
-  "name": "unk_player_045c",
-  "role": "unknown",
+  "type": "u8",
+  "name": "air_lip_launch",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Motion object player+0x36c, +0xf0. Bytes M+0xf0..0xf3: flags; rider.rs: FUN_004b5d40 runs when this[0xf0] && this[0xf2] && !this[0xf6]. Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): ptr, 4 changes (2 while riding), 6 distinct, values 0xd0000, 0x0, 0xb0000, by state 5:2 a:2. Meaning not established."
+  "evidence": "FLIP.md 4: M+0xf0. Cleared by the launch FUN_004af8d0 (0x4af8d0 entry), set by its 0x12 face-launch branches (export decomp of FUN_004af8d0, the two stores of M+0xf0 := 1). Read by the board update: landing helper FUN_005aeae0 when clear, FUN_005aea70 when set (0x4b2f01 / 0x4b2f10); with air_pull_line it gates FUN_004b5d40, the x/z pull to the surface point. 0 in every 0x58/0x59 record; 0/1 in 0xb (check_flip.py)."
  },
  {
   "region": "player",
@@ -4290,10 +4290,10 @@
   "region": "player",
   "offset": 3436,
   "type": "f32",
-  "name": "unk_player_0d6c",
-  "role": "unknown",
-  "confidence": "inferred",
-  "evidence": "Motion object player+0x36c, +0xa00. Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): f32, 5341 changes (5341 while riding), 3060 distinct, range 0..2.753, by state 1:2378 b:1581 11:1071 12:201. Meaning not established."
+  "name": "air_clock",
+  "role": "timer",
+  "confidence": "measured",
+  "evidence": "FLIP.md 4: M+0xa00. FUN_004af8d0 sets 0 (0x4b00e7); the board update adds h at its end while airborne and not wiped (0x4b4d06). Exact on every free-flight pair of 0x58, 0x59, 0xb and the entry (check_flip.py)."
  },
  {
   "region": "player",
@@ -5442,10 +5442,10 @@
   "region": "player",
   "offset": 6164,
   "type": "u32",
-  "name": "unk_player_1814",
-  "role": "unknown",
+  "name": "trick_current",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "Constant in the live recordings; changes while riding only in demo playback (fm_demo/fm_demo2/fm_demo3): mixed, 172 changes (167 while riding), 28 distinct, values 0x7f, 0x3, 0x4d, by state 1:44 b:38 35:9 4a:9. Meaning not established."
+  "evidence": "FLIP.md 3.4: FUN_004c8ef0 copies trick_request into it when state 1 starts the trick's clip; FUN_004c8f00/FUN_004c8f10 set -1. State 1 reads the table row 0x66c8e4 + 0x58 * it (+0x14 == 6: the held kind)."
  },
  {
   "region": "player",
@@ -5865,19 +5865,19 @@
   "region": "player",
   "offset": 1121,
   "type": "u8",
-  "name": "unk_player_0461",
-  "role": "unknown",
-  "confidence": "inferred",
-  "evidence": "JTURN.md 2: cleared on entering mode 5 (0x4ce907), in mode 2's prologue (0x4cf6b1) and by the prone handler FUN_004cdd00 (0x4cdd7e); set to 1 by state 0x57 (0x4d0cb3); read by FUN_004d48d0 (mode 6) and FUN_004d6380. Meaning not established."
+  "name": "air_from_ride",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "FLIP.md 3.1, 3.2: set to 1 only at 0x4d0cb3 (the mode-2 handler's launch into 0x12, mode 6, with FUN_004af8d0); cleared by the mode-2, mode-4 and mode-5 prologues (0x4cf6b1, 0x4cdd7e, 0x4ce907). Read by 0x58 (clip 0x10e instead of 0x105), 0x59 (target -Z instead of -Z+-X), 0xb/0xc (no trick exit), FUN_004af8d0 (0x58 launch only when clear). 1 in the 0xb runs of coverage_sebastian_2, 0 in every 0x58/0x59 record."
  },
  {
   "region": "player",
   "offset": 6183,
   "type": "u8",
-  "name": "unk_player_1827",
-  "role": "unknown",
+  "name": "trick_pending",
+  "role": "state",
   "confidence": "inferred",
-  "evidence": "JTURN.md 2: cleared on entering mode 5 (0x4ce90e) and by FUN_004cdc80 (0x4cdce0); the trick-request gate of mode 2's prologue (FUN_004cf440 reads it at 0x4cf4ab, RIDER_STEP.md 2); written by FUN_004c8e40/FUN_004c8f10 and the mode-6 handler (0x4d5530)."
+  "evidence": "FLIP.md 3.3, 3.4: set by FUN_004c8e40(trick) (from the trick-input matcher FUN_004f1c30 via FUN_004f1b40) when the trick differs from trick_current; cleared by FUN_004c8f10 and the prologues. In 0xb/0xc with air_from_ride clear it sends the rider to state 1."
  },
  {
   "region": "player",
@@ -6031,5 +6031,131 @@
   "role": "unknown",
   "confidence": "inferred",
   "evidence": "EXTRA.md 1.3: a camera object. The duck dive's entry calls its vtable +0x310 and passes it to FUN_004ccc00; its vtable 0x636ba8 (FUN_004e6ff0, 0x4e702e) slot +0x310 is FUN_004e7040, which clears bytes +0x2f8, +0x2a0, +0x2f9 (0x4e71e3..0x4e71f1); its byte +0x2a0 gates the wave call (set by FUN_004e76b0, which then calls FUN_005bdfd0(1)); the clip-0xf9 exit sets its byte +0x2f8. Not read by the rider's physics."
+ },
+ {
+  "region": "player",
+  "offset": 1118,
+  "type": "u8",
+  "name": "air_pull_line",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.3, 4: M+0xf2. Set by FUN_004af8d0's 0x12 branches when |surface_point - pos|^2 < [0x6682e0]; cleared by the launch. With air_lip_launch and not air_assist, FUN_004b5d40 eases x, z towards surface_point at 4/s; when set (and air_assist clear) FUN_004d6380 (0xb/0xc) skips FUN_004d5bc0. Measured: the pull makes the 210 such 0xb free-flight pairs exact (check_flip.py)."
+ },
+ {
+  "region": "player",
+  "offset": 1122,
+  "type": "u8",
+  "name": "air_assist",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.3, 4: M+0xf6. Set to 1 by the 0xb/0xc arm FUN_004d6380 and the 0x12 arm when the prologue's 0x19c8 is set (trick 0x27 request with air_clock < 0.4, 0x4d4917..0x4d494b); cleared by FUN_004af8d0. In the airborne board update (0x4b2868..0x4b28c3) gravity x0.8 plus a 15 k force along (0,0,1), k = air_clock / air_time_est^2 (0 if > 1). Never set in the recordings."
+ },
+ {
+  "region": "player",
+  "offset": 3440,
+  "type": "f32",
+  "name": "air_time_est",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "FLIP.md 3.1: M+0xa04 := 2 FUN_004b5e80() = 2 mom.y / (20 * 0.72) (mass 1) by FUN_004af8d0 (0x4b00ed..0x4b0101). 0.4861 at every 0x58 entry (check_flip.py, entry group). Also written by the 0x12 arm's 0x1e0 copy (AIR.md)."
+ },
+ {
+  "region": "player",
+  "offset": 3516,
+  "type": "f32",
+  "name": "air_spin",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "FLIP.md 3.3: M+0xa50. FUN_004aeed0(angle, 0) adds the air turn's angle (radians) and wraps by pi (0x4aeed0); FUN_004af8d0 zeroes it (0x4b00fa). The spin controller FUN_004c7e90 (P+0x184c) adds to it too. Exact on the 0xb pairs with spin_active clear (check_flip.py)."
+ },
+ {
+  "region": "player",
+  "offset": 6264,
+  "type": "u8",
+  "name": "spin_active",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.3: byte +0x2c of the spin controller at P+0x184c; set by FUN_004c8070 (0x12 arm's flip, controls 0xbf/0xbc); while set FUN_004d6380 does not steer (FUN_004cdb30 skipped) and FUN_004c7e90 (player update, after the state machine) turns the body. Cleared by FUN_004d6380 when stick_x != 0 and spin_type is 4."
+ },
+ {
+  "region": "player",
+  "offset": 6220,
+  "type": "u32",
+  "name": "spin_count",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.3: dword +0 of the spin controller (FUN_004c8070 increments it, FUN_004c7e90 counts it down); FUN_004d6380 zeroes it with spin_active."
+ },
+ {
+  "region": "player",
+  "offset": 6232,
+  "type": "u32",
+  "name": "spin_type",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.3: dword +0xc of the spin controller: FUN_004c8070's kind (0..3 spins about (0,1,0), 4 the flip). FUN_004d6380 cancels a type-4 controller when stick_x != 0 (0x4d64d1..0x4d64e0)."
+ },
+ {
+  "region": "player",
+  "offset": 6652,
+  "type": "f32",
+  "name": "stat_air_turn",
+  "role": "param",
+  "confidence": "measured",
+  "evidence": "FLIP.md 3.3: FUN_004c8d20(2) = P+0x19fc (+ (1-0.39)*0.1 when stat_bonus_on). The air turn's ramp and clamp scale. 0.634 in the recordings; with the bonus turn_rate is exact on takeoff_sebastian_1 (check_flip.py)."
+ },
+ {
+  "region": "player",
+  "offset": 5492,
+  "type": "u8",
+  "name": "stat_bonus_on",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "FLIP.md 3.3: byte +0xc of the object at P+0x1568 (FUN_004f6e00); when set FUN_004c8d20 adds (1 - [0x669f54/58/5c]) * 0.1 to stats 0/1/2. Set on 64 records of takeoff_sebastian_1; the air turn needs it (check_flip.py)."
+ },
+ {
+  "region": "player",
+  "offset": 6172,
+  "type": "u32",
+  "name": "trick_request",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.4: FUN_004c8e40 stores the requested trick id; state 1 indexes the trick table 0x66c8e4 (stride 0x58) with it; the mode-6 prologue tests it against 0x27."
+ },
+ {
+  "region": "player",
+  "offset": 6580,
+  "type": "f32",
+  "name": "trick_clock",
+  "role": "timer",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.4: zeroed when 0xb/0xc start a trick (0x4d65ae); state 1 adds h every pass (0x4d6636) and leaves for 0xb once the clip blends and it is >= 0.5."
+ },
+ {
+  "region": "player",
+  "offset": 496,
+  "type": "u8",
+  "name": "trick_start",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.4: set to 1 by 0xb/0xc with the trick exit; state 1 starts the trick clip when it is set (or 0x1e8 outside [0.07, 0.5]) and clears it."
+ },
+ {
+  "region": "player",
+  "offset": 6184,
+  "type": "u8",
+  "name": "trick_in_air",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 3.4, 4: state 1 sets it every pass (0x4d6647); the driver clears it every frame (0x4d6f64). The landing test FUN_004b19e0 crashes a landing in states other than 0x59 while it (or 0x15d8) is set."
+ },
+ {
+  "region": "player",
+  "offset": 3528,
+  "type": "vec3",
+  "name": "landing_ref_dir",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FLIP.md 4: M+0xa5c..0xa64, written by FUN_004af8d0's face branches (copy of M+0xc, the board heading) and its slide branch (from P+0x1934); the landing test FUN_004b19e0 compares the landing heading with it (cos > 0.978 grade 1, ... in (-0.5, 0.5) crash)."
  }
 ]
