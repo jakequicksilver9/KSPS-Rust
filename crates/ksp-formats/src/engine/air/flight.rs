@@ -275,7 +275,8 @@ impl Sim<'_> {
         self.air_lean_set();
         if self.u(p::BASE_STATE) != 0x25 {
             self.c8f10();
-            // FUN_004f10a0(P+0xe2c): the trick-score object (not modelled).
+            // 0x4d52db: FUN_004f10a0(P+0xe2c), the trick matcher's flush.
+            self.trick_flush();
             self.set_clip(0x113, CLIP_BLEND, false);
             self.set_clip2(0x6d);
             self.air_launch();
@@ -311,7 +312,8 @@ impl Sim<'_> {
             self.set_clip(0x10e, CLIP_BLEND, false);
             self.set_clip2(0x68);
             self.air_launch();
-            // FUN_004f10a0(P+0xe2c): not modelled.
+            // 0x4d4ede: FUN_004f10a0(P+0xe2c).
+            self.trick_flush();
             let tt = self.f(a::AIR_TIME_EST);
             self.set_f(a::FLIGHT_TIME, tt);
             self.set_f(a::P1E4, 0.0);

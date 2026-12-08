@@ -8,8 +8,8 @@
 //! - `0xb` and `0xc` (`FUN_004d6380`): one function with no side; the clip,
 //!   the landing exit, the steering in the air `FUN_004cdb30` and the trick
 //!   exit (FLIP.md 3.3).
-//! - `1` (`FUN_004d6620`): the trick, read from the binary only (FLIP.md
-//!   3.4); its trick-table pieces are not ported (notes below).
+//! - `1` (`FUN_004d6620`): the trick the matcher requested (TRICK.md 6;
+//!   the matcher and the table are `trick.rs`'s).
 //!
 //! Not arms here: state 2 is a mode-2 state whose mode-6 arm would hang the
 //! game (FLIP.md 1); `0x5e` has no writer (FLIP.md 3.5) and stays unported.
@@ -51,6 +51,7 @@ mod o {
     pub const P15B0: usize = 0x15b0;
     /// u32 `trick_current`, `trick_event_last`, `trick_request`.
     pub const TRICK_CURRENT: usize = 0x1814;
+    pub const TRICK_EVENT_LAST: usize = 0x1818;
     pub const TRICK_REQUEST: usize = 0x181c;
     pub const P1820: usize = 0x1820;
     pub const P1825: usize = 0x1825;
@@ -69,6 +70,10 @@ mod o {
     pub const P1E8: usize = 0x1e8;
     /// Byte `trick_start`.
     pub const TRICK_START: usize = 0x1f0;
+    /// Byte: the stance (`0x1dc`).
+    pub const STANCE: usize = 0x1dc;
+    /// Byte `trick_hold_key` (`T+0x1c8`, `P+0xff4`).
+    pub const HOLD_KEY: usize = 0xff4;
 }
 
 /// `0x6682e4`, `0x6682e8` (1.0 each) times `0x633630` / `0x62f98c`
@@ -87,6 +92,16 @@ const BLEND_461: f32 = 0.1;
 const TINY2: f32 = 1.0e-5 * 1.0e-5;
 /// `0x669fe8`: the flight orientation switch (1.0 in the image).
 const SETTLE_ON: f32 = 1.0;
+/// `0x669ff4`: state 1's restart bound on `0x1e8` and release bound on
+/// `0x19b4`.
+const TRICK_RESTART: f32 = 0.5;
+/// `0x669ffc`: state 1's restart bound on `0x1e8` and `FUN_004c8e80`'s
+/// delay.
+const TRICK_DELAY: f32 = 0.07;
+/// `0x62e344`: the `FUN_004cd020` bound of a trick that ends with its clip.
+const TRICK_EVENT_AT: f32 = 0.1;
+/// `0x3e4ccccd`: the trick clip's blend.
+const TRICK_BLEND: f32 = 0.2;
 
 impl Sim<'_> {
     /// The arm of `state` in `FUN_004d48d0`, if this file ports it. True
@@ -366,41 +381,73 @@ impl Sim<'_> {
     // State 1
     // -----------------------------------------------------------------------
 
-    /// State 1, `FUN_004d6620(h)` (FLIP.md 3.4), never recorded. The trick
-    /// table (`0x66c8e4`) and the trick and clip queries it needs
-    /// (`FUN_004f1370`, `FUN_004cd150`, `FUN_004cd020`, `FUN_004c8e80`,
-    /// `FUN_004f4570`) are not ported: each such step is a note and is
-    /// skipped. The trick inputs that raise `0x1827` (`FUN_004f1c30`) are
-    /// not ported either, so play never reaches this state.
+    /// State 1, `FUN_004d6620(h)` (`0x4d6620..0x4d6ad7`, TRICK.md 6): the
+    /// trick requested through the matcher (`trick.rs`). The trick table's
+    /// exe columns (clip `+4`, clip2 `+8`, flags, type `+0x18`) come from
+    /// the install ([`Sim::trick_row`]). The score calls `FUN_004f3fc0` and
+    /// `FUN_004f4570` are not modelled (they write the score object
+    /// `P+0x1008`, not the rider).
     fn air_trick(&mut self) {
         let h = self.h;
+        // 1.
         self.done = true;
         self.set_u(p::BASE_STATE, 1);
         wb(&mut self.pl, p::B1828, 1);
-        let tc = self.f(o::TRICK_CLOCK) + h;
+        let tc = h + self.f(o::TRICK_CLOCK);
         self.set_f(o::TRICK_CLOCK, tc);
         if self.flag(o::P19C8) {
             self.set_f(SETTLE_CLOCK, 0.0);
             self.set_flag(o::P462, true);
         }
-        // 2. Starting the trick clip.
+        // 2. Start the trick clip (`0x4d6667..0x4d66a5`).
         let e8 = self.f(o::P1E8);
-        if self.flag(o::TRICK_PENDING) && (self.flag(o::TRICK_START) || e8 > 0.5 || e8 < 0.07) {
+        if self.flag(o::TRICK_PENDING) && (self.flag(o::TRICK_START) || e8 > TRICK_RESTART || e8 < TRICK_DELAY) {
             self.set_flag(o::TRICK_START, false);
-            note("unported:state-1 trick clip (table 0x66c8e4)");
-            let held = rb(&self.pl, o::P1825);
-            wb(&mut self.pl, o::P1826, held);
             let req = self.u(o::TRICK_REQUEST);
+            let looped = self.flag(o::P1825);
+            match self.trick_row(req) {
+                Some(r) => {
+                    let (mut clip, mut clip2) = (r.clip, r.clip2);
+                    if rb(&self.pl, o::STANCE) != 0 {
+                        clip = match clip {
+                            0xb7 => 0xb8,
+                            0xb8 => 0xb7,
+                            c => c,
+                        };
+                        clip2 = match clip2 {
+                            9 => 0x1e,
+                            0x1e => 9,
+                            c => c,
+                        };
+                    }
+                    // FUN_004ccc70(clip, 0.2, 0x1825, 0, 0), FUN_004ccdf0(clip2, ..).
+                    match (u16::try_from(clip), u16::try_from(clip2)) {
+                        (Ok(c), Ok(c2)) => {
+                            self.play_clip(c, TRICK_BLEND, looped);
+                            self.set_clip2(c2);
+                        }
+                        _ => note("unported:trick clip -1 played"),
+                    }
+                }
+                None => note("unported:state-1 trick clip (no trick table)"),
+            }
+            wb(&mut self.pl, o::P1826, u8::from(looped));
             self.set_u(o::P1820, req);
             // FUN_004c8ef0.
             self.set_u(o::TRICK_CURRENT, req);
             self.set_flag(o::TRICK_PENDING, false);
             self.set_f(o::P1E8, 0.0);
         }
-        // 3. The blend exit to 0xb needs *(P+0xff4), FUN_004f1370 and
-        // FUN_004cd150.
-        if self.flag(o::P1826) {
-            note("unported:state-1 blend exit");
+        // 3. The release exit (`0x4d6767..0x4d67b9`); the pass goes on.
+        if self.flag(o::P1826)
+            && rb(&self.pl, o::HOLD_KEY) != 0
+            && !self.trick_held()
+            && self.trick_blend_done()
+            && self.f(o::TRICK_CLOCK) >= TRICK_RESTART
+        {
+            self.set_u(p::STATE, 0xb);
+            self.c8f00();
+            self.done = false;
         }
         if !self.airborne() {
             // 4.
@@ -408,21 +455,97 @@ impl Sim<'_> {
             self.done = false;
             wb(&mut self.pl, p::B15D8, 0);
         } else {
-            // 5. The spin cancel and the steering as in 0xb; the clip-end
-            // exits need the table's `+0x14` (held trick).
-            self.air_controls();
-            if !self.flag(o::P1826) && self.clip_finished(Fallback::None) {
-                note("unported:state-1 clip end (table 0x66c8e4)");
+            // 5. `held`: the type of row `0x1814` is 6. After the release
+            // exit `0x1814` is -1: the dword before the table (`0x66c8a0`,
+            // 1.0f in the image), not 6.
+            let cur = self.u(o::TRICK_CURRENT);
+            let row = self.trick_row(cur);
+            if row.is_none() && cur != u32::MAX {
+                note("unported:state-1 trick type (row outside the table)");
+            }
+            let held = row.is_some_and(|r| r.ty == 6);
+            if held {
+                self.set_flag(o::SPIN_ACTIVE, false);
+                self.set_u(o::SPIN_COUNT, 0);
+            } else {
+                // The spin cancel, the spin inputs and the steering as in
+                // `0xb` (`0x4d67ce..`).
+                self.air_controls();
+            }
+            if !self.flag(o::P1826) {
+                if self.clip_finished(Fallback::None) {
+                    if held {
+                        self.trick_loop_clip(row);
+                    } else {
+                        self.set_u(p::STATE, 0xb);
+                        self.c8f00();
+                        self.done = false;
+                        wb(&mut self.pl, p::B15D8, 0);
+                    }
+                } else if self.trick_clip_ratio() > TRICK_EVENT_AT {
+                    self.c8e80();
+                    // FUN_004c8ef0.
+                    let req = self.u(o::TRICK_REQUEST);
+                    self.set_u(o::TRICK_CURRENT, req);
+                }
+            } else if self.f(o::P1E8) > TRICK_DELAY {
+                // FUN_004c8e80, then FUN_004f4570(3, h, 0) on the score
+                // object when `0x1814 == 0x1818` (not modelled).
+                self.c8e80();
             }
         }
         // 6.
-        let e4 = self.f(o::P1E4) + h;
+        let e4 = h + self.f(o::P1E4);
         self.set_f(o::P1E4, e4);
-        let e8 = self.f(o::P1E8) + h;
+        let e8 = h + self.f(o::P1E8);
         self.set_f(o::P1E8, e8);
         let up = self.flag(o::P462);
-        if !self.flag(o::P45E) || up {
+        if SETTLE_ON != 0.0 && (!self.flag(o::P45E) || up) {
             self.flight_settle(up);
+        }
+    }
+
+    /// A held (type 6) trick's clip end: its loop clips (TRICK.md 6 step 5).
+    fn trick_loop_clip(&mut self, row: Option<super::super::trick::TrickRow>) {
+        let Some(r) = row else { return };
+        let special = matches!(r.id, 0x29 | 0x2c | 0x2f);
+        let (clip, clip2, looped) = if self.clip() == r.clip + 1 && special {
+            (r.clip + 2, r.clip2 + 2, true)
+        } else {
+            (r.clip + 1, r.clip2 + 1, !special)
+        };
+        match (u16::try_from(clip), u16::try_from(clip2)) {
+            (Ok(c), Ok(c2)) => {
+                self.play_clip(c, BLEND, looped);
+                self.set_clip2(c2);
+            }
+            _ => note("unported:trick loop clip -1 played"),
+        }
+    }
+
+    /// `FUN_004c8e80`: when `0x1818 != 0x1814`, the score's trick event
+    /// `FUN_004f3fc0` (not modelled), `0x1824 := 1`, `0x1818 := 0x1814`.
+    fn c8e80(&mut self) {
+        let cur = self.u(o::TRICK_CURRENT);
+        if self.u(o::TRICK_EVENT_LAST) != cur {
+            wb(&mut self.pl, p::TRICK_EVENT, 1);
+            self.set_u(o::TRICK_EVENT_LAST, cur);
+        }
+    }
+
+    /// `FUN_004cd150` (`0x4cd150..0x4cd179`): 0 only while track 0's flag
+    /// `0x800` is set and its blend exceeds its elapsed time. The carried
+    /// controller (record N's, or the clip set this frame); with none, done.
+    fn trick_blend_done(&self) -> bool {
+        self.track.is_none_or(|tr| !(tr.flags & 0x800 != 0 && tr.blend > tr.elapsed))
+    }
+
+    /// `FUN_004cd020`: time / end on track 0, at most 1 (1 with no
+    /// controller or end 0).
+    fn trick_clip_ratio(&self) -> f32 {
+        match self.track {
+            Some(tr) if tr.end != 0.0 => (tr.time / tr.end).min(1.0),
+            _ => 1.0,
         }
     }
 }

@@ -263,6 +263,10 @@ fn fresh_rider() -> RiderState {
     pl[0x216..0x218].copy_from_slice(&0x59u16.to_le_bytes());
     pl[0x15b0] = 1;
     put_f(&mut pl, 0x1ec, 0.2);
+    // FUN_004f1000 from the constructor (TRICK.md 1): the trick matcher's
+    // window scale T+0x1d0 = 0x3c888889 (1/60), T+0x1cc = -1.
+    put_u(&mut pl, 0xffc, 0x3c88_8889);
+    put_u(&mut pl, 0xff8, u32::MAX);
     // M = P+0x36c: its constructor FUN_004ad940 (M+0xe8/0xe9 = 1,
     // M+0xec = -1, M+0x9ac/0xa2c/0xa40/0xa70 = 1, M+0xa84 = 7) and init
     // FUN_004adb50 (M+4 = 17, M+0xc and M+0xf8 = (0, 0, 1), M+0x18 = 0, and

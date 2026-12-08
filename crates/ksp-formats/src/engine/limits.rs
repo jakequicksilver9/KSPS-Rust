@@ -880,6 +880,8 @@ impl Sim<'_> {
         // ten-second penalty, after the `0x20` test and the launch but on
         // both branches (CARRIED.md 4); nothing between reads the clock.
         super::takeoff::add_penalty(CRASH_PENALTY);
+        // FUN_004c8f10 (TRICK.md 4.2): the trick request words.
+        self.trick_clear();
         // The main query's record becomes the pelvis query's.
         let (a, n) = (p::RECORD, q::RECORD_LEN);
         if self.pl.len() >= q::RECORD_COPY + n && self.pl.len() >= a + n {
@@ -1430,6 +1432,10 @@ impl Sim<'_> {
             self.h = h;
             self.done = done;
         }
+        // 0x4cc1c8, the tail of FUN_004cbf80 (TRICK.md 4.1, 4.2): the
+        // trick matcher's flush and FUN_004c8f10.
+        self.trick_flush();
+        self.trick_clear();
         self.set_u(q::WIPE_PHASE, 0);
         self.set_f(q::P1D8, 0.001);
         self.set_f(p::SM_CLOCK, 0.0);

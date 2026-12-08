@@ -848,10 +848,12 @@ impl Sim<'_> {
     /// The riding prologue's part from `0x4cf5c2` to the jump test
     /// (TAKEOFF.md 5.1, 5.3): the resets on a mode change, then on every
     /// pass `0x15b0 := 1`, the bytes `0x45f..0x461` and the jump test.
-    /// `FUN_004f1c80(P+0x120c)` and `FUN_004f10a0(P+0xe2c)` are not read.
+    /// `FUN_004f1c80(P+0x120c)` is not read.
     pub(super) fn prologue_takeoff(&mut self) {
         if self.u(p::MODE_COPY) != self.mode() {
             if self.u(p::BASE_STATE) != 0x11 {
+                // 0x4cf5e3: FUN_004f10a0(P+0xe2c), the trick matcher's flush.
+                self.trick_flush();
                 wb(&mut self.pl, p::B15D8, 0);
                 wb(&mut self.pl, t::B1827, 0);
             }
@@ -931,6 +933,8 @@ impl Sim<'_> {
             if self.u(p::STEER_MODE) != 2 {
                 self.set_u(t::JUMP_CLIP, u32::MAX);
                 self.jump_entry();
+                // 0x4cfa94: FUN_004f10a0(P+0xe2c).
+                self.trick_flush();
                 self.jump_speed();
                 self.set_u(t::P194C, 0);
             }
@@ -1042,8 +1046,9 @@ impl Sim<'_> {
             self.done = false;
             return;
         }
-        // `FUN_004f10a0(P+0xe2c)` (not read); the score call has no effect
-        // on the rider.
+        // 0x4d0011: FUN_004f10a0(P+0xe2c); the score call has no effect on
+        // the rider.
+        self.trick_flush();
         self.set_u(p::STATE, 0x4a);
         self.set_u(p::MODE, 2);
         wb(&mut self.pl, B15B0, 1);
