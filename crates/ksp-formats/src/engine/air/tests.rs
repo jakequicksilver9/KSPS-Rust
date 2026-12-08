@@ -648,8 +648,10 @@ fn airfix_a_matches_account() {
 /// the axis `P+0x1880` on every call, the type-4 `v.z < 0` return and the
 /// `a == 0` return included. One step from record N into each first `0x12`
 /// pass (World `oracle` = record N+1: ORACLE-FED only for the step's
-/// clip-end reads): with the auto-yaw started the engine's axis is the
-/// record's; without it the record's axis is zero and so is the engine's.
+/// clip-end reads): with a rotation running in record N+1 (the type-4
+/// auto-yaw, or the `0x57` arm's type-5 level-out carried in from
+/// `0x57`) the engine's axis is the record's; with none the record's axis
+/// is zero and so is the engine's.
 #[test]
 fn airfix_b_matches_account() {
     let Some(game) = install() else {
@@ -694,7 +696,7 @@ fn airfix_b_matches_account() {
             let (ae, ar) = (v3(&n.raw_player, 0x1880), v3(&b.rider.raw_player, 0x1880));
             let at = format!("{} record {i}", f.display());
             let pb = &b.rider.raw_player;
-            if pb[ROT_ACTIVE] != 0 && u32_at(pb, ROT_TYPE) == 4 {
+            if pb[ROT_ACTIVE] != 0 {
                 assert!(dist(ae, ar) < 1e-5, "{at}: axis {ae:?} vs {ar:?}");
                 yaw += 1;
             } else {
@@ -704,8 +706,8 @@ fn airfix_b_matches_account() {
             }
         }
     }
-    eprintln!("first 0x12 passes: {yaw} auto-yaw starts, {zero} zeroed");
-    assert!(yaw >= 1 && zero == 5, "{yaw} auto-yaw starts, {zero} zeroed");
+    eprintln!("first 0x12 passes: {yaw} with a rotation, {zero} zeroed");
+    assert!(yaw >= 1 && zero == 5, "{yaw} with a rotation, {zero} zeroed");
 }
 
 /// The first touchdown from mode 6 in a run of rider states: its record
