@@ -63,7 +63,13 @@ def main():
         sm.borrow_wave(rec, cache)
         beach = lm.beach_constants(rec.beach)
         for a, b in cen.runs(rec, (0x57,)):
-            if b + 2 >= len(rec.st) or not rec.frame_ok(b) or not rec.frame_ok(b + 1):
+            # The record after the run must exist; a run to 0x12 also needs
+            # the one after that (the 0x12 first pass is scored on it).
+            if b + 1 >= len(rec.st) or not rec.frame_ok(b):
+                C["run cut at its end (not run)"] += 1
+                continue
+            last = b + 2 if int(rec.st[b + 1]) == 0x12 else b + 1
+            if last >= len(rec.st) or not rec.frame_ok(last - 1):
                 C["run cut at its end (not run)"] += 1
                 continue
             nxt = int(rec.st[b + 1])

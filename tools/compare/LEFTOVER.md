@@ -32,12 +32,14 @@ N+1):
 | `0x57` -> `0x12` (exit) | 508 | **508/508** | 100 % | 0 / 2.4e-7 | 4.5e-8 / 1.1e-7 | 4.1e-7 / 4.2e-7 | none |
 | `0x57` -> `0x54` (board crash) | 122 | **122/122** | 100 % (base) | - | - | - | query outputs (zone) |
 | `0x57` stays | 5481 | **5481/5481** | 100 % | 3.1e-6 / 3.8e-6 | 4.1e-7 / 1.6e-6 | 4.1e-7 / 4.8e-7 | query outputs |
-| `0xf` (18 chain to `0x4a`, 14 gate to `0x57`) | 599 | **598/599** | 100.0 % | 1.8e-6 / 1.9e-6 | 1.1e-7 / 1.7e-7 | 1.8e-6 / 2.3e-6 | query outputs |
+| `0xf` (18 chain to `0x4a`, 15 gate to `0x57`) | 599 | **598/599** | 100.0 % | 1.8e-6 / 1.9e-6 | 1.1e-7 / 1.7e-7 | 1.8e-6 / 2.3e-6 | query outputs |
 | first pass of `0x57` | 31 | - | **100 %** | - | - | - | none |
 | first pass of `0xf` | 35 | - | **100 %** | - | - | - | none |
 
 Speed is the relative error of |v|; the three errors are over the pairs
-whose next state is right. The one `0xf` miss is the board update's
+whose next state is right. 18 of the 599 `0xf` pairs are clip-end exits.
+For them only the exit frame is predicted, scored by hand-over membership
+(section 11.1). The one `0xf` miss is the board update's
 collision test `FUN_004ab790` (crash `0xc` at `0x4b1137`), which no model
 reads (section 13); its five field misses are the same pair. The
 first-pass figures need the image's exact level-out constant and the acos
@@ -86,17 +88,20 @@ files), 7 from `0x4a`, 4 from `0x59`, 3 from `0x1c`, 2 from `0x32`, 1 from
 `0x3d`. The other 600 runs are coverage cells seeded from recorder-written
 records that already carry base `0x57` (`census_leftover.py`).
 
-From `0xf` the gate decides it: a `0xf` whose first record has zone 7 is in
-`0x57` on the next record (14 of 14). The next frame's prologue sees the
-grounded rider in zone 7 and the gate fires. A `0xf` in zone 5 stays until
+From `0xf` the gate decides it: every `0xf` whose first record has zone 7
+is gated to `0x57` in the next frame (15 of 15). The next frame's prologue
+sees the grounded rider in zone 7 and the gate fires. 14 of them are in
+`0x57` on the next record; the 15th (`plan7_slide_seb_0xf`) is gated too
+(N+1's base is `0x57`) but crashes in the same frame (code `0xc`, section
+13). Its stick and buttons are 0, so it is not an "Up held" case. A `0xf` in zone 5 stays until
 its clip ends (4.2).
 
 ### 2.2 Into `0xf`
 
 | site | where | then |
 |---|---|---|
-| mode 2's prologue, `0xe` and not in the tube (`FUN_004b2250` false) | TAKEOFF.md 5; `takeoff.rs:1146` | impulse `-2 Z mass`, steer_mode 0, `0x1924` := -1. The prologue goes on to the switch: **the first pass runs in the same frame**. |
-| `0xe`'s arm, two sites | TAKEOFF.md; `takeoff.rs:910` | state `0xf` plus the impulse, done := 1: the first pass runs **next frame**. |
+| mode 2's prologue, the jump test at `0x4cf957`: `0xe` and not in the tube (`FUN_004b2250` false) | TAKEOFF.md 5; `takeoff.rs:910` (`jump_test`) | impulse `-2 Z mass`, steer_mode 0, `0x1924` := -1. The prologue goes on to the switch: **the first pass runs in the same frame**. `0x4cf957` comes before the gate at `0x4cfd39`, so a rider in a gate zone goes on to `0x57` in that same frame and `0xf`'s first pass does not run. |
+| `0xe`'s arm (case `0xe`, `0x4d04e3`) | TAKEOFF.md; `takeoff.rs:1146` (`jump_state`; done set at `:1138`) | state `0xf` plus the impulse, done := 1: the first pass runs **next frame**. |
 | mode 5's kick, `0x4cec53` and `0x4ced15` in `FUN_004ce8a0` | JTURN.md; `jturn.rs:351` | state `0xf`, mode 2, the impulse, done. |
 
 The first-pass group of the checker counts a record N+1 as a first pass
@@ -105,8 +110,8 @@ frame later) are therefore not first passes.
 
 On the recordings `0xf` leaves for `0x4a` when the clip ends (16 runs, plus
 2 to `0x1c`: the chain goes on through `0x4a`), for `0x57` through the gate
-(14 runs, zone 7), and once for `0x54` (the collision crash, section 13);
-2 runs are cut at the file end.
+(15, zone 7: 14 runs into `0x57`, and one gated frame that ends in `0x54`,
+the collision crash of section 13); 2 runs are cut at the file end.
 
 ### 2.3 The rest of the prologue on these states
 
@@ -163,7 +168,7 @@ settle. The settle runs on the launched body.
 
 | to | where | cause | pairs |
 |---|---|---|---|
-| `0x12`/6 | `0x4d0cb3` | the tilt, every one: record N's zone is 5, 7 or 8, never 2/`0xf`/`0x10` | 508 |
+| `0x12`/6 | `0x4d0cb3` | the tilt, every one: record N's zone is 5, 7 or 8, never 2/`0xf`/`0x10`. The test first holds on each run's last record (508/508, `census_leftover.py`) | 508 |
 | `0x54`/3 | the board update's crash test (`limits_model.crash_test`), same frame | zone 1 from the query; crash codes `0xe` (81 pairs), `0xf` (41 pairs) | 122 |
 | `0x58`/6, crash, `0x24` | prologue (2.3) | not seen on the recordings | 0 |
 
@@ -308,10 +313,11 @@ upgrades `spin_dur_5` (`0x1874`) to measured.
 `step.rs` `step_with_timers` returns `now.clone()` for an unported state
 (`step.rs:89`). Every pair that stays in `0x57` then "predicts" `0x57` and
 scores; every pair that leaves misses. On the eleven pre-plan-7 files the
-census has 617 runs and 5921 records in `0x57`, each run with one exit (3
-runs are cut at the file end). The score is about (5921 - 614) / 5921 =
-89.6 %. The dispatch's 90 % on 6520 steps is the same ratio over its own
-file set. With plan 7's files: 631 runs, 6112 records, 89.7 %.
+census has 617 runs and 5921 records in `0x57`, each run with one exit
+except 1 run cut at the file end: 616 exits. The score is about
+(5921 - 616) / 5921 = 89.6 %. The dispatch's 90 % on 6520 steps is the
+same ratio over its own file set. With plan 7's files: 631 runs, 630
+exits, 6112 records, 89.7 %.
 
 `0xf` scores higher on the same account: its runs are longer, each with
 one exit.
@@ -331,15 +337,20 @@ clean. The ruling is the port dispatch's. Needed edits elsewhere:
 
 1. `ride.rs:848`: after the gate, **go on** with the prologue and the
    switch instead of returning `unported:chain to 0x57`. The first pass runs
-   in the same frame (2.1).
+   in the same frame (2.1). The gate also writes `0x15d8` := 0 and `0x1827`
+   := 0 and calls `FUN_004c8f00` (`0x1814`, `0x1818` := -1)
+   (`0x4cdcd2..0x4cdcec`); `ride.rs:845-847` writes only state and mode.
 2. `ride.rs` forces:
    * the `0xf` branch (6.1) in place of `return f0` at `ride.rs:1909`;
    * the `0x57`/zone-7 branch (6.2) at `ride.rs:1942`;
    * the scale with the `0x1574` bonus (6.4). The air file already has it
      (`air/flight.rs` `stat`).
-3. `takeoff.rs:910` and `takeoff.rs:1146`: drop the `unported` endings. At
-   `1146` the chain goes on into `0xf`'s first pass in the same frame; at
-   `910` done is set.
+3. `takeoff.rs:910` and `takeoff.rs:1146`: drop the `unported` endings.
+   At `910` (`jump_test`, the prologue site `0x4cf957`) the chain goes on
+   through the rest of the prologue, the gate included, into the switch:
+   `0xf`'s first pass runs in the same frame, or `0x57`'s if the gate
+   fired. At `1146` (`jump_state`, `0xe`'s arm) done is already set
+   (`:1138`): the first pass runs next frame.
 4. `air/flight.rs` (lane C's): make the launch `air_launch` visible to the
    family. Compute the flight time in f32 at each step (Errata).
 5. The settle: `limits.rs` `settle(up = true, ..)`, then copy the body
@@ -358,8 +369,11 @@ Headline at the top. The run statuses:
 * `full`: 508 pairs, the `0x57` exits; no ORACLE-FED read. The exit frame
   runs the launch and air's `board_air`, with no query.
 * `board-oracle`: 5481 stay pairs, 122 crash pairs and 581 `0xf` pairs.
-* `chain`: 18 pairs, the `0xf` clip ends. They are scored on the hand-over:
-  N+1 is in mode 2 and in a state `0x4a` reaches.
+* `chain`: 18 pairs, the `0xf` clip ends. They are scored on the hand-over
+  only: N+1 must be in mode 2 and in one of 11 states the `0x4a` chain can
+  reach (`leftover_model.HANDOVER`). What is predicted is the exit frame,
+  not N+1's state, and no field or error is scored. On the recordings
+  N+1 holds `0x4a` (16) or `0x1c` (2).
 
 The first-pass groups score clip, clip2, steer_mode, the settle words and
 the rotation object after one driver tick, on live entries only.
@@ -392,9 +406,13 @@ static markers, plus the query outputs inside the board update.
 |---|---|
 | runs to `0x12` | 508 |
 | exits on the recorded frame and state | 508/508 |
-| runs to `0x54` | 120 |
-| `0x54` exits on the recorded frame and state | 120/120 |
-| runs cut at the file end | 3 |
+| runs to `0x54` | 122 |
+| `0x54` exits on the recorded frame and state | 122/122 |
+| runs cut at the file end | 1 |
+
+A run needs the record after it; a run to `0x12` also needs the one after
+that, on which the `0x12` first pass is scored. The census counts the
+same 1 cut run.
 | `0x12` first pass after the exit (air_model, carried state): next state | 508/508 |
 
 The errors over 4994 run frames of the runs to `0x12` (p95 / max):

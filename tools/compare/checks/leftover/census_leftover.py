@@ -104,7 +104,7 @@ def main():
                 line += " test@N:%s zone_last=%d nz_last=%.3f" % (
                     ",".join(str(k - a) for k in sat) or "-", zone[b], nz[b, 2])
                 if ok_next:
-                    test[("exit-test holds at last", bool(sat and sat[0] == b - a + 0 and b in sat),
+                    test[("exit-test holds at last", b in sat,
                           "first sat==last" if sat and sat[0] == b else "first sat=%s" % (sat[0] - a if sat else None))] += 1
             print(line, file=out)
     print("records per file/state:", file=out)
