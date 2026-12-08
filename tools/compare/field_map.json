@@ -383,11 +383,11 @@
  {
   "region": "player",
   "offset": 532,
-  "type": "u32",
+  "type": "u16",
   "name": "unk_player_0214",
   "role": "unknown",
   "confidence": "inferred",
-  "evidence": "fieldscan (fm_coast.snap + fm_ride.snap (25,200 rider records, Sebastian)): mixed, 195 changes (23 while riding), 17 distinct, values 0x1, 0x600101, 0x5a0001, changes by state 54:93 6:41 4:26 5:12, dt-steps 0, h-steps 0. Meaning not established."
+  "evidence": "Narrowed from u32 to u16: its high half 0x216 is clip2_id (LEFTOVER.md 7; the fieldscan's values 0x600101 and 0x5a0001 carry clip ids 0x60 and 0x5a there). Meaning of 0x214 not established."
  },
  {
   "region": "player",
@@ -6254,8 +6254,8 @@
   "type": "f32",
   "name": "spin_dur_5",
   "role": "state",
-  "confidence": "inferred",
-  "evidence": "AIR.md 6.2: o[10], type 5's duration, set by the mode-2 0x57 arm's FUN_004c8070(.., 5, ..): FUN_004cf580 case 0x57; FUN_004c7e90 ends a type-5 rotation once spin_clock passes it."
+  "confidence": "measured",
+  "evidence": "LEFTOVER.md 5 (AIR.md 6.2): o[10], type 5's duration, := f32(|theta| K) k by FUN_004c8070(o, 5, a, T, k) (0x4c858b), K the f32 0x3df47645 at 0x633878, theta from the acos table 0x6d21c8 built at 24-bit precision; set by mode 2's 0x57 arm (k 1.5) and 0xf arm (k 1.0). FUN_004c7e90 ends the rotation once spin_clock passes it. Exact on all 66 live first passes and every scored pair (check_leftover.py (tools/compare/checks/leftover))."
  },
  {
   "region": "player",
@@ -6364,5 +6364,14 @@
   "role": "state",
   "confidence": "inferred",
   "evidence": "LANDING.md 6: count of the second list at 0x19e0 (see prop_hit_b_0). Zeroed by the landing crashes."
+ },
+ {
+  "region": "player",
+  "offset": 534,
+  "type": "u16",
+  "name": "clip2_id",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "LEFTOVER.md 3.1, 4.1: the second animation channel's clip, set by FUN_004ccdf0(id, blend, ..): 0x69 on 0x57's first pass (0x4d0b8b arm), 0 on 0xf's (0x4d0993 arm). Exact on all 66 live first passes (check_leftover.py (tools/compare/checks/leftover), coverage/query/takeoff/bog30/plan7_slide recordings)."
  }
 ]
