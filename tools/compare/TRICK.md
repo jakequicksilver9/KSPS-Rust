@@ -8,8 +8,10 @@ into state 1, the trick state of mode 6. This account has:
 
 - the matcher `FUN_004f1c30` and its parts (section 2);
 - the trick table it reads, and where its keys come from (section 3);
-- every store of the matcher and the request words outside the matcher
-  (section 4);
+- the flush of the matcher, and every store of the request words outside
+  the matcher in modes 5 and 6, at the transitions and at the mode-2 flush
+  sites; the writers inside the mode-2 and mode-7 arms are named and left
+  out of scope (section 4);
 - the entry into state 1 (section 5), the state-1 arm (section 6) and its
   exits (section 7), with the touchdown of LANDING.md 3-4.
 
@@ -33,7 +35,7 @@ script on named recordings) unless it is marked *inference*.
 
 ## 1. Where it runs
 
-- The player update `FUN_004cc3d0` calls `FUN_004f1c30(h)` with
+- The player update `FUN_004cc400` calls `FUN_004f1c30(h)` with
   `ECX = P+0xe2c` at `0x4cc4de`, **unless the mode `0x34` is 3, 8, 4 or 1**
   (`0x4cc4c4..0x4cc4d5`). It runs after the idle timer and before the state
   machine `FUN_004d6f30(h)` (PRIMER frame order). The mode tested is the one
@@ -210,8 +212,10 @@ flag). A request for the trick already running is dropped.
 - `FUN_004f1450(key, 1)`: the newest press of `key` (slots `index-1` down to
   `index+1`) loses its key byte.
 - `FUN_004f1370()`: with a hold key, true when no release event of that key
-  is newer than the hold time; false with no hold key. After a flush the
-  ring's keys are 0, so it reads true.
+  is newer than the hold time; false with no hold key (`0x4f1379`). The
+  flush zeroes the hold key, so after a flush it returns false; the
+  release exit (6 step 3) also needs a nonzero hold key, so it cannot fire
+  until a dequeue sets the hold again.
 
 ## 3. The trick table
 
@@ -252,18 +256,27 @@ writes no new press until it is released and pressed again. Call sites:
 | site | when | also |
 |---|---|---|
 | `0x4cf5e3` | mode-2 arm, first pass: `P+0x38 != P+0x34` (`0x4cf5c2..0x4cf5ca`) and base `P+0x30 != 0x11` (`0x4cf5d7`) | `0x15d8 := 0`, `0x1827 := 0` |
-| `0x4cfa94` | mode-2 arm, the F-release jump sets `0xe` with `0xd14 != 2` | `0x1924 := -1` |
+| `0x4cfa94` | mode-2 arm, the F-release jump sets `0xe` with `0xd14 != 2` | `0x1924 := -1`; `FUN_004cd4a0` at `0x4cfa89` (below) |
 | `0x4d0011` | mode-2 state 2, clip ended, not to `0x56` | then `0x4a` |
-| `0x4d4ede` | `0x12` first pass, after the launch `FUN_004af8d0` | |
+| `0x4d4ede` | `0x12` first pass, after the launch `FUN_004af8d0` | `FUN_004c8f10` at `0x4d4f58` (every path joins at `0x4d4f41`) |
 | `0x4d52db` | `0x25` first pass | `FUN_004c8f10` |
-| `0x4d5644` | `0x11` arm, the landing path through control `0xcf` (`0x4d55d5..0x4d5628`) | `0x1878`, `0x184c := 0`, `0x1924 := -1`, `FUN_004c8f10`, base `:= 0x11` |
-| `0x4d5906`, `0x4d5a1d` | `0x5e` arm, its exits to `0x4a` mode 2 | |
+| `0x4d5644` | `0x11` arm, the landing path through control `0xcf` (`0x4d55d5..0x4d5628`) | `0x1878`, `0x184c := 0`, `0x1924 := -1`, `FUN_004c8f10` (`0x4d564b`), base `:= 0x11`, `FUN_004cd4a0` (`0x4d5681`) |
+| `0x4d5906`, `0x4d5a1d` | `0x5e` arm, its exits to `0x4a` mode 2 | `FUN_004c8f10` at `0x4d590d`, `0x4d5a24` |
 | `0x4cc1c8` | tail of `FUN_004cbf80` (the respawn and session reset; callers `FUN_004ae080`, `FUN_004ca590`, `FUN_004b2480`, `FUN_00514420`) | `FUN_004c8f10` |
 
 The `0x11` arm's other exit, the face-trick landing at `0x4d5513` (when
 `0x1827` is set and `FUN_004cf440` is true: `0x1827 := 1`, state `0x4a`,
 mode 2, base `0x11`), jumps to `0x4d5b17` past the flush, and the mode-2
-first pass then skips it too because base is `0x11`. `FUN_004cf440`:
+first pass then skips it too because base is `0x11`.
+
+`FUN_004cd4a0` (the landing into `0xe`; callers `0x4cfa89` and `0x4d5681`)
+stores, whatever its branches: `0x1814 := 0x40` (`0x4cd6c6`), state `0xe`,
+`0x1827 := 0` (`0x4cd832`), `0x15d8 := 0` (`0x4cd838`). With `0x1814 =
+0x40`, `FUN_004c8e40` drops a request for id `0x40` until something writes
+`0x1814` again (in the recordings, mode 2's `FUN_004c8f00` calls; out of
+scope, 4.2).
+
+`FUN_004cf440`:
 requests 3, 4, 6, 7, 8 return true (and `0x1913 := 1`) only when the zone
 `0xdb4` is one of 3, 5, 6, 9, 0xa, 0xb, 0xc, 0xd, 0xe and the float at
 `*(P+0x374)+0x28` exceeds the one at `FUN_005c2470(0x2b)+8`; otherwise
@@ -278,7 +291,7 @@ As rules on the frame N -> N+1 (`check_trick.py`, `flush_sites`):
 | R1a | mode 6, state `0x12`/`0x25`, base `!=` state (a first pass not yet run: the `0x57` arm sets state `0x12`, mode 6, and the `0x12` arm first runs next frame) | | `0x4d4ede`/`0x4d52db` |
 | R1b | state `!= 0x57` | state `0x12`/`0x25`, `!=` N's | same, chained in the frame (from mode 5's `0x1d`/`0x23`/`0x2f`/`0x3e`, from `0x4a`) |
 | R2 | mode 2, `mode_copy != 2`, base `!= 0x11` | | `0x4cf5e3` |
-| R3 | state `0x11` | state `!= 0x11`, except: `0x4a` with `0x1827 = 1` and base `0x11` (the `0x4d5513` path); and `0x54` (a crash in the board update) flushes only with base `!= 0x11` | `0x4d5644`, or the clip-end exit `0x4d56f5` (state and base `0x4a`, mode 2) and then `0x4cf5e3` |
+| R3 | state `0x11` | state `!= 0x11`, except: `0x4a` with `0x1827 = 1` and base `0x11` (the `0x4d5513` path); and `0x54` (a crash in the board update) flushes only with base `!= 0x11`. `0x4a` with base `0x4a` is the clip-end exit; every other target is the landing path | `0x4d5644`, or the clip-end exit `0x4d56f5` (state and base `0x4a`, mode 2) and then `0x4cf5e3` |
 | R4 | mode 2, state `!= 0xe`, `0xd14 != 2` | state `0xe` | `0x4cfa94` |
 | R5 | mode 2, state 2 | state `0x4a` | `0x4d0011` |
 | R6 | state `0x5e` | state `0x4a` | `0x4d5906`/`0x4d5a1d` |
@@ -290,28 +303,50 @@ No flush: the mode-6 chains `0x59`/`0xb` -> `0x11` -> `0x57` in one frame
 for base `0x11`). The `0x11` exits that flush are the landing path at
 `0x4d5644` and the clip-end exit at `0x4d56f5` (base `0x4a`, so the mode-2
 first pass flushes); a crash from `0x11` with base still `0x11` took
-neither. One recorded `0x11` -> `0x57` frame (zone 7) did flush, so it
-went through `0x4d5644` (`FUN_004cd4a0` picking `0x57`, *inference*), not
-`0x4d56ac`; the two `0x57` exits are not told apart from the record. R3's
+neither. **`0x11` -> `0x57` is not decided by the record.** The zone-0/7
+exit `0x4d56ac` sets `0x57` with no flush and no store; the landing path
+`0x4d5644` flushes, runs `FUN_004c8f10` and `FUN_004cd4a0` (state `0xe`),
+and a mode-2 arm can then reach `0x57` through `FUN_004cdc80` in the same
+frame (*inference*). No recorded word tells them apart (base, `0x1814`,
+`0x1844`, `0x1878`, `0x1924` are the same at N+1 for both). The checker
+treats `0x11` at record N -> `0x57` as the landing path (one frame,
+flushed) and the in-frame chains `0x59`/`0xb` -> `0x11` -> `0x57` as the
+zone exit (17 frames: 12 from `0x59`, 5 from `0xb`; no flush, no store):
+a rule chosen on 18 frames (`check_trick.py`, flush-rule), ORACLE-FED. The port must not use it; it ports the `0x11` arm. R3's
 `0x54` split by base is ORACLE-FED and chosen on the recordings
 (`check_trick.py`, flush-rule: 84 frames with base `0x11` kept the
 matcher, 2 with base `0x4a` flushed it), with the paths above as the
 explanation.
 
-Measured (`check_trick.py`, groups matcher and flush-rule, 127
-recordings): the matcher object is bit-equal on all 452783 pairs; 2675
-pairs pass a flush site (R1a 524, R1b 690, R2 475, R3 422, R4 77, R5 260,
+Measured (`check_trick.py`, groups matcher and flush-rule, 128
+recordings): the matcher object is bit-equal on all 453270 pairs; 2683
+pairs pass a flush site (R1a 524, R1b 694, R2 475, R3 426, R4 77, R5 260,
 R6 8, R7 220; a pair can pass two). R1a and R2 read record N only; the
 others read N+1's state, mode or base (ORACLE-FED, section 9).
 
 ### 4.2 Stores of the request words outside the matcher
 
+The stores below are every store of the five request words (`0x1814`,
+`0x1818`, `0x181c`, `0x1827`, `0x15d8`) in modes 5 and 6, at the mode-2
+sites of 4.1, and at the transitions between modes. Inside mode 2 and
+mode 7 other writers exist and are **out of scope** here: 16 calls of
+`FUN_004c8f00` in the mode-2 arm `FUN_004cf580`, `FUN_004c8e80` from mode-2
+states (`0x1818`), `FUN_004d61a0`, `FUN_004cdd00`, `FUN_004da5f0`,
+`FUN_004ed3e0`.
+
 - `FUN_004c8f10`: `0x15d8`, `0x1827 := 0`; `0x181c`, `0x1814`, `0x1818 :=
-  -1`. Called by the `0x25` first pass, the `0x11` site above, the crashes
+  -1`. Called by the `0x12` first pass (`0x4d4f58`), the `0x25` first pass,
+  both `0x5e` exits (`0x4d590d`, `0x4d5a24`), the `0x11` site above, the crashes
   `FUN_004b0520` and `FUN_004b0c10`, `FUN_004cbf80` (so the respawn
   `0x54` -> `0x4`, mode 3 -> 4, clears them), `FUN_004c91b0`.
 - `FUN_004c8f00`: `0x1814`, `0x1818 := -1`. Called by state 1's exits to
   `0xb`, `FUN_004cdc80` (`0x57`), and the `0x58` entry.
+- `FUN_004cd4a0` (4.1): `0x1814 := 0x40`, `0x1827`, `0x15d8 := 0`; at the
+  F-release jump (`0x4cfa89`) and the `0x11` landing path (`0x4d5681`).
+- `FUN_004cdc80` (sets `0x57`; `0x1827`, `0x15d8 := 0`, `FUN_004c8f00`) is
+  called only by the mode-2 arm (`0x4cfd39`) and the mode-5 arm
+  (`0x4ce93f`). The `0x11` arm's zone-0/7 exit sets `0x57` itself
+  (`0x4d56b8`) with none of these stores.
 - `0x1827 := 0` (with `0x15d8 := 0` unless noted): the mode-2 prologue's
   first pass (`0x4cf5ef`); `FUN_004cdc80`, the `0x57` set (`0x4cdce0`); the
   `0x58` entry (`0x4cfdb7`, FLIP.md 2); the `0x1a04` exit to `0x24`
@@ -322,8 +357,9 @@ others read N+1's state, mode or base (ORACLE-FED, section 9).
   when it returned true) and by mode 2; mode 5's first pass (`0x4ce90e`,
   with `0x460`, `0x45f`, `0x461`); the mode-6 prologue for trick `0x27`
   (FLIP.md 1, `0x19c8`); state 1 when it starts a clip.
-- `0x15d8 := 0` alone: the `0xb`/`0xc` landing exit (`0x4d65cb`) and state
-  1's exits to `0x11` and to `0xb` (`0x4d6a68`).
+- `0x15d8 := 0` alone: the `0xb`/`0xc` landing exit (`0x4d65cb`), the
+  `0x59` exit to `0x11` when airborne is clear (`0x4d4e3e`), and state 1's
+  exits to `0x11` and to `0xb` (`0x4d6a68`).
 - The driver `FUN_004d6f30` clears `0x1824`, `0x1828` (and done) at the start
   of every frame (`0x4d6f5d`, `0x4d6f64`).
 
@@ -344,11 +380,12 @@ only while airborne:
 So a request made in `0x12` or `0x25` waits:
 
 - **from `0x25`**: until the `0x25` clip ends; the arm goes to `0xc`, and
-  `0xc` takes the request in the same frame (`trick_cup`: C+Up at record
-  14, state 1 at record 37, the frame the `0x25` clip ended);
+  `0xc` takes the request in the same frame (`trick_cup`: the button and
+  stick press at record 14, state 1 at record 37, the frame the `0x25`
+  clip ended);
 - **from `0x12`**: until `FUN_004cd150` says the `0x12` clip's blend is
   done (0.1 s); the arm goes to `0xb`, which takes it (`trick12_gdown`:
-  G+Down at record 14, state 1 at record 19);
+  the press at record 14, state 1 at record 19);
 - in `0xb`/`0xc`: at once.
 
 The auto-yaw (`0x1878`, type 4) does not block it: in `trick12_gdown` every
@@ -378,8 +415,11 @@ only for trick `0x27`.
    hold key `P+0xff4` (= `T+0x1c8`) is nonzero, `FUN_004f1370` is false (the
    button was released), `FUN_004cd150` is true (the clip's blend is done)
    and `0x19b4 >= 0.5`: state `0xb`, `FUN_004c8f00`, done `:= 0`. **The
-   pass goes on** (no jump to the end): steps 4-6 still run, with state
-   `0xb` and `0x1814 = -1`.
+   pass goes on** (no jump to the end, `0x4d67b9` falls to `0x4d67c0`):
+   steps 4-6 still run, with state `0xb` and `0x1814 = 0x1818 = -1`.
+   Since `0x1826` stays set, step 5's last block runs when `0x1e8 > 0.07`:
+   `FUN_004c8e80` does nothing (`0x1818 == 0x1814`), and `FUN_004f4570(3,
+   h, 0)` is called with `0x1814 == 0x1818 == -1` (`0x4d6a34..0x4d6a53`).
 4. When airborne is clear: state `0x11`, done `:= 0`, `0x15d8 := 0`; go to
    step 6.
 5. Otherwise (`0x4d67ce..0x4d6a58`):
@@ -404,9 +444,10 @@ only for trick `0x27`.
    - When `0x1826` is set and `0x1e8 > 0.07`: `FUN_004c8e80`, and
      `FUN_004f4570(3, h, 0)` on `P+0x1008` (the score) when `0x1814 ==
      0x1818`.
-6. Every pass: `0x1e4 += h`, `0x1e8 += h`; then `FUN_004d5bc0(0x462, h, 1)`
-   when `0x45e` is clear or `0x462` is set (the flight orientation,
-   AIR.md).
+6. Every pass: `0x1e4 += h`, `0x1e8 += h`; then, when the float at
+   `0x669fe8` (1.0 in the image) is nonzero (`0x4d6a99..0x4d6aaa`) and
+   `0x45e` is clear or `0x462` is set, `FUN_004d5bc0(0x462, h, 1)` (the
+   flight orientation, AIR.md).
 
 `FUN_004c8e80`: when `0x1818 != 0x1814`: `FUN_004f3fc0(0x1814)` (the score's
 trick event), `0x1824 := 1`, `0x1818 := 0x1814`.
@@ -462,7 +503,7 @@ inputs (stick, buttons, h). The checks take these from other families:
 | read | where | checker input | play-time rule |
 |---|---|---|---|
 | which flush site the frame passes (R1b, R3-R7; R1a and R2 need only record N) | section 4.1 | N+1's state, mode, base, `0x1827` | the ported arms call `FUN_004f10a0` at the eight sites of 4.1, inside the arm that takes the transition |
-| the clears of 4.2 (`0x57`, `0x58`, `0x24`, mode-5 first pass, `0x25` first pass, crash, respawn) | section 4.2 | N+1's state and mode | the ported arms do the stores where the binary does |
+| the stores of 4.2 (`0x12`/`0x25` first pass, `0x5e` exits, `FUN_004cd4a0`, the `0x59` exit, `0x57` via `FUN_004cdc80`, `0x58`, `0x24`, mode-5 first pass, crash, respawn) | section 4.2 | N+1's state, mode and base | the ported arms do the stores where the binary does |
 | `0x12`/`0x25` handing over to `0xb`/`0xc` | entry | N+1's state | AIR.md's ported arms (clip end of `0x113`, blend of `0x10e`) |
 | the touchdown | state 1 | N+1's mode (3) | the board update's contact test and LANDING.md's tests |
 | `FUN_004cd150`, `FUN_004cd070`, `FUN_004cd020` | state 1 | record N's track 0 (timers region) | the ported animation controller (TAKEOFF.md 3.4) with the clip lengths from the install |
@@ -476,7 +517,9 @@ families write them: mode and `mode_copy`, base, airborne, `0x45d`,
 `0x460..0x462`, `0xd6c`, `0xd78`, zone, stance, `0x1574`, `0x1598`,
 `0x19c8`, `0x1e4`; the state outside `0xb`/`0xc`/1; the clip ids outside
 state 1; which transition the frame takes (flush and clear sites, the
-`0x12`/`0x25` hand-over, the touchdown). It does not run the steering,
+`0x12`/`0x25` hand-over, the touchdown). So the frame state 1 is
+entered on comes from the record's hand-over, not from the model
+(section 10, Results). It does not run the steering,
 the spin controller, `FUN_004d5bc0` or the body, so it does not reproduce
 `0xdd8`, `0xdbc`, the rows, position or momentum in state 1 (FLIP.md 3.3
 and AIR.md have those). The state-1 clip's blend is modelled (time =
@@ -491,29 +534,42 @@ did.
 `python tools/compare/checks/trick/check_trick.py` (all recordings under
 `captures/compare/` and `captures/compare/snap/`; at most 40 lines; detail
 in `.superpowers/lane/trick_detail.txt`). State 1 is in
-`plan6_land_seb_trick_cup` (C+Up from `0x25`, 11 trials),
-`plan6_land_seb_trick12_gdown` (G+Down from `0x12`, 6 trials),
+`plan6_land_seb_trick_cup` (a button with a stick direction, pressed in
+`0x25`, 11 trials), `plan6_land_seb_trick12_gdown` (the same kind of press
+in `0x12`, 6 trials),
 `plan6_air_tre_1`, `plan6_air_ind_1/2`, `plan6_air_seb_1`,
 `plan6_jturn_tre_1`, `plan6_lip_seb_1` (air.py's trick keys);
-`plan6_land_seb_trick_g` (G alone, 12 trials) has none. `fm_demo`,
+`plan6_land_seb_trick_g` (a button with no direction, 12 trials) has none. `fm_demo`,
 `fm_demo2`, `fm_demo3` hold state 1 only in demo-flagged records (the
 attract demo), which every group skips. No other recording has state 1.
 
 ### Results
 
-`python tools/compare/checks/trick/check_trick.py` (127 recordings):
+`python tools/compare/checks/trick/check_trick.py` (128 recordings):
 
 | group | result |
 |---|---|
-| matcher | 452783 / 452783 pairs bit-equal (floats included); 2675 pass a flush site (4.1) |
-| press | 4682 frames append a key-down event; the row queued agrees with the record on all 4682 (41 queue a row, 4641 queue none); all 41 queued rows are requested (`0x181c`/`0x1827` at N+1), 8 distinct ids |
-| entry | 51903 pairs in `0xb`/`0xc` (or `0x12`/`0x25` handing over): the state-1 arm ran at N+1 (`0x1828`) exactly when predicted, 38 times; the trick words agree on all 51903 |
+| matcher | 453270 / 453270 pairs bit-equal (floats included); 2683 pass a flush site (4.1) |
+| reqwords | the five request words (`0x1814`, `0x1818`, `0x181c`, `0x1827`, `0x15d8`) at N+1 on every pair: 249475 / 249475 where no mode-2 or mode-7 arm runs in the frame; 363 misses in 203795 pairs where one does (their own writers, out of scope, 4.2). With `--ablate-stores` (the five stores added in review left out) 68 in-scope pairs miss, all at a `0x12` first pass (its `FUN_004c8f10`). The others show only in pairs where a mode-2 arm also runs: `FUN_004cd4a0`'s `0x1814 = 0x40` is in the records of state `0xe` (and `0x1818 = 0x40` after `FUN_004c8e80`); leaving out the `0x5e` and `0x59` stores changes no in-scope pair |
+| press | 4683 frames append a key-down event; the row queued agrees with the record on all 4683 (41 queue a row, 4642 queue none); all 41 queued rows are requested (`0x181c`/`0x1827` at N+1), 8 distinct ids |
+| entry | 52150 pairs in `0xb`/`0xc` (or `0x12`/`0x25` handing over): the state-1 arm ran at N+1 (`0x1828`) exactly when predicted, 38 times; the trick words agree on all 52150 |
 | state1 | 904 pairs in state 1: next state right on all (866 stay, 14 to `0xb`, 24 crash `0x54`); the words of section 6 agree on all; no record in state 1 has `0x1827` set |
-| freerun | the 29 trials of the three `plan6_land_seb_trick_*` files, 3450 frames from each trial's first record with recorded inputs only: every trial clean (matcher object, trick words, state 1/`0xb`/`0xc`), state 1 entered on the recorded frame in all 29 (the 12 `trick_g` trials: never, as recorded) |
+| freerun | the 29 trials of the three `plan6_land_seb_trick_*` files, 3450 frames from each trial's first record: every trial clean (matcher object, trick words, state 1/`0xb`/`0xc`); state 1 entered on the recorded frame in the 17 trials that enter, none in the 12 `trick_g` trials. Of the 17 entries, 7 happen on a `0x12`/`0x25` hand-over read from N+1 and 10 in a `0xb`/`0xc` state read from record N |
 
 Mutation check (scratch, not committed): a window one frame shorter, or
 the `0x19b4` release bound 0.45 instead of 0.5, each makes the matcher or
 state1 group miss.
+
+**What the free-run proves.** Carried from the trial's first record with
+recorded stick, buttons and h: the matcher object every frame, the
+request id and the frame it is made, the state-1 words and their timing
+(`0x19b4`, `0x1e8`, `0x1f0`, `0x1814`..`0x1828`, the clip ids), the
+release-exit frame, and the 12 `trick_g` non-entries. **It does not prove
+any transition into state 1**: in every one of the 17 entries the frame is
+set by the hand-over to `0xb`/`0xc`, which it reads from the record (N+1's
+state in the 7 in-frame chains, record N's state in the other 10); the
+model only adds that a pending request is taken on that frame. It also
+reads every flush and store site from the transition (section 9).
 
 What the free-run does not reproduce: it is not a body or steering model.
 It takes the words other families own from each record (section 9 list),
@@ -570,7 +626,17 @@ outside states 1/`0xb`/`0xc` (the flush and clear sites read it), the
   read after it (not type 6), and the type-6 pass skipping the steering.
 - Session tests: `trick_in_air_enters_state_1` from each
   `plan6_land_seb_trick_*` trial start (state 1 on the recorded frame, the
-  trick id, the exit frame), and a touchdown in state 1 crashes.
+  trick id, the exit frame; no entry in the `trick_g` trials), and a
+  touchdown in state 1 crashes. **The free-run here does not prove the
+  entry frame** (section 10, Results): the Session test must take, with no record read
+  after the trial's first:
+  - mode, base, `mode_copy`, airborne `0x454`, zone `0xdb4`, `0x45d`..`0x462`,
+    `0xd6c`, `0xd78`, `0x19c8`, `0x1e4` from its own families (AIR.md,
+    TAKEOFF.md, LANDING.md, FLIP.md);
+  - the `0x12`/`0x25` -> `0xb`/`0xc` hand-over from AIR.md's ported arms,
+    with the clip lengths read from the install at run time;
+  - the flushes and the stores of 4.1/4.2 from the arms' own sites;
+  - the touchdown from the ported board update (LANDING.md).
 
 ## 12. Not settled
 
@@ -611,16 +677,20 @@ outside states 1/`0xb`/`0xc` (the flush and clear sites read it), the
 One line per figure: inputs from record N; inputs from record N+1; the
 script.
 
-- matcher 452783/452783: N's matcher object and words (state, base, mode,
+- matcher 453270/453270: N's matcher object and words (state, base, mode,
   copy, airborne, `0x462`, `0xd78`, zone, `0x1574`, `0x1598`, `0x15d8`,
   `0x1814`); N+1's stick, buttons, h, and for the flush sites R1b, R3-R7
   N+1's state/mode/base (ORACLE-FED); `check_trick.py` group matcher.
-- flush sites 2675 (per rule): N's state, base, mode, copy, `0xd14`; N+1's
+- flush sites 2683 (per rule): N's state, base, mode, copy, `0xd14`; N+1's
   state, mode, base (R1b, R3-R7); `check_trick.py` group flush-rule.
-- press 4682 agree, 41 queued and requested: N's matcher object and words;
+- reqwords 249475/249475 in scope: N's request words and the matcher;
+  N+1's inputs, and N+1's state/mode/base to pick the store sites
+  (ORACLE-FED); `check_trick.py` group reqwords (`--ablate-stores` for the
+  control).
+- press 4683 agree, 41 queued and requested: N's matcher object and words;
   N+1's stick, buttons, h (the request is compared with N+1's
   `0x181c`/`0x1827`/`0x1814`); `check_trick.py` group press.
-- entry 51903/51903, 38 to state 1: N's state, `0x1827`, `0x461`,
+- entry 52150/52150, 38 to state 1: N's state, `0x1827`, `0x461`,
   airborne, the trick words, track 0; N+1's state for the `0x12`/`0x25`
   hand-over (ORACLE-FED) and stick/buttons/h; scored on N+1's `0x1828`;
   `check_trick.py` group entry.
@@ -628,7 +698,9 @@ script.
   (`FUN_004cd150`/`FUN_004cd070`/`FUN_004cd020` from the timers region),
   hold key and ring; N+1's stick/buttons/h and mode 3 for the touchdown
   (ORACLE-FED); `check_trick.py` group state1.
-- free-run 29/29 clean, 29/29 entries on the recorded frame: the trial's
+- free-run 29/29 clean, 17/17 entries on the recorded frame (the entry
+  frame is the hand-over: 7 from N+1's state, 10 from record N's state,
+  so it is not a prediction of the transition), 12/12 non-entries: the trial's
   first record (matcher object, trick words); per frame the other
   families' words from record k (section 9) and N+1's stick, buttons, h,
   state/mode for the flush and clear sites, the hand-over and the

@@ -34,6 +34,8 @@ and R2 after an earlier mode change come from record N alone), the chain
 0x12/0x25 -> 0xb/0xc, the touchdown.
 
 Usage: python check_trick.py [files...] [--cache DIR] [--detail FILE] [--examples]
+       [--ablate-stores]  (drop the five stores of TRICK.md 4.2 added in review:
+       the reqwords group must then miss)
 Default files: every recording under captures/compare and captures/compare/snap.
 Prints at most 40 lines; detail to --detail (default .superpowers/lane/trick_detail.txt).
 """
@@ -86,63 +88,120 @@ def mode2_prologue(r, k):
     return m0 == 2 and c0 != 2 and b0 != 0x11
 
 
-def flush_sites(r, k):
-    """The flush sites (FUN_004f10a0) the frame N -> N+1 passes (TRICK.md 4.1).
-    R1a/R2a/R7-from-N use record N only; the rest read N+1's state or mode
-    (ORACLE-FED: the transition another family decides)."""
+def sites(r, k):
+    """The sites of TRICK.md 4.1/4.2 the frame N -> N+1 passes, in frame order,
+    as (tag, flush, stores).  R1a and R2 read record N only; the rest read
+    N+1's state, mode or base (ORACLE-FED: the transition another family
+    decides).  stores: names of the store groups applied by apply_stores."""
     s0, b0, m0, c0, s1, m1, c1 = _n(r, k)
+    b1 = int(r.i(0x30)[k + 1])
     out = []
     if m0 == 6 and s0 in (0x12, 0x25) and b0 != s0:
-        out.append("R1a 0x%x first pass (base 0x%x)" % (s0, b0))
+        out.append(("R1a 0x%x first pass (base 0x%x)" % (s0, b0), True, ["c8f10"]))
     elif s1 in (0x12, 0x25) and s0 != s1 and s0 != 0x57:
-        out.append("R1b 0x%x first pass" % s1)
+        # 0x12: flush 0x4d4ede, FUN_004c8f10 0x4d4f58; 0x25: 0x4d52db + FUN_004c8f10
+        out.append(("R1b 0x%x first pass" % s1, True, ["c8f10"]))
     if mode2_prologue(r, k):
-        out.append("R2 mode-2 first pass (0x4cf5e3)")
-    b1 = int(r.i(0x30)[k + 1])
+        out.append(("R2 mode-2 first pass (0x4cf5e3)", True, ["pend", "f20"]))
+    if s0 == 0x59 and s1 != 0x59:
+        out.append(("0x59 airborne-clear exit (0x4d4e3e)", False, ["f20"]))
     if s0 == 0x11 and s1 != 0x11:
         if s1 == 0x54:
             # a crash in the board update: flushed only when the arm's clip-end
             # exit (0x4d56f5, base 0x4a) ran first and the mode-2 first pass
             # flushed; with base still 0x11 the arm took neither exit
             if b1 != 0x11:
-                out.append("R3 0x11 clip-end exit then crash")
-        elif not (s1 == 0x4a and int(r.b(0x1827)[k + 1]) == 1 and b1 == 0x11):
-            # the 0x4d5513 face-trick landing (FUN_004cf440 true) jumps past the flush
-            out.append("R3 0x11 leaves (0x%x)" % s1)
+                out.append(("R3 0x11 clip-end exit then crash", True, ["pend", "f20"]))
+        elif s1 == 0x4a and int(r.b(0x1827)[k + 1]) == 1 and b1 == 0x11:
+            # the 0x4d5513 face-trick landing (FUN_004cf440 true): no flush
+            out.append(("0x11 face-trick exit (0x4d5513)", False, []))
+        elif s1 == 0x4a and b1 == 0x4a:
+            # clip-end exit 0x4d56f5: state and base 0x4a, mode 2; the mode-2
+            # first pass (base != 0x11) flushes and clears 0x1827/0x15d8
+            out.append(("R3 0x11 clip-end exit (0x4d56f5 + 0x4cf5e3)", True, ["pend", "f20"]))
+        else:
+            # the landing path: flush 0x4d5644, FUN_004c8f10 0x4d564b,
+            # FUN_004cd4a0 0x4d5681 (0x1814 := 0x40, 0x1827, 0x15d8 := 0)
+            st = ["c8f10", "cd4a0"]
+            if s1 == 0x57:
+                st.append("cdc80")      # then the mode-2 arm's FUN_004cdc80
+            out.append(("R3 0x11 landing (0x4d5644)", True, st))
     if m0 == 2 and s1 == 0xe and s0 != 0xe and int(r.i(0xd14)[k]) != 2:
-        out.append("R4 F-release jump 0xe (0x4cfa94)")
+        # 0x4cfa89 FUN_004cd4a0, then the flush 0x4cfa94
+        out.append(("R4 F-release jump 0xe (0x4cfa94)", True, ["cd4a0"]))
     if s0 == 2 and m0 == 2 and s1 == 0x4a:
-        out.append("R5 state 2 clip end (0x4d0011)")
+        out.append(("R5 state 2 clip end (0x4d0011)", True, []))
     if s0 == 0x5e and s1 == 0x4a:
-        out.append("R6 0x5e -> 0x4a (0x4d5906/0x4d5a1d)")
+        # flush 0x4d5906/0x4d5a1d, FUN_004c8f10 0x4d590d/0x4d5a24
+        out.append(("R6 0x5e -> 0x4a (0x4d5906/0x4d5a1d)", True, ["c8f10"]))
+    if s1 == 0x57 and s0 != 0x57 and m0 in (2, 5):
+        # FUN_004cdc80 (callers: the mode-2 and mode-5 arms); the 0x11 arm's
+        # zone-0/7 exit 0x4d56b8 sets 0x57 itself with no store
+        out.append(("0x57 via FUN_004cdc80", False, ["cdc80"]))
+    if s1 == 0x58 and s0 != 0x58:
+        out.append(("0x58 entry (0x4cfdb7)", False, ["pend", "f20", "c8f00"]))
+    if s1 == 0x24 and s0 != 0x24 and m0 == 2:
+        out.append(("0x1a04 -> 0x24 (0x4cfdf5)", False, ["pend", "f20"]))
+    if m1 == 5 and m0 != 5:
+        out.append(("mode-5 first pass (0x4ce90e)", False, ["pend", "f20"]))
+    if m1 == 3 and m0 != 3:
+        out.append(("crash (FUN_004b0520)", False, ["c8f10"]))
     if m0 == 3 and m1 == 4:
-        out.append("R7 respawn (FUN_004cbf80)")
-    return out
+        out.append(("R7 respawn (FUN_004cbf80)", True, ["c8f10"]))
+    return _ablate(out) if ABLATE_STORES else out
+
+
+ABLATE_STORES = False   # --ablate-stores: drop the stores added in the A1 review
+
+
+def _ablate(out):
+    """Drop the 0x12 first pass's FUN_004c8f10, the 0x5e exits' FUN_004c8f10,
+    FUN_004cd4a0 (R3 landing path, R4) and the 0x59 exit's 0x15d8 store."""
+    res = []
+    for t, fl, st in out:
+        if t.startswith(("R1a 0x12", "R1b 0x12", "R6")):
+            st = []
+        elif t.startswith(("R3 0x11 landing", "R4")):
+            st = [x for x in st if x != "cd4a0"]
+        elif t.startswith("0x59"):
+            st = []
+        res.append((t, fl, st))
+    return res
+
+
+def flush_sites(r, k):
+    """The tags of the sites that flush (FUN_004f10a0) in frame N -> N+1."""
+    return [t for t, fl, _ in sites(r, k) if fl]
+
+
+def apply_stores(c, names):
+    for n in names:
+        if n == "c8f10":
+            tm.c8f10(c)
+        elif n == "c8f00":
+            tm.c8f00(c)
+        elif n == "cdc80":              # FUN_004cdc80: 0x1827, 0x15d8 := 0; FUN_004c8f00
+            c.pend = 0; c.f20 = 0; tm.c8f00(c)
+        elif n == "cd4a0":              # FUN_004cd4a0: 0x4cd6c6, 0x4cd832, 0x4cd838
+            c.cur = 0x40; c.pend = 0; c.f20 = 0
+        elif n == "pend":
+            c.pend = 0
+        elif n == "f20":
+            c.f20 = 0
+
+
+def clears_tags(r, k):
+    return [t for t, fl, st in sites(r, k) if st]
 
 
 def clears(r, k, c):
-    """State-machine stores of the trick words outside the state-1 family
-    (TRICK.md 4.2), from the transition (ORACLE-FED except the mode-2 first
-    pass from record N)."""
-    s0, s1 = int(r.st[k]), int(r.st[k + 1])
-    m0, m1 = int(r.md[k]), int(r.md[k + 1])
+    """Apply the stores of the trick words at the frame's sites (TRICK.md
+    4.2) outside the state-1 family; returns their tags."""
     tags = []
-    if mode2_prologue(r, k):
-        c.f20 = 0; c.pend = 0; tags.append("mode-2 first pass")
-    if s1 == 0x57 and s0 != 0x57 and m1 == 2:
-        c.f20 = 0; c.pend = 0; tm.c8f00(c); tags.append("0x57 (FUN_004cdc80)")
-    if s1 == 0x58 and s0 != 0x58:
-        c.f20 = 0; c.pend = 0; tm.c8f00(c); tags.append("0x58 entry")
-    if s1 == 0x24 and s0 != 0x24 and m0 == 2:
-        c.f20 = 0; c.pend = 0; tags.append("0x1a04 -> 0x24")
-    if m1 == 5 and m0 != 5:
-        c.f20 = 0; c.pend = 0; tags.append("mode-5 first pass")
-    if s1 == 0x25 and s0 != 0x25:
-        tm.c8f10(c); tags.append("0x25 first pass c8f10")
-    if m1 == 3 and m0 != 3:
-        tm.c8f10(c); tags.append("crash c8f10")
-    if m0 == 3 and m1 == 4:
-        tm.c8f10(c); tags.append("respawn c8f10 (FUN_004cbf80)")
+    for t, fl, st in sites(r, k):
+        if st:
+            apply_stores(c, st)
+            tags.append(t)
     return tags
 
 
@@ -186,9 +245,14 @@ def step(r, k, c, notes, oracle_state=True):
     return nxt, group, q, rq, sites
 
 
-def compare_words(r, k1, c):
+REQ_WORDS = ("0x1814", "0x1818", "0x181c", "0x1827", "0x15d8")
+
+
+def compare_words(r, k1, c, only=None):
     bad = []
     for label, attr, off, kind in WORDS:
+        if only and label not in only:
+            continue
         a = getattr(c, attr); b = rec_word(r, k1, off, kind)
         if not tm._eq(a, b):
             bad.append("%s %s/%s" % (label, a, b))
@@ -207,6 +271,16 @@ def run_file(path, cache, out, tot):
         m1 = tm.Matcher.from_bytes(r.pbytes(k + 1, tm.MO, 0x1dc))
         d = c.m.diff(m1)
         tot["matcher", "pairs"] += 1
+        # the request words on every pair: the matcher's request, the state-1
+        # family and the stores of 4.2 (other modes' writers are out of scope)
+        wr = compare_words(r, k + 1, c, REQ_WORDS)
+        m0_ = int(r.md[k])
+        scope = "mode-2/7 arm ran (out of scope)" if (m0_ in (2, 7) or int(r.md[k + 1]) in (2, 7)) else "in scope"
+        tot["reqwords", scope + " pairs"] += 1
+        tot["reqwords", scope + (" ok" if not wr else " miss")] += 1
+        if wr:
+            out.write("%s %d reqwords 0x%x->0x%x m%d->m%d %s | %s\n" % (
+                name, k, r.st[k], r.st[k + 1], m0_, r.md[k + 1], wr, clears_tags(r, k)))
         if (int(r.u(tm.MO + 0x1d8)[k + 1]) == int(r.u(0xd2c)[k + 1])
                 and int(r.u(tm.MO + 0x1d0)[k + 1]) == 0x3c888889):
             tot["matcher", "scale 1/60 and T+0x1d8 = P+0xd2c"] += 1
@@ -215,6 +289,8 @@ def run_file(path, cache, out, tot):
             tot["matcher", "flush"] += 1
             for t in sites:
                 tot["flush-rule", t.split()[0]] += 1
+        if int(r.st[k]) in (0x11, 0x59, 0xb) and int(r.st[k + 1]) == 0x57:
+            tot["flush-rule", "0x%x->0x57 %s" % (int(r.st[k]), "flushed" if sites else "kept")] += 1
         if int(r.st[k]) == 0x11 and int(r.st[k + 1]) == 0x54:
             tot["flush-rule", "0x11->0x54 base1 %s %s" % (
                 "0x11" if int(r.i(0x30)[k + 1]) == 0x11 else "other",
@@ -346,6 +422,15 @@ def freerun(name, cache, out, tot):
                 clip_t = None
             if nxt == 1 and entered is None:
                 entered = k + 1
+                # which frame the entry happens on: the hand-over 0x12/0x25 ->
+                # 0xb/0xc is read from N+1's recorded state (ORACLE-FED)
+                if state in (0x12, 0x25):
+                    via = "0x12/0x25 hand-over (ORACLE-FED frame)"
+                elif int(r.st[k]) in (0xb, 0xc):
+                    via = "0xb/0xc read from record N (other family's hand-over)"
+                else:
+                    via = "modelled 0xb/0xc"
+                tot["freerun", "entries via " + via] += 1
             if s1r == 1 and rec_entered is None:
                 rec_entered = k + 1
             state = nxt if nxt is not None else s1r
@@ -369,6 +454,8 @@ def freerun(name, cache, out, tot):
         ok = not first_bad
         tot["freerun", "clean" if ok else "diverged"] += 1
         same_entry = entered == rec_entered
+        if entered is None and rec_entered is None:
+            tot["freerun", "no entry, none recorded"] += 1
         tot["freerun", "state-1 entry same frame" if same_entry else "state-1 entry differs"] += 1
         out.write("freerun %s [%d,%d) frames %d entry pred %s rec %s first misses %s\n" % (
             name, a, b, n, entered, rec_entered, sorted(first_bad.items(), key=lambda x: x[1])[:12]))
@@ -390,6 +477,9 @@ def main():
         i = args.index("--cache"); cache = args[i + 1]; del args[i:i + 2]
     if "--detail" in args:
         i = args.index("--detail"); detail = args[i + 1]; del args[i:i + 2]
+    if "--ablate-stores" in args:
+        global ABLATE_STORES
+        ABLATE_STORES = True; args.remove("--ablate-stores")
     if "--examples" in args:
         return examples(cache)
     files = args or (sorted(glob.glob(os.path.join(CAP, "*.snap")))
@@ -405,7 +495,7 @@ def main():
         for name in FREERUN:
             freerun(name, cache, out, tot)
     print("check_trick: %d files" % len(files))
-    for g in ("matcher", "flush-rule", "press", "press-id", "entry", "state1", "freerun"):
+    for g in ("matcher", "flush-rule", "reqwords", "press", "press-id", "entry", "state1", "freerun"):
         row = {k[1]: v for k, v in tot.items() if k[0] == g}
         print("%-8s %s" % (g, ", ".join("%s %d" % kv for kv in sorted(row.items()))))
     fm = {k[1]: v for k, v in tot.items() if k[0] == "freerun-miss"}
