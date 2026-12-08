@@ -455,3 +455,57 @@ fn snap_pairs_exact() {
     assert!(bad.is_empty(), "{} of {n} pairs:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
     assert!(n >= 1000, "{n} pairs");
 }
+
+/// The owner's play-test report: after a face trick the surfer kept
+/// playing the trick's clip. The face arms' exits chain into `0x4a`, whose
+/// first pass (state != base, `0x4d014e`) starts the stand clip
+/// (`FUN_004db360`, blend 0.3, looped; clip2 0). Every trial of the `up`
+/// files free-run from its first live record with the recorded inputs:
+/// on the record the recording leaves the face family for `0x4a`, the
+/// engine's clip, clip2 and loop flag are the recorded ones.
+#[test]
+fn face_exit_plays_stand_clip() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    use crate::engine::limits::Track;
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let (mut n, mut bad) = (0, Vec::new());
+    for name in ["plan7_face_seb_up", "plan7_face_seb_up2", "plan7_face_tre_up"] {
+        let Some(r) = load(name) else { return };
+        let row = played_row(&game, &r.beach, &r.v);
+        for (a, e) in trials(&r) {
+            let rec = |k: usize| r.v[k].as_ref().unwrap();
+            let Some(x) = (a + 1..e).find(|&k| in_family(rec(k - 1).rider.state) && rec(k).rider.state == 0x4a) else {
+                continue;
+            };
+            let mut f0 = rec(a).clone();
+            let mut s = match crate::engine::Session::from_frame(&game, &r.beach, &f0, f0.timers.clone(), 1) {
+                Ok(s) => s,
+                Err(_) => (0..8u32)
+                    .find_map(|w| {
+                        f0.wave.raw[32..36].copy_from_slice(&w.to_le_bytes());
+                        crate::engine::Session::from_frame(&game, &r.beach, &f0, f0.timers.clone(), 1).ok()
+                    })
+                    .unwrap(),
+            }
+            .with_table_row(row as usize);
+            for k in a + 1..=x {
+                s.tick(rec(k).inputs.clone());
+            }
+            let (ep, rp) = (&s.rider().raw_player, &rec(x).rider.raw_player);
+            let looped = |t: Option<&[u8]>| t.and_then(Track::read).map(|t| t.flags & 4 != 0);
+            let eng = (s.rider().state, u16_at(ep, 0x210), u16_at(ep, 0x216), looped(s.timers()));
+            let want = (0x4a, u16_at(rp, 0x210), u16_at(rp, 0x216), looped(rec(x).timers.as_deref()));
+            if eng != want {
+                bad.push(format!("{name} trial {a} rec {x}: engine {eng:x?}, recorded {want:x?}"));
+            }
+            n += 1;
+        }
+    }
+    assert!(bad.is_empty(), "{} of {n} face exits keep the wrong clip:
+{}", bad.len(), bad.join("
+"));
+    assert!(n >= 20, "{n} face exits to 0x4a");
+}

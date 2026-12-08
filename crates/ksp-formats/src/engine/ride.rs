@@ -311,6 +311,11 @@ const M_BOX_B: (usize, f32, f32) = (0x39, 13.5, 13.0);
 // The beach
 // ---------------------------------------------------------------------------
 
+/// `[0x633900]`: `0x4a`'s stick-back bound for clip `0xfa` (`0x4d00fc`).
+const STAND_LEAN_BACK: f32 = -0.85;
+/// `0x3e99999a`: the blend of `0x4a`'s clip sets.
+const STAND_BLEND: f32 = 0.3;
+
 /// The per-beach constants `FUN_004add10` copies out of the level's
 /// `BEACHDATA.DAT` record (`0x6e9910 + level * 0x214`, which starts at
 /// column 7): `+0x0c..+0x20` are columns 10..15.
@@ -1038,6 +1043,9 @@ impl Sim<'_> {
         let (a, c) = (self.f(p::M3C), self.f(p::M40));
         self.set_f(p::LEAN_MAX, a);
         self.set_f(p::TURN_SCALE, c);
+        // `0x4d00ef`: `0x15b0 := 1`; then the clip, before the base is set.
+        wb(&mut self.pl, 0x15b0, 1);
+        self.stand_clips();
         self.set_u(p::BASE_STATE, 0x4a);
         // `0x4d0253`: C held pushes `0.05 * M+4` (`0x62e5ac`).
         if self.held(BTN_C) {
@@ -1067,6 +1075,71 @@ impl Sim<'_> {
             self.done = true;
         } else {
             self.set_u(p::STATE, 0x32);
+        }
+    }
+
+    /// `0x4d00e3..0x4d024b`, the clip block of `0x4a` (read from the
+    /// disassembly; no account covers it). `sy` is `FUN_004c8c80(0xcc)`,
+    /// `[0x633900]` is -0.85. Every set has blend 0.3 (`0x3e99999a`).
+    ///
+    /// - clip not `0xfa` and `sy < -0.85`: clip `0xfa` looped, clip2 `0x54`;
+    /// - else the stand clip `FUN_004db360` (looped, clip2 0) when the clip
+    ///   is `0xfa` (`sy >= -0.85`), on the first pass (state != base), or
+    ///   when the zone changed (`0xdb8 != 0xdb4`, clip not `0xfa`);
+    /// - else in zone 9 with marker `0x28` at or below the node: the level
+    ///   table's `+0x84` clear: `P+0x68` unless already playing; set: by
+    ///   the break flag and the stance, `0x99` unless the clip is `0x6d`,
+    ///   or `0x74` unless the clip is `0x90` (the binary compares and plays
+    ///   different ids, `0x4d01cf`, `0x4d01ef`); clip2 0.
+    fn stand_clips(&mut self) {
+        let clip = self.clip();
+        let sy = self.sy;
+        if clip != 0xfa && sy < STAND_LEAN_BACK {
+            self.set_clip(0xfa, STAND_BLEND, true);
+            self.set_clip2(0x54);
+            return;
+        }
+        let first = self.state() != self.u(p::BASE_STATE);
+        let zone_changed = clip != 0xfa && self.u(p::ZONE_PREV) != self.zone();
+        if (clip == 0xfa && sy >= STAND_LEAN_BACK) || first || zone_changed {
+            let c = self.stand_clip();
+            self.set_clip(c, STAND_BLEND, true);
+            self.set_clip2(0);
+            return;
+        }
+        if self.zone() != 9 || !self.marker28_below() {
+            return;
+        }
+        let next = match self.tube_table() {
+            None => {
+                note("unported:0x4a zone-9 clip (no BEACHDATA column 40)");
+                return;
+            }
+            Some(false) => {
+                let c = self.u(0x68) as i32;
+                (clip != c).then_some(c as u16)
+            }
+            Some(true) => {
+                let stance = rb(&self.pl, 0x1dc) != 0;
+                if self.beach.breaks_right == stance {
+                    (clip != 0x6d).then_some(0x99)
+                } else {
+                    (clip != 0x90).then_some(0x74)
+                }
+            }
+        };
+        if let Some(c) = next {
+            self.set_clip(c, STAND_BLEND, true);
+            self.set_clip2(0);
+        }
+    }
+
+    /// The level table's `+0x84` (`0x6e9994 + 0x214 level`, BEACHDATA
+    /// column 40, read with `%d`) nonzero; `None` without the column.
+    pub(super) fn tube_table(&self) -> Option<bool> {
+        match self.world.setup?.beach_row.as_ref()?.fields.get(40)? {
+            crate::beachdata::Field::Int(v) => Some(*v != 0),
+            _ => None,
         }
     }
 

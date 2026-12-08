@@ -439,3 +439,49 @@ fn fresh_session_matcher_has_its_scale() {
     assert_eq!(u32_at(pl, 0xe2c + 0x1d0), 0x3c88_8889);
     assert_eq!(u32_at(pl, 0xe2c + 0x1cc), u32::MAX);
 }
+
+/// Diagnostic (play-test: the trick's clip keeps looping): every
+/// `plan6_land_seb_trick_*` trial free-run; after state 1 is left, the
+/// first record where the engine's clip, clip2 or loop flag part from the
+/// recording's.
+#[test]
+#[ignore]
+fn clip_after_state1_diagnostic() {
+    let Some(game) = install() else { return };
+    use crate::engine::limits::Track;
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let Some((_, j)) = load("plan6_land_seb_jumps.snap") else { return };
+    for name in ["plan6_land_seb_trick_cup.snap", "plan6_land_seb_trick12_gdown.snap"] {
+        let Some((beach, v)) = load(name) else { return };
+        let row = played_row(&game, &beach, &v);
+        for (s0, e) in trials(&v) {
+            let mut f0 = v[s0].clone();
+            if f0.rider.raw_player[..0x1a54] == j[0].rider.raw_player[..0x1a54] && f0.wave.raw == j[0].wave.raw {
+                f0.wave.extra = j[0].wave.extra.clone();
+            }
+            let mut s = match crate::engine::Session::from_frame(&game, &beach, &f0, f0.timers.clone(), 1) {
+                Ok(s) => s,
+                Err(_) => (0..8u32)
+                    .find_map(|r| {
+                        f0.wave.raw[32..36].copy_from_slice(&r.to_le_bytes());
+                        crate::engine::Session::from_frame(&game, &beach, &f0, f0.timers.clone(), 1).ok()
+                    })
+                    .unwrap(),
+            }
+            .with_table_row(row as usize);
+            let (mut was1, mut out) = (false, None);
+            for k in s0 + 1..e {
+                s.tick(v[k].inputs.clone());
+                let (ep, rp) = (&s.rider().raw_player, &v[k].rider.raw_player);
+                let lp = |t: Option<&[u8]>| t.and_then(Track::read).map(|t| t.flags & 4);
+                let eng = (s.rider().state, u16_at(ep, 0x210), u16_at(ep, 0x216), lp(s.timers()));
+                let rec = (v[k].rider.state, u16_at(rp, 0x210), u16_at(rp, 0x216), lp(v[k].timers.as_deref()));
+                if was1 && v[k].rider.state != 1 && eng != rec && out.is_none() {
+                    out = Some(format!("rec {k}: engine {eng:x?} recorded {rec:x?}"));
+                }
+                was1 |= v[k].rider.state == 1;
+            }
+            eprintln!("{name} trial {s0}: {}", out.unwrap_or_else(|| if was1 { "same".into() } else { "no state 1".into() }));
+        }
+    }
+}

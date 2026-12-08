@@ -1088,8 +1088,20 @@ impl Sim<'_> {
         self.set_u(t::STAND_INDEX, i);
         let z = self.zone();
         if z == 9 && self.marker28_below() {
-            note("unported:stand clip zone 9 (session table)");
-            return self.u(t::STAND_CLIP_Z9) as u16;
+            // `0x4db395..0x4db3e6`: the level table's `+0x84` set: `0x6d`
+            // when the break flag and the stance agree, else `0x74`;
+            // clear: `P+0x68`.
+            return match self.tube_table() {
+                Some(true) => {
+                    let stance = rb(&self.pl, 0x1dc) != 0;
+                    if self.beach.breaks_right == stance { 0x6d } else { 0x74 }
+                }
+                Some(false) => self.u(t::STAND_CLIP_Z9) as u16,
+                None => {
+                    note("unported:stand clip zone 9 (no BEACHDATA column 40)");
+                    self.u(t::STAND_CLIP_Z9) as u16
+                }
+            };
         }
         let base = if matches!(z, 5 | 0xc | 0xb | 3 | 0) {
             t::STAND_CLIPS_ZONE

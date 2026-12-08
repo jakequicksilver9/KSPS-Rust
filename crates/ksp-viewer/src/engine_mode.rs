@@ -784,6 +784,9 @@ fn pick_clip(
         rig.root_motion = root;
     }
     if demo_on {
+        if !rig.playing {
+            rig.playing = true;
+        }
         return;
     }
     let (Some(clips), Some(index)) = (clips, index.as_mut()) else {
@@ -812,19 +815,47 @@ fn pick_clip(
         if rig.clip_name == *want {
             // The controller's own clock, so the pose is where the engine's
             // clip is (the take-off and respawn exits are timed by it).
-            if let Some(track) = engine.session.timers().and_then(Track::read) {
-                rig.time = track.time.rem_euclid(rig.duration.max(0.001));
+            // The engine's clock is the only one: `anim::pose` must not
+            // advance and wrap it as well.
+            match engine.session.timers().and_then(Track::read) {
+                Some(track) => {
+                    rig.time = clip_time(&track, rig.duration);
+                    if rig.playing {
+                        rig.playing = false;
+                    }
+                }
+                None => {
+                    if !rig.playing {
+                        rig.playing = true;
+                    }
+                }
             }
             return;
         }
     } else if !engine.clip_names.contains_key(&id) && view.missing.insert(id) {
         info!("clip {id:#x} has no name in the clip table; holding a neutral pose");
     }
+    if !rig.playing {
+        rig.playing = true;
+    }
     let neutral = clips.stand.clone();
     if rig.clip_name != neutral
         && let Some(Ok(clip)) = index.0.exact(&neutral).map(|b| anmx::Animation::parse(&b))
     {
         rig.set_clip(clip, neutral);
+    }
+}
+
+/// The controller's time as the pose samples it (the engine's
+/// `limits::pose_time`): a looped clip (flag 4) wraps, which the advance
+/// already does; a clip played once holds its last key past its end until
+/// the game sets another clip, where wrapping it would replay the trick.
+fn clip_time(track: &Track, duration: f32) -> f32 {
+    let d = duration.max(0.001);
+    if track.flags & 4 != 0 {
+        track.time.rem_euclid(d)
+    } else {
+        track.time.clamp(0.0, d)
     }
 }
 
@@ -991,6 +1022,27 @@ mod tests {
     use crate::pad::{PadState, REAL_BUTTONS, RealInput, real_form};
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
+
+    /// The play-test report: a trick clip kept looping. A clip played once
+    /// (no flag 4) holds its last key past its end; a looped one wraps.
+    #[test]
+    fn clip_played_once_holds_its_end() {
+        let mut t = Track {
+            time: 1.3,
+            step: 1.0 / 60.0,
+            end: 0.8,
+            speed: 1.0,
+            blend: 0.2,
+            elapsed: 1.3,
+            flags: 0x1a11,
+            laps: -1,
+            root: 0.0,
+            prev: None,
+        };
+        assert_eq!(clip_time(&t, 0.8), 0.8);
+        t.flags |= 4;
+        assert!((clip_time(&t, 0.8) - 0.5).abs() < 1e-5);
+    }
 
     /// A wipe-out drags the rider node under the water; the camera follows
     /// him across but not below the board, which floats at the surface.
