@@ -201,11 +201,13 @@ pub fn parse(text: &[u8]) -> Result<Vec<Trick>> {
 mod tests {
     use super::*;
 
-    const ROWS_TEXT: &str = "PAD_NONE, PAD_NONE, PAD_NONE, 0, 0,\n\
-         PAD_SQUARE, PAD_NONE, PAD_NONE, 0, 500,\n\
-         PAD_U, PAD_D, PAD_SQUARE, 35, 500,\n\
-         PAD_LAUNCH, PAD_TRIANGLE, PAD_TRIANGLE, 20, 0,\n\
-         PAD_RELEASE, PAD_TRIANGLE, PAD_NONE, 4, 1200,\n";
+    // Invented rows in the file's grammar: no shipped combo, window or score
+    // (the all-`PAD_NONE` combo excepted, which the length-0 case needs).
+    const ROWS_TEXT: &str = "PAD_NONE, PAD_NONE, PAD_NONE, 1, 3,\n\
+         PAD_DR, PAD_NONE, PAD_NONE, 3, 333,\n\
+         PAD_UL, PAD_DR, PAD_CIRCLE, 13, 1234,\n\
+         PAD_LAUNCH, PAD_CROSS, PAD_CIRCLE, 11, 77,\n\
+         PAD_RELEASE, PAD_SQUARE, PAD_NONE, 17, 919,\n";
 
     #[test]
     fn parses_every_token_kind() {
@@ -213,12 +215,12 @@ mod tests {
         assert_eq!(t.len(), 5);
         assert_eq!(t[0].combo, [Button::None; 3]);
         assert_eq!(t[0].length(), 0);
-        assert_eq!(t[1].combo[0], Button::Square);
+        assert_eq!(t[1].combo[0], Button::DownRight);
         assert_eq!(t[1].length(), 1);
-        assert_eq!(t[1].score, 500);
-        assert_eq!(t[2].combo, [Button::Up, Button::Down, Button::Square]);
+        assert_eq!(t[1].score, 333);
+        assert_eq!(t[2].combo, [Button::UpLeft, Button::DownRight, Button::Circle]);
         assert_eq!(t[2].length(), 3);
-        assert_eq!(t[2].threshold, 35);
+        assert_eq!(t[2].threshold, 13);
         assert_eq!(t[3].combo[0], Button::Launch);
         assert_eq!(t[4].combo[0], Button::Release);
     }

@@ -827,10 +827,16 @@ nearly all the query outputs of records with no `wave2` (30646);
 | TRESTLES | 216000 | 0 | **0.00** | 1.33 | 7 / 136 | 1 / 31 | 24 / 488 | 33 / 2741, 31 / 2363 |
 | INDOOR | 216000 | 0 | **0.00** | 1.39 | 8 / 186 | 1 / 31 | 18 / 291 | 23 / 1858, 20 / 1489 |
 
-(entries / ticks). Target < 0.3 %: met. Play never reaches an unported
-state, but it also never reaches the tube: the tube entry is unported
-(note `unported:tube entry (no BEACHDATA column 40)`, 86 / 27 / 47 ticks),
-so the recorded tube states (0x4c, 0x4e, 0x4f) do not appear. Paths still
+(entries / ticks). Target < 0.3 %: met, but only because play never
+reaches the tube. The column is not missing: the tube entry
+(`engine/limits.rs`, duck dive, `FUN_004da400`) reads BEACHDATA column 40
+with `float(40)`, and column 40 is an integer column (`%d`,
+`beachdata::INT_COLUMNS`), so the read is always `None` and the step notes
+`unported:tube entry (no BEACHDATA column 40)` (86 / 27 / 47 ticks)
+instead of entering mode 7. The recorded tube states (0x4c, 0x4e, 0x4f)
+therefore never appear, and the final review traces 33 of the 43 chain
+misses to it. The read is left as is on purpose: fixing it alone would
+send play into the unported tube states; it is carried with mode 7. Paths still
 noted unported in play: `FUN_004ab790` (collision), the `0x47` ratio held,
 the pelvis bone and row window, wipe phase 1.
 

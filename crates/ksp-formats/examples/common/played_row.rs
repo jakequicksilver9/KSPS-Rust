@@ -85,6 +85,14 @@ pub fn played_rows(game: &Path, beach: &str, file: &Path) -> RowMap {
             }
         }
     }
+    // FITTED: the played row is chosen by fit, not read. The game keeps no
+    // field naming the row whose tables it loaded, and the live tools'
+    // write-back restores the row word without those tables, so the row is
+    // the one whose cold query reproduces the most of the recorded surface
+    // points (every 25th solved record, x and y within 1e-4; strictly more
+    // hits than the word's own row, ties keep the word). It fits the
+    // recordings' own surface points, which is why it is a check-side fix
+    // only: play has no recording and always uses the row word.
     let mut map = HashMap::new();
     for (&word, h) in &hits {
         let own = h.get(word as usize).copied().unwrap_or(0);
