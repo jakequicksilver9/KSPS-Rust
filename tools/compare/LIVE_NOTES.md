@@ -14,7 +14,7 @@ PROBES.md, TAKEOFF.md, LIMITS.md; this file is what to type and what bites.
 
 ## Where recordings go
 
-- New recordings: `captures/compare/plan5_*.snap` (+ `.log`, `.cells.json`).
+- New recordings: `captures/compare/planN_*.snap` (+ `.log`, `.cells.json`), N = the plan.
   New recordings go to `captures/compare/`, never `captures/compare/snap/`: that
   folder is the gate's input set and is read-only. (The first
   plan-5 Sebastian files, `snap/plan5_{duck,spin,bog30,e30,late}_*`, went
@@ -145,3 +145,36 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
 - `bash -c '...'` variables come through empty from Git Bash; also set
   `MSYS_NO_PATHCONV=1` before `wsl.exe ... bash /mnt/c/...script.sh`, or Git Bash
   rewrites the path.
+
+## Drivers added in plan 7 (L1)
+
+| driver | does |
+|---|---|
+| `slide.py --out T [--entries K] [--waits] [--jf] [--holds] [--noj-only] [--noj-arrows A,B]` | hunts the F-release jump state 0xe (feedback ride + F taps; 0xe in 12-1100 frames on all three beaches), then trials from each 0xe stop written back: no J (0xe -> 0xf -> 0x4a / 0x57 -> 0x12), or wait d, J jf, release (the slide launch), arrow h; logs state paths, J release (A 0x1934, ref 0xdc8, 0x460), touchdowns with vectors. `plan7_slide_<T>` |
+| `spinkeys.py --start F --target S --out T [--cancel-j N --cancel-key Left]` | N/M pressed fresh once the rider is in state S, airborne, 0x1878 clear; `--cancel-j` holds an arrow first to clear a type-4 auto-yaw (0xb arm). `plan7_spinkeys_<T>` |
+| `hunt57.py --start F --want 0x57 --out T` | fixed key plans from S, unrecorded; replays the hits with recording |
+| `peek.py p:0xOFF[:f] a:0xADDR` | read-only P-relative / absolute words (no stepping) |
+| `land.py` | now `--prefix` (file name), `--force-460`, `--vec` (A, ref, heading at the release and touchdowns) |
+
+## Learned in plan 7 (L1)
+
+- The natural slide launch: riding, an F tap whose release passes the jump test -> 0xe
+  (steer_mode 2, A = P+0x1934 := (+-1,0,0)); J in 0xe -> 0x23 (mode 5, sm stays 2); the J
+  release -> 0x25 with 0x460 and 0x45f set by 0x23's exit (0x45f then cleared by the
+  launch), landing_ref 0xdc8 := A. The touchdown runs FUN_004b11f0, which rebuilds the ref
+  from the wave axis 0xe00 (Seb (-0.7361,0,-0.6769)); |heading_xz . ref| > 0.5 landed
+  clean in 40/40, <= 0.5 crashed in 21/21 (codes 1,2,3,5,6,7).
+- With 0xe never reached, P+0x1934 reads 0 (M+0x9c0 == P, read live): the forced
+  steer_mode := 2 at a 0x23 release stop copies a zero ref (it is rebuilt at touchdown).
+- J held in 0xe past its 0xf exit gives 0x23 from 0xf with 0x460 clear (0xf sets sm 0).
+- 0xe -> 0xf -> 0x57 (1 record of 0xf, zone 7) -> 0x12 with 0x461: Sebastian and Wave
+  House, by waiting ~110 frames in 0xe with no keys (start-dependent; 0xf -> 0x4a otherwise).
+- Spin keys: the 0xb/0xc arm starts a spin (0x184c 1, 0x1858 0, air_spin +0.083/frame)
+  on the frame N or M goes **down** in that state. Held from before (0x25) -> no spin; in
+  0x25 and 0x12 a fresh press starts nothing. In 0xb the type-4 auto-yaw blocks it until
+  cleared: action 0xcb is control 2 (stick x), so an arrow held clears 0x1878/0x184c, J
+  does not.
+- Bindings (device 1): 0xbc -> control 0x10 (N), 0xbf -> 0x11 (M), 0xcb -> 2 (stick x),
+  0xcc -> 3, 0xcd -> 0xa (J), 0xce/0xcf -> 0xe (F). `bindings.py` needs `PYTHONPATH=..`.
+- Run scripts in WSL via a script file taking one quoted command (`eval "$@"`): `$VAR`
+  and loop variables inside it still came through empty; write literal paths.
