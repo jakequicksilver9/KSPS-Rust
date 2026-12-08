@@ -9,6 +9,7 @@ use super::ride;
 use super::state::{Inputs, RiderState, WaveGlobals};
 use super::surface::WaveSetup;
 use super::takeoff;
+use super::trick;
 
 /// What a step reads besides the rider itself.
 ///
@@ -127,6 +128,7 @@ pub const FAMILIES: &[Family] = &[
     fturn::FAMILY,
     jturn::FAMILY,
     air::FAMILY,
+    trick::FAMILY,
 ];
 
 /// Whether `step` runs the ported update from `state`.

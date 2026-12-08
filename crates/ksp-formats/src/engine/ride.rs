@@ -720,9 +720,12 @@ impl Sim<'_> {
 
     fn frame(&mut self) {
         let h = self.h;
-        // FUN_004cc3d0: the idle timer, then the state machine.
+        // FUN_004cc3d0: the idle timer, the trick-input matcher, then the
+        // state machine.
         let idle = self.f(p::IDLE_TIMER) + h;
         self.set_f(p::IDLE_TIMER, idle);
+        // FUN_004f1c30: the trick-input matcher (trick.rs).
+        self.trick_input();
         self.state_machine();
         // FUN_004c7e90(P+0x184c, h) (0x4cc4f2): the rotation driver (air/flight.rs).
         self.rotation_driver();
