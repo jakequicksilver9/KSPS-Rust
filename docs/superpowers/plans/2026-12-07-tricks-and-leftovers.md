@@ -120,3 +120,26 @@ Tasks 1 (S0), 2 (K0), 3 (C0) start at once; A1, B1, C1 start with them. L1 start
 **Owns:** the errata items in the RE reports and plan 6's docs carry (settle_matches_account's input source; LANDING.md's spin-clock erratum against AIR.md/air_model), applied to the named docs (Sonnet)
 
 - [ ] Apply each erratum with its proving address; one commit.
+
+## Added at the owner's play-test (2026-12-08): face and lip tricks
+
+The owner found face tricks missing (double-tap Square near the lip for a snap). Public PS2 control list (almarsguides.com): Square twice near the lip = rebound/snap; Circle twice = tail chuck; Triangle twice = revert cutback; Triangle+Square = layback slide; Square+Triangle = gouge; single Square = carve/snap. TRICK.md §4 names the mode-2 arms that read the request `0x181c` (`0x4d1ccf`, `0x4d1d73`, `0x4d1ed3`, `0x4d44b3..0x4d4510`) and mode 2's 16 `FUN_004c8f00` calls as out of scope; these tasks take them in.
+
+### Task 13 (A3): Read the face and lip tricks out of the binary
+**Lane:** A  **Kind:** RE  **Needs:** A2 landed  **Review:** yes  **Live:** request only
+**Owns:** tools/compare/FACETRICK.md, tools/compare/checks/facetrick/, tools/compare/field_map.d/facetrick.json
+
+- [ ] Which mode-2 states consume a trick request, the states they enter (ids, clips, exits), the lip/zone condition, the double-tap rule (two presses within a window: matcher rows or a separate timer), the mode-2 writers of `0x1814/0x1827/0x15d8`. Checker against the recordings plus L2's; free run from each trial's start, recorded inputs only.
+
+### Task 14 (L2): Live — face and lip tricks
+**Lane:** L  **Kind:** live  **Needs:** -  **Review:** yes
+**Owns:** tools/compare/LIVE_NOTES.md (one section), tools/compare/live/ (new drivers), captures/compare/plan7_face_*
+
+- [ ] On Sebastian and Trestles, record each face/lip input from the list above, near the lip and away from it, several trials each: single and double taps of each face button, the two-button pairs, direction + button on the face. Note per trial the state sequence and request id.
+
+### Task 15 (A4): Port the face and lip tricks
+**Lane:** A  **Kind:** port  **Needs:** A3 reviewed  **Review:** no
+**Owns:** per A3 (new family file or the mode-2 arms), with its tests
+**Gate:** as Task 3 with the new states' family, baseline scoreboard-base-plan7b.md
+
+- [ ] Tests: `face_trick_snap_near_lip` (double-tap near the lip enters the snap state on the recorded frame, free-run), `face_tricks_run_without_oracle`.
