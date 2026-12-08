@@ -15,8 +15,8 @@ below; detail goes to `.superpowers/lane/airfix_*.txt`. Static helpers:
 | item | defect? | fix size, file |
 |---|---|---|
 | (a) spin-key starts | yes: play starts no spin in `0xb`/`0xc` | remove the gate: `air.rs:41-63`, `session.rs:610-613`, `flip.rs:339-347`; invert one test |
-| (b) `FUN_004c8070` with `a == 0` | the premise is wrong; one real gap: the axis is zeroed on every call | one line in `flight.rs:714` (and `:747`) |
-| (c) `FUN_004ab790` | not ported; no recording reaches it | none now; a port needs the level-object list |
+| (b) `FUN_004c8070` with `a == 0` | the premise is wrong; one real gap: the axis is zeroed on every call | one line at `flight.rs:715` (and `:748`) |
+| (c) `FUN_004ab790` | no: closed by the live read (nothing in Sebastian's list can be hit), and no recording has code `0xc` | none: return no hit |
 | (d) Trestles `0x59` rider node | no: a recording artefact (state written onto a wipe-out) | none in the engine |
 | (e) `plan6_land_seb_steer` 18484 | no: the recording's wave-row word is wrong | the test loads the row whose tables the recording used |
 | (f) `launch58` with `0x461` | not ported; no recording reaches it | move `flight.rs:658-692` into a helper and call it from `flip.rs:161` |
@@ -98,6 +98,8 @@ fresh presses (the coordinator's summary of the L1 report):
 
 - `0xc`: a spin starts 12/12;
 - `0xb` after the auto-yaw is cleared: it starts 12/12;
+- `0xb` with the auto-yaw still running (`0x1878` = 1, type 4): it starts
+  4/4 (`plan7_spinkeys_seb_bany`, LIVE_NOTES.md on `tricks` `c0ed706`);
 - `0x25`: nothing starts, 12/12;
 - a key held over from `0x25` starts nothing, 6/6.
 
@@ -119,9 +121,11 @@ In every free run the engine is in the recorded state on each press frame
 their S, `plan7_land_seb_12b` frame 47911, does not seed a session
 (`Timeline::from_wave`: "no keyframe gives the recorded starts 0, 65").
 One step from record N gives the start on all 8 of their presses (4 + 4,
-all in `0xb`). On every recorded press, record N's `0x1878` is 0 with
-type 4 left over. No recording has a press while the auto-yaw is still
-running, so the binary's "a fresh press replaces the auto-yaw" is not
+all in `0xb`); on those, record N's `0x1878` is 0 with type 4 left over.
+`plan7_spinkeys_seb_bany` (same S, so one step only) has every press made
+with the auto-yaw running (`0x1878` = 1, type 4 at record N): the game
+starts a spin 4/4 (type 4 -> 0, count 0 -> 1) and so does the one-step
+engine, 4/4. That is the binary's "a fresh press replaces the auto-yaw",
 recorded.
 
 **The smallest fix** (port lane, about 30 lines removed):
@@ -173,8 +177,8 @@ The carried note says `a == 0` "runs the `0x4c8148` tail". It does not.
 bit-equal, *inference* (x·1 + y·0 + z·0 is exact for finite values).
 
 **The gap.** The engine writes the axis only when it sets a rotation
-up. The type-4 early return (`flight.rs:714`) and the `a == 0` return
-(`flight.rs:747`) leave record N's axis where the game has zeroed it.
+up. The type-4 early return (`flight.rs:715`) and the `a == 0` return
+(`flight.rs:748`) leave record N's axis where the game has zeroed it.
 Nothing in the image reads `P+0x1880..0x1888`: no `+0x1880/0x1884/0x1888`
 operand in the export, and no `o+0x34` read in `FUN_004c7e90`. The
 callers discard the returned copy (for example `0x4d4f41` after the
@@ -232,19 +236,36 @@ it skips). After the call, `*(P+0x1a30)+0x314 :=` the result.
 So a hit ends as crash code `0xc`.
 
 **Which beaches have something to hit.** The scripts sit inside the
-beach `.ST2` archives. Scanning the archives' plain text for the script
-keywords: Sebastian, Kirra, Mundaka, Jeffreys and Antarctica hold timed
-`spawn surfing_entity items\cameraman` lines; Trestles and the Wave House
-hold none. Billboards appear on several beaches. Whether billboards or
-cameramen answer `vtbl+0xa8` or carry `+0x15`, and whether the timed
-spawns run in free surf, is not read: *inference* only.
+beach `.ST2` archives. A scan of the archives' plain text finds timed
+spawns of a cameraman entity at Sebastian, Kirra, Mundaka, Jeffreys and
+Antarctica, and none at Trestles or the Wave House; billboards appear on
+several beaches.
 
-**Measured** (`collide.py`, every recording): 92248 consecutive airborne
-pairs, 76 crashes from them (codes 0..7), and **0 with code `0xc`**.
+**Live read (LIVE_REQUEST 1, answered;
+`captures/compare/plan7_levelobj_seb_2.log`, Sebastian free surf).** The
+list holds 23 entries, with `mgr+0x2a0` (current break) 0 and
+`mgr+0x2a8` 0:
 
-**Port.** Nothing to port until a recording or a live read shows a hit.
-`ride.rs:1764` notes `unported:FUN_004ab790` on every airborne frame and
-returns no hit. That matches all recorded play. See LIVE_REQUEST 1.
+- 11 have no object (`+0x1c` = 0); their `+0x18` is 0.
+- 12 have an object of vtable `0x62e6c8`, whose `+0xa8` is `0x41b020`:
+  `mov eax,[ecx+0x70]; shr eax,9; and al,1` (bit 9 of `obj+0x70`, checked
+  with `disasm.py`). 11 of them have `+0x16` and `+0x18` set but bit 9
+  clear (`obj+0x70` = `0x20010103`); the twelfth has bit 9 set
+  (`0x14300`) but `+0x18` clear.
+- `+0x15` is 0 on all 23.
+
+So no entry passes the three tests (`+0x16`, `+0x18`, `vtbl+0xa8`) and
+FUN_004ab790 cannot hit anything there: it always returns 0.
+
+**Measured** (`collide.py`, every recording, at the time of the fix
+round): 92511 consecutive airborne pairs, 76 crashes from them (codes
+0..7), and **0 with code `0xc`**.
+
+**Port: closed.** Return no hit. The live list has no entry that can be
+hit, and no recording has code `0xc`. `ride.rs:1764`'s
+`note("unported:FUN_004ab790")` can become a comment citing this
+section. If a later beach or mode shows an entry with `+0x16`, `+0x18`
+and bit 9 of `obj+0x70` all set, the sphere and mesh tests come back.
 
 ## (d) The Trestles `0x59` rider node at `node2` with no offset
 
@@ -309,10 +330,28 @@ Same check on other files:
 The same scan on `query_sebastian_1` and `plan7_slide_seb_1` gives 0
 records off by more than 0.01.
 
-**Fix:** none in the engine. `air_landing_clean_in_play` /
-`landing_tests.rs:303-307` should load the setup for the row whose tables
-reproduce the record (1 for `steer`). The test's allowance of one
-"contact" miss then drops to 0.
+**What the wrong row does to the Session tests.**
+`slide_launch_sets_landing_ref` (`air/tests.rs:654-692`) free-runs
+`plan6_land_seb_sm2b`, whose word is 0 while the game ran on row 2.
+
+- Its `landing_ref_dir` assert at the launch (`:683`) does not depend on
+  the row: the value is a copy of `0x1934`.
+- Its touchdown check (`:687`, within one record) runs the Session on row
+  0's tables against a game on row 2. The one-record tolerance, put down
+  to S's `wave2`, may be covering the row error, *inference*.
+
+The same holds for any `run_trial` on the eight files.
+
+**Fix:** none in the engine. The fix belongs in `land_trials`
+(`air/tests.rs:498`), so that every test built on it gets the right
+tables. For each file, take the row whose tables reproduce the record's
+`surface_point` (`airfix rows`: steer 1, sm2b 2, and so on) and write it
+into the seed's row word before `Session::from_frame`. *Inference*:
+that the Session takes its row from that word; check `Timeline::from_wave`.
+Then `air_landing_clean_in_play` (`landing_tests.rs:303-307`) loads the
+same row. Its allowance of one "contact" miss should drop to 0, and the
+touchdown tolerance in `slide_launch_sets_landing_ref` should be tried at
+0.
 
 ## (f) `launch58` with `0x461` set
 
@@ -399,11 +438,11 @@ these 44 to `air_landing_clean_in_play` as free runs.
 | figure | inputs from N | inputs from N+1 | script |
 |---|---|---|---|
 | spin starts 0/24 at HEAD, 24/24 gate removed, 0/12 in `0x25` | trial seed (S), then the engine's own state | recorded inputs per tick; the record's start only to score | `check_airfix.py` (`airfix spin`, HEAD and OPEN_SPINS builds) |
-| spin starts 8/8 one-step (`bj3`, `bl3`) | record N | inputs, wave; the record's start to score | `check_airfix.py` (`spin1`) |
+| spin starts 12/12 one-step (`bj3`, `bl3`, `bany`) | record N | inputs, wave; ORACLE-FED only for the step's clip-end reads (World `oracle` = N+1, `airfix.rs` spin); the record's start to score | `check_airfix.py` (`spin1`) |
 | axis 111/111 equal, 5/5 differ | record N | inputs, wave, `wave2`; the query outputs for the step's query (ORACLE-FED only where the step is) | `check_airfix.py` (`airfix axis`) |
-| 0 of 76 airborne crashes are code `0xc` | records only | records only | `collide.py` |
+| 0 of 76 airborne crashes are code `0xc` (92511 pairs) | records only | records only | `collide.py` |
 | 2386 records at node2, 40/40 written runs from `0x54` | records only | records only | `node59.py` |
-| 18484: height 0.064284 (row 0), 0.002843 and crash code 3 (row 1) | record N | inputs, wave, `wave2` | `check_airfix.py` (`airfix contact`) |
+| 18484: height 0.064284 (row 0), 0.002843 and crash code 3 (row 1) | record N | inputs, wave, `wave2`; ORACLE-FED only for the step's clip-end reads (World `oracle` = N+1, `airfix.rs` contact) | `check_airfix.py` (`airfix contact`) |
 | wrong row word on 8 `plan6_land_*` files | records only | records only | `check_airfix.py` (`airfix rows`, 1 record in 25) |
 | slide 44/44 free run | trial seed | recorded inputs; the record to score | `check_airfix.py` (`airfix slide`) |
 
@@ -416,6 +455,12 @@ these 44 to `air_landing_clean_in_play` as free runs.
 - **LIVE_NOTES.md (plan 6).** "start no spin in 0x25/0xc/0x12/0xb" holds
   only for keys that went down outside `0xb`/`0xc`. Plan 7's L1 report
   measures starts in `0xc` and `0xb`.
+- **LIVE_NOTES.md (plan 7 L1, first version).** "In 0xb the type-4
+  auto-yaw blocks it until cleared" was a driver artefact: the driver
+  waited for `0x1878` to clear and so never pressed while it was set. The
+  binary has no `0x1878` test before the start (`0x4d64e6..0x4d6587`),
+  and `plan7_spinkeys_seb_bany` starts 4/4 with it set. Corrected on
+  `tricks` at `c0ed706`.
 - **AIR.md 6.2.** "`a` == 0 sets nothing": add that the prologue
   `0x4c8073..0x4c8097` zeroes the axis `0x1880` on every call. Plan 6's
   carried "`a == 0` runs the `0x4c8148` tail" is wrong: `0x4c8148` is
@@ -429,7 +474,7 @@ these 44 to `air_landing_clean_in_play` as free runs.
   see (a).
 - **`landing_tests.rs:303`.** "the engine's height stays above 0.05" is
   caused by the recording's wave-row word, not the query: see (e).
-- **`air/tests.rs:487` (`land_trials`).** Besides `wave2`, the write-back
+- **`air/tests.rs:498` (`land_trials`).** Besides `wave2`, the write-back
   leaves the row word at S's 0 while the game runs on row 1 or 2's tables,
   on the eight files listed in (e).
 - **TAKEOFF.md 5.4 item 12.** `FUN_004ab790` itself raises the crash first,
@@ -438,10 +483,9 @@ these 44 to `air_landing_clean_in_play` as free runs.
 
 ## Live requests
 
-1. `*(0x6e8d60)+0x29c` at Sebastian in free surf, after 2 minutes. For
-   each entry, give `+0xc`, `+0x15`, `+0x16`, `+0x18` and the
-   object's vtable `+0xa8` answer (or its vtable address). Output: one
-   line per entry. This settles whether (c) can hit anything in play.
-2. Optional: N pressed in `0xb` while `0x1878` = 1 with type 4. The
-   binary predicts a start (type 0, count 1). This needs a launch whose
-   auto-yaw outlives the `0x12` -> `0xb` hand-over.
+Both are answered.
+
+1. The level-object list at Sebastian (`plan7_levelobj_seb_2.log`): no
+   entry can be hit; see (c).
+2. A press in `0xb` with the auto-yaw running (`plan7_spinkeys_seb_bany`):
+   the spin starts 4/4; see (a).

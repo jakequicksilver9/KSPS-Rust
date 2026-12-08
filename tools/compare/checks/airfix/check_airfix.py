@@ -5,7 +5,7 @@ as committed (HEAD) and with the fix of item (a) applied to the copy
 (OPEN_SPINS=1). Then runs, on the recordings found through dataroot:
 
   (a) spin   free runs of plan7_spinkeys_seb_{c,25,b3} (+ one-step on
-             {bj3,bl3}, whose S cannot seed a session) at HEAD and opened
+             {bj3,bl3,bany}, whose S cannot seed a session) at HEAD and opened
   (b) axis   one step into each first 0x12 pass: the rotation axis
   (c) collide.py: airborne crashes with code 0xc in every recording
   (d) node59.py: the rider node in 0x59 (no step)
@@ -93,7 +93,7 @@ def main():
             run(exe, ["spin", game, c(n + ".snap"), c(n + ".log")], "spin_" + tag, out)
             out[before:] = ["[%s] %s" % (tag, x) for x in out[before:] if not x.startswith("spin1")
                             and (tag == "HEAD" or "differed" not in x)]
-    for f in ("bj3", "bl3"):
+    for f in ("bj3", "bl3", "bany"):
         n = "plan7_spinkeys_seb_%s" % f
         before = len(out)
         run(head, ["spin", game, c(n + ".snap"), c(n + ".log")], "spin1", out)
