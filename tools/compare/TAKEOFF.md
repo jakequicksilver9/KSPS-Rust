@@ -585,9 +585,11 @@ write nothing the rider's motion uses):
    `floor <= 0x1930` or (the body is within 5 of marker `0x15`, squared
    distance < 25, and `v · A < 0`). `floor` is -5.5 when the break is
    active with the break mode 4 or 5, else 0. If it holds,
-   `0x1930 -= h` and `FUN_004cd410` decides: the body is past marker
-   `0xd` along the direction marker `0xd` -> marker `0xe` (dot > 0) to stay
-   in `0xe`. Otherwise (either test failing) state `0xf`, the impulse
+   `0x1930 -= h` and `FUN_004cd410` decides: when the body is past marker
+   `0xd` along the direction marker `0xd` -> marker `0xe` (dot > 0) the
+   call returns true and the state becomes `0xf` (call `0x4d089d`; `JZ
+   0x4d411f`, stay, is taken when false; true falls to `0x4d08aa`, state
+   `0xf`). Otherwise (either test failing) the state also becomes `0xf`, the impulse
    `-2 · (0,0,1) · mass`, steer_mode `0xd14 := 0`.
 5. done is set.
 

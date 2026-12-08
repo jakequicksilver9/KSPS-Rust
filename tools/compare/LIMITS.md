@@ -456,11 +456,11 @@ cases):
 |---|---|---|
 | 8 | crash test, zone `0xf`/`0x10` | from `0x4a`, `0x3d`, `0x53` |
 | 9 | the backward timer (`0x53`) | 9 times |
-| `0xc` | crash test zone 0, the wave's end (`rw_life - rw_clock < 2.5`), or behind marker `0x2f` | from `0x4a`, `0x3d` in zone `0xa` |
+| `0xc` | crash test zone 0, the wave's end (`rw_life - rw_clock < 2.5`), or behind marker `0x2f`; also state `0x56` (`0x4d00ac`) | from `0x4a`, `0x3d` in zone `0xa` |
 | `0xd`, `0xe`, `0xf` | `FUN_004b1830` (zone 1, upside down in zones 1/`0xf`/9/`0x10`) | from `0x1c`, `0x32` in zones 1 and 9 |
 | `0x11`, `0x12` | tube balance and tube normal | `0x12` from `0x4e`/`0x4c` |
-| `0xb` | not traced | once, from the paddle (mode 4) in takeoff_sebastian_1 |
-| `0x13`, `0x14` | not traced | never |
+| `0xb` | the prone tail (EXTRA.md 1; zone 5 or `0xc`) | once, from the paddle (mode 4) in takeoff_sebastian_1 |
+| `0x13`, `0x14` | the F-turn spin crash: `0x2a` code `0x13 + (P+0x1dc != 0)` at `0x4d132b`; `0x29` code `0x14 - (P+0x1dc != 0)` at `0x4d14b0` (call `0x4d14c2`); both when `turned_abs > 14.451326` (`[0x6330e4] * [0x6338f4]`, tested at `0x4d1314` / `0x4d1499`); `0x2b`/`0x2c` the same (calls returning to `0x4d1753` / `0x4d163b`) | never |
 
 **Every code leads to state `0x54`, mode 3.** After the wipe-out every code
 leads to state 4 (section 4).

@@ -55,6 +55,12 @@ record N's.
 | standing, turning, coasting (0x4a, 0x1c, 0x3d, 0x32); board update | RIDER_STEP.md: 2 The state machine, 3 Board update, 5 One riding frame |
 | bog, duck dive, tube, wipe-out, respawn | LIMITS.md: 2 The state handlers, 3 The wipe-out, 4 The respawn |
 | prone, paddling, stand-up, jump, the animation controller | TAKEOFF.md: 2 The prone handler, 3 The hidden timer, 5 Mode 2 on the way up |
+| mode 5 (J-turn, `0x23`, `0x1d`, `0x3e`, `0x2f`) | JTURN.md 1-2 |
+| the F-turn `0x29`, `0x2a`, `0x30`; the rail grab `0x2b`, `0x2c` | FTURN.md 2 The handlers, 3 Entries, 4 Exits |
+| the settle state `0x23` and the mode-6 arms | SETTLE.md 2 The mode-5 handler, 3 The mode-6 arms |
+| the duck dive `0x07`, the late take-off `0x56`, `0x2b`/`0x2c` differences | EXTRA.md 1, 2, 3 |
+| crash codes: which state raises which | LIMITS.md 3.1 |
+| the F-release jump test (`0xe`) | TAKEOFF.md 5.3 |
 | reads outside the snapshot | RIDER_STEP.md 4, LIMITS.md 5, TAKEOFF.md 7 (each "ORACLE-FED") |
 | worked examples and verification | section "Verification and worked examples" of each of the three |
 | how a session starts, seed, default controls | SESSION_START.md: 1, 3, 4 |

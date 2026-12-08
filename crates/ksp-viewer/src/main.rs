@@ -1426,6 +1426,10 @@ impl Smoothed {
 /// the thirteen, then seven, this viewer had guessed at.
 const CAM_BACK: f32 = 5.8;
 
+/// How fast (1/s) the look point eases onto the rider during a wipe-out.
+/// A viewer choice: the game's wipe-out camera is not ported.
+const WIPE_LOOK_RATE: f32 = 3.0;
+
 /// How high above the rider it sits. `FUN_004e0f60` writes `DAT_006e2434`
 /// from `DAT_0066a108` = 1.0 on every camera reset. A static initialiser puts
 /// 1.6 there first, which the reset overwrites.
@@ -1531,6 +1535,10 @@ struct View {
     chase_dir: Vec3,
     /// The in-ride camera's position filter, `FUN_004df3e0`'s state.
     cam_pos: Smoothed,
+    /// The chase camera's look-at point during a wipe-out, eased
+    /// exponentially. Used only in proportion to the wipe-out focus weight:
+    /// the in-ride camera looks straight at the board.
+    cam_look: Option<Vec3>,
     /// Whether this beach breaks right, which flips the camera's yaw.
     cam_breaks_right: bool,
     /// The beach's camera distance scale and spring rate: BEACHDATA columns
@@ -1571,6 +1579,7 @@ impl Default for View {
             chase: std::env::var_os("KSP_ORBIT").is_none(),
             chase_dir: Vec3::ZERO,
             cam_pos: Smoothed::default(),
+            cam_look: None,
             cam_breaks_right: true,
             // Bells' own columns, until a beach says otherwise.
             cam_columns: (1.0 * 0.97, 1.15 * 0.667 * 1.1),
@@ -2813,20 +2822,34 @@ fn orbit(
             }
             None => (target.translation, 0.0),
         };
-        let eye_want = focus_at
+        // The eye always hangs off the board, which floats and moves
+        // smoothly: hanging it off the tumbling rider node (20 to 50 units
+        // away, under the water) drove the underdamped spring into overshoot
+        // and put the eye inside the wave.
+        let board_at = target.translation;
+        let eye_want = board_at
             + Vec3::Y * (cam_lift * 2.0)
             + orbit * offset
             + Vec3::Y * (view.pitch.clamp(-0.4, 1.2) * 3.0);
-        let look = focus_at;
         for mut transform in &mut camera {
-            let eye = if transform.translation.distance(eye_want) > 40.0 {
-                // Nowhere near it, which is the first frame: snap, as the
-                // engine's own snap byte does.
+            let snap = transform.translation.distance(eye_want) > 40.0;
+            let eye = if snap {
+                // Nowhere near it, which is the first frame or a respawn:
+                // snap, as the engine's own snap byte does.
                 view.cam_pos = Smoothed::default();
                 eye_want
             } else {
-                view.cam_pos.step(eye_want, time.delta_secs(), spring * (1.0 + 3.0 * cam_lift))
+                view.cam_pos.step(eye_want, time.delta_secs(), spring)
             };
+            // During a wipe-out only the look turns toward the rider, eased
+            // exponentially (no overshoot) so it cannot whip.
+            let k = 1.0 - (-WIPE_LOOK_RATE * time.delta_secs()).exp();
+            let eased = match view.cam_look {
+                Some(prev) if !snap => prev.lerp(focus_at, k),
+                _ => focus_at,
+            };
+            view.cam_look = Some(eased);
+            let look = board_at.lerp(eased, cam_lift);
             transform.translation = eye;
             transform.look_at(look, Vec3::Y);
         }

@@ -745,6 +745,15 @@ impl Sim<'_> {
                 }
                 continue;
             }
+            if self.mode() == 5 {
+                // FUN_004d6f30 dispatches mode 5 to FUN_004ce8a0 (jturn.rs):
+                // its own prologue, not FUN_004cf580's.
+                self.mode5();
+                if self.done {
+                    break;
+                }
+                continue;
+            }
             if self.prologue() {
                 break;
             }
@@ -844,7 +853,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004cd180`.
-    fn bucket(x: f32) -> i32 {
+    pub(super) fn bucket(x: f32) -> i32 {
         if x > 0.0 {
             if x < 0.25 {
                 1
@@ -865,7 +874,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004cd220`: the lean step.
-    fn lean_step(&self) -> i32 {
+    pub(super) fn lean_step(&self) -> i32 {
         let v = self.f(p::LEAN) / (deg() * self.f(p::LEAN_MAX)) * 9.0;
         let v = if v > 0.0 { v + 1.0 } else { v - 1.0 };
         let i = if v.is_finite() {
@@ -904,7 +913,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004cd8c0`: classify the input (`0x4cd8c0..0x4cdb26`).
-    fn classify(&mut self) {
+    pub(super) fn classify(&mut self) {
         let zone_now = self.u(p::CLASS_ZONE);
         self.set_u(p::CLASS_ZONE_PREV, zone_now);
         let zone = self.zone();
@@ -971,8 +980,6 @@ impl Sim<'_> {
         if self.held(BTN_J) {
             self.set_u(p::STATE, 0x23);
             self.set_u(p::MODE, 5);
-            note("unported:chain to 0x23");
-            self.done = true;
             return;
         }
         if rb(&self.pl, p::B1913) == 0 && self.sx == 0.0 {
@@ -1398,6 +1405,11 @@ impl Sim<'_> {
         } else {
             wb(&mut self.pl, p::OK2, 0);
         }
+        // State 7: the point's y may not exceed the RK4 y
+        // (`0x4b4b2e..0x4b4b4e`, EXTRA.md 1.5 item 6).
+        if state == 7 && local[1] > pos[1] {
+            local[1] = pos[1];
+        }
 
         // The node mirror (the board node is rebuilt from the body below),
         // the direct position write, then the lean.
@@ -1769,13 +1781,25 @@ impl Sim<'_> {
         let mut l74 = 1.0f32;
         let mut l60 = 1.0f32;
         let bl = zone == 0xa || (zone == 9 && !self.marker28_below());
-        if mode == 4 {
+        if state == 7 {
+            // The duck dive (`0x4b3297`/`0x4b3328`, before the mode-4 test;
+            // EXTRA.md 1.5 item 4): `mom += 4 h f`, its part along `f` capped
+            // at 4; no keel, no drag. The force is not integrated.
+            use super::takeoff::{DUCK_CAP, DUCK_PUSH};
+            let fl = rv(&self.pl, p::FORWARD_LOCAL);
+            let mut mo = add(self.momentum(), mul(fl, DUCK_PUSH * h));
+            let d = dot(mo, fl);
+            if d > DUCK_CAP {
+                mo = add(mo, mul(fl, DUCK_CAP - d));
+            }
+            wv(&mut self.bd, b::MOMENTUM, mo);
+            l74 = 0.0;
+            l60 = 0.0;
+        } else if mode == 4 {
             // `0x668310`, `0x668314`: 5, doubled when `bl` (TAKEOFF.md 4).
             let k = if bl { 10.0 } else { 5.0 };
             l74 = k;
             l60 = k;
-        } else if state == 7 {
-            note("unported:state-7 keel");
         } else if state == 0x57 || zone == 7 {
             note("unported:zone-7 keel");
         } else if bl {
@@ -2318,7 +2342,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x23, 0x4e, 0x12] {
+        for state in [0x25, 0x4e, 0x12] {
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);

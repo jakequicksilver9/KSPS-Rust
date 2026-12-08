@@ -1,6 +1,8 @@
 //! Paddling and the take-off: prone (`0x4`, `0x5`), paddling (`0x6`), the
-//! stand-up (`0x2`) and the F-release jump (`0xe`), as
-//! `tools/compare/TAKEOFF.md` reads them out of `kspsOLD.exe`.
+//! duck dive (`0x7`), the stand-up (`0x2`), the late take-off (`0x56`) and
+//! the F-release jump (`0xe`), as `tools/compare/TAKEOFF.md` and
+//! `tools/compare/EXTRA.md` (sections 1 and 2) read them out of
+//! `kspsOLD.exe`.
 //!
 //! These are more arms of the one frame `ride.rs` steps (`Sim`): the mode-4
 //! handler `FUN_004cdd00` replaces the riding prologue while prone; the
@@ -24,8 +26,13 @@
 //!   jump's board update; without record N+1 the ported settle
 //!   (`Sim::settle`, the routine the wipe-out uses) runs instead.
 //!
-//! Not ported (counted as `unported:`): states `0x3` (no recording), `0x7`
-//! (the G branch; its session gate), `0x56`, `0xf`; the zone-9 stand clip;
+//! The duck dive's wave call (EXTRA.md 1.4) asks for the wave restart; the
+//! session's clock gate decides it ([`hold_restart_gate`], default open,
+//! as in every recording), and [`take_wave_call`] tells the session that
+//! the step respawned the rider for a restart.
+//!
+//! Not ported (counted as `unported:`): states `0x3` (no recording), `0xf`;
+//! the duck dive's +5 s and clock freeze (EXTRA.md 1.7, 5); the zone-9 stand clip;
 //! in `0xe` the surface correction (step 6 of `FUN_004b50e0`), its query
 //! variant `FUN_005c25d0` (the main query stands in), the collision test
 //! `FUN_004ab790` and the marker-`0x15` exit.
@@ -34,21 +41,22 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::limits::{Fallback, Track};
+use super::limits::q::{SETTLE_CLOCK, SETTLE_TIME};
+use super::limits::{Fallback, Track, quat_rows, rows_quat};
 use super::ride::{
     BTN_F, BTN_G, BTN_J, Sim, V, add, dot, mul, normalize, note, p, rb, rf, rv, sub, wb, wf,
 };
 use super::step::{Family, Handler};
 
 /// The states this module adds to the step.
-pub const STATES: [u32; 5] = [4, 5, 6, 2, 0xe];
+pub const STATES: [u32; 7] = [4, 5, 6, 7, 2, 0xe, 0x56];
 
 /// This module's row of the state-family table ([`super::step::FAMILIES`]).
-/// `4`, `5`, `6` are mode 4's: the prone handler runs them.
+/// `4`, `5`, `6`, `7` are mode 4's: the prone handler runs them.
 pub const FAMILY: Family = Family {
     name: "takeoff",
     states: &STATES,
-    by_mode: &[4, 5, 6],
+    by_mode: &[4, 5, 6, 7],
     chain_only: &[],
     oracle_reads: ORACLE_READS,
     chain,
@@ -59,10 +67,47 @@ fn chain(state: u32) -> Option<Handler> {
     let h: Handler = match state {
         2 => |s| s.standup(),
         0xe => |s| s.jump_state(),
+        0x56 => |s| s.late_takeoff(),
         _ => return None,
     };
     Some(h)
 }
+
+thread_local! {
+    static RESTART_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static WAVE_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The wave restart's gate for the duck dive's wave call (`FUN_005be040`,
+/// `0x5be040..0x5be060`: infinite session time, or `[0x71c080] -
+/// [0x71c07c] >= 0`; `Timeline::next_wave`'s `life_end`). Not in the
+/// snapshot: replay takes it open (every recorded call restarted the
+/// wave, EXTRA.md 1.4); a session holds its timeline's gate here before
+/// each step. Held until changed.
+pub fn hold_restart_gate(open: bool) {
+    RESTART_GATE.with(|c| c.set(open));
+}
+
+/// Whether the last step's duck dive made the wave call with the gate open
+/// and respawned the rider (EXTRA.md 1.4): the session then starts the next
+/// wave and runs the frame again on it, as after a wipe-out's respawn.
+/// Reset by the call.
+pub fn take_wave_call() -> bool {
+    WAVE_CALL.with(|c| c.replace(false))
+}
+
+/// `0x669f1c`: how long the duck holds clip `0xf8` before it comes up.
+const DUCK_HOLD: f32 = 1.0;
+/// `0x62e478`: the share of clip `0xf9` after which the wave is called.
+const DUCK_CALL: f32 = 0.6;
+/// `0x6682bc`, `0x6682b8`: the duck's swim push and its cap along
+/// `forward_local` (ride.rs `forces`).
+pub(super) const DUCK_PUSH: f32 = 4.0;
+pub(super) const DUCK_CAP: f32 = 4.0;
+/// `0x632f84`: the game slerp's dead zone.
+const SLERP_DEAD: f32 = 0.999999;
+/// `0x632f80`: below this angle the slerp returns its start.
+const SLERP_MIN_ANGLE: f32 = 1e-7;
 
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.
@@ -112,8 +157,8 @@ pub(super) mod t {
     pub const P194C: usize = 0x194c;
     pub const JUMP_STICK: usize = 0x1954;
     pub const JUMP_HOLD: usize = 0x1958;
-    pub const P1960: usize = 0x1960;
-    pub const P1964: usize = 0x1964;
+    /// f32: the duck dive's hold timer (`prone_g_timer`).
+    pub const PRONE_G_TIMER: usize = 0x195c;
     pub const STAND_INDEX: usize = 0x19cc;
     /// `P+0x54..0x68`: the stand clips.
     pub const STAND_CLIPS: usize = 0x54;
@@ -584,6 +629,7 @@ impl Sim<'_> {
                 self.done = true;
             }
             5 | 6 => self.paddle(st, entry, upside),
+            7 => self.duck_dive(entry),
             other => {
                 note(&format!("unported:prone state {other:#x}"));
                 self.done = true;
@@ -628,8 +674,8 @@ impl Sim<'_> {
                 self.set_f(p::THRUST, 0.0);
             }
         } else if bl && self.held(BTN_G) && fwd[2] > COS45 {
-            // Single player: the session gate holds.
-            note("unported:prone state 7");
+            // Single player: the session gate holds (EXTRA.md 1.2 item 4,
+            // *inference*). The state-7 arm first runs next frame.
             self.set_u(p::STATE, 7);
         } else {
             if self.sx != 0.0 {
@@ -699,6 +745,102 @@ impl Sim<'_> {
             d = 0.0;
         }
         d / v
+    }
+
+    /// State 7 (`0x4ce5c7`): the duck dive (EXTRA.md 1.3, 1.4). No turn,
+    /// no push, no crash test; the settle on the body ends every pass.
+    fn duck_dive(&mut self, entry: bool) {
+        if entry {
+            self.set_f(t::PRONE_G_TIMER, 0.0);
+            self.set_clip(0xf7, 0.3, false);
+            self.set_clip2(0x51);
+            // The camera `P+0x1a44` (vtable `+0x310` clears its wave-call
+            // byte `+0x2a0`) is not in the snapshot.
+            wb(&mut self.pl, super::limits::q::PELVIS_IN_AIR, 0);
+            self.set_f(SETTLE_TIME, 0.5);
+            self.set_f(SETTLE_CLOCK, 0.0);
+            // TODO(EXTRA.md section 5): the +5 s penalty on the session
+            // clock (single player), and the clock freeze while in state 7.
+        }
+        wb(&mut self.pl, p::B15D8, 0);
+        self.set_u(p::BASE_STATE, 7);
+        self.done = true;
+        let clip = self.clip_id();
+        if self.clip_finished(Fallback::ClipChanged) {
+            if clip == 0xf7 {
+                self.set_clip(0xf8, 0.3, true);
+                self.set_clip2(0x52);
+            } else if clip == 0xf9 {
+                // The clip-end exit (`0x4ce6c3..0x4ce709`): state 5 runs in
+                // this frame without its entry.
+                self.set_u(p::STATE, 5);
+                self.set_u(p::BASE_STATE, 5);
+                self.set_clip(0xff, 0.3, false);
+                self.set_clip2(0x59);
+                self.done = false;
+            }
+        } else {
+            let timer = self.f(t::PRONE_G_TIMER);
+            if timer >= DUCK_HOLD && clip == 0xf8 {
+                self.set_clip(0xf9, 0.3, false);
+                self.set_clip2(0x53);
+            } else if clip == 0xf8 {
+                self.set_f(t::PRONE_G_TIMER, timer + self.h);
+            } else if clip == 0xf9 && self.clip_fraction() > DUCK_CALL {
+                // The wave call (`0x4ce77a`). Its camera byte `+0x2a0` is
+                // not in the snapshot: a call with the gate shut changes
+                // nothing (the restart does nothing, and the session clock
+                // does not move in state 7), so calling again on later
+                // passes is the same as the byte's once (*inference*).
+                // Player 2 of a split screen (`FUN_004db4b0`) is not ported.
+                if RESTART_GATE.with(|c| c.get()) {
+                    // FUN_005bdfd0(1) -> FUN_005be040: the next wave, whose
+                    // start hook respawns the rider (FUN_004b0110,
+                    // FUN_004cbf80, the h = 0 update: state 5's entry).
+                    // `world.wave` is record N+1's, the restarted wave's;
+                    // in play the session starts it and runs the frame
+                    // again ([`take_wave_call`]).
+                    WAVE_CALL.with(|c| c.set(true));
+                    self.respawn();
+                    self.done = true;
+                }
+            }
+        }
+        // FUN_004d5bc0(1, h, 1): the settle on the body (EXTRA.md 1.6).
+        let rows = self.duck_settle(self.rows());
+        self.set_rows(rows);
+    }
+
+    /// `FUN_004cd020`: channel 0's `t / dur`; 1 when `dur` is 0 or there is
+    /// no controller.
+    fn clip_fraction(&self) -> f32 {
+        match self.track {
+            Some(tr) if tr.end != 0.0 => tr.time / tr.end,
+            _ => 1.0,
+        }
+    }
+
+    /// `FUN_004d5bc0(1, h, 1)` with the game's slerp `FUN_0049ef10`
+    /// (EXTRA.md 1.6): `settle_clock := min(settle_clock + h, settle_time)`;
+    /// the rows turn toward `[t x f', t, f']`, `t` the world up and `f'`
+    /// row 2 less its up part, by `clock / time`. Used by the duck dive
+    /// only. It is [`Sim::settle`]`(true, ..)` (limits.rs) but for the slerp:
+    /// this one needs the game's dead zone and acos table, which limits.rs's
+    /// plain slerp lacks, so the routine stays separate until the two
+    /// slerps are unified (the quaternion conversions are limits.rs's).
+    fn duck_settle(&mut self, r: [V; 3]) -> [V; 3] {
+        let mut clock = self.f(SETTLE_CLOCK) + self.h;
+        let time = self.f(SETTLE_TIME);
+        if clock >= time {
+            clock = time;
+        }
+        self.set_f(SETTLE_CLOCK, clock);
+        let up: V = [0.0, 1.0, 0.0];
+        let f = r[2];
+        let fp = normalize(sub(f, mul(up, dot(f, up))));
+        let target = [super::ride::cross(up, fp), up, fp];
+        let u = if time > 0.0 { clock / time } else { 1.0 };
+        quat_rows(slerp_game(rows_quat(r), rows_quat(target), u))
     }
 
     /// The take-off (`0x4cde9f..`, `0x4ce25f..`; TAKEOFF.md 2.1). The score
@@ -862,8 +1004,8 @@ impl Sim<'_> {
         self.set_clip(0xe0, 0.3, false);
         self.set_clip2(0x3a);
         self.set_f(t::JUMP_STICK, 0.0);
-        self.set_f(t::P1960, 0.0);
-        self.set_f(t::P1964, 1.0);
+        self.set_f(SETTLE_CLOCK, 0.0);
+        self.set_f(SETTLE_TIME, 1.0);
         wb(&mut self.pl, B15B0, 1);
     }
 
@@ -904,8 +1046,10 @@ impl Sim<'_> {
             return;
         }
         if rb(&self.pl, t::LATE) != 0 && (self.takeoff_ratio() * 3.0) as i32 >= LATE_CLASS {
-            note("unported:chain to 0x56");
+            // `0x4cffe5`, then done := 0 (`0x4cffec`): the mode-2 handler
+            // runs again in this frame, now in `0x56` (EXTRA.md 2.1).
             self.set_u(p::STATE, 0x56);
+            self.done = false;
             return;
         }
         // `FUN_004f10a0(P+0xe2c)` (not read); the score call has no effect
@@ -916,6 +1060,28 @@ impl Sim<'_> {
         let c = self.stand_clip();
         self.set_clip(c, 0.3, true);
         self.set_clip2(0);
+    }
+
+    /// State `0x56` (`0x4d0059`): the late take-off (EXTRA.md 2.2). No
+    /// turn, no push, no input read; clip `0x151`'s end crashes with code
+    /// `0xc` and the wipe-out runs in this frame.
+    pub(super) fn late_takeoff(&mut self) {
+        if self.u(p::BASE_STATE) != 0x56 {
+            self.set_clip(0x151, 0.3, false);
+            self.set_clip2(0x84);
+            self.set_u(p::BASE_STATE, 0x56);
+        }
+        self.done = true;
+        if self.clip_finished(Fallback::StateLeft(0x56)) {
+            // FUN_004b0520(0xc, 0); the sound `0xa` has no effect on the
+            // rider. done := 0 (`0x4d14e4`): the chain goes on in mode 3.
+            // Row 0xc launches (clips[7] = 134): steer_mode 8, and the board
+            // update returns before the node mirror, as for the other callers.
+            if self.crash(0xc) {
+                self.node_kept = true;
+            }
+            self.done = false;
+        }
     }
 
     /// `FUN_004db360`: the stand clip after the take-off.
@@ -952,8 +1118,7 @@ impl Sim<'_> {
             self.set_clip2(0);
         }
         if self.held(BTN_J) {
-            // Chains into mode 5 (no done).
-            note("unported:chain to 0x23 (jump)");
+            // Chains into mode 5 (no done): 0x23, the jturn family's.
             self.set_u(p::STATE, 0x23);
             self.set_u(p::MODE, 5);
             return;
@@ -1151,6 +1316,41 @@ impl Sim<'_> {
         // with code 0xc) is not read.
         note("unported:0xe collision test FUN_004ab790");
     }
+}
+
+/// `FUN_0049ef10`, the game's slerp of unit quaternions `(w, x, y, z)`
+/// (EXTRA.md 1.6): the start unchanged when the dot exceeds 0.999999
+/// (compared before the sign flip; the game sums it on the x87 stack in
+/// the order 0, 3, 2, 1, so f64 here); the angle from the table
+/// `0x6d21c8` (`FUN_004a35a0`: `acos(i / 8192 - 1)`, `i = 0..0x4000`) at
+/// `i = trunc((|d| + 1) 8192)`; the start again below 1e-7; the result
+/// renormalised. limits.rs's `slerp` differs (no dead zone, `acos`); it is
+/// left for a later plan.
+pub(super) fn slerp_game(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
+    let wide = |i: usize| f64::from(a[i]) * f64::from(b[i]);
+    // f64 departs from the 24-bit x87 model on purpose: measured, 1 of 298
+    // 0x7 frames needs the wide dot to hit the dead zone as the game did.
+    let d64 = ((wide(0) + wide(3)) + wide(2)) + wide(1);
+    if d64 > f64::from(SLERP_DEAD) {
+        return a;
+    }
+    let mut b = b;
+    let mut d = d64 as f32;
+    if d < 0.0 {
+        b = b.map(|c| -c);
+        d = -d;
+    }
+    // 0x49f0a7: f32, per the 24-bit x87 model (WAVE_QUERY.md).
+    let i = ((d.min(1.0) + 1.0) * 8192.0) as i32;
+    let th = (i as f32 / 8192.0 - 1.0).acos();
+    if th.abs() < SLERP_MIN_ANGLE {
+        return a;
+    }
+    let s = th.sin();
+    let (k0, k1) = (((1.0 - u) * th).sin() / s, (u * th).sin() / s);
+    let r = [0, 1, 2, 3].map(|i| k0 * a[i] + k1 * b[i]);
+    let l = r.iter().map(|c| c * c).sum::<f32>().sqrt();
+    r.map(|c| c / l)
 }
 
 /// `P+0x210`, the clip id.

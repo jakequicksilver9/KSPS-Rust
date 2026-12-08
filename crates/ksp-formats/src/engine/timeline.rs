@@ -978,9 +978,15 @@ impl Timeline {
         }
     }
 
-    fn life_end(&mut self) -> bool {
+    /// The restart's gate (`FUN_005be040`, `0x5be040..0x5be060`): infinite
+    /// session time, or `[0x71c080] - [0x71c07c]` not below 0.
+    pub fn restart_allowed(&self) -> bool {
         // 0x5be055: fcomp 0; test ah, 5; jnp ret -- returns only when T < 0.
-        if self.infinite || !(self.remaining < 0.0) {
+        self.infinite || !(self.remaining < 0.0)
+    }
+
+    fn life_end(&mut self) -> bool {
+        if self.restart_allowed() {
             let n = self.rows.len().max(1) as u32;
             self.wave = (self.wave + 1) % n;
             self.wave_start();

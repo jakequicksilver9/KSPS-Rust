@@ -95,9 +95,10 @@ In order:
 
 - `FUN_004d6110(0)`; `0x38 := mode`, with resets when the mode changed.
 - `0x15b0 := 1`; `FUN_004b2250(M)`.
-- Zone-`0xe` (barrel) entries and exits gated on F and on
-  `dot(body velocity, P+0xe0c) > -1.1`: `0xe -> 0xf`, `-> 0xe`. Not reached in
-  `fm_ride`.
+- State-`0xe` (barrel) entries and exits gated on F and on
+  `dot(body velocity, P+0xe0c) > -1.1`: `0xe -> 0xf`, `-> 0xe` (it loads
+  `[ESI+0x2c]` at `0x4cf93f` and compares with `0xe` at `0x4cf946`; part of
+  the jump test below). Not reached in `fm_ride`.
 - `FUN_004cf440`: trick requests, only with `0x1827` set (state `0x2e`,
   `0x5f`). State `0x47` with trick `0x15` goes to `0x48`.
 - `FUN_004cdc80`: when not airborne and zone `0xdb4` is one of 7, `0x10`, 8,
@@ -111,8 +112,12 @@ In order:
 - `0x1a04` set: state `0x24`, mode 2.
 - **Jump test** (`0x4cf7b7`, `0x4cf9e8`; read in Task 5, not ported): on an
   F release (F changed and F not held), with G and J not held,
-  `0x15d8 == 0` and the state not 2 or `0x57`, plus flags not decoded
-  (`bl`, `cl`, `[esp+0x1b]`), the state becomes `0xe`. Seen on 26
+  `0x15d8 == 0` and the state not 2 or `0x57`, plus the flags decoded in
+  TAKEOFF.md 5.3 (`bl` at `0x4cf79a`, `[esp+0x1b]` at `0x4cf933`, `cl` =
+  `FUN_004b2250` at `0x4cf737`), the state becomes `0xe`. The jump test
+  (`0x4cf7b7..0x4cfab6`) runs before `FUN_004cf440` (`0x4cfb05`),
+  `FUN_004cdc80` (`0x4cfd39`), the upside-down test (`0x4cfdd7`) and the
+  `0x1a04` test (`0x4cfde4`). Seen on 26
   `0x4a` pairs of the coverage trials.
 - `FUN_004d9790` (zone 9).
 - `rw_life - rw_clock < 2.5`: crash, code `0xc` (the wave ends).
@@ -239,7 +244,7 @@ bucket(`0x15c8`) < 0:
 
 `0x2e` (`0x4d1c50`, any other class) was not read. `0x2f`, `0x23`, `0x1d`,
 `0x3e`, `0x4c` and `0x4e` have no arm in this table (they fall to the
-return at `0x4d30ce`): they belong to the other mode's handler.
+return at `0x4d30ce`): they belong to mode 5's handler, `FUN_004ce8a0`.
 
 ### States `0x1c` (`0x4d3c94`) and `0x3d` (`0x4d3b92`): turning
 
@@ -260,7 +265,7 @@ base_state `:=` the state. Transitions, in order:
    `0x669f2c`/`0x669f34`, both 0.5); and if class_changed `0x15c0` is set:
    -> `0x32`.
 
-Then **whatever the outcome of 2-5**: steer cache (`0x15c8`, `0x15cc` from
+Then **whatever the outcome of 1-5** (the J exit of 1 jumps to this tail: `0x1c` `0x4d3cbe` -> `0x4d405d`; `0x3d` `0x4d3bbc` -> `0x4d3c64`): steer cache (`0x15c8`, `0x15cc` from
 this frame's stick), turn(5 for `0x1c` / 4 for `0x3d`, `0x15cc`, h, 4.5),
 frame done. So a frame can end in `0x32` with the turn already applied, and
 the next frame's `0x32` re-picks.
@@ -336,6 +341,7 @@ runs them.
      - grounded;
      - mode is not 1, 3 or 4;
      - state is not `0xe`, 7, `0x57` or 2.
+     - The crash test is also skipped in state 7 (`0x4b2cc8`).
    - **Quantities.**
      - `dz = normalize(z - (z.n) n)`, where `z = (0,0,1)`.
      - `node` = the board node's world translation (`*(node+0x4c)+0x30`).
@@ -498,7 +504,11 @@ The force has these terms, all on the riding path (grounded, mode 2):
     - The routine adds `(1 - 0.85) * 0.1` when `FUN_004f6e00(P+0x1568)` is
       true. That was not observed.
     - `S` is the beach scale `0x66a270`, 0.65.
-13. **Integrate** `momentum += h * F` (`0x4b4094..0x4b40d6`).
+13. **Integrate** `momentum += h * F` (`0x4b4094..0x4b40d6`). State 7's
+    branch (`0x4b3297`/`0x4b3328`) comes before mode 4's (`0x4b347c`) and
+    skips the integration (`0x4b4094 -> 0x4b40d9`), the projection, clamp
+    and rebuild (`0x4b40e1`/`0x4b40f2`); it places `y := min(rk4.y, point.y)`
+    instead of the clamped placement (`0x4b4b2e..0x4b4b4e`).
 14. **Project** onto the wave surface, keeping the speed
     (`0x4b4100..0x4b422e`):
     `momentum := |momentum| * normalize(momentum - (momentum . n) n)`.

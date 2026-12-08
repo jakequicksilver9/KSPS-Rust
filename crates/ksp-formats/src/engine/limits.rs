@@ -438,7 +438,7 @@ fn cross(a: V, b: V) -> V {
 }
 
 /// The unit quaternion `(w, x, y, z)` of rows `m` (row vectors).
-fn rows_quat(m: [V; 3]) -> [f32; 4] {
+pub(super) fn rows_quat(m: [V; 3]) -> [f32; 4] {
     let tr = m[0][0] + m[1][1] + m[2][2];
     if tr > 0.0 {
         let s = (tr + 1.0).sqrt() * 2.0;
@@ -476,7 +476,7 @@ fn rows_quat(m: [V; 3]) -> [f32; 4] {
 }
 
 /// The rows of unit quaternion `q`.
-fn quat_rows(q: [f32; 4]) -> [V; 3] {
+pub(super) fn quat_rows(q: [f32; 4]) -> [V; 3] {
     let [w, x, y, z] = q;
     [
         [
