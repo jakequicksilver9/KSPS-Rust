@@ -1,0 +1,158 @@
+[
+ {
+  "region": "player",
+  "offset": 3628,
+  "type": "u8",
+  "name": "trick_events",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: the trick-input matcher's event ring, M = P+0xe2c, 32 entries of 8 bytes: key u8 (+0; 1..8 the stick directions, 9 CIRCLE/G, 10 CROSS/J, 0xb TRIANGLE/F, 0xc SQUARE/C), down u8 (+1), time f32 (+4, the matcher clock 0xfe0 at the change). Written by FUN_004f1190 (0x4f1190) on every key change, keys zeroed by FUN_004f1450 (consume), FUN_004f1b40 (dequeue) and FUN_004f10a0 (flush). Measured: the whole object P+0xe2c..0x1008 is predicted bit-equal from record N plus the step's inputs on every scorable pair of every recording (check_trick.py, group matcher).",
+  "stride": 8
+ },
+ {
+  "region": "player",
+  "offset": 3884,
+  "type": "ptr",
+  "name": "trick_queue",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x100, the queue of matched tricks, 10 slots of 16 bytes: trick-table row pointer (0x66c8e0 + id*0x58), key u8 (+4), time f32 (+8), queued-at clock f32 (+0xc). Filled by FUN_004f14a0 (0x4f14a0) at (head + count) % 10, drained one per frame by FUN_004f1b40. check_trick.py group matcher.",
+  "stride": 16
+ },
+ {
+  "region": "player",
+  "offset": 4044,
+  "type": "u8",
+  "name": "trick_key_state",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1a0 + key (key 1..0x10): the last value FUN_004f1190 saw for each key; an event is appended only when it changes. Not cleared by the flush FUN_004f10a0. check_trick.py group matcher.",
+  "stride": 1
+ },
+ {
+  "region": "player",
+  "offset": 4064,
+  "type": "f32",
+  "name": "trick_input_clock",
+  "role": "timer",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1b4, += h at the end of FUN_004f1c30 (0x4f1c58..0x4f1c66, float32), after the matching; events are stamped with the value before the add. Not reset by the flush. Reset to 0 only by FUN_004f1000 (construction). check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 4068,
+  "type": "u32",
+  "name": "trick_queue_count",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1b8, entries in the queue (max 10, FUN_004f14a0 refuses an 11th). FUN_004f1b40 takes one per frame unless trick_flag20 (0x15d8) is set. check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 4072,
+  "type": "u32",
+  "name": "trick_queue_head",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1bc, the queue slot FUN_004f1b40 takes next; (head + 1) % 10 after every take, whether the entry was still fresh (< 3 s) or not. check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 4076,
+  "type": "u32",
+  "name": "trick_event_index",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1c0, the next event slot (mod 32) FUN_004f1190 writes; the newest event is index - 1. 0 after the flush. check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 4080,
+  "type": "f32",
+  "name": "trick_hold_time",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2, 5: M+0x1c4, the time of the press of the trick's button, set when FUN_004f1b40 takes the entry; FUN_004f1370 says the button is still held when no release of trick_hold_key is newer than this. check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 4084,
+  "type": "u8",
+  "name": "trick_hold_key",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2, 5: M+0x1c8, the button key of the last trick taken from the queue (set by FUN_004f1b40, 0 after the flush). State 1 reads it directly as P+0xff4 (0x4d6776) for the hold-release exit. check_trick.py groups matcher, state1."
+ },
+ {
+  "region": "player",
+  "offset": 4088,
+  "type": "u32",
+  "name": "trick_last_queued",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1cc, the id FUN_004f14a0 queued last; a flag-0x10 row is not queued twice in a row. FUN_004f1c30 sets it to -1 at the end of every frame that matched (0x4f1c6e), so the guard holds within one frame only. check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 4092,
+  "type": "f32",
+  "name": "trick_window_scale",
+  "role": "param",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1d0 = 0x3c888889 (1/60) from FUN_004f1000; a row's window is its TRICKDATA.DAT count times this (0x4f1811..0x4f1835, stored as float32). Constant in every recording."
+ },
+ {
+  "region": "player",
+  "offset": 4096,
+  "type": "u8",
+  "name": "trick_matched",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1d4, cleared at the start of FUN_004f1c30, set by FUN_004f14a0 when a row is accepted. check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 4097,
+  "type": "u8",
+  "name": "trick_any_key",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 2: M+0x1d5, cleared at the start of FUN_004f1c30, set by FUN_004f1190 for any key down this frame. The player update FUN_004cc3d0 reads it as P+0x1001: set resets the idle timer 0x18e0. check_trick.py group matcher."
+ },
+ {
+  "region": "player",
+  "offset": 6176,
+  "type": "u32",
+  "name": "trick_prev_request",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TRICK.md 5: P+0x1820 := trick_request when state 1 starts a trick clip (0x4d674b). No reader found in the state-1 arm. check_trick.py group state1 (bit-equal)."
+ },
+ {
+  "region": "player",
+  "offset": 6181,
+  "type": "u8",
+  "name": "trick_loop_req",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 3: P+0x1825 := (row flags >> 4) & 1 by FUN_004c8e40 with the request; state 1 passes it as the clip's loop flag and copies it to trick_looping. check_trick.py group state1."
+ },
+ {
+  "region": "player",
+  "offset": 6182,
+  "type": "u8",
+  "name": "trick_looping",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TRICK.md 5: P+0x1826 := trick_loop_req when state 1 starts the clip. Set: the trick ends when its button is released (and 0x19b4 >= 0.5, blend done); clear: it ends with the clip. check_trick.py group state1."
+ },
+ {
+  "region": "player",
+  "offset": 488,
+  "type": "f32",
+  "name": "trick_anim_clock",
+  "role": "timer",
+  "confidence": "measured",
+  "evidence": "TRICK.md 5: P+0x1e8, 0 when state 1 starts a trick clip, += h at the end of every state-1 pass (0x4d6a93). A new request restarts the clip only when it is > 0.5 or < 0.07; > 0.07 runs FUN_004c8e80 for a looping trick. check_trick.py group state1."
+ }
+]
