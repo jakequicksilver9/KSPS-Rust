@@ -28,7 +28,8 @@
 //! as in every recording), and [`take_wave_call`] tells the session that
 //! the step respawned the rider for a restart.
 //!
-//! Not ported (counted as `unported:`): states `0x3` (no recording), `0xf`;
+//! Not ported (counted as `unported:`): state `0x3` (no recording; `0xf`
+//! is leftover.rs's);
 //! the zone-9 stand clip;
 //! in `0xe` the surface correction (step 6 of `FUN_004b50e0`), its query
 //! variant `FUN_005c25d0` (the main query stands in), the collision test
@@ -907,7 +908,9 @@ impl Sim<'_> {
         }
         if st == 0xe && !cl {
             // State 0xf and its impulse `-2 (0,0,1) mass` (FUN_0040f010).
-            note("unported:0xe -> 0xf");
+            // The prologue goes on (the gate included) into the switch: 0xf's
+            // first pass, or 0x57's if the gate fires, runs in this frame
+            // (`0x4cf957`, LEFTOVER.md 2.2; leftover.rs).
             self.set_u(p::STATE, 0xf);
             self.impulse(-2.0);
             self.set_u(p::STEER_MODE, 0);
@@ -1142,8 +1145,8 @@ impl Sim<'_> {
                 return;
             }
         }
-        // State 0xf and the impulse `-2 (0,0,1) mass`.
-        note("unported:0xe -> 0xf");
+        // State 0xf and the impulse `-2 (0,0,1) mass`. Done is set: 0xf's
+        // first pass runs next frame (LEFTOVER.md 2.2; leftover.rs).
         self.set_u(p::STATE, 0xf);
         self.impulse(-2.0);
         self.set_u(p::STEER_MODE, 0);

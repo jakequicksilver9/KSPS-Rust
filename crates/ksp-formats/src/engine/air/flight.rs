@@ -583,7 +583,7 @@ impl Sim<'_> {
         (-1.0 / k) * (1.0 / m) * self.momentum()[1]
     }
 
-    fn air_launch(&mut self) {
+    pub(in crate::engine) fn air_launch(&mut self) {
         for o in [q::P462, a::B45E, t::B45F, a::B45C, a::B45D] {
             wb(&mut self.pl, o, 0);
         }

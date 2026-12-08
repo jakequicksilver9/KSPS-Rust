@@ -500,17 +500,22 @@ const SLERP_INDEX: f32 = -8192.0;
 const ACOS_STEP: f32 = 1.0 / 8192.0;
 
 /// The table `0x6d21c8` as `FUN_004a35a0` (`0x4a35b4..0x4a35db`) builds
-/// it: `table[i] = acos((i - 0x2000) * [0x633004])` for `i = 0..=0x4000`
-/// (FILD, FMUL, the CRT `acos`, FSTP f32). The CRT `acos` on the 24-bit
-/// FPU is taken as f64 `acos` rounded to f32 (*inference*, CARRIED.md 1.5;
-/// the checks agree to 3.6e-7).
+/// it: `x = (i - 0x2000) * [0x633004]` for `i = 0..=0x4000` (FILD, FMUL),
+/// then the CRT `acos` `FUN_006087f0` -> `FUN_0060880d`, stored as f32
+/// (`0x4a35cd`). The CRT keeps the caller's precision bits
+/// (`FUN_0060d9d5`), so with the FPU at 24 bits `(1 + x)(1 - x)` and
+/// `FSQRT` round to f32 before `FPATAN` gives `atan2(sqrt, x)` (LEFTOVER.md
+/// 5): 1237 of the 16385 entries are one ulp off `f32(acos(x))`.
 pub(in crate::engine) fn acos_table() -> &'static [f32] {
     static TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        (0..=0x4000i32)
-            .map(|i| f64::from((i - 0x2000) as f32 * ACOS_STEP).acos() as f32)
-            .collect()
-    })
+    TABLE.get_or_init(|| (0..=0x4000i32).map(acos_entry).collect())
+}
+
+/// Entry `i` of [`acos_table`] (LEFTOVER.md 5, `leftover_model.acos_entry`).
+fn acos_entry(i: i32) -> f32 {
+    let x = (i - 0x2000) as f32 * ACOS_STEP;
+    let s = ((1.0 + x) * (1.0 - x)).sqrt();
+    f64::from(s).atan2(f64::from(x)) as f32
 }
 
 /// `FUN_0049ef10(out, a, b, u)` (`0x49efb2..0x49f1fd`), the game's slerp,
@@ -1306,12 +1311,22 @@ impl Sim<'_> {
 
     /// `FUN_004d5bc0(up, h, [0x669f48])` (`which` = 1): the settle on the
     /// body rows, written back to the body. Its callers: the wipe-out
-    /// flight `0x4b5d27` (`up` = 0), the duck dive `0x4ce7cf` and the jump
-    /// `0x4d0ce0` (`up` = 1; the jump's `which & 4` copy is the body's own
-    /// rows), mode 6 `0x4d56eb` (`up` = 1). CARRIED.md 1.
+    /// flight `0x4b5d27` (`up` = 0), the duck dive `0x4ce7cf`, mode 6
+    /// `0x4d56eb` (`up` = 1), and state `0x57`'s arm `0x4d0ce0` (`up` = 1,
+    /// `which` = 5: [`Sim::settle_into_node`]). CARRIED.md 1.
     pub(super) fn flight_settle(&mut self, up: bool) {
         let rows = self.settle(up, self.rows());
         self.set_rows(rows);
+    }
+
+    /// `FUN_004d5bc0(1, h, 1 | 4)` (`0x4d0ce0`, state `0x57`): the settle
+    /// toward world up on the body rows, then bit 4's copy of the body
+    /// matrix into the board node `[P+0xe18]` (`FUN_0048f4b0`, `0x4d5fd9`).
+    /// The board update after it reads the node's up row (LEFTOVER.md 3.2
+    /// item 4: without the copy the `0x57` speed p95 is 1e-2, not 4e-7).
+    pub(super) fn settle_into_node(&mut self) {
+        self.flight_settle(true);
+        self.node_rows = self.rows();
     }
 
     /// `FUN_004b0110` and `FUN_004cbf80`: the respawn (LIMITS.md 4.1).
@@ -2140,8 +2155,12 @@ mod tests {
         // slerp_game, rows_game): `tools/compare/checks/carried/
         // emit_settle_cases.py` prints these lines from the (R, T, u)
         // inputs, which 5612f94 committed without naming their records.
+        // Case 0's slerp and rows follow the acos table as the game builds
+        // it at 24-bit precision (LEFTOVER.md 5; carried_model.py takes
+        // f32(acos)): its angle entry is one ulp off, lane 2 of the slerp
+        // and three row words move by one ulp.
         let cases: [([V; 3], [V; 3], f32, [f32; 4], [f32; 4], [V; 3]); 7] = [
-            ([[f32::from_bits(0x3f7490ef), f32::from_bits(0x3d707abd), f32::from_bits(0xbe944a51)], [f32::from_bits(0x00000000), f32::from_bits(0x3f7ae5a5), f32::from_bits(0x3e4b6ff9)], [f32::from_bits(0x3e974e6d), f32::from_bits(0xbe4259e6), f32::from_bits(0x3f6fb0ed)]], [[f32::from_bits(0x3f7490ef), f32::from_bits(0x00000000), f32::from_bits(0xbe974e6d)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3e974e6d), f32::from_bits(0x00000000), f32::from_bits(0x3f7490ef)]], f32::from_bits(0x3f000000), [f32::from_bits(0x3f7bdc5f), f32::from_bits(0xbdca29ba), f32::from_bits(0xbe18429b), f32::from_bits(0xbc746e7d)], [f32::from_bits(0x3f7ccf1e), f32::from_bits(0xbd4a6a7d), f32::from_bits(0xbe18d55b), f32::from_bits(0xbbf4bccb)], [[f32::from_bits(0x3f7490ee), f32::from_bits(0x3cf1afda), f32::from_bits(0xbe968ceb)], [f32::from_bits(0x30800000), f32::from_bits(0x3f7eb898), f32::from_bits(0x3dcc7578)], [f32::from_bits(0x3e974e6d), f32::from_bits(0xbdc353b6), f32::from_bits(0x3f735826)]]),
+            ([[f32::from_bits(0x3f7490ef), f32::from_bits(0x3d707abd), f32::from_bits(0xbe944a51)], [f32::from_bits(0x00000000), f32::from_bits(0x3f7ae5a5), f32::from_bits(0x3e4b6ff9)], [f32::from_bits(0x3e974e6d), f32::from_bits(0xbe4259e6), f32::from_bits(0x3f6fb0ed)]], [[f32::from_bits(0x3f7490ef), f32::from_bits(0x00000000), f32::from_bits(0xbe974e6d)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3e974e6d), f32::from_bits(0x00000000), f32::from_bits(0x3f7490ef)]], f32::from_bits(0x3f000000), [f32::from_bits(0x3f7bdc5f), f32::from_bits(0xbdca29ba), f32::from_bits(0xbe18429b), f32::from_bits(0xbc746e7d)], [f32::from_bits(0x3f7ccf1e), f32::from_bits(0xbd4a6a7d), f32::from_bits(0xbe18d55c), f32::from_bits(0xbbf4bccb)], [[f32::from_bits(0x3f7490ee), f32::from_bits(0x3cf1afda), f32::from_bits(0xbe968cec)], [f32::from_bits(0x31000000), f32::from_bits(0x3f7eb898), f32::from_bits(0x3dcc7578)], [f32::from_bits(0x3e974e6e), f32::from_bits(0xbdc353b6), f32::from_bits(0x3f735826)]]),
             ([[f32::from_bits(0xbf79b463), f32::from_bits(0xbb8aa7ed), f32::from_bits(0xbe61a6e6)], [f32::from_bits(0xbdbc51ad), f32::from_bits(0x3f6a9d17), f32::from_bits(0x3ec761d7)], [f32::from_bits(0x3e4d1d10), f32::from_bits(0x3eccda91), f32::from_bits(0xbf64f19c)]], [[f32::from_bits(0xbf7890b7), f32::from_bits(0x00000000), f32::from_bits(0xbe74fdc7)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3e74fdc7), f32::from_bits(0x00000000), f32::from_bits(0xbf7890b7)]], f32::from_bits(0x3d088880), [f32::from_bits(0xbddd6186), f32::from_bits(0xbcca788d), f32::from_bits(0x3f791055), f32::from_bits(0x3e4fbf2d)], [f32::from_bits(0xbdde62d0), f32::from_bits(0xbcc3d014), f32::from_bits(0x3f7967b3), f32::from_bits(0x3e48ea49)], [[f32::from_bits(0xbf79aba4), f32::from_bits(0xbb81dfe8), f32::from_bits(0xbe62430e)], [f32::from_bits(0xbdb6a6b6), f32::from_bits(0x3f6bff40), f32::from_bits(0x3ec114dc)], [f32::from_bits(0x3e4f0d56), f32::from_bits(0x3ec665ac), f32::from_bits(0xbf6640ac)]]),
             ([[f32::from_bits(0x3e81420e), f32::from_bits(0x3e8516cc), f32::from_bits(0x3f6e9a1d)], [f32::from_bits(0xbf37a4a6), f32::from_bits(0x3f325b5f), f32::from_bits(0x00000000)], [f32::from_bits(0xbf263c51), f32::from_bits(0xbf2b29a0), f32::from_bits(0x3eb986f5)]], [[f32::from_bits(0x3eb986f5), f32::from_bits(0x00000000), f32::from_bits(0x3f6e9a1d)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0xbf6e9a1d), f32::from_bits(0x00000000), f32::from_bits(0x3eb986f5)]], f32::from_bits(0x3f800000), [f32::from_bits(0x3f429b73), f32::from_bits(0xbe6128c8), f32::from_bits(0x3f052351), f32::from_bits(0xbea48ea6)], [f32::from_bits(0x3f534932), f32::from_bits(0x00000000), f32::from_bits(0x3f108c69), f32::from_bits(0x00000000)], [[f32::from_bits(0x3eb986f4), f32::from_bits(0x00000000), f32::from_bits(0x3f6e9a1e)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0xbf6e9a1e), f32::from_bits(0x00000000), f32::from_bits(0x3eb986f4)]]),
             ([[f32::from_bits(0x3f7ffcb9), f32::from_bits(0x36a7c4f4), f32::from_bits(0xbc23d656)], [f32::from_bits(0x00000000), f32::from_bits(0x3f7ffffe), f32::from_bits(0x3a03126e)], [f32::from_bits(0x3c23d657), f32::from_bits(0xba0310c0), f32::from_bits(0x3f7ffcb7)]], [[f32::from_bits(0x3f7ffcb9), f32::from_bits(0x00000000), f32::from_bits(0xbc23d657)], [f32::from_bits(0x00000000), f32::from_bits(0x3f800000), f32::from_bits(0x00000000)], [f32::from_bits(0x3c23d657), f32::from_bits(0x00000000), f32::from_bits(0x3f7ffcb9)]], f32::from_bits(0x3ecccccd), [f32::from_bits(0x3f7fff2e), f32::from_bits(0xb9831203), f32::from_bits(0xbba3d6dc), f32::from_bits(0xb5a7c57e)], [f32::from_bits(0x3f7fff2e), f32::from_bits(0xb9831203), f32::from_bits(0xbba3d6dc), f32::from_bits(0xb5a7c57e)], [[f32::from_bits(0x3f7ffcb9), f32::from_bits(0x36a7c4f4), f32::from_bits(0xbc23d655)], [f32::from_bits(0xaa800000), f32::from_bits(0x3f7ffffe), f32::from_bits(0x3a03126e)], [f32::from_bits(0x3c23d657), f32::from_bits(0xba0310c0), f32::from_bits(0x3f7ffcb7)]]),

@@ -4,6 +4,7 @@
 use super::air;
 use super::fturn;
 use super::jturn;
+use super::leftover;
 use super::limits;
 use super::ride;
 use super::state::{Inputs, RiderState, WaveGlobals};
@@ -129,6 +130,7 @@ pub const FAMILIES: &[Family] = &[
     jturn::FAMILY,
     air::FAMILY,
     trick::FAMILY,
+    leftover::FAMILY,
 ];
 
 /// Whether `step` runs the ported update from `state`.
