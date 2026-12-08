@@ -36,7 +36,7 @@ them out.
 ## Which build
 
 The installed `ksps.exe` in the Wine prefix
-(`/root/kspwine/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game/ksps.exe`)
+(`/root/kspswine/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game/ksps.exe`)
 has SHA-256 `0e454e45...f5c6d`. That is the same image as the analysed
 `kspsOLD.exe` and as `DISC 1/Win/.../ksps.exe`. So the addresses carry over.
 
@@ -645,9 +645,9 @@ comment block; key logs are `..._keys.csv` (`wall,frame,event,key`).
 `gamectl.Game` holds the running game at every frame boundary and writes to
 its memory. Everything it changes lives in the process's memory, so a restart
 of the game undoes it. `backup_profile()` (`gamectl.py --backup`) copies what
-a restart does not undo — `/root/kspwine/*.reg` (the profile and the key
+a restart does not undo — `/root/kspswine/*.reg` (the profile and the key
 bindings are in the registry), the game's `savegame/` and `config.cfg`, and
-the prefix's `Saved Games/` — to `/root/kspwine-backups/<YYYYMMDD-HHMMSS>/`;
+the prefix's `Saved Games/` — to `/root/kspswine-backups/<YYYYMMDD-HHMMSS>/`;
 call it before any write that touches those.
 
 ```sh

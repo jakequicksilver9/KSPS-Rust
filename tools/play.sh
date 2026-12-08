@@ -5,7 +5,7 @@
 #
 # What had to be true to get here, in the order the game checks it:
 #   1. Wine 11.20 Staging from the WineHQ repo. Ubuntu's 6.0.3 was too old.
-#   2. A win32 prefix at /root/kspwine.
+#   2. A win32 prefix at /root/kspswine.
 #   3. The prefix reporting Windows XP (5.1.2600), or the 2003 installer
 #      refuses with "the operating system is not adequate".
 #   4. Disc 2 mapped as D: with the volume label "KSPS CD2" and serial
@@ -19,13 +19,13 @@
 # WineD3D runs the D3D8 calls accelerated. Vulkan in WSL is llvmpipe only, so
 # DXVK is not worth using here.
 set -u
-export WINEPREFIX=/root/kspwine
+export WINEPREFIX=/root/kspswine
 export WINEARCH=win32
 export WINEDLLOVERRIDES="mscoree,mshtml="
 export DISPLAY=:0
 export WINEDEBUG=-all
 
-GAME="/root/kspwine/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game"
+GAME="/root/kspswine/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game"
 
 # Keep the disc mappings fresh in case the prefix was rebuilt.
 printf 'KSPS CD2' > "/mnt/c/Projs/KSPS/DISC 2/.windows-label" 2>/dev/null

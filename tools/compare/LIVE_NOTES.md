@@ -23,7 +23,7 @@ PROBES.md, TAKEOFF.md, LIMITS.md; this file is what to type and what bites.
 
 ## Switching beach
 
-Restart, then drive the menus: `WINEPREFIX=/root/kspwine wineserver -k`,
+Restart, then drive the menus: `WINEPREFIX=/root/kspswine wineserver -k`,
 `setsid bash tools/compare/launch_real.sh &`, wait ~20 s, then
 `drive_real.py --to-freesurf --beach-keys "..."`. On this profile the map cursor
 starts on Sebastian: `"Right"` -> INDOOR (Wave House), `"Right Right"` -> TRESTLES.

@@ -17,7 +17,7 @@
 - Clean-room: never consult, search for, or quote leaked source code of this game in any form. Binary, data files and runtime observation only. Repeat this in every subagent brief.
 - No game assets, captures, recordings or snapshots in tracked paths. Outputs go under `captures/compare/` (gitignored).
 - Tap addresses are valid only for `ksps.exe` PE timestamp `0x3f40da1b`. Every tool that touches the process calls `gamectl.check_build` first.
-- Writing to the real game: anything a restart undoes is allowed; anything it does not (profile, registry, Wine prefix, exe) is backed up first to `/root/kspwine-backups/<date>/`.
+- Writing to the real game: anything a restart undoes is allowed; anything it does not (profile, registry, Wine prefix, exe) is backed up first to `/root/kspswine-backups/<date>/`.
 - A fitted constant may stand in only where the binary's logic is ported and a data value is genuinely missing, and is labelled `// FITTED:` with what it replaces.
 - The step from record N to N+1 uses record N+1's inputs and `h` (`SNAPSHOT.md`, "Which record's inputs").
 - One formula on both sides of every comparison. Measured facts are kept apart from inference in every document.

@@ -64,8 +64,8 @@ W_CLOCK = 0x949840          # the wave clock, += G_DT per wave tick (FUN_005bb5d
 P_IDLE = 0x18E0
 STALL_S = 5.0
 
-WINE_PREFIX = "/root/kspwine"
-BACKUP_ROOT = "/root/kspwine-backups"
+WINE_PREFIX = "/root/kspswine"
+BACKUP_ROOT = "/root/kspswine-backups"
 GAME_DIR = WINE_PREFIX + "/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game"
 
 # --- ptrace (x86-64 tracer; a 32-bit tracee's eip comes back in rip) ---------
@@ -508,7 +508,7 @@ class Game:
 def backup_profile():
     """Copy what a restart of the game does not undo -- the save folders,
     config.cfg and the prefix's *.reg (the profile and key bindings live in
-    the registry) -- to /root/kspwine-backups/<YYYYMMDD-HHMMSS>/."""
+    the registry) -- to /root/kspswine-backups/<YYYYMMDD-HHMMSS>/."""
     dest = os.path.join(BACKUP_ROOT, time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(dest)
     for name in sorted(os.listdir(WINE_PREFIX)):

@@ -14,7 +14,7 @@ write elsewhere except the named outputs (captures/ recordings and the lease, in
 checkout). The controller created it before dispatch; `isolation` is not used.
 
 You are the only agent allowed to attach to the real game (ksps.exe under Wine in WSL,
-prefix /root/kspwine). Read tools/compare/PRIMER.md, tools/compare/LIVE_NOTES.md if it
+prefix /root/kspswine). Read tools/compare/PRIMER.md, tools/compare/LIVE_NOTES.md if it
 exists, then tools/compare/README.md, REAL_TAP.md "Stepping and writing: gamectl.py" and
 SNAPSHOT.md before your first attach.
 

@@ -104,7 +104,7 @@ DIK_TO_KEYSYM = {
     0xC8: "Up", 0xCB: "Left", 0xCD: "Right", 0xD0: "Down",
 }
 
-REG = "/root/kspwine/user.reg"
+REG = "/root/kspswine/user.reg"
 REG_KEY = r"[Software\\Aspyr Media\\Kelly Slaters Pro Surfer\\Settings]"
 
 

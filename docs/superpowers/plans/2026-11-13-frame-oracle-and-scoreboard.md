@@ -17,7 +17,7 @@
 - Clean-room: never consult, search for, or quote leaked source code of this game in any form. Binary, data files and runtime observation only. Repeat this in every subagent brief.
 - No game assets, captures, recordings or snapshots in tracked paths. All outputs go under `captures/compare/` (gitignored).
 - Tap addresses are valid only for the Wine install's `ksps.exe`, PE timestamp `0x3f40da1b` (SHA-256 `0e454e45…f5c6d`). Every tool that touches the process calls `tap_real.check_build` first and refuses any other build.
-- Writing to the real game: anything a restart of the game undoes is allowed. Anything it does not undo (save profile, registry, files in `/root/kspwine`, the exe on disk) is backed up first to `/root/kspwine-backups/<date>/`.
+- Writing to the real game: anything a restart of the game undoes is allowed. Anything it does not undo (save profile, registry, files in `/root/kspswine`, the exe on disk) is backed up first to `/root/kspswine-backups/<date>/`.
 - The rebuild runs a fixed 1/60 step. The single-step check uses each snapshot's own step length.
 - Physics stays in the wave grid's coordinates. Nothing in physics changes to make the screen look right.
 - With no `KSPS_*` environment variable set, the viewer's behaviour changes only by the mirror (Task 8).
@@ -65,7 +65,7 @@
 - Consumes: `tap_real.Proc`, `tap_real.find_pid`, `tap_real.check_build`, and the globals `G_FRAME = 0xB7CF88`, `G_DT = 0x71C078`, frame-begin function at `0x5F7A10` (signature bytes in `tap_real.CODE_SIGNATURES`).
 - Produces:
   - `class Game:` with `attach(pid=None)`, `detach()`, `step() -> int` (runs the game to the next frame boundary, returns the frame counter; raises `GameGone` if the process died, `GameStalled` after 5 s without a frame), `read(addr, size) -> bytes`, `write(addr, data: bytes)`, `set_fixed_step(on: bool)`, `frame() -> int`.
-  - `backup_profile() -> str` (copies save files and `*.reg` from `/root/kspwine` to `/root/kspwine-backups/<YYYYMMDD-HHMMSS>/`, returns the path).
+  - `backup_profile() -> str` (copies save files and `*.reg` from `/root/kspswine` to `/root/kspswine-backups/<YYYYMMDD-HHMMSS>/`, returns the path).
   - CLI: `gamectl.py --selftest [--frames N]`.
 
 Decisions:

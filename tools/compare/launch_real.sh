@@ -7,13 +7,13 @@
 #
 # Same environment as play.sh; see that file for why each piece is there.
 set -u
-export WINEPREFIX=/root/kspwine
+export WINEPREFIX=/root/kspswine
 export WINEARCH=win32
 export WINEDLLOVERRIDES="mscoree,mshtml="
 export DISPLAY=:0
 export WINEDEBUG=-all
 
-GAME="/root/kspwine/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game"
+GAME="/root/kspswine/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game"
 DESKTOP="${1:-640x480}"
 
 if pgrep -f 'ksps\.exe' >/dev/null; then
