@@ -484,6 +484,70 @@ fn first_touchdown(rs: &[RiderState]) -> Option<Touchdown> {
     None
 }
 
+/// The trials of a `land.py` recording (plan 6): `(start, end, start
+/// frame)`. Each trial begins with the start S written back (a WRITTEN
+/// record). `plan6_land_seb_sm2b` (the slide launches: `steer_mode := 2`
+/// written in `0x23` one record before each J release, `land.py`'s log) is
+/// split on the frame number, since that write makes the release pair a
+/// WRITTEN record inside the trial; and its write-back restores S's rider
+/// and wave words but not `wave2` (3415 bytes differ from S's, so
+/// `Timeline::from_wave` finds no keyframe), so each start takes S's
+/// `wave2` from `plan6_land_seb_jumps` record 0 (S itself, frame 9176) after
+/// checking the rider and the wave words are S's.
+#[allow(clippy::type_complexity)]
+fn land_trials(name: &str) -> Option<(String, Vec<Frame>, Vec<(usize, usize, Frame)>)> {
+    let (beach, v) = load(name)?;
+    let sm2 = name.starts_with("plan6_land_seb_sm2");
+    let mut starts = vec![0];
+    if sm2 {
+        starts.extend((0..v.len() - 1).filter(|&i| v[i + 1].frame != v[i].frame + 1).map(|i| i + 1));
+    } else {
+        starts.extend((0..v.len() - 1).filter(|&i| !consecutive(&v[i], &v[i + 1])).map(|i| i + 1));
+    }
+    starts.push(v.len());
+    let s_frame = if sm2 {
+        let (_, j) = load("plan6_land_seb_jumps.snap")?;
+        Some(j[0].clone())
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+    for w in starts.windows(2).filter(|w| w[1] - w[0] >= 10) {
+        let mut f0 = v[w[0]].clone();
+        if let Some(sf) = &s_frame {
+            assert_eq!(f0.wave.raw, sf.wave.raw, "{name} record {}: not S's wave words", w[0]);
+            assert_eq!(f0.rider.raw_player[..0x1a54], sf.rider.raw_player[..0x1a54], "{name} record {}: not S", w[0]);
+            f0.wave.extra = sf.wave.extra.clone();
+        }
+        out.push((w[0], w[1], f0));
+    }
+    Some((beach, v, out))
+}
+
+/// Free-runs one `land.py` trial in a `Session` from its start frame with the
+/// recorded inputs only, and returns the engine's rider per record. At a
+/// WRITTEN pair inside the trial (`plan6_land_seb_sm2b`: `land.py` wrote
+/// `steer_mode := 2` after record N was taken, its log) the same write is
+/// made on the engine's own rider: the session is re-seeded from its own
+/// rider, wave and controller with `steer_mode` 2.
+fn run_trial(game: &std::path::Path, beach: &str, v: &[Frame], s0: usize, e: usize, f0: &Frame) -> Vec<RiderState> {
+    let mut s = Session::from_frame(game, beach, f0, f0.timers.clone(), 1).unwrap();
+    let mut eng = vec![s.rider().clone()];
+    for i in s0 + 1..e {
+        if v[i].flags & 8 != 0 {
+            let mut f = v[i - 1].clone();
+            f.rider = s.rider().clone();
+            put_u(&mut f.rider, 0xd14, 2);
+            f.wave = s.wave().clone();
+            let t = s.timers().map(|t| t.to_vec());
+            s = Session::from_frame(game, beach, &f, t, 1).unwrap();
+        }
+        s.tick(v[i].inputs.clone());
+        eng.push(s.rider().clone());
+    }
+    eng
+}
+
 /// The owner's play-test (plan 6): every air from the face crashed on
 /// landing. The launch's `0x12` branch copies the heading into
 /// `landing_ref_dir` (`0xdc8`), which `FUN_004b19e0` mirrors and grades the
@@ -499,27 +563,27 @@ fn air_landing_clean_in_play() {
         crate::engine::testdata::skip("no game install");
         return;
     };
-    for name in ["plan6_land_seb_jumps12.snap", "plan6_land_seb_jumps.snap"] {
-        let Some((beach, v)) = load(name) else {
+    // `(recording, trials at least, touchdown record tolerance)`.
+    // `plan6_land_seb_sm2b`: the slide launches (Review Focus 1, plan 7).
+    // Its starts run in S's `wave2` (see `land_trials`), not the one the game
+    // ran: the free run is off by 0.023 in position from the first step
+    // (exact on every `jumps` start), and touches down one record early.
+    for (name, min, tol) in [
+        ("plan6_land_seb_jumps12.snap", 20, 0),
+        ("plan6_land_seb_jumps.snap", 20, 0),
+        ("plan6_land_seb_sm2b.snap", 6, 1),
+    ] {
+        let Some((beach, v, trials)) = land_trials(name) else {
             return;
         };
-        let mut starts = vec![0];
-        starts.extend((0..v.len() - 1).filter(|&i| !consecutive(&v[i], &v[i + 1])).map(|i| i + 1));
-        starts.push(v.len());
         let mut n = 0;
-        for w in starts.windows(2).filter(|w| w[1] - w[0] >= 10) {
-            let (s0, e) = (w[0], w[1]);
+        for (s0, e, f0) in trials {
             let rec: Vec<RiderState> = v[s0..e].iter().map(|f| f.rider.clone()).collect();
-            let mut s = Session::from_frame(&game, &beach, &v[s0], v[s0].timers.clone(), 1).unwrap();
-            let mut eng = vec![s.rider().clone()];
-            for f in &v[s0 + 1..e] {
-                s.tick(f.inputs.clone());
-                eng.push(s.rider().clone());
-            }
+            let eng = run_trial(&game, &beach, &v, s0, e, &f0);
             let at = format!("{name} trial at record {s0}");
             let tr = first_touchdown(&rec).unwrap_or_else(|| panic!("{at}: no recorded touchdown"));
             let te = first_touchdown(&eng).unwrap_or_else(|| panic!("{at}: the engine never touched down"));
-            assert_eq!((te.0, te.1), (tr.0, tr.1), "{at}: touchdown {te:?} vs recorded {tr:?}");
+            assert!(te.0.abs_diff(tr.0) <= tol && te.1 == tr.1, "{at}: touchdown {te:?} vs recorded {tr:?}");
             if tr.1 == "clean" {
                 assert_eq!(te.2, tr.2, "{at}: grade");
             } else {
@@ -528,7 +592,7 @@ fn air_landing_clean_in_play() {
             assert!(dist(te.4, tr.4) < 1e-5, "{at}: landing_ref_dir {:?} vs {:?}", te.4, tr.4);
             n += 1;
         }
-        assert!(n >= 20, "{name}: {n} trials");
+        assert!(n >= min, "{name}: {n} trials");
     }
 }
 
@@ -575,3 +639,55 @@ fn spin_starts_match_recordings() {
     }
     assert!(edges >= 100 && starts >= 60, "{edges} edges, {starts} starts");
 }
+
+/// Review Focus 1 (plan 7): a launch while sliding. `FUN_004af8d0`'s slide
+/// branch (`LAB_004afece`, decomp lines 186-199: steer_mode 1 or 2, or
+/// `M+0xf4` = `P+0x460`) copies `P+0x1934..0x193c` (the jump axis
+/// `FUN_004cd4a0` writes) into `landing_ref_dir` (`M+0xa5c`, `P+0xdc8`).
+/// The recorded slide launches (`plan6_land_seb_sm2b`, prone releases from
+/// `0x23`) all have a zero `0x1934` and a zero `0xdc8`, so the write is
+/// invisible there; here the trial start is given a jump axis and a
+/// different `landing_ref_dir`, and the free-run Session must store the
+/// axis on the launch frame and keep it to the touchdown, which lands on
+/// the recorded record.
+#[test]
+fn slide_launch_sets_landing_ref() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let Some((beach, v, trials)) = land_trials("plan6_land_seb_sm2b.snap") else {
+        return;
+    };
+    let put_v = |r: &mut RiderState, o: usize, x: [f32; 3]| {
+        for (i, c) in x.iter().enumerate() {
+            r.raw_player[o + 4 * i..o + 4 * i + 4].copy_from_slice(&c.to_le_bytes());
+        }
+    };
+    let v3 = |b: &[u8], o: usize| [f32_at(b, o), f32_at(b, o + 4), f32_at(b, o + 8)];
+    let mut n = 0;
+    for (s0, e, mut f0) in trials {
+        let at = format!("trial at record {s0}");
+        let axis = [-1.0f32, 0.0, 0.0];
+        put_v(&mut f0.rider, 0x1934, axis);
+        put_v(&mut f0.rider, 0xdc8, [0.0, 0.0, 1.0]);
+        let rec: Vec<RiderState> = v[s0..e].iter().map(|f| f.rider.clone()).collect();
+        let eng = run_trial(&game, &beach, &v, s0, e, &f0);
+        let k = (1..eng.len())
+            .find(|&k| u32_at(&eng[k].raw_player, 0x30) == 0x25 && u32_at(&eng[k - 1].raw_player, 0x30) != 0x25)
+            .unwrap_or_else(|| panic!("{at}: no launch"));
+        let kr = (1..rec.len())
+            .find(|&k| u32_at(&rec[k].raw_player, 0x30) == 0x25 && u32_at(&rec[k - 1].raw_player, 0x30) != 0x25);
+        assert_eq!(Some(k), kr, "{at}: launch record");
+        assert_ne!(eng[k].raw_player[0x460], 0, "{at}: not a slide launch");
+        assert_eq!(v3(&eng[k].raw_player, 0xdc8), axis, "{at}: landing_ref_dir after the launch");
+        let tr = first_touchdown(&rec).unwrap_or_else(|| panic!("{at}: no recorded touchdown"));
+        let te = first_touchdown(&eng).unwrap_or_else(|| panic!("{at}: the engine never touched down"));
+        // One record early: S's `wave2` (see `air_landing_clean_in_play`).
+        assert!(te.0.abs_diff(tr.0) <= 1, "{at}: touchdown {te:?} vs recorded {tr:?}");
+        eprintln!("{at}: launch {k}, touchdown {te:?} (recorded {tr:?})");
+        n += 1;
+    }
+    assert!(n >= 6, "{n} trials");
+}
+

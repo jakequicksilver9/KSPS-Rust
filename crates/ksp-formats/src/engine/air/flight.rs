@@ -617,9 +617,8 @@ impl Sim<'_> {
                     // measured on every recorded 0x12 launch with 0x461
                     // clear (95 of 95: record N+1's 0xdc8 is record N's
                     // 0x378, bit for bit). No other recorded launch writes
-                    // it (0 of 728 0x25, 0x58 and 0x57-arm launches). The
-                    // field map's "slide branch (from P+0x1934)" is not
-                    // seen in the recordings and is not ported.
+                    // it (0 of 728 0x25, 0x58 and 0x57-arm launches; the
+                    // slide branch below writes it too, from `0x1934`).
                     let hd = rv(&self.pl, p::HEADING);
                     wv(&mut self.pl, a::LANDING_REF, hd);
                     let w = rv(&self.pl, p::WATER_VELOCITY);
@@ -658,6 +657,16 @@ impl Sim<'_> {
         }
         if generic {
             if matches!(steer, 1 | 2) || b460 {
+                // The slide branch (`LAB_004afece`, decomp of FUN_004af8d0
+                // lines 186-199): landing_ref_dir `M+0xa5c..0xa64`
+                // (`P+0xdc8`) := `P+0x1934..0x193c` (the jump axis
+                // `FUN_004cd4a0` writes), read before the momentum changes.
+                // Recorded: `plan6_land_seb_sm2b` (six `0x23` releases with
+                // `steer_mode` 2 written), whose `0x1934` is zero, so the
+                // copy is seen only as `0xdc8` staying zero; pinned by
+                // `slide_launch_sets_landing_ref`.
+                let ax = rv(&self.pl, t::JUMP_AXIS);
+                wv(&mut self.pl, a::LANDING_REF, ax);
                 mo[1] += 12.0;
                 mo[2] -= 4.5;
                 self.set_u(p::STEER_MODE, 0);
