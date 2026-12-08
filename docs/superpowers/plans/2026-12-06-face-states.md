@@ -1,12 +1,12 @@
 # Face States Implementation Plan (plan 5, first lane plan)
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use the `ksp-lanes` skill (it runs superpowers:subagent-driven-development with lane rules). Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use the `ksps-lanes` skill (it runs superpowers:subagent-driven-development with lane rules). Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Port the most frequent rider states the engine still leaves unported in play (22 to 32 percent of play ticks in plan 4's soak): `0x29/0x2a/0x30`, `0x1d/0x3e`, `0x23`, `0x07`, `0x56`, `0x2c`.
 
 **Architecture:** Four state families, one lane each (design §8). Each lane writes one reviewed account of its states from the binary, then ports it into its own `engine/<family>.rs` (`STATES`, `FAMILY`, an `impl Sim<'_>` block of handlers). A seam task pre-registers the four families as empty modules so ports touch only their own file; a scout confirms the split from the handler table; one live task records whatever the scout finds uncovered; a join task checks cross-family chains and a long soak.
 
-**Tech Stack:** Rust (`crates/ksp-formats`), Python 3 (`tools/compare`; `python` on Windows Git Bash, `python3` in WSL), capstone / Ghidra export in `captures/re/`, the frame-oracle recordings.
+**Tech Stack:** Rust (`crates/ksps-formats`), Python 3 (`tools/compare`; `python` on Windows Git Bash, `python3` in WSL), capstone / Ghidra export in `captures/re/`, the frame-oracle recordings.
 
 **Spec:** `docs/superpowers/specs/2026-11-13-one-to-one-play-feel-design.md` (§6 finish line 1; port order). Lane method: `.superpowers/agent-structure-design.md` §7.5, §8.
 
@@ -14,7 +14,7 @@
 
 - Plans 2-4's constraints apply: clean-room; no recordings or game data in tracked paths or embedded in binaries; `// FITTED:` / `// ORACLE-FED:` labels; one formula both sides; measured vs inference; no workspace `cargo fmt`; stage by name (never `git add -A`); commit trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Read `tools/compare/PRIMER.md` first, then only the headings the brief names.
-- `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats` passes in the lane. No engine lane builds `ksp-viewer`.
+- `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats` passes in the lane. No engine lane builds `ksps-viewer`.
 - Finish line 1 (spec §6): per state, next-state agreement ≥ 99 %, one-frame p95 error < 0.02 units in position and < 2 % in speed.
 - No port may make another state's scoreboard row worse than the plan baseline `captures/compare/scoreboard-base-plan5.md` (written by Task 1).
 - Play has no recording: every ORACLE-FED read a port adds needs a play-time behaviour, stated in the account and pinned by a session test.
@@ -45,13 +45,13 @@ Ruling in the plan: `engine/<family>.rs` and the registration lines are created 
 
 ### Task 1 (S0): Seam — four empty families, the all-recordings runner, the row diff
 **Lane:** S  **Kind:** port  **Needs:** -  **Review:** no  **Live:** none
-**Owns:** crates/ksp-formats/src/engine/{fturn,jturn,settle,extra}.rs (stubs, no tests dir), engine/mod.rs (four lines), engine/step.rs (four FAMILIES entries), tools/compare/stepcheck_all.sh, tools/compare/scorediff.py, tools/compare/checks/test_scorediff.py
+**Owns:** crates/ksps-formats/src/engine/{fturn,jturn,settle,extra}.rs (stubs, no tests dir), engine/mod.rs (four lines), engine/step.rs (four FAMILIES entries), tools/compare/stepcheck_all.sh, tools/compare/scorediff.py, tools/compare/checks/test_scorediff.py
 
 - [ ] Each family file: module doc naming the states and account, `pub const STATES: [u32; 0] = [];`, `pub const FAMILY: Family = Family { name: "<family>", states: &STATES, by_mode: &[], chain_only: &[], oracle_reads: &[], chain };`, `fn chain(_: u32) -> Option<Handler> { None }`. `pub mod` lines in `engine/mod.rs`; `FAMILIES` becomes `[ride, limits, takeoff, fturn, jturn, settle, extra]`.
-- [ ] `tools/compare/stepcheck_all.sh <out.md>`: runs `cargo run --release -p ksp-formats --example stepcheck --` over `captures/compare/snap/*.snap`, `captures/compare/repeat_*/run*.snap`, `captures/compare/repeat_*/condition.snap` (data root by `KSP_CAPTURES`, else the main checkout via `git rev-parse --git-common-dir`), `--game` from `KSP_GAME` the same way, `--out <out.md>`. Prints the out path.
+- [ ] `tools/compare/stepcheck_all.sh <out.md>`: runs `cargo run --release -p ksps-formats --example stepcheck --` over `captures/compare/snap/*.snap`, `captures/compare/repeat_*/run*.snap`, `captures/compare/repeat_*/condition.snap` (data root by `KSPS_CAPTURES`, else the main checkout via `git rev-parse --git-common-dir`), `--game` from `KSPS_GAME` the same way, `--out <out.md>`. Prints the out path.
 - [ ] `tools/compare/scorediff.py <base.md> <new.md> [--family 0xNN,...]`: parses the "All files" table; exit 1 if any row not in `--family` has next-state % lower by > 0.1 or pos p95 / speed p95 / yaw p95 higher by > 1e-4, or a family row's next-state % is lower than base; prints one line per family row with its finish-line-1 verdict and one summary line. Test: `tools/compare/checks/test_scorediff.py` (unchanged → exit 0; worse other row → exit 1; family row better → exit 0).
-- [ ] Run `stepcheck_all.sh` at the seam's head and copy the result to `C:/Projs/KSP/captures/compare/scoreboard-base-plan5.md` (named output; make it read-only). It must equal `captures/compare/scoreboard.md` row-for-row except where that file is stale; report any difference.
-- [ ] `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats` passes (the family-table tests accept empty families). Commit.
+- [ ] Run `stepcheck_all.sh` at the seam's head and copy the result to `C:/Projs/KSPS/captures/compare/scoreboard-base-plan5.md` (named output; make it read-only). It must equal `captures/compare/scoreboard.md` row-for-row except where that file is stale; report any difference.
+- [ ] `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats` passes (the family-table tests accept empty families). Commit.
 
 ### Task 2 (K0): Scout — the handler table and coverage
 **Lane:** K  **Kind:** scout  **Needs:** -  **Review:** no  **Live:** none
@@ -71,8 +71,8 @@ Ruling in the plan: `engine/<family>.rs` and the registration lines are created 
 
 ### Task 4 (A2): Port the F-turn states
 **Lane:** A  **Kind:** port  **Needs:** A1 reviewed, S0  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/fturn.rs, engine/fturn/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API)
-**Gate:** `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats && tools/compare/stepcheck_all.sh .superpowers/lane/gate.md && python tools/compare/scorediff.py C:/Projs/KSP/captures/compare/scoreboard-base-plan5.md .superpowers/lane/gate.md --family 0x29,0x2a,0x30`
+**Owns:** crates/ksps-formats/src/engine/fturn.rs, engine/fturn/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API)
+**Gate:** `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats && tools/compare/stepcheck_all.sh .superpowers/lane/gate.md && python tools/compare/scorediff.py C:/Projs/KSPS/captures/compare/scoreboard-base-plan5.md .superpowers/lane/gate.md --family 0x29,0x2a,0x30`
 
 - [ ] Tests first: `mirror_pair_is_one_handler` (0x29 and 0x2a run one function with a side), `fturn_runs_without_oracle` (a `Session::from_frame` seeded into 0x29 leaves it within the account's dwell, no `oracle:` key fires).
 - [ ] Fill `STATES`, `chain`, `oracle_reads`; handlers as `impl Sim<'_>` in fturn.rs. Report finish-line-1 rows; below the line is DONE_WITH_CONCERNS with the numbers, not a block.
@@ -85,7 +85,7 @@ Ruling in the plan: `engine/<family>.rs` and the registration lines are created 
 
 ### Task 6 (B2): Port the J-turn states
 **Lane:** B  **Kind:** port  **Needs:** B1 reviewed, S0  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/jturn.rs, engine/jturn/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API)
+**Owns:** crates/ksps-formats/src/engine/jturn.rs, engine/jturn/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API)
 **Gate:** as Task 4 with `--family 0x1d,0x3e`
 
 - [ ] Tests `mirror_pair_is_one_handler`, `jturn_runs_without_oracle`; exit into 0x2f leaves the family to the session's "not ported" path (asserted).
@@ -98,7 +98,7 @@ Ruling in the plan: `engine/<family>.rs` and the registration lines are created 
 
 ### Task 8 (C2): Port the settle state
 **Lane:** C  **Kind:** port  **Needs:** C1 reviewed, S0  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/settle.rs, engine/settle/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API)
+**Owns:** crates/ksps-formats/src/engine/settle.rs, engine/settle/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API)
 **Gate:** as Task 4 with `--family 0x23` (plus `0x25` if moved)
 
 - [ ] Test `settle_runs_without_oracle`.
@@ -111,7 +111,7 @@ Ruling in the plan: `engine/<family>.rs` and the registration lines are created 
 
 ### Task 10 (D2): Port 0x07, 0x56, 0x2c
 **Lane:** D  **Kind:** port  **Needs:** D1 reviewed, S0  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/extra.rs, engine/extra/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API); takeoff.rs only if the D1 ruling says so
+**Owns:** crates/ksps-formats/src/engine/extra.rs, engine/extra/ tests.rs (`mod tests;` in the family file; session-run tests here too, via the public `Session` API); takeoff.rs only if the D1 ruling says so
 **Gate:** as Task 4 with `--family 0x7,0x56,0x2c`
 
 - [ ] Test `extra_runs_without_oracle`.

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Record snapshots of the real ksps.exe: hold it at every frame, dump the rider.
 
-    python3 /mnt/c/Projs/KSP/tools/compare/snap_real.py -o run.snap --seconds 60 \\
+    python3 /mnt/c/Projs/KSPS/tools/compare/snap_real.py -o run.snap --seconds 60 \\
         [--keys keys.txt] [--csv run.csv]
-    python3 /mnt/c/Projs/KSP/tools/compare/snap_real.py --selftest
-    python3 /mnt/c/Projs/KSP/tools/compare/snap_real.py --wave2-check 600
+    python3 /mnt/c/Projs/KSPS/tools/compare/snap_real.py --selftest
+    python3 /mnt/c/Projs/KSPS/tools/compare/snap_real.py --wave2-check 600
 
 Attaches with gamectl (fixed step on), and at every frame boundary reads the
 regions listed in SNAPSHOT.md, writes one snapshot record (snapshot.py), then

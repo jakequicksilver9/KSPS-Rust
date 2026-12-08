@@ -1,7 +1,7 @@
 """Compare how the real game and the rebuild respond to the same inputs.
 
 Run over a real-game recording and the rebuild's replay of it
-(KSP_INPUT_REPLAY with KSP_REPLAY_RESEED, so every ride starts from the real
+(KSPS_INPUT_REPLAY with KSPS_REPLAY_RESEED, so every ride starts from the real
 row). Every quantity is computed by one function from positions and `t` alone,
 over each file in turn: velocity is the central difference of position, the
 path heading is atan2(vz, vx) of that velocity, its rate is the central
@@ -146,7 +146,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("real")
     ap.add_argument("rebuild")
-    ap.add_argument("--segments", default="02", help="ride starts, as KSP_REPLAY_RESEED (default 02)")
+    ap.add_argument("--segments", default="02", help="ride starts, as KSPS_REPLAY_RESEED (default 02)")
     ap.add_argument("--window", type=float, default=2.0, help="seconds after each seed to compare (default 2)")
     ap.add_argument("--out", help="also write the report here")
     args = ap.parse_args(argv)

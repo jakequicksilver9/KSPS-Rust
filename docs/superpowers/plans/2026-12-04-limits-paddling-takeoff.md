@@ -4,9 +4,9 @@
 
 **Goal:** Port the real rider's limits (bogging, wipe-out, respawn, the edges of the wave, the Down states) and its paddling and take-off, so the engine reproduces a whole ride loop — respawn, paddle, stand up, ride, wipe out, respawn — one frame at a time.
 
-**Architecture:** Same as plan 2: a written account read out of the binary (reviewed), then a port into `ksp_formats::engine` scored by `stepcheck` against the recordings, then free run over the whole loop. States are added to `step`'s dispatch; every other state stays identity.
+**Architecture:** Same as plan 2: a written account read out of the binary (reviewed), then a port into `ksps_formats::engine` scored by `stepcheck` against the recordings, then free run over the whole loop. States are added to `step`'s dispatch; every other state stays identity.
 
-**Tech Stack:** Rust (`crates/ksp-formats`); Python 3 + ctypes in WSL for the real side; capstone / headless Ghidra.
+**Tech Stack:** Rust (`crates/ksps-formats`); Python 3 + ctypes in WSL for the real side; capstone / headless Ghidra.
 
 **Spec:** `docs/superpowers/specs/2026-11-13-one-to-one-play-feel-design.md` — port order steps 2 and 3, finish line 1, free-run confirmation.
 
@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-Plan 2's Global Constraints apply unchanged (clean-room; no recordings tracked; `check_build`; restart-reversible writes only, else backup; `// FITTED:` labels; N+1's inputs/h/wave globals, N's `prev_buttons`/`prev_wave`; one formula both sides; measured vs inference; finish line 1; `cargo test -p ksp-formats` and `-p ksp-viewer` pass; no workspace `cargo fmt`; stage by name; commit trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; WSL invocation; `python3 -m unittest`). Plus:
+Plan 2's Global Constraints apply unchanged (clean-room; no recordings tracked; `check_build`; restart-reversible writes only, else backup; `// FITTED:` labels; N+1's inputs/h/wave globals, N's `prev_buttons`/`prev_wave`; one formula both sides; measured vs inference; finish line 1; `cargo test -p ksps-formats` and `-p ksps-viewer` pass; no workspace `cargo fmt`; stage by name; commit trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; WSL invocation; `python3 -m unittest`). Plus:
 
 - States in scope. Limits: `0x53` (bogged), `0x54` (wiped out) and its exit to `0x4`, `0x55`, `0x24`, `0x47`, `0x4e`, `0x4c`, `0x4f`, the crash codes of `FUN_004b0dd0` and the respawn routine at `0x4b0146`. Paddling and take-off: `0x4`, `0x5`, `0x6`, `0x2`, `0xe`.
 - Known hidden state (PROBES.md): the stand-up (state 2) timer and the respawn delay live in neither the regions nor the image's globals. Each must be found and either recorded (new region) or derived; never fitted.
@@ -38,8 +38,8 @@ Plan 2's Global Constraints apply unchanged (clean-room; no recordings tracked; 
 | `tools/compare/LIMITS.md` (new) | The binary's limits: bogging, wipe-out motion and duration, respawn, edges, Down states. |
 | `tools/compare/TAKEOFF.md` (new) | Prone, paddling, stand-up, the F-release jump; the stand-up timer. |
 | `tools/compare/snap_real.py`, `SNAPSHOT.md` (modify) | A region for the hidden timers, if they must be recorded; recordings. |
-| `crates/ksp-formats/src/engine/limits.rs`, `takeoff.rs` (new); `step.rs`, `state.rs` (modify) | The ports and dispatch. |
-| `crates/ksp-formats/src/engine/freerun.rs`, `examples/freerun.rs` (modify) | Free run over the whole ported set. |
+| `crates/ksps-formats/src/engine/limits.rs`, `takeoff.rs` (new); `step.rs`, `state.rs` (modify) | The ports and dispatch. |
+| `crates/ksps-formats/src/engine/freerun.rs`, `examples/freerun.rs` (modify) | Free run over the whole ported set. |
 
 ---
 
@@ -52,7 +52,7 @@ Plan 2's Global Constraints apply unchanged (clean-room; no recordings tracked; 
 - [ ] Step 1: Handlers and transitions for `0x53, 0x54, 0x55, 0x24, 0x47, 0x4e, 0x4c, 0x4f`; crash codes → which state.
 - [ ] Step 2: Wipe-out motion (body, node, orientation) and the respawn: position, state, wave restart, and the delay's timer (find it; if it lives in a heap object, name the object, its pointer path and offset).
 - [ ] Step 3: Reads outside the snapshot; worked examples; multi-frame check.
-- [ ] Step 4: Field names; `cargo test -p ksp-formats`; commit.
+- [ ] Step 4: Field names; `cargo test -p ksps-formats`; commit.
 
 ### Task 2: Read paddling and take-off out of the binary; record the hidden timers
 

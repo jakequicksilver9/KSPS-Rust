@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the AIRFIX.md checker (examples/airfix.rs) against the crate as
-# committed at $BASE (default HEAD): copies crates/ksp-formats/src to a work
+# committed at $BASE (default HEAD): copies crates/ksps-formats/src to a work
 # directory, adds examples/ and builds there. Nothing under crates/ changes.
 #
 # With OPEN_SPINS=1 the copy's Session leaves the spin starts open (the fix
@@ -15,7 +15,7 @@ root="$(cd "$here/../../../.." && pwd)"
 work="${1:?WORKDIR}"
 rm -rf "$work/src" "$work/examples"
 mkdir -p "$work"
-git -C "$root" archive "${BASE:-HEAD}" crates/ksp-formats/src | tar -x -C "$work" --strip-components=2
+git -C "$root" archive "${BASE:-HEAD}" crates/ksps-formats/src | tar -x -C "$work" --strip-components=2
 if [ "${OPEN_SPINS:-0}" = 1 ]; then
   f="$work/src/engine/session.rs"
   grep -q 'super::air::hold_spin_starts(false);' "$f"
@@ -23,7 +23,7 @@ if [ "${OPEN_SPINS:-0}" = 1 ]; then
 fi
 cat > "$work/Cargo.toml" <<'TOML'
 [package]
-name = "ksp-formats"
+name = "ksps-formats"
 version = "0.1.0"
 edition = "2024"
 

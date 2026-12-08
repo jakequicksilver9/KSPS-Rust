@@ -16,7 +16,7 @@ import coverage_real  # noqa: E402
 import snapshot  # noqa: E402
 import tap_real  # noqa: E402
 
-CAPTURES = "/mnt/c/Projs/KSP/captures/compare"
+CAPTURES = "/mnt/c/Projs/KSPS/captures/compare"
 
 OFF = {"state": (0x2C, "I"), "base": (0x30, "I"), "mode": (0x34, "I"), "zone": (0xDB4, "I"),
        "thrust": (0x384, "f"), "lean_max": (0x448, "f"), "turn_scale": (0x44C, "f"),

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Launch Kelly Slater's Pro Surfer under Wine in WSL.
 #
-#   wsl -d Ubuntu -- bash /mnt/c/Projs/KSP/tools/play.sh
+#   wsl -d Ubuntu -- bash /mnt/c/Projs/KSPS/tools/play.sh
 #
 # What had to be true to get here, in the order the game checks it:
 #   1. Wine 11.20 Staging from the WineHQ repo. Ubuntu's 6.0.3 was too old.
@@ -28,10 +28,10 @@ export WINEDEBUG=-all
 GAME="/root/kspwine/drive_c/Program Files/Aspyr/Kelly Slater's Pro Surfer/Game"
 
 # Keep the disc mappings fresh in case the prefix was rebuilt.
-printf 'KSPS CD2' > "/mnt/c/Projs/KSP/DISC 2/.windows-label" 2>/dev/null
-printf '980FEB13' > "/mnt/c/Projs/KSP/DISC 2/.windows-serial" 2>/dev/null
-ln -sfn "/mnt/c/Projs/KSP/DISC 2" "$WINEPREFIX/dosdevices/d:" 2>/dev/null
-ln -sfn "/mnt/c/Projs/KSP/DISC 1" "$WINEPREFIX/dosdevices/e:" 2>/dev/null
+printf 'KSPS CD2' > "/mnt/c/Projs/KSPS/DISC 2/.windows-label" 2>/dev/null
+printf '980FEB13' > "/mnt/c/Projs/KSPS/DISC 2/.windows-serial" 2>/dev/null
+ln -sfn "/mnt/c/Projs/KSPS/DISC 2" "$WINEPREFIX/dosdevices/d:" 2>/dev/null
+ln -sfn "/mnt/c/Projs/KSPS/DISC 1" "$WINEPREFIX/dosdevices/e:" 2>/dev/null
 
 # Windowed, via Wine's virtual desktop. Without this the game takes the whole
 # WSLg output at its own 640x480 and sits in a corner of a black field, because
@@ -44,4 +44,4 @@ DESKTOP="${1:-640x480}"
 cd "$GAME" || { echo "game not found at $GAME"; exit 1; }
 pkill -f 'ksps' 2>/dev/null
 sleep 1
-exec wine explorer /desktop=ksp,"$DESKTOP" ksps.exe
+exec wine explorer /desktop=ksps,"$DESKTOP" ksps.exe

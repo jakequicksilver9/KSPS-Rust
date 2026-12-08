@@ -63,7 +63,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import dataroot  # noqa: E402
 
-# The exe and captures/re come from dataroot (KSP_GAME / KSP_CAPTURES, else the main
+# The exe and captures/re come from dataroot (KSPS_GAME / KSPS_CAPTURES, else the main
 # checkout); the Ghidra install from GHIDRA_HOME or GHIDRA_INSTALL_DIR, else this default.
 DEFAULT_EXE = os.path.join(dataroot.game(), "kspsOLD.exe")
 DEFAULT_OUT = os.path.join(dataroot.captures(), "re")
@@ -86,7 +86,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 
-public class KspExport extends GhidraScript {
+public class KspsExport extends GhidraScript {
     private String hex(Address a) { return String.format("%08x", a.getOffset()); }
 
     @Override
@@ -121,7 +121,7 @@ public class KspExport extends GhidraScript {
             if (inside != null) why += "	inside " + inside.getName();
             missing.add(String.format("%08x%s", off, why));
         }
-        println("KspExport: created " + created + " named functions; not creatable: " + missing);
+        println("KspsExport: created " + created + " named functions; not creatable: " + missing);
         try (PrintWriter w = new PrintWriter(new FileWriter(new File(out, "named_unresolved.txt")))) {
             for (String m : missing) w.println(m);
         }
@@ -225,11 +225,11 @@ public class KspExport extends GhidraScript {
             index.println(hex(entry) + "\t" + f.getName() + "\t" + f.getBody().getNumAddresses() + "\t" + ninstr
                 + "\t" + callers.size() + "\t" + callees.size() + "\t" + (isNamed ? 1 : 0) + "\t" + (dok ? 1 : 0));
             n++;
-            if (n % 500 == 0) println("KspExport: " + n + " functions");
+            if (n % 500 == 0) println("KspsExport: " + n + " functions");
         }
         index.close();
         ifc.dispose();
-        println("KspExport: exported " + n + " functions, " + ok + " decompiled");
+        println("KspsExport: exported " + n + " functions, " + ok + " decompiled");
     }
 }
 """
@@ -290,7 +290,7 @@ def main():
     named_path = os.path.join(out, "named.txt")
     with open(named_path, "w") as f:
         f.write("".join(n + "\n" for n in named))
-    with open(os.path.join(scripts, "KspExport.java"), "w") as f:
+    with open(os.path.join(scripts, "KspsExport.java"), "w") as f:
         f.write(JAVA_SCRIPT)
     print(f"{len(named)} FUN_ names collected from the accounts -> {named_path}")
 
@@ -317,7 +317,7 @@ def main():
     else:
         cmd += ["-import", a.exe, "-overwrite"]
     cmd += ["-scriptPath", scripts,
-            "-postScript", "KspExport.java", out, named_path,
+            "-postScript", "KspsExport.java", out, named_path,
             "named" if a.named_only else "all", str(a.timeout),
             "-log", os.path.join(out, "headless.log"),
             "-scriptlog", os.path.join(out, "script.log")]

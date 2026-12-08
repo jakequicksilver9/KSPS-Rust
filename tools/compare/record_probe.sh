@@ -13,7 +13,7 @@
 set -u
 what="$1"; shift
 here="$(cd "$(dirname "$0")" && pwd)"
-out=/mnt/c/Projs/KSP/captures/compare
+out=/mnt/c/Projs/KSPS/captures/compare
 base="$out/real_sebastian_probe_$what"
 cd "$here"
 # A background job of a non-interactive shell starts with SIGINT ignored;

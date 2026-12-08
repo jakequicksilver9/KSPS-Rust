@@ -4,9 +4,9 @@
 
 **Goal:** Port the real game's wave surface query and its rider update for standing, turning and coasting (states `0x4a`, `0x1c`, `0x3d`, `0x32`) into the rebuild's engine, each proven against the frame oracle.
 
-**Architecture:** Both ports go into the pure `ksp_formats::engine` module built by the frame-oracle plan. Each starts from a written account of the binary's logic (reverse-engineering task, reviewed), is checked against what the real game recorded (the query's own outputs at the rider; the next frame's rider), and is scored by an example that regenerates a table. The rider keeps the real object's layout (`RiderState::raw_player`, `raw_body`) as its working memory, so a field the port has not named yet is still carried.
+**Architecture:** Both ports go into the pure `ksps_formats::engine` module built by the frame-oracle plan. Each starts from a written account of the binary's logic (reverse-engineering task, reviewed), is checked against what the real game recorded (the query's own outputs at the rider; the next frame's rider), and is scored by an example that regenerates a table. The rider keeps the real object's layout (`RiderState::raw_player`, `raw_body`) as its working memory, so a field the port has not named yet is still carried.
 
-**Tech Stack:** Rust (workspace `crates/ksp-formats`); Python 3 stdlib + ctypes inside WSL for the real side (`tools/compare/gamectl.py`, `coverage_real.py`, `snap_real.py`); capstone and headless Ghidra dumps for disassembly (the REA server is unreliable).
+**Tech Stack:** Rust (workspace `crates/ksps-formats`); Python 3 stdlib + ctypes inside WSL for the real side (`tools/compare/gamectl.py`, `coverage_real.py`, `snap_real.py`); capstone and headless Ghidra dumps for disassembly (the REA server is unreliable).
 
 **Spec:** `docs/superpowers/specs/2026-11-13-one-to-one-play-feel-design.md` — port order steps 0 and 1, finish line 1, and the free-run check that confirms each step.
 
@@ -22,7 +22,7 @@
 - The step from record N to N+1 uses record N+1's inputs and `h` (`SNAPSHOT.md`, "Which record's inputs").
 - One formula on both sides of every comparison. Measured facts are kept apart from inference in every document.
 - Finish line 1 (spec): per state, next-state agreement ≥ 99%, one-frame error p95 < 0.02 units in position and < 2% in speed.
-- `cargo test -p ksp-formats` and `cargo test -p ksp-viewer` pass after every task. Never run `cargo fmt` on the workspace; `rustfmt <file>` on touched files only.
+- `cargo test -p ksps-formats` and `cargo test -p ksps-viewer` pass after every task. Never run `cargo fmt` on the workspace; `rustfmt <file>` on touched files only.
 - Stage files by name; never `git add -A`. Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - WSL from Git Bash: `MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- bash -c "..."`. Python tests: `python3 -m unittest` (no pytest).
 - Review policy (owner, 2026-12-03): Tasks 1, 2 and 4 are reviewed (they read the binary or drive the real game); Tasks 3, 5 and 6 get their tests only; one final whole-branch review.
@@ -44,21 +44,21 @@
 | `tools/compare/WAVE_QUERY.md` (new) | The binary's surface query: call tree, every input, the algorithm in plain terms, worked examples. |
 | `tools/compare/RIDER_STEP.md` (new) | The binary's rider update for `0x4a/0x1c/0x3d/0x32`: order of operations, every read and write, mapped to `field_map.json` names. |
 | `tools/compare/snap_real.py`, `SNAPSHOT.md`, `coverage_real.py` (modify) | Extended wave region; the query recordings. |
-| `crates/ksp-formats/src/engine/state.rs` (modify) | Extended `WaveGlobals`; `RiderState::get_vec3`. |
-| `crates/ksp-formats/src/engine/surface.rs` (new) | `WaveSetup` and `query`: the ported surface query. |
-| `crates/ksp-formats/examples/wavecheck.rs` (new) | The surface scoreboard. |
-| `crates/ksp-formats/src/engine/ride.rs` (new), `step.rs` (modify), `score.rs` (modify) | The ported rider update; `step` dispatch; the world passed to it. |
-| `crates/ksp-formats/examples/freerun.rs` (new) | Free-running replay against the yardstick. |
+| `crates/ksps-formats/src/engine/state.rs` (modify) | Extended `WaveGlobals`; `RiderState::get_vec3`. |
+| `crates/ksps-formats/src/engine/surface.rs` (new) | `WaveSetup` and `query`: the ported surface query. |
+| `crates/ksps-formats/examples/wavecheck.rs` (new) | The surface scoreboard. |
+| `crates/ksps-formats/src/engine/ride.rs` (new), `step.rs` (modify), `score.rs` (modify) | The ported rider update; `step` dispatch; the world passed to it. |
+| `crates/ksps-formats/examples/freerun.rs` (new) | Free-running replay against the yardstick. |
 | `tools/compare/field_map.json` + engine copy, `FIELD_MAP.md` (modify) | Names found by Tasks 1 and 4. The two JSON copies stay byte-identical. |
 
 ---
 
 ### Task 1: Read the surface query out of the binary
 
-**Files:** Create `tools/compare/WAVE_QUERY.md`; modify `tools/compare/field_map.json`, `crates/ksp-formats/src/engine/field_map.json`, `FIELD_MAP.md` (names only).
+**Files:** Create `tools/compare/WAVE_QUERY.md`; modify `tools/compare/field_map.json`, `crates/ksps-formats/src/engine/field_map.json`, `FIELD_MAP.md` (names only).
 
 **Interfaces:**
-- Consumes: `FIELD_MAP.md` "The wave query block"; existing readings in `crates/ksp-formats/src/wavemode.rs`, `wave.rs`, `breakfile.rs`, `crates/ksp-viewer/src/wave.rs` (`FUN_005c0030`, `FUN_005be2b0`, `FUN_005be520`, `FUN_005c0cd0`); `REAL_TAP.md` "The real wave".
+- Consumes: `FIELD_MAP.md` "The wave query block"; existing readings in `crates/ksps-formats/src/wavemode.rs`, `wave.rs`, `breakfile.rs`, `crates/ksps-viewer/src/wave.rs` (`FUN_005c0030`, `FUN_005be2b0`, `FUN_005be520`, `FUN_005c0cd0`); `REAL_TAP.md` "The real wave".
 - Produces: `WAVE_QUERY.md` with these sections, which Tasks 2 and 3 code against:
   - **Call tree** of `FUN_005c25d0` (as called at `0x4b2b08`) and `FUN_005c22b0` (at `0x4b2bdf`), to the leaves.
   - **Inputs**: every global, table and file-derived value read, each with address, type, where it is written, and whether the snapshot's 13-global wave region holds it. Anything not held is listed under "Missing from the snapshot" with the smallest address range that covers it.
@@ -70,12 +70,12 @@
 - [ ] **Step 1:** Disassemble the call tree (capstone in WSL on `kspsOLD.exe`; headless Ghidra if it helps) and write "Call tree" and "Inputs".
 - [ ] **Step 2:** Write "Algorithm", "Outputs" and "Edges", reusing what `wavemode.rs` and the viewer already establish (cite them; re-check every reused claim against the disassembly and say so).
 - [ ] **Step 3:** Compute the three worked examples from the written algorithm and record their agreement. If an example disagrees, the algorithm text is wrong: fix it, not the example.
-- [ ] **Step 4:** Name any record words or player fields the query writes that are still `unk_*` in `field_map.json`; copy the file to the engine copy; `cargo test -p ksp-formats` (the identity test checks the copies match).
+- [ ] **Step 4:** Name any record words or player fields the query writes that are still `unk_*` in `field_map.json`; copy the file to the engine copy; `cargo test -p ksps-formats` (the identity test checks the copies match).
 - [ ] **Step 5:** Commit `WAVE_QUERY.md`, both `field_map.json` copies and `FIELD_MAP.md`.
 
 ### Task 2: Record what the query needs
 
-**Files:** Modify `tools/compare/snap_real.py`, `tools/compare/SNAPSHOT.md`, `tools/compare/coverage_real.py`, `crates/ksp-formats/src/engine/state.rs`; test in `tools/compare/test_snap_real.py` and `state.rs` tests.
+**Files:** Modify `tools/compare/snap_real.py`, `tools/compare/SNAPSHOT.md`, `tools/compare/coverage_real.py`, `crates/ksps-formats/src/engine/state.rs`; test in `tools/compare/test_snap_real.py` and `state.rs` tests.
 
 **Interfaces:**
 - Consumes: Task 1's "Missing from the snapshot".
@@ -92,7 +92,7 @@
 
 ### Task 3: Port the query and score it
 
-**Files:** Create `crates/ksp-formats/src/engine/surface.rs`, `crates/ksp-formats/examples/wavecheck.rs`; modify `engine/mod.rs`, `engine/state.rs`.
+**Files:** Create `crates/ksps-formats/src/engine/surface.rs`, `crates/ksps-formats/examples/wavecheck.rs`; modify `engine/mod.rs`, `engine/state.rs`.
 
 **Interfaces:**
 - Consumes: `WAVE_QUERY.md`; `wave::Wave`, `wave::parse_beach`, `wavemode`, `breakfile`; `WaveGlobals` with `extra` (Task 2).
@@ -116,7 +116,7 @@ Runs in parallel with Tasks 1–3 (different functions; no shared files except `
 **Files:** Create `tools/compare/RIDER_STEP.md`; modify both `field_map.json` copies and `FIELD_MAP.md` (names only).
 
 **Interfaces:**
-- Consumes: `FIELD_MAP.md` (the RK4 body, `h`, the residual, `base_state`); existing readings in `crates/ksp-viewer/src/surf.rs` and `crates/ksp-formats/src/rider.rs` (`FUN_004aefb0`, `FUN_004cd180`, `FUN_004cd220`, `FUN_004cd8c0`, `FUN_004b2480`, `FUN_004b4d50`); PROBES.md (keys per state); census (`captures/compare/census.md`).
+- Consumes: `FIELD_MAP.md` (the RK4 body, `h`, the residual, `base_state`); existing readings in `crates/ksps-viewer/src/surf.rs` and `crates/ksps-formats/src/rider.rs` (`FUN_004aefb0`, `FUN_004cd180`, `FUN_004cd220`, `FUN_004cd8c0`, `FUN_004b2480`, `FUN_004b4d50`); PROBES.md (keys per state); census (`captures/compare/census.md`).
 - Produces: `RIDER_STEP.md`:
   - **Frame order**: from the session tick to the player update `FUN_004cc3d0` (vtable `0x633880` slot 1), the order in which input is read, the wave is ticked, the board update and wave query run, the state handlers run, the body is integrated, the node is mirrored. In particular: does the wave tick before or after the rider in one frame (decides whether the step N→N+1 sees record N's or N+1's wave globals).
   - **Per state** `0x4a`, `0x1c`, `0x3d`, `0x32`: the handler, every transition out of it and its exact condition (including `0x32`'s re-pick every 1–2 frames), every field read and written.
@@ -128,11 +128,11 @@ Runs in parallel with Tasks 1–3 (different functions; no shared files except `
 - [ ] **Step 2:** The four states' handlers and transitions; the position writer.
 - [ ] **Step 3:** Reads outside the snapshot.
 - [ ] **Step 4:** Worked examples, agreeing as stated; the account is fixed where they do not.
-- [ ] **Step 5:** New field names into both `field_map.json` copies and `FIELD_MAP.md`; `cargo test -p ksp-formats`; commit.
+- [ ] **Step 5:** New field names into both `field_map.json` copies and `FIELD_MAP.md`; `cargo test -p ksps-formats`; commit.
 
 ### Task 5: Port standing, turning and coasting
 
-**Files:** Create `crates/ksp-formats/src/engine/ride.rs`; modify `engine/step.rs`, `engine/score.rs`, `engine/mod.rs`, `examples/stepcheck.rs`.
+**Files:** Create `crates/ksps-formats/src/engine/ride.rs`; modify `engine/step.rs`, `engine/score.rs`, `engine/mod.rs`, `examples/stepcheck.rs`.
 
 **Interfaces:**
 - Consumes: `RIDER_STEP.md`; `surface::{WaveSetup, query}` (Task 3); `score::score_step`.
@@ -150,7 +150,7 @@ Runs in parallel with Tasks 1–3 (different functions; no shared files except `
 
 ### Task 6: Free run
 
-**Files:** Create `crates/ksp-formats/examples/freerun.rs`.
+**Files:** Create `crates/ksps-formats/examples/freerun.rs`.
 
 **Interfaces:**
 - Consumes: `step`, `World` (Task 5); `snapshot` reader; `consecutive`.

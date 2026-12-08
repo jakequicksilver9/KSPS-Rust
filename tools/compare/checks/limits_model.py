@@ -8,7 +8,7 @@ What it is: one game frame N -> N+1 for the states of LIMITS.md:
 - the respawn.
 
 It follows RIDER_STEP.md for the board update's general path. It is a
-checker, not the port: the port is crates/ksp-formats/src/engine/ride.rs.
+checker, not the port: the port is crates/ksps-formats/src/engine/ride.rs.
 
 Inputs, all from a snapshot (captures/compare/snap/*.snap, SNAPSHOT.md):
 - record N's state (or the state carried from the previous prediction);

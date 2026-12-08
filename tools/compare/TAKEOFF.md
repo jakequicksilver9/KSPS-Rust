@@ -816,7 +816,7 @@ globals are read.
 
 ### The checkers (`tools/compare/checks/takeoff/`)
 
-`bash build.sh [WORKDIR]` builds them. It takes `crates/ksp-formats/src` at
+`bash build.sh [WORKDIR]` builds them. It takes `crates/ksps-formats/src` at
 commit `f7b6a61` (`BASE=` to change it) into WORKDIR and applies
 `ride_takeoff.patch` to its `ride.rs`. The patch holds this document's
 handlers and the data clip lengths (`load_clip_durs`). Then it builds the
@@ -953,7 +953,7 @@ momentum max 1.6e-6; lean and the controller's time exact.
   located but not explained inside `surface.rs`.
 - **The session gate** of state 7 (two players) is not read.
 - **The zone-9 stand clip** (session table) is not ported.
-- **The port** lives in `crates/ksp-formats/src/engine/takeoff.rs` (states
+- **The port** lives in `crates/ksps-formats/src/engine/takeoff.rs` (states
   `0x4`, `0x5`, `0x6`, `0x2`, `0xe`); the old patch
   `checks/takeoff/ride_takeoff.patch` is superseded. A limits clip set
   (`controller:limits clip`) restarts the carried controller but keeps its

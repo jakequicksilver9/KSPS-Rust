@@ -1,5 +1,5 @@
---- a/crates/ksp-formats/src/engine/ride.rs
-+++ b/crates/ksp-formats/src/engine/ride.rs
+--- a/crates/ksps-formats/src/engine/ride.rs
++++ b/crates/ksps-formats/src/engine/ride.rs
 @@ -18,14 +18,14 @@
  //! game runs the x87 at 24-bit precision (WAVE_QUERY.md).
  

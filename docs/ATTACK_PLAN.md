@@ -1,6 +1,6 @@
 # Kelly Slater's Pro Surfer → Rust: Attack Plan
 
-**Target:** KSP **PC/Windows** (2003, published by Aspyr, ported by Beenox from Treyarch's 2002 console original).
+**Target:** KSPS **PC/Windows** (2003, published by Aspyr, ported by Beenox from Treyarch's 2002 console original).
 **Engine:** Treyarch **NGL** ("Next-Generation Libraries" — a cross-team rendering library Treyarch formed around 2002).
 **Output:** A Rust reimplementation that loads assets from the user's own installed copy. No assets, no original code, ever committed.
 
@@ -41,7 +41,7 @@ Three things are currently blocking, all fixable in under an hour.
 
 ### The npm-vs-source question — resolved by testing, and it inverted
 
-The original reasoning was: REA's docs say *"Native x86 (32-bit) PE support is available on repository main; npm releases through 5.0.0 admit x86-64 PE targets on Windows"* — so run from the clone, because KSP's exe is 32-bit.
+The original reasoning was: REA's docs say *"Native x86 (32-bit) PE support is available on repository main; npm releases through 5.0.0 admit x86-64 PE targets on Windows"* — so run from the clone, because KSPS's exe is 32-bit.
 
 **That was wrong, in both directions:**
 
@@ -183,14 +183,14 @@ Strict order, because each depends on the last: **wave → board/water interacti
 ## 9. Proposed repo layout
 
 ```
-KSP/
+KSPS/
   crates/
-    ksp-formats/   # parsers — archives, textures, models, levels
-    ksp-extract/   # headless CLI over ksp-formats
-    ksp-trace/     # Frida capture format + trajectory differ
-    ksp-render/    # wgpu/Bevy rendering
-    ksp-sim/       # wave + board physics
-    ksp-game/      # glue, state, progression
+    ksps-formats/   # parsers — archives, textures, models, levels
+    ksps-extract/   # headless CLI over ksps-formats
+    ksps-trace/     # Frida capture format + trajectory differ
+    ksps-render/    # wgpu/Bevy rendering
+    ksps-sim/       # wave + board physics
+    ksps-game/      # glue, state, progression
   tools/
     frida/         # instrumentation scripts
     ghidra/        # analysis scripts

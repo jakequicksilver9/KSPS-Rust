@@ -74,11 +74,11 @@ CAPTUREBLT = 0x40000000
 PW_RENDERFULLCONTENT = 0x00000002
 SW_RESTORE = 9
 
-# The rebuild's Bevy title is "KSP viewer — <stash>". The real game sits in a
-# Wine virtual desktop named "ksp", which WSLg titles "ksp - Wine desktop",
+# The rebuild's Bevy title is "KSPS viewer — <stash>". The real game sits in a
+# Wine virtual desktop named "ksps", which WSLg titles "ksps - Wine desktop",
 # usually with " (Ubuntu)" appended by the RAIL client.
 REAL_TITLE = "Wine desktop"
-OURS_TITLE = "KSP viewer"
+OURS_TITLE = "KSPS viewer"
 
 
 def window_text(hwnd):

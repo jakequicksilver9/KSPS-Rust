@@ -23,7 +23,7 @@ written by the live tool) are counted apart and not gated.
 
 The tables are the played row's (AIRFIX.md (e)): `handover` maps a
 recording's row word to the row whose tables reproduce its recorded
-surface points (crates/ksp-formats/examples/common/played_row.rs);
+surface points (crates/ksps-formats/examples/common/played_row.rs);
 `--row-word` passes handover's `--row-word` (the recorded word's tables,
 plan 6's rule) for comparison.
 
@@ -88,7 +88,7 @@ def run_handover(row_word):
     if not os.path.isdir(dataroot.game()):
         dataroot.skip("no game at " + dataroot.game_root())
         sys.exit(0)
-    cmd = ["cargo", "run", "-q", "--release", "-p", "ksp-formats", "--example", "handover", "--"]
+    cmd = ["cargo", "run", "-q", "--release", "-p", "ksps-formats", "--example", "handover", "--"]
     cmd += files + ["--game", dataroot.game_root()] + (["--row-word"] if row_word else [])
     r = subprocess.run(cmd, cwd=dataroot.REPO, capture_output=True, text=True)
     if r.returncode != 0:

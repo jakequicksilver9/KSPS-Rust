@@ -18,7 +18,7 @@ rebuild one every frame, and rates measured over different intervals are not
 the same statistic (a reversal inside a 4-frame window cancels). So both
 files are decimated to the coarser of their two position intervals before
 anything is measured. --stride overrides it, in frames; --stride 1 on a
-rebuild file reproduces the per-frame figures KSP_RIDESTATS prints.
+rebuild file reproduces the per-frame figures KSPS_RIDESTATS prints.
 
 Python 3 standard library only.
 """
@@ -503,7 +503,7 @@ def ride_segments(track, spec, end_states=WIPED_OUT):
     to the row before the next wipe-out state or the next ride start.
 
     Returns [(start_index, end_index)] into track.rows, end inclusive. This is
-    the same rule KSP_INPUT_REPLAY's KSP_REPLAY_RESEED marks rows by, so the
+    the same rule KSPS_INPUT_REPLAY's KSPS_REPLAY_RESEED marks rows by, so the
     replay's seeds and these segments start on the same rows.
     """
     wants = parse_transitions(spec)
@@ -546,7 +546,7 @@ def segment_divergence(ta, tb, spec):
     The ride segments are found in the track whose source is real (else B).
     The distance that counts is horizontal, in the (x, z) plane: the real
     rider sits a constant height above the rebuild's water (0.87 at Sebastian;
-    see KSP_WAVE_FIT), so a 3-D distance would start at that offset. Height is
+    see KSPS_WAVE_FIT), so a 3-D distance would start at that offset. Height is
     reported beside it, as a difference of the two y's.
     """
     ref, other = (ta, tb) if ta.source == "real" and tb.source != "real" else (tb, ta)
@@ -841,7 +841,7 @@ def main(argv=None):
     ap.add_argument(
         "--segments",
         help="per-ride divergence: rides start at these state transitions in the real file "
-        "(e.g. 02, or 02>4a), the same spec as KSP_REPLAY_RESEED, and end at a wipe-out",
+        "(e.g. 02, or 02>4a), the same spec as KSPS_REPLAY_RESEED, and end at a wipe-out",
     )
     args = ap.parse_args(argv)
 

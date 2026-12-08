@@ -1,7 +1,7 @@
 #!/bin/bash
 # Restart the real game and drive it to a free surf. Usage: restart.sh "<beach keys>"
 # ("" Sebastian, "Right" Wave House, "Right Right" Trestles on this profile).
-# Needs KSP_LEASE_OWNER set by the caller.
+# Needs KSPS_LEASE_OWNER set by the caller.
 cd "$(dirname "$0")/.."
 WINEPREFIX=/root/kspwine wineserver -k
 sleep 3

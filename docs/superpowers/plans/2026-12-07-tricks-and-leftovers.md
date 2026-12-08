@@ -1,12 +1,12 @@
 # Tricks and Leftovers Implementation Plan (plan 7, third lane plan)
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use the `ksp-lanes` skill (it runs superpowers:subagent-driven-development with lane rules). Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use the `ksps-lanes` skill (it runs superpowers:subagent-driven-development with lane rules). Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Port the last states the engine leaves unported in play — `0x57` and `0xf` (all of plan 6's remaining soak share) — plus the trick inputs and state 1 (the 28 remaining chain misses), and clear plan 6's carried engine items, starting with the slide-launch landing bug (same class as the owner's crash-landing bug).
 
 **Architecture:** Three lanes by code area. Lane A: the trick-input matcher `FUN_004f1c30` (via `FUN_004f1b40`/`FUN_004c8e40`) and state 1's trick table and clip logic, into a new family file `engine/trick.rs` plus state 1's arm in `air/flip.rs`. Lane B: states `0x57` and `0xf` in whichever family the scout places them (0x57 is the mode-2 arm of `FUN_004cf580` case 0x57 that launches into 0x12; 0xf's handler unknown). Lane C: plan 6's carried air fixes, first a port with no RE (the slide-branch landing ref), then a small RE+port for the rest. A live lane takes plan 6's carried live items and whatever the scout flags.
 
-**Tech Stack:** Rust (`crates/ksp-formats`), Python 3 (`tools/compare`; `python` on Windows Git Bash, `python3` in WSL), capstone / Ghidra export in `captures/re/` (decomp of FUN_005974f0, FUN_004c8ca0 already exported), the frame-oracle recordings.
+**Tech Stack:** Rust (`crates/ksps-formats`), Python 3 (`tools/compare`; `python` on Windows Git Bash, `python3` in WSL), capstone / Ghidra export in `captures/re/` (decomp of FUN_005974f0, FUN_004c8ca0 already exported), the frame-oracle recordings.
 
 **Spec:** `docs/superpowers/specs/2026-11-13-one-to-one-play-feel-design.md` (§6 finish line 1). Lane method: `.superpowers/agent-structure-design.md` §7.5, §8. Carried items: `docs/superpowers/plans/2026-12-06-air-states.md` "Carried to the next plan".
 
@@ -14,7 +14,7 @@
 
 - Plans 2-6's constraints apply: clean-room (no recordings, install data or clip lengths in tracked paths or binaries); `// FITTED:` / `// ORACLE-FED:` labels; one formula both sides; measured vs inference; no workspace `cargo fmt`; stage by name (never `git add -A`); commit trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Read `tools/compare/PRIMER.md` first, then only the headings the brief names.
-- `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats` passes in the lane. No engine lane builds `ksp-viewer`.
+- `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats` passes in the lane. No engine lane builds `ksps-viewer`.
 - Finish line 1 (spec §6): per state, next-state agreement ≥ 99 %, one-frame p95 error < 0.02 units in position and < 2 % in speed.
 - No port may make another state's scoreboard row worse than `captures/compare/scoreboard-base-plan7.md` (written by Task 1).
 - **Plan 6's lesson:** any port scored per event (a touchdown, a launch, a trick) seeded from record N must also have a free-run Session test from each recorded trial's start, recorded inputs only, because a field the game writes earlier is otherwise copied from N and the engine's own write is never exercised.
@@ -45,10 +45,10 @@ Tasks 1 (S0), 2 (K0), 3 (C0) start at once; A1, B1, C1 start with them. L1 start
 
 ### Task 1 (S0): Seam — the trick family, the new baseline
 **Lane:** S  **Kind:** port  **Needs:** -  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/trick.rs (stub), engine/mod.rs (one line), engine/step.rs (one FAMILIES entry)
+**Owns:** crates/ksps-formats/src/engine/trick.rs (stub), engine/mod.rs (one line), engine/step.rs (one FAMILIES entry)
 
 - [ ] `trick.rs` in the shape of the other families (`STATES` empty, `FAMILY`, `chain` returning None, module doc naming TRICK.md) and `pub(super) fn trick_input(&mut self)` on `Sim` that does nothing — the call site for FUN_004f1c30 in the frame order (PRIMER: after the state machine's input read; place the one call line where PRIMER's frame order puts FUN_004f1c30, in ride.rs's frame loop). Behaviour unchanged.
-- [ ] Run `tools/compare/stepcheck_all.sh`; copy to `C:/Projs/KSP/captures/compare/scoreboard-base-plan7.md` (read-only). Report rows for 0x57, 0xf, 1.
+- [ ] Run `tools/compare/stepcheck_all.sh`; copy to `C:/Projs/KSPS/captures/compare/scoreboard-base-plan7.md` (read-only). Report rows for 0x57, 0xf, 1.
 - [ ] Tests pass. Commit.
 
 ### Task 2 (K0): Scout — handlers and coverage for 0x57, 0xf, state 1
@@ -59,8 +59,8 @@ Tasks 1 (S0), 2 (K0), 3 (C0) start at once; A1, B1, C1 start with them. L1 start
 
 ### Task 3 (C0): Port the slide-branch landing ref
 **Lane:** C  **Kind:** port  **Needs:** -  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/air/flight.rs, air/tests.rs
-**Gate:** `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats && tools/compare/stepcheck_all.sh .superpowers/lane/gate.md && python tools/compare/scorediff.py C:/Projs/KSP/captures/compare/scoreboard-base-plan7.md .superpowers/lane/gate.md` (until S0 lands, use scoreboard-base-plan6.md)
+**Owns:** crates/ksps-formats/src/engine/air/flight.rs, air/tests.rs
+**Gate:** `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats && tools/compare/stepcheck_all.sh .superpowers/lane/gate.md && python tools/compare/scorediff.py C:/Projs/KSPS/captures/compare/scoreboard-base-plan7.md .superpowers/lane/gate.md` (until S0 lands, use scoreboard-base-plan6.md)
 
 - [ ] Test first: `slide_launch_sets_landing_ref` (Review Focus 1). FUN_004af8d0's slide branch (LAB_004afece, decomp lines 186-199: steer_mode 1 or 2, or M+0xf4) writes `M+0xa5c := P+0x1934..0x193c` (P+0xdc8 in the player object); the port's generic branch (flight.rs:653) skips it. Port the write; cite the decomp lines. If any recording reaches the branch, add its touchdown to `air_landing_clean_in_play`.
 
@@ -72,7 +72,7 @@ Tasks 1 (S0), 2 (K0), 3 (C0) start at once; A1, B1, C1 start with them. L1 start
 
 ### Task 5 (C2): Port the remaining air items
 **Lane:** C  **Kind:** port  **Needs:** C1 reviewed  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/air.rs, air/flight.rs, air/landing.rs, air/tests.rs, session.rs (the hold_spin_starts call), ride.rs only for (c)/(e) if the account puts them there
+**Owns:** crates/ksps-formats/src/engine/air.rs, air/flight.rs, air/landing.rs, air/tests.rs, session.rs (the hold_spin_starts call), ride.rs only for (c)/(e) if the account puts them there
 **Gate:** as Task 3 with `--family 0x59,0xb,0x11,0x12,0x25`
 
 - [ ] One commit per item with a `<item>_matches_account` test; `spin_keys_follow_the_action_read` (Review Focus 4) replaces the ignored live test; `hold_spin_starts` removed or made panic-safe. 0x59 meets finish line 1 on Trestles if (d) is a port.
@@ -85,7 +85,7 @@ Tasks 1 (S0), 2 (K0), 3 (C0) start at once; A1, B1, C1 start with them. L1 start
 
 ### Task 7 (A2): Port the trick input and state 1
 **Lane:** A  **Kind:** port  **Needs:** A1 reviewed, S0  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/trick.rs (+ trick/tests.rs), air/flip.rs (state 1 arm only)
+**Owns:** crates/ksps-formats/src/engine/trick.rs (+ trick/tests.rs), air/flip.rs (state 1 arm only)
 **Gate:** as Task 3 with `--family 0x1`
 
 - [ ] Tests: `trick_in_air_enters_state_1` (Review Focus 2, free-run), `trick_runs_without_oracle`. Fill `trick_input`.
@@ -113,7 +113,7 @@ Tasks 1 (S0), 2 (K0), 3 (C0) start at once; A1, B1, C1 start with them. L1 start
 **Lane:** J  **Kind:** port  **Needs:** A2, B2, C2 landed  **Review:** no
 **Owns:** tools/compare/checks/chains_plan7.py, tools/compare/PROBES.md (one section), captures/compare/soak-plan7.md (untracked)
 
-- [ ] Chains over all recordings ≥ 99.5 %; soak unported < 0.3 % per beach, no NaN (Review Focus 5). Free-run every plan6_land_* and plan7_* trial from its start: touchdown outcome agreement reported. Controller after landing: `cargo test -p ksp-viewer`, launch the viewer for the owner's play-test (tricks, slide launches).
+- [ ] Chains over all recordings ≥ 99.5 %; soak unported < 0.3 % per beach, no NaN (Review Focus 5). Free-run every plan6_land_* and plan7_* trial from its start: touchdown outcome agreement reported. Controller after landing: `cargo test -p ksps-viewer`, launch the viewer for the owner's play-test (tricks, slide launches).
 
 ### Task 12 (E1): Errata
 **Lane:** E  **Kind:** docs  **Needs:** A1, B1, C1 reviewed  **Review:** no

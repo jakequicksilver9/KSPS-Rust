@@ -13,10 +13,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use ksp_formats::engine::ride;
-use ksp_formats::engine::step::ported;
-use ksp_formats::engine::{Frame, WaveSetup, World, frame_from, step_with_timers};
-use ksp_formats::snapshot;
+use ksps_formats::engine::ride;
+use ksps_formats::engine::step::ported;
+use ksps_formats::engine::{Frame, WaveSetup, World, frame_from, step_with_timers};
+use ksps_formats::snapshot;
 
 fn f32_at(b: &[u8], o: usize) -> f32 {
     f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])

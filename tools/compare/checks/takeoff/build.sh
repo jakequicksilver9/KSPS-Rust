@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the TAKEOFF.md checkers. They need the take-off handlers, which are
-# not in crates/ksp-formats yet (plan step 3 ports them), so this copies the
+# not in crates/ksps-formats yet (plan step 3 ports them), so this copies the
 # crate's sources to a work directory, applies ride_takeoff.patch to its
 # ride.rs, adds the examples and builds them there. Nothing under crates/
 # is changed. The sources are taken from commit $BASE (default below, the
@@ -12,14 +12,14 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
-work="${1:-${TMPDIR:-/tmp}/ksp-takeoff-checks}"
+work="${1:-${TMPDIR:-/tmp}/ksps-takeoff-checks}"
 rm -rf "$work/src" "$work/examples"
 mkdir -p "$work"
 base="${BASE:-f7b6a61}"
-git -C "$root" archive "$base" crates/ksp-formats/src | tar -x -C "$work" --strip-components=2
+git -C "$root" archive "$base" crates/ksps-formats/src | tar -x -C "$work" --strip-components=2
 cat > "$work/Cargo.toml" <<'TOML'
 [package]
-name = "ksp-formats"
+name = "ksps-formats"
 version = "0.1.0"
 edition = "2024"
 

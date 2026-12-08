@@ -246,21 +246,21 @@ class LeaseTest(unittest.TestCase):
     def test_warn_names_a_foreign_holder(self):
         self.assertIsNone(lease.foreign_holder_warning(lease_dir=self.d, env={}))
         self.acquire("a")
-        w = lease.foreign_holder_warning(lease_dir=self.d, env={"KSP_LEASE_OWNER": "b"})
+        w = lease.foreign_holder_warning(lease_dir=self.d, env={"KSPS_LEASE_OWNER": "b"})
         self.assertIn("'a'", w)
         self.assertIsNone(lease.foreign_holder_warning(lease_dir=self.d,
-                                                       env={"KSP_LEASE_OWNER": "a"}))
+                                                       env={"KSPS_LEASE_OWNER": "a"}))
 
     def test_require_needs_lease_and_matching_owner(self):
         with self.assertRaises(lease.LeaseError):
-            lease.require("snap_real", lease_dir=self.d, env={"KSP_LEASE_OWNER": "a"})
+            lease.require("snap_real", lease_dir=self.d, env={"KSPS_LEASE_OWNER": "a"})
         self.acquire("a")
         with self.assertRaises(lease.LeaseError):
             lease.require("snap_real", lease_dir=self.d, env={})
         with self.assertRaises(lease.LeaseError) as cm:
-            lease.require("snap_real", lease_dir=self.d, env={"KSP_LEASE_OWNER": "b"})
+            lease.require("snap_real", lease_dir=self.d, env={"KSPS_LEASE_OWNER": "b"})
         self.assertIn("a", str(cm.exception))
-        lease.require("snap_real", lease_dir=self.d, env={"KSP_LEASE_OWNER": "a"})
+        lease.require("snap_real", lease_dir=self.d, env={"KSPS_LEASE_OWNER": "a"})
 
     def test_leased_releases_after_error(self):
         with self.assertRaises(ValueError):
@@ -354,10 +354,10 @@ class LeaseTest(unittest.TestCase):
     def test_default_recover_child_does_not_warn_about_the_breaker(self):
         self.acquire("breaker")
         self.assertIsNone(lease.foreign_holder_warning(
-            lease_dir=self.d, env={"KSP_LEASE_OWNER": "zz", "KSP_LEASE_NOWARN": "1"}))
+            lease_dir=self.d, env={"KSPS_LEASE_OWNER": "zz", "KSPS_LEASE_NOWARN": "1"}))
 
     def test_cli_oserror_is_a_clean_failure(self):
-        env = {"KSP_LEASE_DIR": os.path.join(self.tmp.name, "nodir", "x", "live.lease")}
+        env = {"KSPS_LEASE_DIR": os.path.join(self.tmp.name, "nodir", "x", "live.lease")}
         real = os.makedirs
         os.makedirs = lambda *a, **k: (_ for _ in ()).throw(PermissionError("no"))
         try:
@@ -382,7 +382,7 @@ class LeaseTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.d))
 
     def test_cli_acquire_status_release(self):
-        env = {"KSP_LEASE_DIR": self.d}
+        env = {"KSPS_LEASE_DIR": self.d}
         rc = lease.main(["acquire", "--owner", "cli"], env=env)
         self.assertEqual(rc, 0)
         self.assertEqual(lease.main(["acquire", "--owner", "x"], env=env), 1)
@@ -465,18 +465,18 @@ class AttachGuardTest(unittest.TestCase):
     def test_game_attach_refuses_without_lease(self):
         import gamectl
         with tempfile.TemporaryDirectory() as t:
-            old = os.environ.get("KSP_LEASE_DIR")
-            os.environ["KSP_LEASE_DIR"] = os.path.join(t, "none")
-            os.environ.pop("KSP_LEASE_OWNER", None)
+            old = os.environ.get("KSPS_LEASE_DIR")
+            os.environ["KSPS_LEASE_DIR"] = os.path.join(t, "none")
+            os.environ.pop("KSPS_LEASE_OWNER", None)
             try:
                 # The guard comes before any /proc access: nothing is attached.
                 with self.assertRaises(lease.LeaseError):
                     gamectl.Game().attach()
             finally:
                 if old is None:
-                    os.environ.pop("KSP_LEASE_DIR")
+                    os.environ.pop("KSPS_LEASE_DIR")
                 else:
-                    os.environ["KSP_LEASE_DIR"] = old
+                    os.environ["KSPS_LEASE_DIR"] = old
 
     def test_every_live_tool_calls_the_guard(self):
         here = os.path.dirname(os.path.abspath(__file__))

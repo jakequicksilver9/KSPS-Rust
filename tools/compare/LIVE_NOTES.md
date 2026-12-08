@@ -7,7 +7,7 @@ PROBES.md, TAKEOFF.md, LIMITS.md; this file is what to type and what bites.
 
 - `python3 tools/compare/lease.py acquire --owner NAME --task T --minutes N [--writes]`
   (in WSL, from the repo). Every attaching command then needs
-  `KSP_LEASE_OWNER=NAME` inside the same `bash -c`.
+  `KSPS_LEASE_OWNER=NAME` inside the same `bash -c`.
 - `renew` takes **only** `--owner` (no `--minutes`; with `--minutes` it exits 2
   with "unrecognized arguments", and a `&&` chain behind it never runs).
 - `release --owner NAME` runs the recover path first.
@@ -74,7 +74,7 @@ state's ~166 records. `0x71c080` read 0.0 throughout. Writing `0x71c07c` to
 
 ## Drivers (`tools/compare/live/`, plan 6, committed)
 
-Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrite.
+Run from that folder in WSL with `KSPS_LEASE_OWNER` set; each refuses to overwrite.
 `common.Live` = Rig + Recorder + idle/pause handling; field offsets in `common.OFF`.
 
 | driver | does |

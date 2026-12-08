@@ -1,9 +1,9 @@
 {
   "worktree": { "baseRef": "head" },
   "env": {
-    "KSP_CAPTURES": "C:/Projs/KSP/captures",
-    "KSP_GAME": "C:/Projs/KSP/Kelly Slater's Pro Surfer",
-    "KSP_REQUIRE_DATA": "1",
-    "WSLENV": "KSP_CAPTURES/p:KSP_GAME/p:KSP_REQUIRE_DATA"
+    "KSPS_CAPTURES": "C:/Projs/KSPS/captures",
+    "KSPS_GAME": "C:/Projs/KSPS/Kelly Slater's Pro Surfer",
+    "KSPS_REQUIRE_DATA": "1",
+    "WSLENV": "KSPS_CAPTURES/p:KSPS_GAME/p:KSPS_REQUIRE_DATA"
   }
 }

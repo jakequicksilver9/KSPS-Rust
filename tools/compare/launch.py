@@ -4,7 +4,7 @@
 
 - The real game is started through launch_real.sh in WSL only if no ksps.exe
   is already running there. Nothing is ever killed.
-- The rebuild is started only if no "KSP viewer" window is open.
+- The rebuild is started only if no "KSPS viewer" window is open.
 - Both windows are then placed with their client areas side by side, at the
   same client size (the real game's virtual desktop size; the rebuild is
   resized to match).
@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wincap  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-VIEWER = os.path.join(REPO, "target", "debug", "ksp-viewer.exe")
+VIEWER = os.path.join(REPO, "target", "debug", "ksps-viewer.exe")
 CARGO = os.path.expanduser(r"~\.cargo\bin\cargo.exe")
 DETACH = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_GROUP | NO_WINDOW
 
@@ -50,7 +50,7 @@ def start_real(size):
         return
     print("real: starting under Wine")
     subprocess.Popen(["wsl.exe", "-d", "Ubuntu", "--", "bash",
-                      "/mnt/c/Projs/KSP/tools/compare/launch_real.sh", size],
+                      "/mnt/c/Projs/KSPS/tools/compare/launch_real.sh", size],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, creationflags=DETACH)
 
@@ -61,14 +61,14 @@ def start_ours(beach, demo, build, release):
         return
     viewer = VIEWER.replace(os.sep + "debug" + os.sep, os.sep + "release" + os.sep) if release else VIEWER
     if build or not os.path.exists(viewer):
-        cmd = [CARGO, "build", "-p", "ksp-viewer"] + (["--release"] if release else [])
+        cmd = [CARGO, "build", "-p", "ksps-viewer"] + (["--release"] if release else [])
         print("ours: " + " ".join(cmd[1:]))
         subprocess.run(cmd, cwd=REPO, check=True)
     st2 = f"Kelly Slater's Pro Surfer/Game/Data/BEACHES/{beach.upper()}.ST2"
     env = dict(os.environ)
     if demo:
-        env["KSP_DEMO"] = "1"
-    for k in ("KSP_CAPTURE", "KSP_CAPTURE_EVERY", "KSP_CAPTURE_COUNT"):
+        env["KSPS_DEMO"] = "1"
+    for k in ("KSPS_CAPTURE", "KSPS_CAPTURE_EVERY", "KSPS_CAPTURE_COUNT"):
         env.pop(k, None)  # the viewer's own capture exits when done
     log = open(os.path.join(REPO, "captures", "compare", "viewer.log"), "w")
     print(f"ours: starting viewer on {st2}")
@@ -112,7 +112,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--beach", default="BELLS", help="beach stash name for the rebuild (default BELLS)")
     ap.add_argument("--size", default="640x480", help="real game's virtual desktop size, WxH")
-    ap.add_argument("--demo", action="store_true", help="start the rebuild's demo replay (KSP_DEMO=1)")
+    ap.add_argument("--demo", action="store_true", help="start the rebuild's demo replay (KSPS_DEMO=1)")
     ap.add_argument("--build", action="store_true", help="cargo build the viewer first")
     ap.add_argument("--release", action="store_true",
                     help="use target/release (the debug build draws only ~9 fps; built if missing)")

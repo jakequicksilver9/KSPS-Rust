@@ -1,11 +1,11 @@
 //! SCRATCH: compare the data-derived clip lengths with every clip set seen in the recordings.
 use std::collections::BTreeMap;
 use std::path::Path;
-use ksp_formats::engine::ride::{self, CLIP_DURS};
-use ksp_formats::snapshot;
-use ksp_formats::engine::frame_from;
+use ksps_formats::engine::ride::{self, CLIP_DURS};
+use ksps_formats::snapshot;
+use ksps_formats::engine::frame_from;
 fn main() {
-    let n = ride::load_clip_durs(Path::new("C:/Projs/KSP/Kelly Slater's Pro Surfer/Game/Data"));
+    let n = ride::load_clip_durs(Path::new("C:/Projs/KSPS/Kelly Slater's Pro Surfer/Game/Data"));
     println!("ids with a length: {n}");
     // label -> (recorded dur bits, count) on records whose controller was just set (elapsed <= h)
     let mut seen: BTreeMap<u16, BTreeMap<u32, usize>> = BTreeMap::new();
@@ -31,7 +31,7 @@ fn main() {
         }
     }
     println!("ids/lengths matching: {ok}, differing: {bad}");
-    let rpl = ksp_formats::replay::parse(&std::fs::read("C:/Projs/KSP/Kelly Slater's Pro Surfer/Game/Data/DEMOS/REPLAY8.RPL").unwrap()).unwrap();
+    let rpl = ksps_formats::replay::parse(&std::fs::read("C:/Projs/KSPS/Kelly Slater's Pro Surfer/Game/Data/DEMOS/REPLAY8.RPL").unwrap()).unwrap();
     let mut differ = 0;
     for id in seen.keys() {
         let Some(name) = rpl.clip_name(*id) else { continue };

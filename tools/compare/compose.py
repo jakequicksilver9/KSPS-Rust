@@ -142,7 +142,7 @@ img { display:block; width:100%; height:auto; image-rendering:pixelated; backgro
 <main>
   <div class="sbs" id="sbs">
     <figure><figcaption>Real (ksps.exe under Wine)</figcaption><img id="a1" alt="real"></figure>
-    <figure><figcaption>Ours (ksp-viewer)</figcaption><img id="b1" alt="ours"></figure>
+    <figure><figcaption>Ours (ksps-viewer)</figcaption><img id="b1" alt="ours"></figure>
   </div>
   <div class="stack hide" id="stack"><figcaption id="stackcap"></figcaption><div style="position:relative"><img id="a2" alt="real"><img id="b2" alt="ours"></div></div>
 </main>

@@ -71,7 +71,7 @@ if XT is not None:
     XT.XTestQueryExtension.argtypes = [vp] + [ctypes.POINTER(ci)] * 4
 ZPIXMAP = 2
 KEYPRESS, KEYRELEASE = 2, 3
-DESKTOP = "ksp - Wine Desktop"
+DESKTOP = "ksps - Wine Desktop"
 
 
 class XImage(ctypes.Structure):

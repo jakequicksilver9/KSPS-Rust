@@ -2,14 +2,14 @@
 """One owner at a time for the live game: a lease directory the attaching tools check.
 
     python3 lease.py acquire --owner NAME [--task T] [--minutes N] [--writes] [--pid PID]
-    export KSP_LEASE_OWNER=NAME            # acquire prints this line
+    export KSPS_LEASE_OWNER=NAME            # acquire prints this line
     ... gamectl / snap_real / coverage_real / drive_real / tap_real ...
     python3 lease.py release --owner NAME  # runs gamectl --recover, then frees it
     python3 lease.py renew --owner NAME    # restart the expiry clock
     python3 lease.py status
     python3 lease.py break-stale --force   # controller only: expired + 10 min: recover, remove, log
 
-The lock is the directory <main checkout>/captures/live.lease (KSP_LEASE_DIR
+The lock is the directory <main checkout>/captures/live.lease (KSPS_LEASE_DIR
 overrides): the holder is written into a
 temp directory that is renamed to the lock, which succeeds for exactly one caller. holder.json inside has
 owner, task, acquired_utc, renewed_utc, expect_minutes, optional pid and backup.
@@ -17,7 +17,7 @@ Stale = now > last acquire/renew + expect_minutes + 10 min (no pid check unless
 --pid was given and is alive); breaking needs --force, claims the lease by an
 atomic rename and holds it while recovering.
 
-Tools call require(): without the lease, held by KSP_LEASE_OWNER, they exit
+Tools call require(): without the lease, held by KSPS_LEASE_OWNER, they exit
 before touching the game. release() always runs the recover path first and
 keeps the lease if that fails (the game may still be patched). From Python,
 `with leased(owner):` acquires, releases on error, SIGINT and SIGTERM.
@@ -37,8 +37,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOLDER = "holder.json"
-ENV_OWNER = "KSP_LEASE_OWNER"
-ENV_DIR = "KSP_LEASE_DIR"
+ENV_OWNER = "KSPS_LEASE_OWNER"
+ENV_DIR = "KSPS_LEASE_DIR"
 
 
 class LeaseError(RuntimeError):
@@ -49,7 +49,7 @@ class LeaseHeld(LeaseError):
     pass
 
 
-FALLBACK_DIR = "/mnt/c/Projs/KSP/captures/live.lease"
+FALLBACK_DIR = "/mnt/c/Projs/KSPS/captures/live.lease"
 GRACE_MINUTES = 10          # past expect_minutes before a lease counts as stale
 HOLDER_GRACE_S = 60         # a directory with no readable holder.json: its age
 TS = "%Y-%m-%dT%H:%M:%SZ"
@@ -162,7 +162,7 @@ def default_recover(find_pid=None, run=None, open_proc=None):
     if not pids:
         return
     run = run or (lambda cmd: subprocess.run(
-        cmd, env=dict(os.environ, KSP_LEASE_NOWARN="1")).returncode)
+        cmd, env=dict(os.environ, KSPS_LEASE_NOWARN="1")).returncode)
     rc = run([sys.executable, os.path.join(HERE, "gamectl.py"), "--recover"])
     if rc:
         raise LeaseError("gamectl --recover failed (exit %d); lease kept" % rc)
@@ -349,7 +349,7 @@ def default_log(d):
 def foreign_holder_warning(lease_dir=None, env=None):
     """For the unguarded recovery commands: a message when someone else holds the lease."""
     env = os.environ if env is None else env
-    if env.get("KSP_LEASE_NOWARN"):      # set by default_recover: the lease's own recover
+    if env.get("KSPS_LEASE_NOWARN"):      # set by default_recover: the lease's own recover
         return None
     h = read_holder(lease_dir or default_dir(env))
     if h is None or h.get("owner") == env.get(ENV_OWNER):

@@ -14,8 +14,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ksp_formats::engine::{Frame, RiderState, Session, World, frame_from, step_with_timers, WaveSetup};
-use ksp_formats::snapshot;
+use ksps_formats::engine::{Frame, RiderState, Session, World, frame_from, step_with_timers, WaveSetup};
+use ksps_formats::snapshot;
 
 const ROT_COUNT: usize = 0x184c;
 const ROT_TYPE: usize = 0x1858;
@@ -275,7 +275,7 @@ fn contact(game: &Path, snap: &str, frame: u32, row: Option<u32>) {
             u32_at(r, CODE)
         );
     }
-    let free = ksp_formats::engine::query(&setup, &b.wave, v_at(pe, QUERY_POINT));
+    let free = ksps_formats::engine::query(&setup, &b.wave, v_at(pe, QUERY_POINT));
     println!("cold query at the engine's solved point: {:?}", free);
     println!(
         "SUMMARY contact {} frame {frame} row {rw}: engine height {he:.6} (contact < 0.05), engine solved.y {:.6}, record solved.y {:.6}",
@@ -300,7 +300,7 @@ fn surface(game: &Path, snap: &str) {
         let setup = setups.entry(rw).or_insert_with(|| WaveSetup::load(game, &beach, rw).unwrap());
         let pr = &f.rider.raw_player;
         let sp = v_at(pr, 0xdf4);
-        let hit = ksp_formats::engine::query(setup, &f.wave, v_at(pr, QUERY_POINT));
+        let hit = ksps_formats::engine::query(setup, &f.wave, v_at(pr, QUERY_POINT));
         if (hit.surface_point[0] - sp[0]).abs() > 1e-4 || (hit.surface_point[2] - sp[2]).abs() > 1e-4 {
             continue;
         }
@@ -388,7 +388,7 @@ fn main() {
                 let rw = u32_at(&f.wave.raw, 32);
                 for row in 0..8u32 {
                     let Ok(setup) = WaveSetup::load(game, &beach, row) else { continue };
-                    let hit = ksp_formats::engine::query(&setup, &f.wave, v_at(pr, QUERY_POINT));
+                    let hit = ksps_formats::engine::query(&setup, &f.wave, v_at(pr, QUERY_POINT));
                     if (hit.surface_point[1] - sp[1]).abs() < 1e-4 && (hit.surface_point[0] - sp[0]).abs() < 1e-4 {
                         *hits.entry((rw, row)).or_default() += 1;
                     }

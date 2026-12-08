@@ -1,9 +1,9 @@
 """Where the untracked data lives: recordings (captures/) and the game folder.
 
 They exist only in the main checkout; a worktree finds them through git.
-Order for each: env var (KSP_CAPTURES, KSP_GAME), the workspace's own copy if
+Order for each: env var (KSPS_CAPTURES, KSPS_GAME), the workspace's own copy if
 present, the main checkout's copy, else the workspace default (may not exist).
-KSP_REQUIRE_DATA=1 turns every skip() into a failure.
+KSPS_REQUIRE_DATA=1 turns every skip() into a failure.
 """
 import os
 import re
@@ -68,7 +68,7 @@ def _lookup(var, rel):
 
 
 def captures():
-    return _lookup("KSP_CAPTURES", "captures")
+    return _lookup("KSPS_CAPTURES", "captures")
 
 
 def snap_dir():
@@ -77,7 +77,7 @@ def snap_dir():
 
 def game_root():
     """The game folder (the one holding Game/)."""
-    return _lookup("KSP_GAME", GAME_NAME)
+    return _lookup("KSPS_GAME", GAME_NAME)
 
 
 def game():
@@ -85,13 +85,13 @@ def game():
 
 
 def require_data():
-    return os.environ.get("KSP_REQUIRE_DATA") == "1"
+    return os.environ.get("KSPS_REQUIRE_DATA") == "1"
 
 
 def skip(why, require=None):
-    """Report missing data: print SKIP, or raise under KSP_REQUIRE_DATA=1."""
+    """Report missing data: print SKIP, or raise under KSPS_REQUIRE_DATA=1."""
     if require is None:
         require = require_data()
     if require:
-        raise DataMissing("KSP_REQUIRE_DATA=1 but data is missing: " + why)
+        raise DataMissing("KSPS_REQUIRE_DATA=1 but data is missing: " + why)
     print("SKIP: " + why)

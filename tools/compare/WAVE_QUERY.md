@@ -509,7 +509,7 @@ holding a marker-1 point, and its values are the row knots of those points,
 taken in column-major order. If the first such column is not 0, a point
 `(xlo, first value)` is put in front. If the last knot is not `xhi`, a point
 `(xhi, last value)` is added at the end. The value is a **row parameter**,
-not a world z: crates/ksp-viewer/src/wave.rs `ride_row` treats it as z, and
+not a world z: crates/ksps-viewer/src/wave.rs `ride_row` treats it as z, and
 that is wrong for this build (`0x68421c` = 0). `FUN_005c1c60` writes the
 line record with `(x, t_ride, line, ...)` and the main record's
 coefficients. Then `surface_point = (x, Y(t_ride), Z(t_ride))` with the main
@@ -682,7 +682,7 @@ Every output agrees to 1e-4. The largest error is 3.8e-6 (`line`, f32 model).
 
 Each item below was checked against the disassembly in this task.
 
-- **crates/ksp-formats/src/wavemode.rs**
+- **crates/ksps-formats/src/wavemode.rs**
   - Rechecked and confirmed:
     - `Ripple::apply` and `Ripple::build`.
     - The stage-0/1/5 ripple blend and the phase sweep in `breaking_line_rippled`.
@@ -693,14 +693,14 @@ Each item below was checked against the disassembly in this task.
     - `ModeCurve::slot2` is missing `- t`.
     - `Oscillators::scale` has the sign `1 -`; it should be `1 +`.
   - Outdated: the doc comment on `breaking_line` still says the ripple table is unidentified.
-- **crates/ksp-formats/src/breakfile.rs**: `MULTIPLIERS` and `NUDGED_KNOT` match slot 0 (`+0x1b4` pointer, last repeated knot). Confirmed.
-- **crates/ksp-formats/src/wave.rs**
+- **crates/ksps-formats/src/breakfile.rs**: `MULTIPLIERS` and `NUDGED_KNOT` match slot 0 (`+0x1b4` pointer, last repeated knot). Confirmed.
+- **crates/ksps-formats/src/wave.rs**
   - `marker_spline` fits the marker-1 points' own `(x, z)`. The engine's ride line (`FUN_005bc3e0`, read by `FUN_005c22b0`) instead uses:
     - the column's x knot as the knot;
     - the row knot as the value;
     - end points padded out to `xlo` and `xhi`.
   - `zone_thresholds` / `zone_at` reproduce `FUN_005c0030`, a different classifier. They are not the zone the query writes.
-- **crates/ksp-viewer/src/wave.rs**
+- **crates/ksps-viewer/src/wave.rs**
   - `ride_row` treats the ride-line value as a z. It is a row parameter.
   - The `across_flow` comment says the `1/s'(t)` factor "is not part of the flow". For this query's water velocity it is.
   - The `normal_at` comment describes an along-crest lean from `0x948cac`. The query's normal has x = 0 exactly. Both `0x948cac` and `-rw_rate` enter only the water velocity.

@@ -6,7 +6,7 @@
 
 **Architecture:** The real game is stepped one frame at a time under ptrace and its rider state dumped to a binary snapshot file. A pure Rust module holds the rider's state in the real object's own layout and a `step` function, scored by an example that reads snapshots; `step` starts as "predict no change", so the scoreboard runs end to end and shows the baseline every port then has to beat. The viewer is un-mirrored by rendering to a texture and flipping it once.
 
-**Tech Stack:** Python 3 stdlib + ctypes (inside WSL, as root) for the real side; Rust (workspace `crates/ksp-formats`, `crates/ksp-viewer`, Bevy 0.20) for the rebuild; Wine 11.20 Staging in WSL Ubuntu.
+**Tech Stack:** Python 3 stdlib + ctypes (inside WSL, as root) for the real side; Rust (workspace `crates/ksps-formats`, `crates/ksps-viewer`, Bevy 0.20) for the rebuild; Wine 11.20 Staging in WSL Ubuntu.
 
 **Spec:** `docs/superpowers/specs/2026-11-13-one-to-one-play-feel-design.md`
 
@@ -20,7 +20,7 @@
 - Writing to the real game: anything a restart of the game undoes is allowed. Anything it does not undo (save profile, registry, files in `/root/kspwine`, the exe on disk) is backed up first to `/root/kspwine-backups/<date>/`.
 - The rebuild runs a fixed 1/60 step. The single-step check uses each snapshot's own step length.
 - Physics stays in the wave grid's coordinates. Nothing in physics changes to make the screen look right.
-- With no `KSP_*` environment variable set, the viewer's behaviour changes only by the mirror (Task 8).
+- With no `KSPS_*` environment variable set, the viewer's behaviour changes only by the mirror (Task 8).
 - `cargo test --workspace` passes after every task (162 tests at the start).
 - One formula over both sides in every comparison; never a number from one tool against a number from another.
 - Measured facts are kept apart from inference in every document written.
@@ -48,10 +48,10 @@
 | `tools/compare/fieldscan.py`, `FIELD_MAP.md`, `field_map.json` (new) | Classify every word of the player object; the named, evidenced field map. |
 | `tools/compare/coverage_real.py`, `census.py` (new) | Scripted coverage sessions; the census of states, transitions and keys. |
 | `tools/compare/repeat_real.py` (new) | Run one input script through the real game twice; measure real-against-real divergence. |
-| `crates/ksp-formats/src/snapshot.rs` (new) | Rust reader for `.snap`. |
-| `crates/ksp-formats/src/engine/mod.rs`, `state.rs`, `step.rs` (new) | The new rider core: state in the real layout, and `step`. Pure; no Bevy. |
-| `crates/ksp-formats/examples/stepcheck.rs` (new) | The scoreboard. |
-| `crates/ksp-viewer/src/mirror.rs` (new), `main.rs` (camera setup, ~2620–2660) | Render-to-texture and one flip. |
+| `crates/ksps-formats/src/snapshot.rs` (new) | Rust reader for `.snap`. |
+| `crates/ksps-formats/src/engine/mod.rs`, `state.rs`, `step.rs` (new) | The new rider core: state in the real layout, and `step`. Pure; no Bevy. |
+| `crates/ksps-formats/examples/stepcheck.rs` (new) | The scoreboard. |
+| `crates/ksps-viewer/src/mirror.rs` (new), `main.rs` (camera setup, ~2620–2660) | Render-to-texture and one flip. |
 
 ---
 
@@ -84,8 +84,8 @@ Decisions:
 ### Task 2: The snapshot format
 
 **Files:**
-- Create: `tools/compare/snapshot.py`, `tools/compare/SNAPSHOT.md`, `tools/compare/test_snapshot.py`, `crates/ksp-formats/src/snapshot.rs`
-- Modify: `crates/ksp-formats/src/lib.rs` (add `pub mod snapshot;`)
+- Create: `tools/compare/snapshot.py`, `tools/compare/SNAPSHOT.md`, `tools/compare/test_snapshot.py`, `crates/ksps-formats/src/snapshot.rs`
+- Modify: `crates/ksps-formats/src/lib.rs` (add `pub mod snapshot;`)
 
 **Interfaces:**
 - Produces (file format, little-endian):
@@ -150,11 +150,11 @@ Decisions:
 ### Task 5: The new rider core's state, and a step that predicts no change
 
 **Files:**
-- Create: `crates/ksp-formats/src/engine/mod.rs`, `engine/state.rs`, `engine/step.rs`
-- Modify: `crates/ksp-formats/src/lib.rs` (`pub mod engine;`)
+- Create: `crates/ksps-formats/src/engine/mod.rs`, `engine/state.rs`, `engine/step.rs`
+- Modify: `crates/ksps-formats/src/lib.rs` (`pub mod engine;`)
 
 **Interfaces:**
-- Consumes: `snapshot::{Header, Record}`, `tools/compare/field_map.json` (embedded with `include_str!` from a copy at `crates/ksp-formats/src/engine/field_map.json`; a test asserts the two files are identical).
+- Consumes: `snapshot::{Header, Record}`, `tools/compare/field_map.json` (embedded with `include_str!` from a copy at `crates/ksps-formats/src/engine/field_map.json`; a test asserts the two files are identical).
 - Produces:
   - `pub struct RiderState { pub pos: [f32; 3], pub rot: [[f32; 3]; 3], pub momentum: [f32; 3], pub mass: f32, pub state: u32, pub airborne: bool, pub raw_player: Vec<u8>, pub raw_body: Vec<u8> }` — named fields for what the map confirms, the raw regions kept so unmapped words survive a round trip.
   - `pub struct WaveQuery { pub zone: u32, pub raw: Vec<u8> }` (`raw` is the wave-query output block sliced out of the `player` region at the offsets the field map gives) and `pub struct WaveGlobals { pub clock: f32, pub phase: f32, pub rate: f32, pub stage: u32, pub break_right: bool, pub raw: Vec<u8> }`.
@@ -173,8 +173,8 @@ Decisions:
 ### Task 6: The scoreboard
 
 **Files:**
-- Create: `crates/ksp-formats/examples/stepcheck.rs`, `crates/ksp-formats/src/engine/score.rs`
-- Modify: `crates/ksp-formats/src/engine/mod.rs`
+- Create: `crates/ksps-formats/examples/stepcheck.rs`, `crates/ksps-formats/src/engine/score.rs`
+- Modify: `crates/ksps-formats/src/engine/mod.rs`
 
 **Interfaces:**
 - Consumes: `engine::{Frame, RiderState, step, frame_from}`, `snapshot::open`.
@@ -183,7 +183,7 @@ Decisions:
   - `pub fn score_pair(now: &Frame, next: &Frame, predicted: &RiderState) -> PairScore` — `pos_err` is the distance between predicted and real next positions; `speed_err_rel` is `|predicted speed − real speed| / max(real speed, 1.0)`; `yaw_err` is the wrapped absolute difference in radians.
   - `pub fn consecutive(now: &Frame, next: &Frame) -> bool` — true when `next.frame == now.frame + 1`, neither has `PAUSED`, `DEMO` or `WRITTEN` set on `next`, and the real position moved less than 60 units/s × dt (a respawn teleport is not a step).
   - `pub struct Table` with `pub fn add(&mut self, s: PairScore)`, `pub fn skipped(&mut self)`, `pub fn render(&self) -> String` — Markdown, one row per state sorted by frames descending: `state | frames | next-state % | pos p50 | pos p95 | speed p95 | yaw p95 | verdict`. Verdict: `too few to judge` under 30 frames; otherwise `pass` when next-state ≥ 99%, pos p95 < 0.02 and speed p95 < 0.02; else `fail`. A footer gives pairs scored, pairs skipped, and states passing out of states judged.
-  - CLI: `cargo run -p ksp-formats --example stepcheck -- <snap>... [--out captures/compare/scoreboard.md]`.
+  - CLI: `cargo run -p ksps-formats --example stepcheck -- <snap>... [--out captures/compare/scoreboard.md]`.
 
 - [ ] **Step 1: Write the failing tests** in `score.rs`: `identical_prediction_scores_zero`; `position_error_is_distance` (predicted 3 right and 4 up of real → 5.0); `speed_error_is_relative_with_floor` (real 0.5, predicted 1.0 → 0.5); `yaw_error_wraps` (π−0.01 vs −π+0.01 → 0.02 ±1e-4); `skips_non_consecutive_pairs` (frame gap, `PAUSED`, `WRITTEN`, and a 100-unit jump each give `consecutive == false`); `marks_thin_states` (29 frames → `too few to judge`, 30 → a verdict); `verdict_thresholds` (pos p95 0.019 passes, 0.021 fails; next-state 98.9% fails).
 - [ ] **Step 2: Run; expect failures.**
@@ -219,24 +219,24 @@ Matrix for `coverage_real.py` (each cell at least 5 trials, both directions of t
 ### Task 8: Un-mirror the picture
 
 **Files:**
-- Create: `crates/ksp-viewer/src/mirror.rs`
-- Modify: `crates/ksp-viewer/src/main.rs` (camera spawn near lines 2620–2660; module declaration; plugin/system registration)
+- Create: `crates/ksps-viewer/src/mirror.rs`
+- Modify: `crates/ksps-viewer/src/main.rs` (camera spawn near lines 2620–2660; module declaration; plugin/system registration)
 - Modify: `tools/compare/README.md` (viewer options)
 
 **Interfaces:**
-- Produces: `pub fn screen_x_sign(mirrored: bool) -> f32` (`-1.0` when mirrored, else `1.0`); `pub fn setup_mirror(...)` — makes the 3D camera render to an offscreen image the size of the window and shows that image full-window through a UI `ImageNode` with `flip_x: true`, on a 2D camera ordered after the 3D one and before the debug-text UI; a resize system keeps the image at the window's size. `KSP_NO_MIRROR=1` turns it off (for comparing against old captures).
+- Produces: `pub fn screen_x_sign(mirrored: bool) -> f32` (`-1.0` when mirrored, else `1.0`); `pub fn setup_mirror(...)` — makes the 3D camera render to an offscreen image the size of the window and shows that image full-window through a UI `ImageNode` with `flip_x: true`, on a 2D camera ordered after the 3D one and before the debug-text UI; a resize system keeps the image at the window's size. `KSPS_NO_MIRROR=1` turns it off (for comparing against old captures).
 
 Decisions:
 - The flip is done on the finished picture, not in the world: no transform, winding, normal, light, physics, telemetry or replay code changes. This is the "single reflection at the render boundary" of the spec.
 - The debug text overlay and any UI are drawn after the flip and are not mirrored.
-- `KSP_CAPTURE` frames are the flipped picture (what the player sees).
+- `KSPS_CAPTURE` frames are the flipped picture (what the player sees).
 - Anything that turns a screen position into a world direction (orbit camera drag, if it uses cursor x) multiplies by `screen_x_sign`.
 
 - [ ] **Step 1: Write the failing test** in `mirror.rs`: `sign_flips_when_mirrored` (`screen_x_sign(true) == -1.0`, `screen_x_sign(false) == 1.0`), and `projected_plus_x_is_screen_right_when_mirrored`: with a camera at `(0, 5, -10)` looking at the origin with up `Y`, project world point `(1, 0, 0)` with Bevy's `Transform::looking_at` view and a perspective projection; assert its normalised device x is negative unmirrored and, multiplied by `screen_x_sign(true)`, positive — the real game's sense, where a camera on the shore side looking toward +z has +x on screen-right (`REAL_TAP.md`, "Is the picture mirrored?").
 - [ ] **Step 2: Run; expect failure.**
 - [ ] **Step 3: Implement `mirror.rs` and wire it into `main.rs`.**
 - [ ] **Step 4: Run tests; expect pass.**
-- [ ] **Step 5: Verify by eye against the real game.** `python tools/compare/launch.py --demo` with `KSP_NO_OVERLAY=1`, capture the Bells demo in both at the same replay time (`KSP_DEMO_START`, per `tools/compare/README.md`), compose, and open three paired frames: the broken water is on the same side of the rider in both pictures, and the rider travels the same screen direction. Then a 5 s interactive check on Sebastian: holding Left turns the rider toward screen-left. Record the frame paths in the commit message.
+- [ ] **Step 5: Verify by eye against the real game.** `python tools/compare/launch.py --demo` with `KSPS_NO_OVERLAY=1`, capture the Bells demo in both at the same replay time (`KSPS_DEMO_START`, per `tools/compare/README.md`), compose, and open three paired frames: the broken water is on the same side of the rider in both pictures, and the rider travels the same screen direction. Then a 5 s interactive check on Sebastian: holding Left turns the rider toward screen-left. Record the frame paths in the commit message.
 - [ ] **Step 6: Commit.**
 
 ---

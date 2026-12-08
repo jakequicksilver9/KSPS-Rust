@@ -19,7 +19,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS_COPY = os.path.join(HERE, "field_map.json")
-ENGINE_COPY = os.path.join(HERE, "..", "..", "crates", "ksp-formats", "src", "engine", "field_map.json")
+ENGINE_COPY = os.path.join(HERE, "..", "..", "crates", "ksps-formats", "src", "engine", "field_map.json")
 FRAG_DIR = os.path.join(HERE, "field_map.d")
 
 

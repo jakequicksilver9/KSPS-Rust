@@ -1,7 +1,7 @@
 # Phase 1 — Recon
 
 **Date:** 2026-10-13
-**Target:** `C:\Projs\KSP\Kelly Slater's Pro Surfer\` (PC/Windows, Aspyr 2003, ported by Beenox). Install confirmed running by Jake.
+**Target:** `C:\Projs\KSPS\Kelly Slater's Pro Surfer\` (PC/Windows, Aspyr 2003, ported by Beenox). Install confirmed running by Jake.
 **Source media:** `DISC 1`, `DISC 2` extracted alongside.
 
 Per `ReadMe.txt` (June 4, 2003): Windows 98/ME/2000/XP, **DirectX 8.1+**, GeForce 2-class T&L hardware, 550 MB install.

@@ -1,6 +1,6 @@
 # Side-by-side capture: real game vs rebuild
 
-Puts the real `ksps.exe` (under Wine in WSL) and `ksp-viewer` next to each
+Puts the real `ksps.exe` (under Wine in WSL) and `ksps-viewer` next to each
 other, grabs both on one clock, and builds a page for flipping between them.
 Python 3 standard library plus ctypes on both sides. Nothing to install.
 
@@ -30,20 +30,20 @@ do by hand. Its attract-mode demo plays if you leave it on the title screen.
 
 | file | job |
 | --- | --- |
-| `launch.py` | Starts the real game through `launch_real.sh` only if `pgrep` finds no `ksps.exe` in WSL. It never kills anything. Starts the viewer on `--beach` (default BELLS) only if no "KSP viewer" window is open. `--demo` sets `KSP_DEMO=1`. Then it moves the real window so its 640x480 picture sits at (16,64) and sizes the viewer's client area to match beside it. `--arrange-only` just re-places the windows. |
+| `launch.py` | Starts the real game through `launch_real.sh` only if `pgrep` finds no `ksps.exe` in WSL. It never kills anything. Starts the viewer on `--beach` (default BELLS) only if no "KSPS viewer" window is open. `--demo` sets `KSPS_DEMO=1`. Then it moves the real window so its 640x480 picture sits at (16,64) and sizes the viewer's client area to match beside it. `--arrange-only` just re-places the windows. |
 | `launch_real.sh` | `play.sh` without the `pkill`: if the game is already running it exits. |
 | `capture.py` | Writes `real/NNNNN.png` and `ours/NNNNN.png` for each tick (same index means same tick), plus `frames.csv` (grab times in seconds from tick 0, real-vs-ours skew, lateness) and `meta.json`. |
 | `xgrab.py` | Runs inside WSL. Reads the game's window straight out of the X server. `capture.py` drives it. `python3 xgrab.py --probe` lists X windows. |
 | `compose.py` | Builds `pairs/NNNNN.png` (real on the left, ours on the right) and `index.html`. |
 | `wincap.py` | Shared Win32 code: finding windows, placing them, grabbing, and PNG read/write. |
-| `demo_snaps.py` | Runs inside WSL. While the real game's attract mode plays a demo, grabs its window every N s, named by replay time and cursor, with an index of the rider's position (pair with the viewer's `KSP_DEMO_START`). |
+| `demo_snaps.py` | Runs inside WSL. While the real game's attract mode plays a demo, grabs its window every N s, named by replay time and cursor, with an index of the rider's position (pair with the viewer's `KSPS_DEMO_START`). |
 | `view_scan.py`, `mirror_live.py`, `cam_scan.py` | Run inside WSL. Find the real game's view and projection matrices in memory, and project the rider into live grabs through them; the "Is the picture mirrored?" evidence in `REAL_TAP.md`. |
 | `probe_real.py`, `record_probe.sh`, `probe_summary.py` | Scripted probes of the real rider (coast, held turns, launches, limits) with the tap running, and their summaries: `PROBES.md`. |
 
 ### Where the real game's pixels come from
 
 `capture.py --real-source x11` is the default. On the Windows desktop the game is
-a WSLg RAIL window, titled `[WARN:COPY MODE] ksp - Wine Desktop (Ubuntu)`, and
+a WSLg RAIL window, titled `[WARN:COPY MODE] ksps - Wine Desktop (Ubuntu)`, and
 how often it repaints is erratic. Measured a few minutes apart, it ran anywhere
 from about 1 to 28 updates/s, while reading the same window from the X server
 inside WSL gave 30-34 changes/s every time. So `xgrab.py` reads it there and
@@ -77,29 +77,29 @@ with none of them set, the viewer behaves as it always has, except that its
 picture is now mirrored left to right to match the real game, which renders
 left-handed (`REAL_TAP.md`, "Is the picture mirrored?"). The flip is applied to
 the finished picture only: the 3D camera draws into an offscreen image, shown
-flipped behind the debug text, so the text reads normally and `KSP_CAPTURE`
+flipped behind the debug text, so the text reads normally and `KSPS_CAPTURE`
 frames are what the window shows. The world, physics, telemetry and replays
 are unchanged.
 
 | variable | effect |
 | --- | --- |
-| `KSP_DEMO=1` | starts the beach's demo playing (what `launch.py --demo` sets) |
-| `KSP_DEMO_START=<seconds>` | starts demo playback that far into the recording, clamped to its length. Only the demo's clock moves; the wave timeline still starts at 0 |
-| `KSP_NO_OVERLAY=1` | hides the debug text panel, which the real game has no counterpart to |
-| `KSP_NO_MIRROR=1` | draws the picture unmirrored, the way the viewer did before the flip (right-handed, every wave the other way round from the real game's), for comparing against older captures |
-| `KSP_WINDOW=WxH+X+Y` | client area W x H physical pixels with its top-left at screen (X, Y); `WxH` alone sets the size only, and offsets may be negative (`+-8+0`). Pins the scale factor to 1 and makes the window frameless, because winit places a window by its outer frame and only a frameless one puts the client corner exactly where asked. A spec it cannot read is reported and ignored |
+| `KSPS_DEMO=1` | starts the beach's demo playing (what `launch.py --demo` sets) |
+| `KSPS_DEMO_START=<seconds>` | starts demo playback that far into the recording, clamped to its length. Only the demo's clock moves; the wave timeline still starts at 0 |
+| `KSPS_NO_OVERLAY=1` | hides the debug text panel, which the real game has no counterpart to |
+| `KSPS_NO_MIRROR=1` | draws the picture unmirrored, the way the viewer did before the flip (right-handed, every wave the other way round from the real game's), for comparing against older captures |
+| `KSPS_WINDOW=WxH+X+Y` | client area W x H physical pixels with its top-left at screen (X, Y); `WxH` alone sets the size only, and offsets may be negative (`+-8+0`). Pins the scale factor to 1 and makes the window frameless, because winit places a window by its outer frame and only a frameless one puts the client corner exactly where asked. A spec it cannot read is reported and ignored |
 
 For example, a frameless 640x480 viewer at (672, 64) with no overlay, playing
 the Bells demo from 20 s in:
 
 ```powershell
-$env:KSP_WINDOW = "640x480+672+64"; $env:KSP_NO_OVERLAY = "1"
-$env:KSP_DEMO = "1"; $env:KSP_DEMO_START = "20"
-target\release\ksp-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
+$env:KSPS_WINDOW = "640x480+672+64"; $env:KSPS_NO_OVERLAY = "1"
+$env:KSPS_DEMO = "1"; $env:KSPS_DEMO_START = "20"
+target\release\ksps-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
 ```
 
-Build the release viewer with `cargo build --release -p ksp-viewer`. On a
-60-second `KSP_RIDESTATS` run on Bells (3601 frames, one simulation step per
+Build the release viewer with `cargo build --release -p ksps-viewer`. On a
+60-second `KSPS_RIDESTATS` run on Bells (3601 frames, one simulation step per
 drawn frame, so the wall time gives the frame rate; start-up included) the
 release build took 142 s, about 25 fps, against the debug build's 312 s,
 about 11.5 fps. The release
@@ -135,4 +135,4 @@ with `--no-pairs`). Delete old runs.
 - **Windows 11 rounded corners** clip the viewer's bottom corners. Both scripts
   switch rounding off for that window (`DWMWA_WINDOW_CORNER_PREFERENCE`).
 - **Window titles** are what the scripts look for: `Wine desktop` and
-  `KSP viewer`. Another window with those words in its title would confuse them.
+  `KSPS viewer`. Another window with those words in its title would confuse them.

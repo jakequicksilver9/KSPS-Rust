@@ -2,7 +2,7 @@
 
 One file records a run of the real game, one record per game frame: the inputs
 plus raw memory regions of the rider. Written by `snapshot.py`, read by
-`snapshot.py` and by `crates/ksp-formats/src/snapshot.rs`. Little-endian.
+`snapshot.py` and by `crates/ksps-formats/src/snapshot.rs`. Little-endian.
 
 ## Layout
 

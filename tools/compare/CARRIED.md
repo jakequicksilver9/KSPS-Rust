@@ -13,9 +13,9 @@ Two tools, both in `tools/compare/checks/carried/`:
   `carried_model.py` writes them, against record N+1. Detail in
   `.superpowers/lane/check_carried.md`.
 - `carried_fix.py` is each fix of this account as an edit to a **copy** of
-  `crates/ksp-formats/src`; `build.sh` builds that copy (`FIX=1`) or the committed crate
+  `crates/ksps-formats/src`; `build.sh` builds that copy (`FIX=1`) or the committed crate
   with the probe `examples/carried_probe.rs`, which steps the engine on the pairs each
-  item touches. On the fixed copy `KSP_REQUIRE_DATA=1 cargo test --release` passes
+  item touches. On the fixed copy `KSPS_REQUIRE_DATA=1 cargo test --release` passes
   except `embedded_field_map_matches_tools_copy`, which reads `../../tools/` and so
   cannot pass in a copy.
 
@@ -359,7 +359,7 @@ exact on the duck (row 1e: 298/298; `carried_probe` fixed: 298/298). **Fix**:
 
 Run: `python tools/compare/checks/carried/check_carried.py` (about a minute with the
 cache in `.superpowers/lane/cache`), `FIX=1 bash tools/compare/checks/carried/build.sh DIR`
-then `DIR/target/release/examples/carried_probe --game "$KSP_GAME/Game" SNAP...`.
+then `DIR/target/release/examples/carried_probe --game "$KSPS_GAME/Game" SNAP...`.
 
 ## 8. Not settled
 

@@ -774,7 +774,7 @@ FUN_004f0b30(x, y, n, d, c, b, a)
 The order `d, c, b, a` is confirmed twice over, by two unrelated sites: the
 call pushes the tables in that order, and slot 2 reads them back by Horner's
 method as the cubic, quadratic, linear and constant terms. It is reimplemented
-in `ksp_formats::spline`, which also reproduces the engine's binary search and
+in `ksps_formats::spline`, which also reproduces the engine's binary search and
 its `f32` array rounding.
 
 `FUN_005bd140` also builds the **ripple** spline the same way -- knots
@@ -889,7 +889,7 @@ is `table[6]`, then the `+0x1b8`/`+0x1bc` pair, then `params[6]`, which the
 pointers confirm for all six — `table + 0x18` is the sample pair's address
 every time.
 
-All of this is in `ksp_formats::breakfile::MODE_PARAMS`, with the
+All of this is in `ksps_formats::breakfile::MODE_PARAMS`, with the
 cross-checks as tests.
 
 ### How a mode becomes a curve, and where the break is
@@ -952,7 +952,7 @@ asserted in `every_mode_curve_breaks_somewhere_on_its_wave`, which builds all
 81 curves (27 waves x 3 distinct modes) and checks the plateau exists, is
 flatter than an equal span elsewhere, travels, and never leaves the wave.
 
-This is implemented in `ksp_formats::wavemode`, and the viewer animates it on
+This is implemented in `ksps_formats::wavemode`, and the viewer animates it on
 `[c]`: a band marking where the break currently is, positioned entirely from
 recovered numbers. Its opacity and thickness are presentation; its position
 and width are not.
@@ -1075,7 +1075,7 @@ grid_point` asserts the exact height reconstruction and both deviation bounds,
 including that z is *not* separable — a test that would fail if the shipped
 grids were more regular than measured.
 
-`ksp_formats::wavemode::Surface` implements it, and the viewer cycles to it on
+`ksps_formats::wavemode::Surface` implements it, and the viewer cycles to it on
 `[w]`: 6,272 triangles of the engine's own interpolation against the grid's
 392.
 
@@ -1126,7 +1126,7 @@ the resting one, so nothing is invented when nothing is breaking.
 
 **Tongue's second shape.** Tongue's slot 1 crossfades through an intermediate
 spline `r` from a second table group on the object (`+0x25c` onward), fitted by
-the second call in its slot 0. `ksp_formats::wavemode` does not rebuild it, and
+the second call in its slot 0. `ksps_formats::wavemode` does not rebuild it, and
 says so: Tongue's stages 1 to 3 fall back to the shapes that do not need it.
 
 **Which way a wave breaks.** `DAT_00952a20` selects the left/right mirror, and
@@ -1489,7 +1489,7 @@ beach, and the float pairs are the size of rates and offsets.
 
 Layered water and sky material parameters — a colour pair and scroll rates —
 is the obvious reading, and it is **only a reading**: the consumer has not
-been found, so `ksp_formats::beachdata` exposes the fields positionally and
+been found, so `ksps_formats::beachdata` exposes the fields positionally and
 claims nothing about them. Columns 20 to 29 are large signed values in the
 hundreds and thousands, in the shape of world-space bounds, and are left
 unattributed on the same grounds.
@@ -1882,7 +1882,7 @@ lifting over a steepening face.
   `BOUNCE_FACTOR`, `SLIDE_FACTOR`, `MAX_TURN_RATE` and `AI_RUN_SPEED`, but
   searching all 432 shipped `.ENT` payloads for every one of them gives
   **zero hits**. They belong to the generic NGL engine, shared with
-  Treyarch's other titles, and KSP's entities do not set them. A negative
+  Treyarch's other titles, and KSPS's entities do not set them. A negative
   result, and worth recording so nobody searches twice.
 
 ### Where the rider's state lives — found, through the replays
@@ -1955,7 +1955,7 @@ velocity, and why reading the code was necessary.
 That same function is the `0x4adc34` block this document earlier recorded as an
 unattributed defaults initialiser. It is a method on `player + 0x36c`, so the
 block **is** rider tuning — 21 float immediates from `+0x34` to `+0xd4`, now in
-`ksp_formats::rider::MOTION_DEFAULTS` with nothing claimed about the individual
+`ksps_formats::rider::MOTION_DEFAULTS` with nothing claimed about the individual
 fields. The earlier negative was right that the `12.0`s are not a clamp and
 wrong to leave the block unowned.
 
@@ -2126,7 +2126,7 @@ and `0x6682b8` are the integrator, above. `0x6682a0` is dead.
 
 Note that the earlier version of this table was misaligned by a slot in my
 working notes — `0x6682b4` is 15 and 2000 is at `0x6682c8`. The table above and
-`ksp_formats::rider::HANDLING_DEFAULTS` were already right; the error was only
+`ksps_formats::rider::HANDLING_DEFAULTS` were already right; the error was only
 in prose elsewhere.
 
 ### The five per-beach constants are BEACHDATA columns 14–19
@@ -2904,7 +2904,7 @@ recordings' 32%**, with speed p50 9.1 against 8.7–10.4 and p10 3.7 against
 
 ### Measuring the feel instead of arguing about it
 
-`KSP_RIDESTATS=<seconds>` flies a scripted ride and prints the same statistics
+`KSPS_RIDESTATS=<seconds>` flies a scripted ride and prints the same statistics
 `examples/ridestats` measures from the demos. Three bugs came out of it that
 no amount of looking would have found:
 

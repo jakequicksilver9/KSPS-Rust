@@ -18,7 +18,7 @@ def exe_path():
     for c in (os.path.join(g, "Game", "kspsOLD.exe"), os.path.join(g, "kspsOLD.exe")):
         if os.path.exists(c):
             return c
-    raise SystemExit("kspsOLD.exe not found under KSP_GAME")
+    raise SystemExit("kspsOLD.exe not found under KSPS_GAME")
 
 
 class Image:

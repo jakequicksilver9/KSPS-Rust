@@ -1,14 +1,14 @@
 //! SCRATCH: the respawn record's momentum = one mode-4 board update from zero momentum.
 use std::path::Path;
-use ksp_formats::engine::ride::{self, DBG, TIMERS};
-use ksp_formats::engine::step::World;
-use ksp_formats::engine::{WaveSetup, frame_from};
-use ksp_formats::snapshot;
+use ksps_formats::engine::ride::{self, DBG, TIMERS};
+use ksps_formats::engine::step::World;
+use ksps_formats::engine::{WaveSetup, frame_from};
+use ksps_formats::snapshot;
 fn ru(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
 fn main() {
-    let _n_clips = ksp_formats::engine::ride::load_clip_durs(std::path::Path::new("C:/Projs/KSP/Kelly Slater's Pro Surfer/Game/Data"));
+    let _n_clips = ksps_formats::engine::ride::load_clip_durs(std::path::Path::new("C:/Projs/KSPS/Kelly Slater's Pro Surfer/Game/Data"));
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let game = Path::new("C:/Projs/KSP/Kelly Slater's Pro Surfer");
+    let game = Path::new("C:/Projs/KSPS/Kelly Slater's Pro Surfer");
     for f in &a {
         let (header, records) = snapshot::open(Path::new(f)).unwrap();
         let beach = header.beach.to_ascii_uppercase();
@@ -33,7 +33,7 @@ fn main() {
             // The respawn record's `h` (body +0x80) is 0: its last write is
             // that h = 0 update.
             let pre: usize = std::env::var("PRE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-            let run = |c0: &ksp_formats::engine::RiderState| {
+            let run = |c0: &ksps_formats::engine::RiderState| {
                 TIMERS.with(|t| *t.borrow_mut() = (r.timers.clone(), None));
                 DBG.with(|d| d.borrow_mut().clear());
                 let mut c = c0.clone();

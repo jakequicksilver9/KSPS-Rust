@@ -1,12 +1,12 @@
 # Air States Implementation Plan (plan 6, second lane plan)
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use the `ksp-lanes` skill (it runs superpowers:subagent-driven-development with lane rules). Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use the `ksps-lanes` skill (it runs superpowers:subagent-driven-development with lane rules). Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Port mode 6 (`FUN_004d48d0`: states 1, 2, `0xb`, `0xc`, `0x11`, `0x12`, `0x25`, `0x58`, `0x59`, `0x5e`), which is 91-96 % of what the engine still leaves unported in play (plan 5's soak), and clear plan 5's carried engine and live items, including the owner's turn-vs-carve check.
 
 **Architecture:** Mode 6 is one handler with a shared prologue and one arm per state, so it is one family (`engine/air.rs`) split into two lanes by arm: the launch/flight arms plus the flight orientation `FUN_004d5bc0` (lane A, `engine/air/flight.rs`) and the upside-down/landing arms (lane B, `engine/air/flip.rs`). A seam task registers the family with the dispatch and two empty arm files so the lanes never share a file. Lane C works plan 5's carried engine items in the existing family files; lane L records what the scout and the carried live items need.
 
-**Tech Stack:** Rust (`crates/ksp-formats`), Python 3 (`tools/compare`; `python` on Windows Git Bash, `python3` in WSL), capstone / Ghidra export in `captures/re/`, the frame-oracle recordings.
+**Tech Stack:** Rust (`crates/ksps-formats`), Python 3 (`tools/compare`; `python` on Windows Git Bash, `python3` in WSL), capstone / Ghidra export in `captures/re/`, the frame-oracle recordings.
 
 **Spec:** `docs/superpowers/specs/2026-11-13-one-to-one-play-feel-design.md` (§6 finish line 1; port order). Lane method: `.superpowers/agent-structure-design.md` §7.5, §8. Carried items: `docs/superpowers/plans/2026-12-06-face-states.md` "Carried to the next plan".
 
@@ -14,7 +14,7 @@
 
 - Plans 2-5's constraints apply: clean-room; no recordings or game data in tracked paths or embedded in binaries; `// FITTED:` / `// ORACLE-FED:` labels; one formula both sides; measured vs inference; no workspace `cargo fmt`; stage by name (never `git add -A`); commit trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Read `tools/compare/PRIMER.md` first, then only the headings the brief names. Mode 6's entry is already written up: SETTLE.md §1 and §3 (prologue, `0x25`/`0x12` entry values), JTURN.md (hand-overs into mode 6).
-- `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats` passes in the lane. No engine lane builds `ksp-viewer`.
+- `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats` passes in the lane. No engine lane builds `ksps-viewer`.
 - Finish line 1 (spec §6): per state, next-state agreement ≥ 99 %, one-frame p95 error < 0.02 units in position and < 2 % in speed.
 - No port may make another state's scoreboard row worse than the plan baseline `captures/compare/scoreboard-base-plan6.md` (written by Task 1).
 - Play has no recording: every ORACLE-FED read a port adds needs a play-time behaviour, stated in the account and pinned by a session test.
@@ -45,12 +45,12 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 
 ### Task 1 (S0): Seam — the air family, its two arm files, the new baseline
 **Lane:** S  **Kind:** port  **Needs:** -  **Review:** no  **Live:** none
-**Owns:** crates/ksp-formats/src/engine/air.rs, engine/air/flight.rs, engine/air/flip.rs (stubs), engine/mod.rs (one line), engine/step.rs (one FAMILIES entry), the mode-6 line of the mode dispatch (ride.rs, where mode 5's sits)
+**Owns:** crates/ksps-formats/src/engine/air.rs, engine/air/flight.rs, engine/air/flip.rs (stubs), engine/mod.rs (one line), engine/step.rs (one FAMILIES entry), the mode-6 line of the mode dispatch (ride.rs, where mode 5's sits)
 
 - [ ] `air.rs`: module doc naming the states and both accounts; `mod flight; mod flip;`; `pub const STATES: [u32; 0] = [];`, `pub const FAMILY: Family = Family { name: "air", states: &STATES, by_mode: &[], chain_only: &[], oracle_reads: &[], chain };`; a mode-6 entry `impl Sim<'_> { pub(super) fn mode6(&mut self) }` that returns the session's "not ported" path for every state. `flight.rs`: `impl Sim<'_> { pub(super) fn air_flight_arm(&mut self, state: u32) -> bool { false } }`; `flip.rs`: same with `air_flip_arm`. `mode6` calls the prologue (empty for now), then `air_flight_arm`, then `air_flip_arm`, else not ported. These three signatures are fixed for lanes A and B.
 - [ ] `FAMILIES` gains `air`; the mode dispatch sends mode 6 to `mode6`. Behaviour unchanged (still "not ported").
-- [ ] Run `tools/compare/stepcheck_all.sh` at the seam's head; copy to `C:/Projs/KSP/captures/compare/scoreboard-base-plan6.md` (named output; read-only). Report its rows for the ten mode-6 states.
-- [ ] `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats` passes. Commit.
+- [ ] Run `tools/compare/stepcheck_all.sh` at the seam's head; copy to `C:/Projs/KSPS/captures/compare/scoreboard-base-plan6.md` (named output; read-only). Report its rows for the ten mode-6 states.
+- [ ] `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats` passes. Commit.
 
 ### Task 2 (K0): Scout — mode 6's arms and coverage
 **Lane:** K  **Kind:** scout  **Needs:** -  **Review:** no  **Live:** none
@@ -70,8 +70,8 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 
 ### Task 4 (A2): Port the prologue and flight arms
 **Lane:** A  **Kind:** port  **Needs:** A1 reviewed, S0  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/air.rs, engine/air/flight.rs, engine/air/tests.rs (`mod tests;` in air.rs; session-run tests via the public `Session` API)
-**Gate:** `KSP_REQUIRE_DATA=1 cargo test -p ksp-formats && tools/compare/stepcheck_all.sh .superpowers/lane/gate.md && python tools/compare/scorediff.py C:/Projs/KSP/captures/compare/scoreboard-base-plan6.md .superpowers/lane/gate.md --family 0x11,0x12,0x25`
+**Owns:** crates/ksps-formats/src/engine/air.rs, engine/air/flight.rs, engine/air/tests.rs (`mod tests;` in air.rs; session-run tests via the public `Session` API)
+**Gate:** `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats && tools/compare/stepcheck_all.sh .superpowers/lane/gate.md && python tools/compare/scorediff.py C:/Projs/KSPS/captures/compare/scoreboard-base-plan6.md .superpowers/lane/gate.md --family 0x11,0x12,0x25`
 
 - [ ] Tests first: `jump_release_flies_and_lands` (Review Focus 1; until B2 lands, reaching a flip arm counts as a pass and the test names it), `air_flight_runs_without_oracle`.
 - [ ] Fill `STATES`, `chain`, `oracle_reads`; the prologue in `mode6`; arms in `air_flight_arm`. Report finish-line-1 rows; below the line is DONE_WITH_CONCERNS with numbers.
@@ -84,7 +84,7 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 
 ### Task 6 (B2): Port the upside-down and landing arms
 **Lane:** B  **Kind:** port  **Needs:** B1 reviewed, S0  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/air/flip.rs, engine/air/flip_tests.rs (`#[cfg(test)] mod flip_tests;` in flip.rs)
+**Owns:** crates/ksps-formats/src/engine/air/flip.rs, engine/air/flip_tests.rs (`#[cfg(test)] mod flip_tests;` in flip.rs)
 **Gate:** as Task 4 with `--family 0x58,0x59,0x1,0xb,0xc` (ruling at B1 review: 2 is not an arm; 0x5e has no writer)
 
 - [ ] Tests `mirror_pair_is_one_handler` (Review Focus 4), `air_flip_runs_without_oracle`. The family's `STATES` list is in air.rs (lane A): send the arm states to the controller in the report; the controller adds them at landing (one line, ruling recorded).
@@ -97,7 +97,7 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 
 ### Task 8 (C2): Port the carried engine items
 **Lane:** C  **Kind:** port  **Needs:** C1 reviewed  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/{ride,limits,takeoff,session,timeline}.rs and their tests (not the mode-6 dispatch line, which is S0's), tools/compare/FTURN.md and EXTRA.md wording fixes
+**Owns:** crates/ksps-formats/src/engine/{ride,limits,takeoff,session,timeline}.rs and their tests (not the mode-6 dispatch line, which is S0's), tools/compare/FTURN.md and EXTRA.md wording fixes
 **Gate:** as Task 4 with `--family` empty (no row may get worse; rows that improve are reported)
 
 - [ ] One commit per item: the CARRIED.md items; final-review M5 (ride.rs store points), M6 (World API), M8 (mirror-table half); `j_frame_runs_the_clip_swap` checks each of `0x29`/`0x2a`; EXTRA.md:15/38 say takeoff.rs; FTURN.md 2.0 wording. Each engine item has a test named after it (`<item>_matches_account`).
@@ -116,7 +116,7 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 
 - [ ] `chains_plan6.py`: every recorded transition into, within or out of mode 6 agrees in the same step (`cross_family_chains`, exit 0 at ≥ 99 %).
 - [ ] Soak 10 minutes per recorded beach: unported share < 3 %, no NaN. PROBES.md section.
-- [ ] Controller, after landing: `cargo test -p ksp-viewer`, then launch the viewer for the owner's play-test (jump, carve).
+- [ ] Controller, after landing: `cargo test -p ksps-viewer`, then launch the viewer for the owner's play-test (jump, carve).
 
 ### Task 11 (E1): Errata
 **Lane:** E  **Kind:** docs  **Needs:** A1, B1, C1 reviewed  **Review:** no
@@ -132,7 +132,7 @@ Tasks 1 (S0), 2 (K0) start with A1, B1, C1. L1 starts when K0 reports. Lane cap 
 
 ### Task 13 (B4): Port the landing tests
 **Lane:** B  **Kind:** port  **Needs:** B3 reviewed, B2 landed, A2 landed  **Review:** no
-**Owns:** crates/ksp-formats/src/engine/air/landing.rs (+ its tests; `mod landing;` line in flip.rs)
+**Owns:** crates/ksps-formats/src/engine/air/landing.rs (+ its tests; `mod landing;` line in flip.rs)
 **Gate:** as Task 6
 
 - [ ] Replace B2's "no crash" stub with the ported tests; test `landing_crash_on_bad_grade` and `clean_landing_returns_to_face`.

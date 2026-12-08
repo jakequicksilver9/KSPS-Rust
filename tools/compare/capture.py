@@ -46,7 +46,7 @@ import wincap  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DISTRO = "Ubuntu"
-WSL_TOOLS = "/mnt/c/Projs/KSP/tools/compare"
+WSL_TOOLS = "/mnt/c/Projs/KSPS/tools/compare"
 
 
 def wsl_path(p):

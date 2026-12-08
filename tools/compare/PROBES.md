@@ -403,7 +403,7 @@ in ~10 s.
 
 ## Free run, plan 2
 
-`freerun` (`crates/ksp-formats/examples/freerun.rs`, logic in
+`freerun` (`crates/ksps-formats/examples/freerun.rs`, logic in
 `engine/freerun.rs`): from each record in state 0x4a the rebuild is seeded
 once, then carries its own prediction forward through consecutive records that
 stay in 0x4a/0x1c/0x3d/0x32, driven by each next record's inputs, `h`, wave
@@ -507,12 +507,12 @@ a crash: each file has a frame gap before every wipe-out.
 
 ## Playing the engine
 
-`target\release\ksp-viewer.exe BEACHES/SEBASTIA.ST2` (also `TRESTLES.ST2`,
+`target\release\ksps-viewer.exe BEACHES/SEBASTIA.ST2` (also `TRESTLES.ST2`,
 `INDOOR.ST2`, the Wave House) drives the rider from `engine::Session`:
 the ported timeline, step and respawn, with the wave drawn through the ported
-breaking line. `KSP_OLD_RIDER=1` restores the old rider model. `KSP_SEED=n`
-fixes the seed, `KSP_INPUT_REPLAY=<csv>` scripts the inputs (columns
-`ticks,stick_x,stick_y,buttons`, `stick_y` -1 for up), and `KSP_CAPTURE*`
+breaking line. `KSPS_OLD_RIDER=1` restores the old rider model. `KSPS_SEED=n`
+fixes the seed, `KSPS_INPUT_REPLAY=<csv>` scripts the inputs (columns
+`ticks,stick_x,stick_y,buttons`, `stick_y` -1 for up), and `KSPS_CAPTURE*`
 captures frames. The overlay shows the state, the clip, the inputs and the
 session notes; F1 shows the control table.
 
@@ -555,7 +555,7 @@ runs PIPELINE with the three recorded beaches; the viewer test
 A state the step does not port holds the rider, notes
 `not ported: state 0xNN`, and the session respawns him after 2 s
 (`UNPORTED_RESPAWN_TICKS` = 120 ticks, always exactly 120 in the soak).
-Soak: `cargo run --release -p ksp-formats --example soak -- <Game/Data>
+Soak: `cargo run --release -p ksps-formats --example soak -- <Game/Data>
 <BEACH> --seed n --policy random|surfer`, 36000 ticks (10 min) per run, 3 seeds
 x 2 input policies per beach (18 runs, 648000 ticks). No panic, no NaN, no
 state held past 120 ticks. Unported entries (episodes / ticks) summed over the
@@ -634,7 +634,7 @@ not scored (p95 0.26 units, 70 % speed: mode 6 does not run).
 
 ### Soak
 
-`cargo run --release -p ksp-formats --example soak -- <Game/Data> <BEACH>
+`cargo run --release -p ksps-formats --example soak -- <Game/Data> <BEACH>
 --ticks 36000 --seed n --policy random|surfer`, seeds 1-3, both policies, 18
 runs of 10 minutes (648000 ticks). No panic, no NaN, no unported state held
 past 120 ticks (then the session respawns him).
@@ -754,7 +754,7 @@ Commit base `8ad5409` (all plan-7 ports landed: the trick input and state 1,
 
 `stepcheck` and `handover` now load the step's tables from the played row,
 not the recorded row word, wherever they differ
-(`crates/ksp-formats/examples/common/played_row.rs`: per row word, every
+(`crates/ksps-formats/examples/common/played_row.rs`: per row word, every
 25th record with a solved query is queried cold on each row's tables; a
 word maps to another row only when that row reproduces strictly more
 recorded surface points, ties keep the word). Reads record N's own fields

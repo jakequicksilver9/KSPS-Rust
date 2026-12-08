@@ -10,7 +10,7 @@
 set -u
 name="$1"; secs="${2:-320}"; shift; shift || true
 here="$(cd "$(dirname "$0")" && pwd)"
-out=/mnt/c/Projs/KSP/captures/compare
+out=/mnt/c/Projs/KSPS/captures/compare
 cd "$here"
 python3 tap_real.py -o "$out/$name.csv" --duration "$((secs + 10))" 2>"$out/$name.err" &
 tap=$!

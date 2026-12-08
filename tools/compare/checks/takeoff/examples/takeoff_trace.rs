@@ -7,10 +7,10 @@
 //! and section 2 (clip 0x144 after wipe clip 0x142, else 0x147, at t = dt,
 //! blend 0, flags 0x1211), so the chain starts from the respawn itself.
 use std::path::Path;
-use ksp_formats::engine::ride::{self, CLIP_DURS, DBG, TIMERS, TRACK_OUT, Track};
-use ksp_formats::engine::step::World;
-use ksp_formats::engine::{Frame, WaveSetup, frame_from};
-use ksp_formats::snapshot;
+use ksps_formats::engine::ride::{self, CLIP_DURS, DBG, TIMERS, TRACK_OUT, Track};
+use ksps_formats::engine::step::World;
+use ksps_formats::engine::{Frame, WaveSetup, frame_from};
+use ksps_formats::snapshot;
 
 fn rf(b: &[u8], o: usize) -> f32 { f32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
 fn ru(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
@@ -29,11 +29,11 @@ fn show(tag: &str, f: &Frame, t: &Option<Vec<u8>>) {
 }
 
 fn main() {
-    let _n_clips = ksp_formats::engine::ride::load_clip_durs(std::path::Path::new("C:/Projs/KSP/Kelly Slater's Pro Surfer/Game/Data"));
+    let _n_clips = ksps_formats::engine::ride::load_clip_durs(std::path::Path::new("C:/Projs/KSPS/Kelly Slater's Pro Surfer/Game/Data"));
     let a: Vec<String> = std::env::args().skip(1).collect();
     let want: u32 = a[1].trim().parse().unwrap();
     let n: usize = a.get(2).map(|s| s.parse().unwrap()).unwrap_or(1);
-    let game = Path::new("C:/Projs/KSP/Kelly Slater's Pro Surfer");
+    let game = Path::new("C:/Projs/KSPS/Kelly Slater's Pro Surfer");
     let (header, records) = snapshot::open(Path::new(&a[0])).unwrap();
     let beach = header.beach.to_ascii_uppercase();
     let frames: Vec<(Frame, Option<Vec<u8>>)> = records.filter_map(|r| frame_from(&header, &r).map(|f| { let t = f.timers.clone(); (f, t) })).collect();

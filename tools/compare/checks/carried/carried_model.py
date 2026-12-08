@@ -125,7 +125,7 @@ def slerp_game(a, b, u, dot64=False, plain_acos=False):
 
 
 def slerp_plain(a, b, u):
-    """crates/ksp-formats/src/engine/limits.rs `slerp` (no dead zone, acos,
+    """crates/ksps-formats/src/engine/limits.rs `slerp` (no dead zone, acos,
     lerp above 0.9999, renormalised), in f32."""
     a = np.asarray(a, np.float32); b = np.asarray(b, np.float32); u = f(u)
     d = f(np.dot(a, b))

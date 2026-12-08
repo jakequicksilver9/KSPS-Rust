@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Hold the real ksps.exe at every frame boundary, and write to its memory.
 
-    python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --selftest [--frames N]
-    python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --recover
+    python3 /mnt/c/Projs/KSPS/tools/compare/gamectl.py --selftest [--frames N]
+    python3 /mnt/c/Projs/KSPS/tools/compare/gamectl.py --recover
 
     from gamectl import Game
     g = Game(); g.attach(); g.set_fixed_step(True)

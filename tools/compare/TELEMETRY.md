@@ -6,19 +6,19 @@ gitignored: the files carry positions on the shipped `.WAVE` grids and fall
 under the clean-room rule.
 
 cargo is at `C:\Users\jakeq\.cargo\bin`. If a viewer is already running and
-holding `target\debug\ksp-viewer.exe`, build to another directory with
+holding `target\debug\ksps-viewer.exe`, build to another directory with
 `--target-dir target\telemetry` and run the exe from there.
 
-## 1. The rebuild's telemetry: `KSP_TELEMETRY`
+## 1. The rebuild's telemetry: `KSPS_TELEMETRY`
 
 ```powershell
-cargo build -p ksp-viewer
-$env:KSP_TELEMETRY = "captures/compare/rebuild_bells.csv"
-$env:KSP_RIDESTATS = "180"          # optional: the scripted pilot, fixed 1/60 step
-target\debug\ksp-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
+cargo build -p ksps-viewer
+$env:KSPS_TELEMETRY = "captures/compare/rebuild_bells.csv"
+$env:KSPS_RIDESTATS = "180"          # optional: the scripted pilot, fixed 1/60 step
+target\debug\ksps-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
 ```
 
-One row per simulation frame, in play and under `KSP_RIDESTATS` alike. In
+One row per simulation frame, in play and under `KSPS_RIDESTATS` alike. In
 play the step is the real frame time (capped at 0.05 s, as the viewer always
 has), so `t` is the sum of those steps; under the harness it is exactly 1/60.
 Unset, nothing is written and nothing changes.
@@ -46,7 +46,7 @@ the first thing to part a replay from the run that wrote it.
 `SCHEMA.md` fixes the fourteen columns and their order. This side appends
 more after them, named in the header line and described in a `#` comment.
 A reader that does not know a column ignores it (`diff.py` and
-`KSP_INPUT_REPLAY` look columns up by name), and a file without them, such
+`KSPS_INPUT_REPLAY` look columns up by name), and a file without them, such
 as the real game's, works exactly as before.
 
 | column | from |
@@ -62,19 +62,19 @@ The `m_*` columns are this rebuild's internals and only this side can write
 them; they exist so a replay of the rebuild's own file starts from exactly
 the recorded state.
 
-## 2. Driving the rebuild with recorded inputs: `KSP_INPUT_REPLAY`
+## 2. Driving the rebuild with recorded inputs: `KSPS_INPUT_REPLAY`
 
 ```powershell
-$env:KSP_INPUT_REPLAY = "captures/compare/rebuild_bells.csv"
-$env:KSP_TELEMETRY    = "captures/compare/replayed_bells.csv"
-Remove-Item Env:KSP_RIDESTATS -ErrorAction SilentlyContinue
-target\debug\ksp-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
+$env:KSPS_INPUT_REPLAY = "captures/compare/rebuild_bells.csv"
+$env:KSPS_TELEMETRY    = "captures/compare/replayed_bells.csv"
+Remove-Item Env:KSPS_RIDESTATS -ErrorAction SilentlyContinue
+target\debug\ksps-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
 ```
 
-It runs the `KSP_RIDESTATS` harness -- the same fixed 1/60 step, the same
+It runs the `KSPS_RIDESTATS` harness -- the same fixed 1/60 step, the same
 report at the end -- with the file's `stick_x, stick_y, buttons` in place of
 the pilot and the controller, for as long as the file lasts (or for
-`KSP_RIDESTATS` seconds, if that is set and shorter). Inputs are placed by
+`KSPS_RIDESTATS` seconds, if that is set and shorter). Inputs are placed by
 the `frame` column, so a frame missing from the file holds the one before.
 The button bits are read by name from the file's `# buttons:` header
 (`bitN=cross|square|circle|triangle`); bits it does not name are ignored,
@@ -125,7 +125,7 @@ a real-game file):
 
 ### Self-replay: what it took to track
 
-Replaying one of this viewer's own `KSP_RIDESTATS` files into a fresh run,
+Replaying one of this viewer's own `KSPS_RIDESTATS` files into a fresh run,
 then `diff.py A.csv B.csv --stride 1` (it detects the shared inputs and
 prints the divergence). Measured on 60-second Bells runs; the harness itself
 is deterministic (two runs of it are byte-identical).
@@ -197,16 +197,16 @@ automatically:
 - **Heading** from `yaw` when the file has it, else from the velocity, both
   converted into the model's own (x, across-tangent) plane.
 
-Options, all needing `KSP_INPUT_REPLAY`:
+Options, all needing `KSPS_INPUT_REPLAY`:
 
 | variable | does |
 | --- | --- |
-| `KSP_REPLAY_RESEED=02` | re-seed the rider from the file on every row whose state becomes 0x02 (each take-off); `02>4a` on the first standing frame; comma-separated |
-| `KSP_REPLAY_WAVE=<offset>` | at each seed, wave clock = the row's `t` + offset |
-| `KSP_REPLAY_WAVE=restart:<c>` | at each seed, wave clock = c. The live game starts a new wave at every respawn (`rw_clock` goes to 0 on each 0x54 -> 0x04 in `real_sebastian_live2.csv`) and the take-off comes ~2.5 s later, so `restart:2.5` with `KSP_REPLAY_RESEED=02` is the real clock for a file without `rw_clock` |
+| `KSPS_REPLAY_RESEED=02` | re-seed the rider from the file on every row whose state becomes 0x02 (each take-off); `02>4a` on the first standing frame; comma-separated |
+| `KSPS_REPLAY_WAVE=<offset>` | at each seed, wave clock = the row's `t` + offset |
+| `KSPS_REPLAY_WAVE=restart:<c>` | at each seed, wave clock = c. The live game starts a new wave at every respawn (`rw_clock` goes to 0 on each 0x54 -> 0x04 in `real_sebastian_live2.csv`) and the take-off comes ~2.5 s later, so `restart:2.5` with `KSPS_REPLAY_RESEED=02` is the real clock for a file without `rw_clock` |
 | (none, file has `rw_clock`) | the seed's wave clock is the real wave's own |
-| `KSP_REPLAY_DATUM=0.8734` | lower real rows by this before seeding (see the wave fit below) |
-| `KSP_NO_SECTION_CLAMP=1` | measurement only: lift `surf::drive`'s hold to `standing_section`, which while the rebuild's wave is building excludes the crest the real riders take off on |
+| `KSPS_REPLAY_DATUM=0.8734` | lower real rows by this before seeding (see the wave fit below) |
+| `KSPS_NO_SECTION_CLAMP=1` | measurement only: lift `surf::drive`'s hold to `standing_section`, which while the rebuild's wave is building excludes the crest the real riders take off on |
 
 The phase accumulator is integrated up to the seeded clock (`wave::phase_at`).
 
@@ -215,18 +215,18 @@ divergence ride by ride (horizontal x-z distance, height separately), and
 `response.py REAL.csv REBUILD.csv --segments 02` compares the responses term
 by term over the same frames.
 
-### Fitting the wave: `KSP_WAVE_FIT`
+### Fitting the wave: `KSPS_WAVE_FIT`
 
-`KSP_WAVE_FIT=<real csv>` with a beach loads it, fits this rebuild's wave
+`KSPS_WAVE_FIT=<real csv>` with a beach loads it, fits this rebuild's wave
 clock to the real rider's on-water positions (every 4th row, states 04 05 06
 02 4a 1c 3d 32 24), writes `<name>_wavefit.csv` (per-sample residuals) and
 `<name>_wavefit_curves.csv` beside the input, prints its findings, and exits.
-See `crates/ksp-viewer/src/wavefit.rs`.
+See `crates/ksps-viewer/src/wavefit.rs`.
 
 ## 3. A shipped demo as telemetry: `rpl2csv`
 
 ```powershell
-cargo run -p ksp-formats --example rpl2csv -- "Kelly Slater's Pro Surfer/Game/Data/DEMOS/REPLAY8.RPL" captures/compare/demo_bells.csv
+cargo run -p ksps-formats --example rpl2csv -- "Kelly Slater's Pro Surfer/Game/Data/DEMOS/REPLAY8.RPL" captures/compare/demo_bells.csv
 ```
 
 REPLAY8 is Bells, REPLAY0 Mundaka Cloudy, REPLAY4 Pipeline 2 (Mundaka's and
@@ -246,7 +246,7 @@ output, not the controller.
 python -I tools/compare/diff.py captures/compare/rebuild_bells.csv captures/compare/demo_bells.csv --labels rebuild,demo
 ```
 
-With `--stride 1` on a rebuild file it reproduces what `KSP_RIDESTATS`
+With `--stride 1` on a rebuild file it reproduces what `KSPS_RIDESTATS`
 prints for the same run to the printed digit (speed, along, crossing,
 height, reversals, airborne share). They used to disagree because the
 harness counted a fall as riding on the water: a fall leaves
@@ -277,7 +277,7 @@ How it measures:
   their position intervals -- every 4th frame against a demo -- before
   anything is measured, because a rate over four frames is not the same
   statistic as a rate over one. `--stride N` overrides; `--stride 1` on a
-  rebuild file reproduces the per-frame figures `KSP_RIDESTATS` prints.
+  rebuild file reproduces the per-frame figures `KSPS_RIDESTATS` prints.
 - **On-water pairs.** Rates (speed, along, crossing, height, reversals) use
   pairs of sampled rows both marked `airborne = 0`; a row with `airborne`
   empty counts as neither. Path turn and radius are given on water and over

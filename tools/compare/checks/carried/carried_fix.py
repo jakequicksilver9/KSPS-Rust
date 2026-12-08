@@ -1,4 +1,4 @@
-"""CARRIED.md's fixes, as edits to a COPY of crates/ksp-formats/src (argv[1]).
+"""CARRIED.md's fixes, as edits to a COPY of crates/ksps-formats/src (argv[1]).
 
 Run by build.sh (FIX=1) on a scratch copy; never on the tree. It is the
 smallest change that makes each item of CARRIED.md match the binary, so the

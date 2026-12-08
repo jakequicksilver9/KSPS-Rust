@@ -34,7 +34,7 @@ counts the in-scope pairs that took any. Records the live tool wrote (a
 forced entry: plan5_extra_1's 0x56) are not consecutive pairs and are never
 scored; pairs from plan5_extra_1 are labelled FORCED anyway.
 
-Pairs come from crates/ksp-formats/examples/handover.rs (owned with this
+Pairs come from crates/ksps-formats/examples/handover.rs (owned with this
 check), run over snap/*.snap, plan5_*.snap and repeat_*/**.snap.
 
 Usage: python chains_plan5.py [--tsv FILE] [--out FILE]
@@ -103,7 +103,7 @@ def run_handover():
     if not os.path.isdir(dataroot.game()):
         dataroot.skip("no game at " + dataroot.game_root())
         sys.exit(0)
-    cmd = ["cargo", "run", "-q", "--release", "-p", "ksp-formats", "--example", "handover", "--"]
+    cmd = ["cargo", "run", "-q", "--release", "-p", "ksps-formats", "--example", "handover", "--"]
     cmd += files + ["--game", dataroot.game_root()]
     r = subprocess.run(cmd, cwd=dataroot.REPO, capture_output=True, text=True)
     if r.returncode != 0:

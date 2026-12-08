@@ -38,7 +38,7 @@ apart and excluded from the gate.
 The step's ORACLE-FED reads are stepcheck's; `handover` names the ones each
 pair's step took, and the report counts the in-scope pairs that took any.
 
-Pairs come from crates/ksp-formats/examples/handover.rs run over
+Pairs come from crates/ksps-formats/examples/handover.rs run over
 snap/*.snap, plan5_*.snap, plan6_*.snap and repeat_*/**.snap.
 
 Gate: agreement over entry + within + exit (FORCED excluded) >= 99 %,
@@ -117,7 +117,7 @@ def run_handover():
     if not os.path.isdir(dataroot.game()):
         dataroot.skip("no game at " + dataroot.game_root())
         sys.exit(0)
-    cmd = ["cargo", "run", "-q", "--release", "-p", "ksp-formats", "--example", "handover", "--"]
+    cmd = ["cargo", "run", "-q", "--release", "-p", "ksps-formats", "--example", "handover", "--"]
     cmd += files + ["--game", dataroot.game_root()]
     r = subprocess.run(cmd, cwd=dataroot.REPO, capture_output=True, text=True)
     if r.returncode != 0:

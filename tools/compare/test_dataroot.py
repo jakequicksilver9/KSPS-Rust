@@ -54,8 +54,8 @@ class GitFile(unittest.TestCase):
         return ws
 
     def test_windows_gitdir_maps_to_mnt(self):
-        ws = self._ws("gitdir: C:/Projs/KSP/.git/worktrees/lane-a\n")
-        self.assertEqual(dataroot.main_from_gitfile(ws), "/mnt/c/Projs/KSP")
+        ws = self._ws("gitdir: C:/Projs/KSPS/.git/worktrees/lane-a\n")
+        self.assertEqual(dataroot.main_from_gitfile(ws), "/mnt/c/Projs/KSPS")
 
     def test_posix_gitdir(self):
         ws = self._ws("gitdir: /srv/repo/.git/worktrees/x\n")
@@ -65,8 +65,8 @@ class GitFile(unittest.TestCase):
         self.assertIsNone(dataroot.main_from_gitfile(tempfile.mkdtemp()))
 
     def test_main_checkout_falls_back_when_git_fails(self):
-        ws = self._ws("gitdir: C:/Projs/KSP/.git/worktrees/lane-a\n")
-        self.assertEqual(dataroot.main_checkout(ws), "/mnt/c/Projs/KSP")
+        ws = self._ws("gitdir: C:/Projs/KSPS/.git/worktrees/lane-a\n")
+        self.assertEqual(dataroot.main_checkout(ws), "/mnt/c/Projs/KSPS")
 
 
 class Require(unittest.TestCase):
@@ -78,17 +78,17 @@ class Require(unittest.TestCase):
         dataroot.skip("no game", require=False)
 
     def test_require_reads_the_env(self):
-        old = os.environ.get("KSP_REQUIRE_DATA")
+        old = os.environ.get("KSPS_REQUIRE_DATA")
         try:
-            os.environ["KSP_REQUIRE_DATA"] = "1"
+            os.environ["KSPS_REQUIRE_DATA"] = "1"
             self.assertTrue(dataroot.require_data())
-            os.environ["KSP_REQUIRE_DATA"] = "0"
+            os.environ["KSPS_REQUIRE_DATA"] = "0"
             self.assertFalse(dataroot.require_data())
         finally:
             if old is None:
-                os.environ.pop("KSP_REQUIRE_DATA", None)
+                os.environ.pop("KSPS_REQUIRE_DATA", None)
             else:
-                os.environ["KSP_REQUIRE_DATA"] = old
+                os.environ["KSPS_REQUIRE_DATA"] = old
 
 
 if __name__ == "__main__":

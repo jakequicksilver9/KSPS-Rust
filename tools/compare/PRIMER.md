@@ -2,8 +2,8 @@
 
 Do not read the accounts whole (13 documents, about 420 KB) or `field_map.json` (344 KB).
 Grep by name: `"name": "x"` with `-A 8`; fragments for new fields go in `field_map.d/`.
-Recordings and the game folder exist only in the main checkout; `KSP_CAPTURES`, `KSP_GAME`
-(then the workspace, then the main checkout) find them, and `KSP_REQUIRE_DATA=1` makes a
+Recordings and the game folder exist only in the main checkout; `KSPS_CAPTURES`, `KSPS_GAME`
+(then the workspace, then the main checkout) find them, and `KSPS_REQUIRE_DATA=1` makes a
 skip a failure. Rust: `engine/testdata.rs`; Python: `tools/compare/dataroot.py`.
 
 ## Frame order (RIDER_STEP.md section 1; LIMITS.md section 1, TAKEOFF.md section 1 differ)
@@ -18,7 +18,7 @@ record N to N+1 sees N+1's wave globals, N+1's `inputs` and N+1's `h` (the step'
 values are recorded in the frame it lands on). The `timers` region and `prev_wave` are
 record N's.
 
-## Engine step API (`crates/ksp-formats/src/engine/`)
+## Engine step API (`crates/ksps-formats/src/engine/`)
 
 - `step::step(&RiderState, &Inputs, h, &World) -> RiderState`; `step_with_timers` also
   returns the next `timers` region. `World` (step.rs) carries `setup`, `wave`, `oracle`
@@ -30,7 +30,7 @@ record N's.
 - State families: `step::FAMILIES` (ride, limits, takeoff) feeds `ported`, `oracle_reads`
   and the chain switch. A new family is its own module (`STATES`, `FAMILY`, handlers), a
   `pub mod` in `engine/mod.rs` and one entry in `FAMILIES`.
-- Check examples (`crates/ksp-formats/examples/`): `stepcheck <snap>... --game <dir>
+- Check examples (`crates/ksps-formats/examples/`): `stepcheck <snap>... --game <dir>
   --out <file>` scores the step; also `takeoffcheck`, `timelinecheck`, `wavecheck`. Pass
   `--out .superpowers/lane/<name>.md` to stepcheck, never the shared scoreboard;
   `takeoffcheck` and `timelinecheck` take no `--out` (it would be read as a file name):
@@ -74,7 +74,7 @@ record N's.
 ## Tools you must not use unless you own the lease
 
 `gamectl.py`, `snap_real.py`, `coverage_real.py`, `probe_real.py`, `drive_real.py`,
-`tap_real.py` attach to the real game. Only `ksp-live` does, after
+`tap_real.py` attach to the real game. Only `ksps-live` does, after
 `lease.py acquire --owner NAME` (lease at `<main checkout>/captures/live.lease`).
 
 If you had to read more than this primer and your brief's headings, say which document and

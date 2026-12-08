@@ -6,8 +6,8 @@
 //!   extra_clips GAME_DIR
 use std::path::Path;
 
-use ksp_formats::engine::takeoff::load_clip_lengths;
-use ksp_formats::replay;
+use ksps_formats::engine::takeoff::load_clip_lengths;
+use ksps_formats::replay;
 
 const IDS: &[(u16, &str)] = &[
     (0xf7, "0x07 entry (blend 0.3, once)"),

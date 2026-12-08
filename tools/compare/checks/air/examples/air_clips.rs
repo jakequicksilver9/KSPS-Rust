@@ -8,8 +8,8 @@
 //!   air_clips GAME_DIR [--json] [ID ...]
 use std::path::Path;
 
-use ksp_formats::engine::takeoff::load_clip_lengths;
-use ksp_formats::replay;
+use ksps_formats::engine::takeoff::load_clip_lengths;
+use ksps_formats::replay;
 
 const IDS: &[(u16, &str)] = &[
     (0x113, "0x25 first pass (blend 0.1, once)"),

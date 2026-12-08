@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use ksp_formats::engine::ride::{self, DBG, TIMERS, TRACK_OUT, Track};
-use ksp_formats::engine::score::consecutive;
-use ksp_formats::engine::step::World;
-use ksp_formats::engine::{Frame, WaveSetup, frame_from, step};
-use ksp_formats::snapshot;
+use ksps_formats::engine::ride::{self, DBG, TIMERS, TRACK_OUT, Track};
+use ksps_formats::engine::score::consecutive;
+use ksps_formats::engine::step::World;
+use ksps_formats::engine::{Frame, WaveSetup, frame_from, step};
+use ksps_formats::snapshot;
 
 const SET0: [u32; 4] = [2, 4, 5, 6];
 const SETX: [u32; 8] = [2, 4, 5, 6, 0x4a, 0x1c, 0x3d, 0x32];
@@ -49,9 +49,9 @@ fn q(v: &mut Vec<f32>) -> String {
 }
 
 fn main() {
-    let _n_clips = ksp_formats::engine::ride::load_clip_durs(std::path::Path::new("C:/Projs/KSP/Kelly Slater's Pro Surfer/Game/Data"));
+    let _n_clips = ksps_formats::engine::ride::load_clip_durs(std::path::Path::new("C:/Projs/KSPS/Kelly Slater's Pro Surfer/Game/Data"));
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let game = Path::new("C:/Projs/KSP/Kelly Slater's Pro Surfer");
+    let game = Path::new("C:/Projs/KSPS/Kelly Slater's Pro Surfer");
     let verbose = std::env::var("V").is_ok();
     let set: &[u32] = if std::env::var("JUMP").is_ok() { &SETJ } else if std::env::var("RIDE").is_ok() { &SETX } else { &SET0 };
     let mut jump = [[0usize; 2]; 2];
@@ -255,6 +255,6 @@ fn main() {
     }
 }
 
-fn p_state_mismatch(p: &ksp_formats::engine::RiderState, b: &Frame) -> bool {
+fn p_state_mismatch(p: &ksps_formats::engine::RiderState, b: &Frame) -> bool {
     p.state != b.rider.state
 }

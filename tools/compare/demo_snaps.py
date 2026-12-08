@@ -7,7 +7,7 @@ replay object is playing (mode 2), it grabs the window and writes
 `<demo>_t<clock>_c<cursor>.png`, where clock is the game clock (during a demo
 the recording's own time, REAL_TAP.md) and cursor the replay frame. Also
 writes `index.csv` with the rider's position and state at the grab. Pair the
-frames with the viewer's KSP_DEMO_START=<clock> (the viewer's demo clock is
+frames with the viewer's KSPS_DEMO_START=<clock> (the viewer's demo clock is
 the track's time). Read-only on the game.
 
     python3 demo_snaps.py --out DIR [--every 1.0] [--duration 400]

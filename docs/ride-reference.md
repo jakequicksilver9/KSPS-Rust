@@ -1,7 +1,7 @@
 # What a real ride measures
 
-Every number here is produced by `cargo run --example takeoff -p ksp-formats`
-from the shipped demo replays, and the viewer's `KSP_RIDESTATS` harness prints
+Every number here is produced by `cargo run --example takeoff -p ksps-formats`
+from the shipped demo replays, and the viewer's `KSPS_RIDESTATS` harness prints
 its own figures in the same units beside them. **Compare Bells against Bells.**
 
 ## Why this file exists
@@ -104,17 +104,17 @@ fifteen, and the authored lip zones are not where they ride.
 ## Where the rebuild stands
 
 **This table is generated, not assembled.** Every figure in it comes from
-one run of `tools/compare/diff.py` over a 180-second `KSP_RIDESTATS` run's
+one run of `tools/compare/diff.py` over a 180-second `KSPS_RIDESTATS` run's
 telemetry and REPLAY8's: the same function, the same filters, both sides
 decimated to one sample per four frames, on-water pairs only for rates, time
 as frames at 60 (which is what reproduces `takeoff`'s figures above to the
 digit). Regenerate it, from the repository root, with:
 
 ```powershell
-cargo build --release -p ksp-viewer
-cargo run -p ksp-formats --example rpl2csv -- "Kelly Slater's Pro Surfer/Game/Data/DEMOS/REPLAY8.RPL" captures/compare/demo_bells.csv
-$env:KSP_RIDESTATS = "180"; $env:KSP_TELEMETRY = "captures/compare/rebuild_bells_180.csv"
-target\release\ksp-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
+cargo build --release -p ksps-viewer
+cargo run -p ksps-formats --example rpl2csv -- "Kelly Slater's Pro Surfer/Game/Data/DEMOS/REPLAY8.RPL" captures/compare/demo_bells.csv
+$env:KSPS_RIDESTATS = "180"; $env:KSPS_TELEMETRY = "captures/compare/rebuild_bells_180.csv"
+target\release\ksps-viewer.exe "Kelly Slater's Pro Surfer/Game/Data/BEACHES/BELLS.ST2"
 python -I tools/compare/diff.py captures/compare/rebuild_bells_180.csv captures/compare/demo_bells.csv --labels rebuild,demo --clock frames
 ```
 

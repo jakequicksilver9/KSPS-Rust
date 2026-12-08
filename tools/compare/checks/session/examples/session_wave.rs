@@ -8,7 +8,7 @@
 //!   session_wave --game DIR BEACH[:SLOT,...] ...
 use std::path::PathBuf;
 
-use ksp_formats::engine::surface::WaveSetup;
+use ksps_formats::engine::surface::WaveSetup;
 
 /// Marker records (index, column, row): the static parameters the marker
 /// table's initialiser writes (limits.rs `M_RESPAWN`, takeoff.rs, ride.rs).

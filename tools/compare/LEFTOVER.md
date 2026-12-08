@@ -438,7 +438,7 @@ own, not this family's:
 
 ## 12. Reproduce
 
-Run from the worktree root, with `KSP_CAPTURES` set. The cache goes to
+Run from the worktree root, with `KSPS_CAPTURES` set. The cache goes to
 `.superpowers/lane/cache`.
 
 | figure | inputs from N | inputs from N+1 | script |

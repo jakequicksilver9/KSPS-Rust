@@ -5,9 +5,9 @@ Reads the live rider state out of the game's memory through /proc/<pid>/mem
 (read-only; run as root inside WSL) and writes the CSV defined in
 tools/compare/SCHEMA.md, one row per simulation frame.
 
-    python3 /mnt/c/Projs/KSP/tools/compare/tap_real.py -o real.csv
-    python3 /mnt/c/Projs/KSP/tools/compare/tap_real.py -o real.csv --duration 120 \\
-        --check-replay "/mnt/c/Projs/KSP/Kelly Slater's Pro Surfer/Game/Data/DEMOS"
+    python3 /mnt/c/Projs/KSPS/tools/compare/tap_real.py -o real.csv
+    python3 /mnt/c/Projs/KSPS/tools/compare/tap_real.py -o real.csv --duration 120 \\
+        --check-replay "/mnt/c/Projs/KSPS/Kelly Slater's Pro Surfer/Game/Data/DEMOS"
 
 Every address below is in the fixed-base image whose PE timestamp is
 0x3f40da1b (SHA-256 0e454e45...f5c6d, the analysed kspsOLD.exe). The tap checks
@@ -302,7 +302,7 @@ def fmt(v):
 
 
 def load_replay(path):
-    """The .RPL layout from crates/ksp-formats/src/replay.rs."""
+    """The .RPL layout from crates/ksps-formats/src/replay.rs."""
     b = open(path, "rb").read()
     frames, samples = struct.unpack_from("<2I", b, 0x74)
     track = [struct.unpack_from("<f", b, 0x84 + 12 * i)[0] for i in range(frames)]

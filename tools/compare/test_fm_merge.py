@@ -2,7 +2,7 @@ import json, os, shutil, tempfile, unittest
 import fm_merge
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENGINE = os.path.join(HERE, "..", "..", "crates", "ksp-formats", "src", "engine", "field_map.json")
+ENGINE = os.path.join(HERE, "..", "..", "crates", "ksps-formats", "src", "engine", "field_map.json")
 
 
 def ent(region, off, name, **kw):

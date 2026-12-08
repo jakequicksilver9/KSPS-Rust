@@ -5,10 +5,10 @@
 
 ```sh
 # inside WSL (from Git Bash: MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- python3 ...)
-python3 /mnt/c/Projs/KSP/tools/compare/tap_real.py -o /tmp/real.csv --duration 120
+python3 /mnt/c/Projs/KSPS/tools/compare/tap_real.py -o /tmp/real.csv --duration 120
 # the same, and also check every demo frame against the .RPL on disk:
-python3 /mnt/c/Projs/KSP/tools/compare/tap_real.py -o /tmp/real.csv --duration 300 \
-    --check-replay "/mnt/c/Projs/KSP/Kelly Slater's Pro Surfer/Game/Data/DEMOS"
+python3 /mnt/c/Projs/KSPS/tools/compare/tap_real.py -o /tmp/real.csv --duration 300 \
+    --check-replay "/mnt/c/Projs/KSPS/Kelly Slater's Pro Surfer/Game/Data/DEMOS"
 ```
 
 Options: `--frames N`, `--player 0..3`, `--pid`, `--no-zone`, `--no-input`.
@@ -16,10 +16,10 @@ Options: `--frames N`, `--player 0..3`, `--pid`, `--no-zone`, `--no-input`.
 To get a live ride without a human (inside WSL, as root):
 
 ```sh
-cd /mnt/c/Projs/KSP/tools/compare
+cd /mnt/c/Projs/KSPS/tools/compare
 python3 drive_real.py --to-freesurf        # title/attract/any pre-ride menu -> free surf
-python3 tap_real.py -o /mnt/c/Projs/KSP/captures/compare/live.csv --duration 330 &
-python3 drive_real.py ride --seconds 320 --log /mnt/c/Projs/KSP/captures/compare/live_keys.csv
+python3 tap_real.py -o /mnt/c/Projs/KSPS/captures/compare/live.csv --duration 330 &
+python3 drive_real.py ride --seconds 320 --log /mnt/c/Projs/KSPS/captures/compare/live_keys.csv
 ```
 
 `bash record_live.sh NAME [SECONDS] [ride options]` does those two together
@@ -176,7 +176,7 @@ key log beside it (`..._keys.csv`: wall time, frame, down/up, key).
   input focus is `None` unless the Windows-side window is active, and
   `XSetInputFocus` to the Wine desktop did not stick, so XTEST key events go
   nowhere. `XSendEvent` of KeyPress/KeyRelease straight to the game's X
-  window (`"Kelly Slater's Pro Surfer"`, child of `ksp - Wine Desktop`) works
+  window (`"Kelly Slater's Pro Surfer"`, child of `ksps - Wine Desktop`) works
   with the window unfocused: the menus respond, and the bytes of the
   DirectInput keyboard state inside the game's device object change (below).
   No package was installed (libXtst was already present).
@@ -274,7 +274,7 @@ turn off; empty during demos, where it is frozen at 4).
 
 - Paddling straight in from the spawn, it read 14 → 6 → 3 → 11 as the rider
   crossed the face, which is exactly SEBASTIAN.WAVE's authored zones going up
-  columns 10–11 from row 2 to row 5 (`cargo run -p ksp-formats --example
+  columns 10–11 from row 2 to row 5 (`cargo run -p ksps-formats --example
   zonemap -- <data> SEBASTIAN.WAVE`).
 - Over the 150 s run and a 45 s run, **every one of the 243 zone changes
   outside a wipe-out was between cells that are neighbours in the authored
@@ -651,9 +651,9 @@ the prefix's `Saved Games/` — to `/root/kspwine-backups/<YYYYMMDD-HHMMSS>/`;
 call it before any write that touches those.
 
 ```sh
-python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --selftest --frames 10000
-python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --recover   # after a crash of gamectl
-python3 /mnt/c/Projs/KSP/tools/compare/gamectl.py --backup
+python3 /mnt/c/Projs/KSPS/tools/compare/gamectl.py --selftest --frames 10000
+python3 /mnt/c/Projs/KSPS/tools/compare/gamectl.py --recover   # after a crash of gamectl
+python3 /mnt/c/Projs/KSPS/tools/compare/gamectl.py --backup
 ```
 
 ```python

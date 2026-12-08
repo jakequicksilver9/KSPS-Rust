@@ -132,7 +132,7 @@ def main():
     ap.add_argument("--start", type=float, help="wall-clock epoch seconds of tick 0")
     ap.add_argument("--interval", type=float, default=0.1)
     ap.add_argument("--count", type=int, default=50)
-    ap.add_argument("--window", default="ksp - Wine Desktop")
+    ap.add_argument("--window", default="ksps - Wine Desktop")
     ap.add_argument("--display", default=os.environ.get("DISPLAY", ":0"))
     ap.add_argument("--probe", action="store_true")
     a = ap.parse_args()

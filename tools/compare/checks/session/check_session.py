@@ -92,7 +92,7 @@ def default_example():
     exe = os.environ.get("SESSION_WAVE")
     if exe:
         return exe
-    base = os.path.join(os.environ.get("TMPDIR", "/tmp"), "ksp-session-checks", "target", "release", "examples")
+    base = os.path.join(os.environ.get("TMPDIR", "/tmp"), "ksps-session-checks", "target", "release", "examples")
     for name in ("session_wave", "session_wave.exe"):
         p = os.path.join(base, name)
         if os.path.exists(p):

@@ -35,7 +35,7 @@ def bash():
     """Git Bash on Windows (the System32 bash is WSL's and cannot see C:/)."""
     if os.name != "nt":
         return "bash"
-    for c in (os.environ.get("KSP_BASH"), "C:/Program Files/Git/bin/bash.exe"):
+    for c in (os.environ.get("KSPS_BASH"), "C:/Program Files/Git/bin/bash.exe"):
         if c and os.path.exists(c):
             return c
     return "bash"
