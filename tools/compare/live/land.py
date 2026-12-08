@@ -119,7 +119,9 @@ def gate(n, n1):
         return False
     if b(n, 0x460) and not b(n, 0x45f):
         return True                      # FUN_004b11f0 grades without the tilt gate
-    if b(n, 0x461) or common.fld(n1, "zone") in (7, 8, 0) or abs(row1y(n1)) > 0.9063:
+    # the tilt gate reads the body rows at the test (record N's, before the touchdown
+    # frame's placement levels them); N+1's row1y is post-placement
+    if b(n, 0x461) or common.fld(n1, "zone") in (7, 8, 0) or abs(row1y(n)) > 0.9063:
         return False
     return True
 
@@ -237,7 +239,7 @@ try:
                 if a.force_sm is not None:
                     lv.write(lv.s.pl + 0xD14, struct.pack("<i", a.force_sm))
                 if a.force_460:
-                    lv.write(lv.s.pl + 0x460, b"")
+                    lv.write(lv.s.pl + 0x460, b"\x01")
                 log("  wrote%s%s at record %d (state %#x sm %d 460 %d)" % (
                     " steer_mode := %d" % a.force_sm if a.force_sm is not None else "",
                     " 0x460 := 1" if a.force_460 else "",
@@ -270,11 +272,11 @@ try:
                 gr = i32(s, 0xd9c)
                 tot["grades"][gr] = tot["grades"].get(gr, 0) + 1
                 log("  touchdown rec %d->%d %#x->%#x/%d  45f %d 460 %d 461 %d 462 %d 15d8 %d sm %d "
-                    "F %d 1924 %d zone %#x row1y %.3f grade %d->%d code %d->%d 1878 %d%s" % (
+                    "F %d 1924 %d zone %#x row1y(N) %.3f row1y(N+1) %.3f grade %d->%d code %d->%d 1878 %d%s" % (
                         lv.rec.n - 2, lv.rec.n - 1, ps, st, common.fld(s, "mode"),
                         b(prev, 0x45f), b(prev, 0x460), b(prev, 0x461), b(prev, 0x462),
                         b(prev, 0x15d8), i32(prev, 0xd14), bool(s.inp[2] & F_BIT),
-                        i32(prev, 0x1924), common.fld(s, "zone"), row1y(s), i32(prev, 0xd9c), gr,
+                        i32(prev, 0x1924), common.fld(s, "zone"), row1y(prev), row1y(s), i32(prev, 0xd9c), gr,
                         i32(prev, 0xda0), i32(s, 0xda0), b(prev, 0x1878),
                         "  GRADED" if g else ""))
                 if a.vec:

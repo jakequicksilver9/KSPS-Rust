@@ -26,6 +26,7 @@ import snapshot
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--start", required=True)
+ap.add_argument("--start-rec", type=int, default=0, help="take S from this record of --start")
 ap.add_argument("--target", required=True, help="comma list of states, e.g. 0x25,0xc")
 ap.add_argument("--out", required=True, help="captures/compare/plan7_spinkeys_<out>.snap")
 ap.add_argument("--jf", type=int, default=16)
@@ -59,7 +60,9 @@ path = os.path.join(common.CAPTURES, "plan7_spinkeys_%s.snap" % a.out)
 if os.path.exists(path):
     raise SystemExit("exists: " + path)
 _, it = snapshot.read(a.start)
-r0 = next(it)
+for _k, r0 in enumerate(it):
+    if _k == a.start_rec:
+        break
 S = type("S", (), {})()
 S.regions = [r0.regions[n] for n, _ in __import__("snap_real").REGIONS]
 lv = common.Live()
@@ -67,8 +70,8 @@ try:
     log("beach", lv.beach, "S from", a.start, "frame", r0.frame, "targets", sorted(targets))
     lv.rec = coverage_real.Recorder(path, lv.beach, coverage_real.H_NOTE + (
         "plan7 L1 spin keys (spinkeys.py): each trial starts with S (record 0 of %s, frame %d) "
-        "written back, J %d frames, then N/M pressed in state(s) %s with 0x1878 clear; trial "
-        "names and press records in the .log." % (os.path.basename(a.start), r0.frame, a.jf,
+        "written back (record %d), J %d frames, then N/M pressed in state(s) %s with 0x1878 clear; trial "
+        "names and press records in the .log." % (os.path.basename(a.start), r0.frame, a.start_rec, a.jf,
                                                    a.target)))
     res = []
     for key in a.keys.split(","):
@@ -85,6 +88,7 @@ try:
                 log("trial %s: record %d (frame %d)" % (name, first, lv.s.frame))
                 n, inside, press_at, td, started, prev = 0, 0, None, None, None, lv.s
                 cj, cj_log = 0, False
+                flown = False            # touchdown = the first non-flight stop after a flight
                 cnt0 = None
                 while n < a.max:
                     if n < a.jf:
@@ -123,7 +127,9 @@ try:
                         if started is None and press_at is not None and n > press_at and (
                                 b(s, 0x1878) or (i32(s, 0x184c), i32(s, 0x1858)) != cnt0):
                             started = (lv.rec.n - 1, st, i32(s, 0x184c), i32(s, 0x1858))
-                    if (md != 6 or not common.airborne(s)) and n > a.jf + 3 and td is None:
+                    flown = flown or (md == 6 and common.airborne(s))
+                    if (flown and (md != 6 or not common.airborne(s)) and n > a.jf + 3
+                            and td is None):
                         td = n
                         log("  touchdown/exit rec %d: %#x/%d grade %d code %d" % (
                             lv.rec.n - 1, st, md, i32(s, 0xd9c), i32(s, 0xda0)))

@@ -160,20 +160,34 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
 
 - The natural slide launch: riding, an F tap whose release passes the jump test -> 0xe
   (steer_mode 2, A = P+0x1934 := (+-1,0,0)); J in 0xe -> 0x23 (mode 5, sm stays 2); the J
-  release -> 0x25 with 0x460 and 0x45f set by 0x23's exit (0x45f then cleared by the
-  launch), landing_ref 0xdc8 := A. The touchdown runs FUN_004b11f0, which rebuilds the ref
-  from the wave axis 0xe00 (Seb (-0.7361,0,-0.6769)); |heading_xz . ref| > 0.5 landed
-  clean in 25/25, <= 0.5 crashed in 19/19 (codes 1,2,3,5,6,7; plan7_slide_{seb,tre,ind}_1).
+  release -> 0x25 with 0x460 set, landing_ref 0xdc8 := A. (That 0x23's exit also sets
+  0x45f and the launch clears it is *inference* from the decomp: 0x45f reads 0 on the
+  stop before and the release record.) The touchdown runs FUN_004b11f0, which rebuilds the
+  ref from the wave axis 0xe00 (Seb (-0.7361,0,-0.6769)); with d = normalise(h.x, 0, h.z) .
+  ref (h = heading 0x378 at N), |d| > 0.5 landed clean in 25/25, |d| <= 0.5 crashed in
+  19/19 (codes 1,2,3,5,6,7; plan7_slide_{seb,tre,ind}_1).
 - With 0xe never reached, P+0x1934 reads 0 (M+0x9c0 == P, read live): the forced
   steer_mode := 2 at a 0x23 release stop copies a zero ref (it is rebuilt at touchdown).
 - J held in 0xe past its 0xf exit gives 0x23 from 0xf with 0x460 clear (0xf sets sm 0).
-- 0xe -> 0xf -> 0x57 (1 record of 0xf, zone 7) -> 0x12 with 0x461: Sebastian and Wave
-  House, by waiting ~110 frames in 0xe with no keys (start-dependent; 0xf -> 0x4a otherwise).
-- Spin keys: the 0xb/0xc arm starts a spin (0x184c 1, 0x1858 0, air_spin +0.083/frame)
-  on the frame N or M goes **down** in that state. Held from before (0x25) -> no spin; in
-  0x25 and 0x12 a fresh press starts nothing. In 0xb the type-4 auto-yaw blocks it until
-  cleared: action 0xcb is control 2 (stick x), so an arrow held clears 0x1878/0x184c, J
-  does not.
+- 0xe -> 0xf exits on its own (no keys; 67-137 frames in 0xe, start-dependent). The zone on
+  the 0xf-entry record decides: zone 7 -> 0x57 on the next record (14/14), then 0x12 with
+  0x461; zone 5 -> 0x4a ~31 records later. plan7_slide_ind_0xf: 12 entries (8 -> 0x4a, 4
+  -> 0x57); plan7_slide_seb_0xf also has 0xf -> 0x54 (Up held) and 0xe -> 0x54 right after
+  a placement.
+- Spin keys (measured): in 0xb/0xc a spin starts (0x184c 1, 0x1858 0, air_spin +-0.083
+  /frame) on the record N or M goes down in that state; a key held over from 0x25 starts
+  nothing (6/6), and a fresh press in 0x25 or 0x12 starts nothing. That the arm reads an
+  edge (FUN_004c8ca0) is *inference* from the decomp. In 0xb the type-4 auto-yaw blocks it
+  until cleared: action 0xcb is control 2 (stick x); an arrow held clears 0x1878/0x184c
+  within one frame (`spinkeys.py --cancel-key Left`, plan7_spinkeys_seb_b3 12/12,
+  plan7_spinkeys_seb_bl3 4/4); J held 3 frames does not (`--cancel-key j`,
+  plan7_spinkeys_seb_bj3: 0x1878 stays 1 until the touchdown, 4/4; the earlier
+  plan7_spinkeys_seb_b2 came from a driver variant with J hard-wired, since replaced).
+- `spinkeys.py` before the flown-flag fix ended a trial at once when S is grounded
+  (plan7_spinkeys_seb_bj/_bl, 180 records each, hold no flight: void). In the 0x57 -> 0x12
+  flight (plan7_spinkeys_seb_bj2/_bl2) 0xb runs with 0x1858 = 5 and 0x1878 clear: a press
+  starts a spin with no cancel.
+- `land.py`'s gate now reads row1y at N (the test's rows); N+1's row1y is post-placement.
 - Bindings (device 1): 0xbc -> control 0x10 (N), 0xbf -> 0x11 (M), 0xcb -> 2 (stick x),
   0xcc -> 3, 0xcd -> 0xa (J), 0xce/0xcf -> 0xe (F). `bindings.py` needs `PYTHONPATH=..`.
 - Run scripts in WSL via a script file taking one quoted command (`eval "$@"`): `$VAR`
