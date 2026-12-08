@@ -95,7 +95,7 @@ Every pass:
 4. Clip test `FUN_004cd070` (clip ended: time >= end, and not (flag `0x800`
    and blend > elapsed); section 10). Ended: `FUN_004f48a0(6, 1)` on
    `P+0x1008`; `P+0x1e4` := 0; **state := `0xc`** (`0x4d5356`);
-   `P+0x1e0` := 2 `FUN_004b5e80()` (= 2 mom_y / 14.4, the time to fall back
+   `P+0x1e0` := 2 `FUN_004b5e80()` (run at 24-bit precision, plan 7 erratum: the game stores 0.12499999 where an f64 chain gives 0.125; = 2 mom_y / 14.4, the time to fall back
    to the launch height); done is not set, so lane B's `0xc` arm
    (`FUN_004d6380`, FLIP.md) runs in the same frame. Not ended: done := 1.
    Either way step 5 runs: on the exit frame the stick block and the air
@@ -230,7 +230,10 @@ and 10 in `0x11` hold a type 0..3 spin running, and 100 spin starts
 (`0x1878` 0 -> 1 with type < 4) are recorded.
 
 `FUN_004c8070(o, t, a)`, types 0..3 (`0x4c8070..0x4c8148`): `a` == 0 sets
-nothing. Else type := t, active := 1, sign := `a / |a|`, clock := 0, rate
+nothing, except that the prologue (`0x4c8073..0x4c8097`) zeroes the axis
+`0x1880` on every call (corrected, plan 7). `0x4c8148` is reached only for
+`t >= 6` (`0x4c83ef`), and `0x4c814d` for `t` 4 and 5; `a == 0` does not
+run that tail. Else type := t, active := 1, sign := `a / |a|`, clock := 0, rate
 := `(t + 1) * 180 / o[t + 5]` (type t is `t + 1` half turns over its
 duration), the axis := sign x world up through `FUN_0059a1c0`, and the
 count `o[0]` += 1 (each start adds a repeat). The shared tail `0x4c8148`
@@ -476,8 +479,10 @@ Names for these go in `field_map.d/air.json`.
   lane read it 0 on all 102 rows it logged in `0x57` and `0x12` with
   `P+0x461` 0 and 1 (`air.py --ecsv`, lane L, relayed by the controller).
   Play time: 0.
-* **Controls `0xbf`/`0xbc`** (the rotation driver's button clock): not
-  among the recorded buttons; the checker takes them 0 (only types 0..3
+* **Controls `0xbf`/`0xbc`** (the rotation driver's button clock): corrected
+  (plan 7): they are buttons bits 4 and 5 of the record (LEFTOVER.md
+  errata; `air_model.autorot_step` wrongly treats them as unrecorded); the
+  checker here takes them 0 (only types 0..3
   depend on them, and no spin starts in the arms scored here). Play time:
   the control map, `0xbc`/`0xbf` = Spin Left/Right (controls `0x10`/`0x11`,
   section 6.2).

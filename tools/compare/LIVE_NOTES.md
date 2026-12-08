@@ -138,10 +138,14 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
   release only gives steer_mode 4/5 (no 0x460).
 - Trick keys need button + direction (C+Up, G+Down); G alone does nothing. In
   0x25/0xc C+Up enters state 1 at once and every touchdown in state 1 crashes
-  (code 0); in 0x12/0xb the keys do nothing while the auto-yaw (0x1878) runs.
+  (code 0); in 0x12/0xb the keys do nothing while the auto-yaw (0x1878) runs
+  [corrected (plan 7): the entry test has no 0x1878 term (TRICK.md 5); the
+  keys did nothing there for another reason, see TRICK.md].
 - N/M (Spin Left/Right) reach the input model (bits 0x10/0x20) and run the
   controller's button clock 0x1854 while it is active, but start no spin in
-  0x25/0xc/0x12/0xb (0x184c count 0, 0x1858 type unchanged).
+  0x25/0xc/0x12/0xb (0x184c count 0, 0x1858 type unchanged) [corrected
+  (plan 7): holds only for keys that went down outside 0xb/0xc; the L1
+  report measures starts in 0xc and 0xb (AIRFIX.md errata)].
 - `bash -c '...'` variables come through empty from Git Bash; also set
   `MSYS_NO_PATHCONV=1` before `wsl.exe ... bash /mnt/c/...script.sh`, or Git Bash
   rewrites the path.

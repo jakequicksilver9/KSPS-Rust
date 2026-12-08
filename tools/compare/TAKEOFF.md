@@ -637,7 +637,9 @@ section 1). In order:
 11. `FUN_005c2760(min, max, 1, 1)`: outside the grid box inset by 1 on
     each side, both query ok bytes `M+0x98c`, `M+0x98d := 0`.
 12. A collision test `FUN_004ab790` (`*0x6e8d60`): on a hit, crash `0xc`
-    (`FUN_004b0520(0xc, 0)`). Not read; no recorded `0xe` frame crashes.
+    (`FUN_004b0520(0xc, 0)`). Corrected (plan 7): `FUN_004ab790` itself
+    raises the crash first, with a direction code 0..3 (`0x4abb36`); the
+    caller's `0xc` (`0x4b58cf`) follows it. Not read; no recorded `0xe` frame crashes.
 
 Measured, on the 0xe records of `takeoff_sebastian_1` (two jumps, 20
 records): the axis is `(1, 0, 0)`, `momentum.x` equals `M+0xa84` exactly,
