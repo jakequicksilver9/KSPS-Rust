@@ -335,15 +335,14 @@ impl Sim<'_> {
         }
         // 0x4d64e6: control 0xbf (Spin Right) on a press edge starts a
         // half spin, FUN_004c8070(o, 0, -1) (lane A's `spin_start`); the
-        // steering test below still runs on 0x1878.
-        // In play the starts are closed (`super::hold_spin_starts`).
-        let starts = super::spin_starts_open();
-        if starts && self.held(BTN_SPIN_RIGHT) && self.pressed(BTN_SPIN_RIGHT) {
+        // steering test below still runs on 0x1878. Nothing else gates it:
+        // not 0x1878, not the type (AIRFIX.md (a)).
+        if self.held(BTN_SPIN_RIGHT) && self.pressed(BTN_SPIN_RIGHT) {
             self.spin_start(0, -1.0);
         }
         // 0x4d6539: control 0xbc (Spin Left), FUN_004c8070(o, 0, 1); a
         // start skips the steering this pass (`0x4d658c`).
-        if starts && self.held(BTN_SPIN_LEFT) && self.pressed(BTN_SPIN_LEFT) {
+        if self.held(BTN_SPIN_LEFT) && self.pressed(BTN_SPIN_LEFT) {
             self.spin_start(0, 1.0);
             return;
         }

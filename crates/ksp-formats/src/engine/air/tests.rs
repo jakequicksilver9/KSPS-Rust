@@ -435,13 +435,13 @@ fn spin_keys_start_no_spin_under_auto_yaw() {
     }
 }
 
-/// Live (LIVE_NOTES.md, N/M) says the keys start no spin in `0xb`/`0xc`
-/// either. The `0xb`/`0xc` arm (`air/flip.rs` `air_controls`, FLIP.md 3.3
-/// step 5, `0x4d64e6`/`0x4d6539`) starts one on a recorded press edge; a
-/// `Session` closes the starts (`air::hold_spin_starts`, *inference* from
-/// the live evidence).
+/// AIRFIX.md (a): the `0xb`/`0xc` arm (`air/flip.rs` `air_controls`,
+/// `0x4d64e6`/`0x4d6539`) starts a spin on a fresh Spin Left / Right press,
+/// in a `Session` as in the step, and nothing tests `0x1878` or the type
+/// first: a press with the type-4 auto-yaw still running replaces it
+/// (type 4 -> 0, count 0 -> 1, active).
 #[test]
-fn spin_keys_start_no_spin_in_0xb_under_auto_yaw() {
+fn spin_keys_start_a_spin_in_0xb_under_auto_yaw() {
     let Some((mut s, _, _)) = launch_with_auto_yaw() else {
         return;
     };
@@ -452,13 +452,195 @@ fn spin_keys_start_no_spin_in_0xb_under_auto_yaw() {
         assert!(n < 20);
     }
     assert_eq!(s.rider().state, 0xb);
-    for i in 0..8 {
-        s.tick(spin_keys(i));
-        let pl = &s.rider().raw_player;
-        if s.rider().state != 0xb {
-            break;
+    let pl = &s.rider().raw_player;
+    assert!(pl[ROT_ACTIVE] != 0 && u32_at(pl, ROT_TYPE) == 4, "no auto-yaw into 0xb");
+    let c0 = u32_at(pl, ROT_COUNT);
+    s.tick(spin_keys(0));
+    assert_eq!(s.rider().state, 0xb);
+    let pl = &s.rider().raw_player;
+    assert_eq!(u32_at(pl, ROT_COUNT), c0.wrapping_add(1), "count");
+    assert_eq!(u32_at(pl, ROT_TYPE), 0, "type");
+    assert_ne!(pl[ROT_ACTIVE], 0, "active");
+}
+
+/// A `plan7_spinkeys_*` / `plan7_land_*` recording (`captures/compare/`,
+/// the live lane's): its records in place (the driver's log counts them),
+/// its trials `(first record, end)` from the log's `trial ...: record R`
+/// lines, and the driver's S (`S from <snap> frame F`, the log's first
+/// line), which it writes back at each trial's first record.
+type SpinRecording = (String, Vec<Option<Frame>>, Vec<(usize, usize)>, Option<Frame>);
+fn spin_recording(name: &str) -> Option<SpinRecording> {
+    let dir = crate::engine::testdata::captures().join("compare");
+    let open = |n: &str| -> Option<(String, Vec<Option<Frame>>)> {
+        let path = dir.join(n);
+        let (header, records) = crate::snapshot::open(&path).ok()?;
+        let beach = header.beach.to_ascii_uppercase();
+        Some((beach, records.into_iter().map(|r| crate::engine::frame_from(&header, &r)).collect()))
+    };
+    let (Some((beach, v)), Ok(log)) = (open(&format!("{name}.snap")), std::fs::read_to_string(dir.join(format!("{name}.log"))))
+    else {
+        crate::engine::testdata::skip(&format!("no {name}"));
+        return None;
+    };
+    let mut starts = Vec::new();
+    for l in log.lines() {
+        let Some((_, tail)) = l.strip_prefix("trial ").and_then(|r| r.split_once(": record ")) else {
+            continue;
+        };
+        starts.push(tail.split_whitespace().next().unwrap().parse::<usize>().unwrap());
+    }
+    let trials = (0..starts.len()).map(|i| (starts[i], starts.get(i + 1).copied().unwrap_or(v.len()))).collect();
+    let sf = log.lines().next().and_then(|l| l.split(" S from ").nth(1)).and_then(|rest| {
+        let mut it = rest.split_whitespace();
+        let file = it.next()?.rsplit('/').next()?.to_string();
+        let frame: u32 = it.nth(1)?.parse().ok()?;
+        open(&file)?.1.into_iter().flatten().find(|f| f.frame == frame)
+    });
+    Some((beach, v, trials, sf))
+}
+
+/// A spin started between two riders: the count `0x184c` moved (or the
+/// controller came on) to an active type 0..3.
+fn spin_started(a: &[u8], b: &[u8]) -> bool {
+    (u32_at(b, ROT_COUNT) != u32_at(a, ROT_COUNT) || (a[ROT_ACTIVE] == 0 && b[ROT_ACTIVE] != 0))
+        && b[ROT_ACTIVE] != 0
+        && u32_at(b, ROT_TYPE) < 4
+}
+
+/// Review Focus 4 (plan 7), AIRFIX.md (a): Spin Left / Right follow the
+/// action read, `FUN_004c8c80` and the edge read `FUN_004c8ca0` ->
+/// `FUN_00597640` (`sign(q(cur) - q(prev))`, the previous state copied by
+/// the once-a-frame device poll). Each trial of the live lane's recordings
+/// is free-run in a `Session` from its first record that seeds one, with
+/// the recorded inputs only (nothing from record N+1 but the score). On
+/// every key-down frame the engine is in the recorded state and starts a
+/// spin exactly where the game does:
+/// - `plan7_spinkeys_seb_c`: 12 presses in `0xc`, 12 starts;
+/// - `plan7_spinkeys_seb_b3`: 12 presses in `0xb` (auto-yaw cleared), 12;
+/// - `plan7_spinkeys_seb_25`: 12 presses in `0x25`, none.
+///
+/// The presses with the auto-yaw still set (`plan7_spinkeys_seb_bany`)
+/// cannot be free-run: see `airfix_a_matches_account`. The column of
+/// presses under the auto-yaw stays, so a free run that gets there counts.
+#[test]
+fn spin_keys_follow_the_action_read() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    // `(recording, press state, presses, starts, presses with 0x1878 set)`.
+    for (name, st, presses, starts, yawing) in [
+        ("plan7_spinkeys_seb_c", 0xc, 12, 12, 0),
+        ("plan7_spinkeys_seb_b3", 0xb, 12, 12, 0),
+        ("plan7_spinkeys_seb_25", 0x25, 12, 0, 0),
+    ] {
+        let Some((beach, v, trials, sf)) = spin_recording(name) else {
+            return;
+        };
+        let press = |i: usize| match (&v[i - 1], &v[i]) {
+            (Some(a), Some(b)) => (b.inputs.buttons & !a.inputs.buttons) & 0x30 != 0,
+            _ => false,
+        };
+        let (mut n, mut ns, mut ny) = (0, 0, 0);
+        for (s, e) in trials {
+            let first = (s + 1..e).find(|&i| press(i)).unwrap_or(e);
+            let mut seeded = None;
+            for s0 in s..first.saturating_sub(1) {
+                let Some(f0) = &v[s0] else { continue };
+                let mut seed = f0.clone();
+                if let Some(sf) = sf.as_ref().filter(|sf| s0 == s && sf.rider.raw_player[..0x1a54] == f0.rider.raw_player[..0x1a54]) {
+                    seed.wave = sf.wave.clone();
+                    seed.timers = sf.timers.clone();
+                }
+                if let Ok(ses) = Session::from_frame(&game, &beach, &seed, seed.timers.clone(), 1) {
+                    seeded = Some((s0, ses));
+                    break;
+                }
+            }
+            let (s0, mut ses) = seeded.unwrap_or_else(|| panic!("{name} trial at {s}: no record seeds a session"));
+            for i in s0 + 1..e {
+                let Some(b) = &v[i] else {
+                    break;
+                };
+                let ea = ses.rider().clone();
+                ses.tick(b.inputs.clone());
+                if !press(i) {
+                    continue;
+                }
+                let a = v[i - 1].as_ref().unwrap();
+                let at = format!("{name} record {i} (seeded at {s0})");
+                assert_eq!(ea.state, a.rider.state, "{at}: state at the press");
+                assert_eq!(a.rider.state, st, "{at}: recorded press state");
+                let rec = spin_started(&a.rider.raw_player, &b.rider.raw_player);
+                let en = spin_started(&ea.raw_player, &ses.rider().raw_player);
+                assert_eq!(en, rec, "{at}: engine start {en}, recorded {rec}");
+                n += 1;
+                ns += usize::from(en);
+                if ea.raw_player[ROT_ACTIVE] != 0 && u32_at(&ea.raw_player, ROT_TYPE) == 4 {
+                    assert_eq!(a.rider.raw_player[ROT_ACTIVE], 1, "{at}: the record's auto-yaw");
+                    ny += 1;
+                }
+            }
         }
-        assert_eq!(u32_at(pl, ROT_COUNT), 0, "0xb tick {i}: a spin started");
+        eprintln!("{name}: {n} presses, {ns} starts, {ny} under the auto-yaw");
+        assert_eq!((n, ns, ny), (presses, starts, yawing), "{name}");
+    }
+}
+
+/// AIRFIX.md (a), the one-step half: `plan7_spinkeys_seb_{bj3,bl3,bany}`
+/// cannot be free-run (their S, `plan7_land_seb_12b` frame 47911, and no
+/// later record before a press seeds a `Session`: `Timeline::from_wave`
+/// finds no keyframe), so each press is one step from record N. World
+/// `oracle` = record N+1: ORACLE-FED only for the step's clip-end reads;
+/// the start itself reads record N, the recorded buttons and
+/// `prev_buttons`. All 12 presses are in `0xb` and start a spin, as
+/// recorded; on `bany`'s 4 record N has the auto-yaw running (`0x1878` = 1,
+/// type 4), which the start replaces (type 0).
+#[test]
+fn airfix_a_matches_account() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let mut setups = BTreeMap::new();
+    for (name, yawing) in [("plan7_spinkeys_seb_bj3", 0), ("plan7_spinkeys_seb_bl3", 0), ("plan7_spinkeys_seb_bany", 4)] {
+        let Some((beach, v, trials, _)) = spin_recording(name) else {
+            return;
+        };
+        let (mut n, mut ns, mut ny) = (0, 0, 0);
+        for (s, e) in trials {
+            for i in s + 1..e {
+                let (Some(a), Some(b)) = (&v[i - 1], &v[i]) else { continue };
+                if (b.inputs.buttons & !a.inputs.buttons) & 0x30 == 0 || a.flags & 8 != 0 || b.flags & 8 != 0 {
+                    continue;
+                }
+                let rw = u32_at(&b.wave.raw, 32);
+                let setup = setups.entry(rw).or_insert_with(|| WaveSetup::load(&game, &beach, rw).unwrap());
+                let w = World {
+                    setup: Some(setup),
+                    wave: &b.wave,
+                    oracle: Some(&b.rider),
+                    prev_buttons: a.inputs.buttons,
+                    prev_wave: Some(&a.wave),
+                    timers: a.timers.as_deref(),
+                };
+                let nx = step(&a.rider, &b.inputs, b.h, &w);
+                let at = format!("{name} record {i}");
+                assert_eq!(a.rider.state, 0xb, "{at}");
+                let rec = spin_started(&a.rider.raw_player, &b.rider.raw_player);
+                let en = spin_started(&a.rider.raw_player, &nx.raw_player);
+                assert_eq!(en, rec, "{at}");
+                n += 1;
+                ns += usize::from(en);
+                let pa = &a.rider.raw_player;
+                if pa[ROT_ACTIVE] != 0 && u32_at(pa, ROT_TYPE) == 4 {
+                    assert_eq!(u32_at(&nx.raw_player, ROT_TYPE), 0, "{at}: auto-yaw not replaced");
+                    ny += 1;
+                }
+            }
+        }
+        eprintln!("{name}: {n} presses, {ns} starts, {ny} under the auto-yaw");
+        assert_eq!((n, ns, ny), (4, 4, yawing), "{name}");
     }
 }
 
