@@ -644,6 +644,70 @@ fn airfix_a_matches_account() {
     }
 }
 
+/// AIRFIX.md (b): `FUN_004c8070`'s prologue (`0x4c8073..0x4c8097`) zeroes
+/// the axis `P+0x1880` on every call, the type-4 `v.z < 0` return and the
+/// `a == 0` return included. One step from record N into each first `0x12`
+/// pass (World `oracle` = record N+1: ORACLE-FED only for the step's
+/// clip-end reads): with the auto-yaw started the engine's axis is the
+/// record's; without it the record's axis is zero and so is the engine's.
+#[test]
+fn airfix_b_matches_account() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let v3 = |b: &[u8], o: usize| [f32_at(b, o), f32_at(b, o + 4), f32_at(b, o + 8)];
+    // Over every coverage, query, takeoff and plan7 recording (AIRFIX.md's
+    // 111 + 5, 115 + 5 at this head) the passes without an auto-yaw are all
+    // in `coverage_wavehouse_1`; that file is read here.
+    let files = [crate::engine::testdata::snap_dir().join("coverage_wavehouse_1.snap")];
+    let (mut yaw, mut zero) = (0, 0);
+    for f in &files {
+        let Ok((header, records)) = crate::snapshot::open(f) else {
+            crate::engine::testdata::skip(&format!("no {}", f.display()));
+            return;
+        };
+        let beach = header.beach.to_ascii_uppercase();
+        let v: Vec<Option<Frame>> = records.into_iter().map(|r| crate::engine::frame_from(&header, &r)).collect();
+        let mut setups: BTreeMap<u32, Option<WaveSetup>> = BTreeMap::new();
+        for i in 1..v.len() {
+            let (Some(a), Some(b)) = (&v[i - 1], &v[i]) else { continue };
+            if b.rider.state != 0x12 || a.rider.state == 0x12 || b.frame != a.frame + 1 || b.flags & 8 != 0 {
+                continue;
+            }
+            let rw = u32_at(&b.wave.raw, 32);
+            let Some(setup) = setups.entry(rw).or_insert_with(|| WaveSetup::load(&game, &beach, rw).ok()).as_ref() else {
+                continue;
+            };
+            let w = World {
+                setup: Some(setup),
+                wave: &b.wave,
+                oracle: Some(&b.rider),
+                prev_buttons: a.inputs.buttons,
+                prev_wave: Some(&a.wave),
+                timers: a.timers.as_deref(),
+            };
+            let n = step(&a.rider, &b.inputs, b.h, &w);
+            if n.state != 0x12 {
+                continue;
+            }
+            let (ae, ar) = (v3(&n.raw_player, 0x1880), v3(&b.rider.raw_player, 0x1880));
+            let at = format!("{} record {i}", f.display());
+            let pb = &b.rider.raw_player;
+            if pb[ROT_ACTIVE] != 0 && u32_at(pb, ROT_TYPE) == 4 {
+                assert!(dist(ae, ar) < 1e-5, "{at}: axis {ae:?} vs {ar:?}");
+                yaw += 1;
+            } else {
+                assert_eq!(ar, [0.0; 3], "{at}: the record's axis");
+                assert_eq!(ae, [0.0; 3], "{at}: engine axis");
+                zero += 1;
+            }
+        }
+    }
+    eprintln!("first 0x12 passes: {yaw} auto-yaw starts, {zero} zeroed");
+    assert!(yaw >= 1 && zero == 5, "{yaw} auto-yaw starts, {zero} zeroed");
+}
+
 /// The first touchdown from mode 6 in a run of rider states: its record
 /// index, outcome, grade `0xd9c`, crash code `0xda0`, `landing_ref_dir`
 /// `0xdc8` and heading `0x378` after the test.
@@ -780,8 +844,7 @@ fn air_landing_clean_in_play() {
 
 /// The recorded spin starts (AIR.md 6.2, final review item 3): on every
 /// Spin Left / Right press edge of `coverage_sebastian_2` in mode 6 (the
-/// only recording with them), the step (record N+1 as the oracle, the
-/// starts open as outside a `Session`) starts a type 0..3 spin exactly
+/// only recording with them), the step (record N+1 as the oracle) starts a type 0..3 spin exactly
 /// where the recording does: 100 edges, 60 starts, all in `0xb`.
 #[test]
 fn spin_starts_match_recordings() {

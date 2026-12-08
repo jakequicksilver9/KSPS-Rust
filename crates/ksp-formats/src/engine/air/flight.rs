@@ -709,6 +709,10 @@ impl Sim<'_> {
     /// bringing the nose round to the mirror of its launch heading over the
     /// flight time `T`.
     fn auto_yaw(&mut self, tt: f32) {
+        // The prologue `0x4c8073..0x4c8097`, every call: the axis
+        // `o+0x34` (`P+0x1880`) := `*0x6e9768`, the zero vector (AIRFIX.md
+        // (b)), before the `v.z < 0` return (`0x4c81cf`).
+        wv(&mut self.pl, a::ROT_AXIS, [0.0; 3]);
         let v = self.node_rows[2];
         let u = self.node_rows[1];
         if v[2] < 0.0 {
@@ -739,11 +743,14 @@ impl Sim<'_> {
 
     /// `FUN_004c8070(o, t, a)` for the spins, types 0..3 (`0x4c8070..
     /// 0x4c8148`): started by the flip arms (lane B) on Spin Left/Right.
-    /// `a == 0` sets nothing. Type `t` is `t + 1` half turns over its
+    /// `a == 0` sets nothing but the zeroed axis. Type `t` is `t + 1` half turns over its
     /// duration `o[t + 5]` (`FUN_004c7e50`: 0.4, 0.96, 1.44, 1.92 s).
     /// The tail `0x4c8148` also zeroes the button clock (`MOV [ESI+8], 0`,
     /// `0x4c8162`).
     pub(in crate::engine) fn spin_start(&mut self, ty: u32, amount: f32) {
+        // The prologue `0x4c8073..0x4c8097` zeroes the axis on every call,
+        // `a == 0` (`0x4c80b1`) included (AIRFIX.md (b)).
+        wv(&mut self.pl, a::ROT_AXIS, [0.0; 3]);
         if amount == 0.0 || ty > 3 {
             return;
         }
