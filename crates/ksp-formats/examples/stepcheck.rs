@@ -11,6 +11,12 @@
 //! install and the ported riding states run; records without a `wave2` region
 //! read the query outputs from the next record (ORACLE-FED, counted in the
 //! footer). Without it the riding states are scored as the identity.
+//!
+//! The tables are the played row's (AIRFIX.md (e)): a recording whose row
+//! word is not the row the game had loaded (`plan6_land_seb_*`,
+//! `plan7_face_*`) is scored on the row that reproduces its recorded
+//! surface points (`common/played_row.rs`); every override is listed under
+//! Files. `--row-word` scores on the recorded word instead (the old rule).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -22,20 +28,25 @@ use ksp_formats::engine::step::{ported, ported_states};
 use ksp_formats::engine::{WaveSetup, frame_from, oracle_reads, step};
 use ksp_formats::snapshot;
 
+#[path = "common/played_row.rs"]
+mod played_row;
+
 fn main() {
     let mut files = Vec::new();
     let mut out = None;
     let mut game: Option<PathBuf> = None;
+    let mut by_word = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--out" => out = args.next(),
             "--game" => game = Some(args.next().expect("--game <dir>").into()),
+            "--row-word" => by_word = true,
             _ => files.push(a),
         }
     }
     if files.is_empty() {
-        eprintln!("usage: stepcheck <snap>... [--game <dir>] [--out scoreboard.md]");
+        eprintln!("usage: stepcheck <snap>... [--game <dir>] [--out scoreboard.md] [--row-word]");
         std::process::exit(2);
     }
     if let Some(g) = &game {
@@ -61,6 +72,10 @@ fn main() {
             }
         };
         let beach = header.beach.to_ascii_uppercase();
+        let rows = match &game {
+            Some(g) if !by_word => Some(played_row::played_rows(g, &beach, Path::new(f))),
+            _ => None,
+        };
         let bt = per_beach.entry(beach.clone()).or_default();
         let mut prev = None;
         let (mut scored, mut skipped) = (0usize, 0usize);
@@ -71,8 +86,8 @@ fn main() {
                     (Some(a), Some(b)) if consecutive(a, b) || respawn_pair(a, b) => {
                         let setup = match &game {
                             Some(g) => {
-                                let rw_wave =
-                                    u32::from_le_bytes(b.wave.raw[32..36].try_into().unwrap());
+                                let word = played_row::row_word(&b.wave.raw);
+                                let rw_wave = rows.as_ref().map_or(word, |m| m.row(word));
                                 setups
                                     .entry((beach.clone(), rw_wave))
                                     .or_insert_with(|| match WaveSetup::load(g, &beach, rw_wave) {
@@ -113,9 +128,11 @@ fn main() {
             prev = cur;
         }
         eprintln!("{f}: {beach}: {scored} pairs scored, {skipped} skipped");
+        let over = rows.as_ref().map(|m| m.describe()).filter(|d| !d.is_empty());
         let _ = writeln!(
             file_lines,
-            "- `{f}` ({beach}): {scored} pairs scored, {skipped} skipped"
+            "- `{f}` ({beach}): {scored} pairs scored, {skipped} skipped{}",
+            over.map_or(String::new(), |d| format!("; played row: {d}"))
         );
         if scored == 0 {
             eprintln!("{f}: nothing scored (demo-only or no consecutive rider frames)");

@@ -14,6 +14,9 @@
 //! pair's step took (comma separated, `-` for none), and the totals over the
 //! run are printed on stderr at the end. Read by
 //! `tools/compare/checks/chains_plan5.py`.
+//!
+//! The tables are the played row's, as `stepcheck`'s (AIRFIX.md (e),
+//! `common/played_row.rs`); `--row-word` loads the recorded word's.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -22,6 +25,9 @@ use ksp_formats::engine::score::{consecutive, respawn_pair, score_pair};
 use ksp_formats::engine::state::field;
 use ksp_formats::engine::{Frame, WaveSetup, World, frame_from, oracle_reads, ride, step};
 use ksp_formats::snapshot;
+
+#[path = "common/played_row.rs"]
+mod played_row;
 
 fn mode(f: &Frame) -> u32 {
     let o = field("mode").expect("field map has mode").offset;
@@ -34,10 +40,12 @@ fn mode(f: &Frame) -> u32 {
 fn main() {
     let mut files = Vec::new();
     let mut game: Option<PathBuf> = None;
+    let mut by_word = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--game" => game = Some(args.next().expect("--game <dir>").into()),
+            "--row-word" => by_word = true,
             _ => files.push(a),
         }
     }
@@ -57,6 +65,10 @@ fn main() {
             }
         };
         let beach = header.beach.to_ascii_uppercase();
+        let rows = (!by_word).then(|| played_row::played_rows(&game, &beach, Path::new(f)));
+        if let Some(d) = rows.as_ref().map(|m| m.describe()).filter(|d| !d.is_empty()) {
+            eprintln!("{f}: played row: {d}");
+        }
         let mut prev: Option<Frame> = None;
         for r in records {
             let cur = frame_from(&header, &r);
@@ -65,7 +77,8 @@ fn main() {
                 if consecutive(a, b) || resp {
                     pairs += 1;
                     if a.rider.state != b.rider.state {
-                        let rw_wave = u32::from_le_bytes(b.wave.raw[32..36].try_into().unwrap());
+                        let word = played_row::row_word(&b.wave.raw);
+                        let rw_wave = rows.as_ref().map_or(word, |m| m.row(word));
                         let setup = setups
                             .entry((beach.clone(), rw_wave))
                             .or_insert_with(|| WaveSetup::load(&game, &beach, rw_wave).ok())
