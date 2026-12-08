@@ -411,3 +411,47 @@ fn face_trick_does_not_block_jump() {
     }
     assert!(exits >= 5, "{exits} exits");
 }
+
+/// The board update's maneuver-7 rule (RIDER_STEP.md 3, item 9a,
+/// `0x4b3bef`): every `0x14`/`0x35` pair of the three `up` files, stepped
+/// as `stepcheck` steps it on the played row, lands on the recorded
+/// position and speed (below 1e-5 and 1e-5 relative) with the recorded
+/// next state.
+#[test]
+fn snap_pairs_exact() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let (mut n, mut bad) = (0, Vec::new());
+    for name in ["plan7_face_seb_up", "plan7_face_seb_up2", "plan7_face_tre_up"] {
+        let Some(r) = load(name) else { return };
+        let row = played_row(&game, &r.beach, &r.v);
+        let setup = WaveSetup::load(&game, &r.beach, row).unwrap();
+        for k in 0..r.v.len() - 1 {
+            if !pair_ok(&r.v, k) {
+                continue;
+            }
+            let (a, b) = (r.v[k].as_ref().unwrap(), r.v[k + 1].as_ref().unwrap());
+            if !matches!(a.rider.state, 0x14 | 0x35) {
+                continue;
+            }
+            let w = World {
+                setup: Some(&setup),
+                wave: &b.wave,
+                oracle: Some(&b.rider),
+                prev_buttons: a.inputs.buttons,
+                prev_wave: Some(&a.wave),
+                timers: a.timers.as_deref(),
+            };
+            let pr = step_with_timers(&a.rider, &b.inputs, b.h, &w).0;
+            let sc = score_pair(a, b, &pr);
+            if !(sc.next_state_ok && sc.pos_err < 1e-5 && sc.speed_err_rel < 1e-5) {
+                bad.push(format!("{name} {k}: {:#x} {sc:?}", a.rider.state));
+            }
+            n += 1;
+        }
+    }
+    assert!(bad.is_empty(), "{} of {n} pairs:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+    assert!(n >= 1000, "{n} pairs");
+}

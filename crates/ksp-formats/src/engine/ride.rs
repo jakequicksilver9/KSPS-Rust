@@ -2040,7 +2040,18 @@ impl Sim<'_> {
             f = add(f, [0.0, 0.0, 1.0]);
         }
         if self.maneuver() == 7 {
-            note("unported:maneuver-7 force");
+            // `0x4b3bef..0x4b3c33` (RIDER_STEP.md 3, item 9a): the snap
+            // (`0x14`/`0x35`) has no x force, no forward force, and the
+            // body's forward momentum is cut to at most 0.
+            f[0] = 0.0;
+            let mut mo = self.momentum();
+            if 0.0 < mo[2] {
+                mo[2] = 0.0;
+                wv(&mut self.bd, b::MOMENTUM, mo);
+            }
+            if 0.0 < f[2] {
+                f[2] = 0.0;
+            }
         }
         f = add(f, rv(&self.pl, p::EXTRA_FORCE));
         // `0x4b3c40`: after the lip routine acted, no forward force.
