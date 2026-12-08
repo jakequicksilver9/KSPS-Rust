@@ -263,3 +263,30 @@ after the start record):
 - X (J) single or double: 0x23 -> 0x25 -> 0xc -> 0x11 (jump); no request.
 - Sebastian never gave a riding start below the marker (seb_below.snap: header, 0 records,
   hunt with --z-target -6 --away-fail).
+
+## Snap and the 0x2e stick branches (plan 7, LIVE_REQUEST A3)
+
+`face.py` additions: `--kinds up` (zone 5/0xb/0xc, nose z = sin(yaw) > `--up-min` 0.34,
+riding the next 12 stops), `--climb P` (hunt: steer toward yaw pi/2 +- 0.7 for up to 45
+frames), input `NAME@KEY` (KEY held from the first lead stop through the taps), `--pbyte
+OFF=V` (byte P+OFF := V after each placement and before each step; restored at the end;
+every record of such a file is WRITTEN). `rngpeek.py` (stepping, read-only) prints two
+pointer globals and their targets per frame.
+
+Measured:
+- `0x6ed9b8` = 0x1d4bdf4, `0x6edea8` = 0x1d4bdf8 (adjacent dwords, not the same address),
+  the same before and after a restart; targets 0xaacb3785 / 0xf5e70701 unchanged over 40
+  prone frames (captures/compare/live/plan7-face-a3/rngpeek_seb.log). Whether they are one
+  generator was not settled (no draw was seen).
+- SQ,SQ riding up the face (start nose z 0.84..1.0), on the 2nd key-down record:
+  stick neutral -> 0x14 when yaw > pi/2 (9/9), 0x35 when yaw < pi/2 in zone 5/0xb (4/4),
+  0x39 in zone 3 (2/2); Left held -> 0x14 (9) or 0x18 (2: zone 3; yaw 2.854, nose z 0.28);
+  Right held -> 0x35 (9) or 0x39 (1: zone 3). Request 3 in all 36 (seb_up2, tre_up).
+  That 0x14/0x35 is the snap and the nose-z bound is 0.342 is *inference* (A3).
+- An arrow pressed on the same frame as the 2nd tap kills the request (seb_up cc_L/cc_R,
+  12/12): the direction press lands between the two SQ presses in the event ring
+  (TRICK.md 2.1 writes directions before buttons). Hold it from before the first tap.
+- P+0x1574 := 1 does not survive a frame: written after placement and before every step,
+  every following record reads 0 (2560 of 2592; the 32 ones are the start records).
+  Rows 9..0x10 (`row:N`) made no request with it, from lip and up starts (seb_row1574,
+  seb_row1574b). Whether the game clears it before the matcher reads it is not measured.

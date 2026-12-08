@@ -22,7 +22,9 @@ python3 face.py --out seb_1 [--starts 3] [--inputs c,cc,...,row:N]
 (row:N = trick row N's keys, taken from the install at run time)
 """
 import argparse
+import math
 import os
+import random
 import struct
 import sys
 
@@ -41,6 +43,7 @@ INPUTS = {
     "Right+c": [["Right", "c"]], "Up+f": [["Up", "f"]], "Down+f": [["Down", "f"]],
     "Up+g": [["Up", "g"]], "Down+g": [["Down", "g"]],
     "D_D": [["Down"], None, ["Down"]],
+    "cc_L": [["c"], None, ["c", "Left"]], "cc_R": [["c"], None, ["c", "Right"]],
 }
 # PAD_* key code (TRICK.md 2.0) -> the keys that press it
 PAD_KEYS = {1: ["Up"], 2: ["Down"], 3: ["Left"], 4: ["Right"], 5: ["Up", "Left"], 6: ["Up", "Right"],
@@ -71,7 +74,10 @@ def row_plan(rid):
 
 
 def plan_of(name):
-    return row_plan(int(name[4:], 0)) if name.startswith("row:") else INPUTS[name]
+    """NAME or NAME@KEY: with @KEY, KEY is held from the first stop of the lead to the
+    last key stop of the plan (gaps included), so its press comes before the taps."""
+    base = name.split("@")[0]
+    return row_plan(int(base[4:], 0)) if base.startswith("row:") else INPUTS[base]
 
 
 ap = argparse.ArgumentParser()
@@ -88,7 +94,18 @@ ap.add_argument("--away-fail", action="store_true",
 ap.add_argument("--marker-z", type=float, default=None,
                 help="live write f32 0x9527d8 (marker 0x2b z) := this after the hunt, so "
                      "FUN_004cf440's height test fails; restored at the end (a restart also undoes it)")
-ap.add_argument("--kinds", default="lip,away", help="which start kinds to record")
+ap.add_argument("--kinds", default="lip,away",
+                help="which start kinds to record: lip, away, up (zone 5/0xb/0xc, nose z = "
+                     "sin(yaw) > --up-min, riding the next 12 stops)")
+ap.add_argument("--up-min", type=float, default=0.34)
+ap.add_argument("--climb", type=float, default=0.0,
+                help="hunt: chance per fast riding frame of steering toward yaw pi/2 +- 0.7 "
+                     "(up the face) for up to 45 frames, arrows only")
+ap.add_argument("--pbyte", default=None,
+                help="OFF=V: live write byte P+OFF := V after every placement and before every "
+                     "step of a trial (e.g. 0x1574=1: the game rewrites it each frame); the live "
+                     "byte is written back at the end")
+ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--vmin", type=float, default=5.0)
 ap.add_argument("--z-target", type=float, default=5.8)
 ap.add_argument("--x-min", type=float, default=-1.0)
@@ -131,18 +148,34 @@ try:
     steer = coverage_real.FeedbackSteer(z_target=a.z_target, x_min=a.x_min, x_max=a.x_max)
     hist = []
     zones = {}
+    rng = random.Random(a.seed)
+    climb_n, climb_yaw = 0, 0.0
     for i in range(a.hunt):
         s = lv.s
         hist.append(s)
-        if riding(s) and common.speed(s) > a.vmin:
+        fast = riding(s) and common.speed(s) > a.vmin
+        if fast:
             z = common.fld(s, "zone")
             zones[z] = zones.get(z, 0) + 1
-        lv.step(steer.keys(s))
+        if climb_n and not riding(s):
+            climb_n = 0
+        if not climb_n and fast and rng.random() < a.climb:
+            climb_n, climb_yaw = 45, math.pi / 2 + rng.uniform(-0.7, 0.7)
+        if climb_n:
+            climb_n -= 1
+            err = (climb_yaw - common.yaw(s) + math.pi) % (2 * math.pi) - math.pi
+            keys = ["Left"] if err > 0.1 else ["Right"] if err < -0.1 else []
+        else:
+            keys = steer.keys(s)
+        lv.step(keys)
     hist.append(lv.s)
     log("hunt: riding stops by zone", {hex(k): v for k, v in sorted(zones.items())})
-    cand = {"lip": [], "away": []}
+    cand = {"lip": [], "away": [], "up": []}
     for k in range(len(hist) - 16):
         s = hist[k]
+        if (riding(s) and common.speed(s) > a.vmin and common.fld(s, "zone") in (5, 0xB, 0xC)
+                and math.sin(common.yaw(s)) > a.up_min and all(riding(t) for t in hist[k + 1:k + 13])):
+            cand["up"].append(s)
         if not (riding(s) and common.speed(s) > a.vmin and all(riding(t) for t in hist[k + 1:k + 16])):
             continue
         z = common.fld(s, "zone")
@@ -154,6 +187,8 @@ try:
             lst.sort(key=lambda s: (common.fld(s, "zone") in LIP_ZONES and bz(s) > m, bz(s)))
             if a.away_fail:
                 lst = [s for s in lst if not (common.fld(s, "zone") in LIP_ZONES and bz(s) > m)]
+        elif kind == "up":
+            lst.sort(key=lambda s: -math.sin(common.yaw(s)))
         else:
             lst.sort(key=lambda s: -bz(s))
         pick = []
@@ -166,18 +201,25 @@ try:
         starts[kind] = pick
         log("%s starts: %d of %d" % (kind, len(pick), len(lst)))
         for s in pick:
-            log("   ", common.desc(s), "body z %.3f" % bz(s))
+            log("   ", common.desc(s), "body z %.3f nose z %.3f" % (bz(s), math.sin(common.yaw(s))))
     marker0 = struct.pack("<f", mz())
     if a.marker_z is not None:
         lv.write(MARKER_Z, struct.pack("<f", a.marker_z))
         log("marker 0x2b z written: %.3f (was %.3f)" % (mz(), struct.unpack("<f", marker0)[0]))
+    pb = None
+    if a.pbyte:
+        o, v = (int(x, 0) for x in a.pbyte.split("="))
+        pb = (o, v, lv.rig.g.read(lv.s.pl + o, 1))
+        log("pbyte: P+%#x := %d after every placement and before every step (live %d)" % (o, v, pb[2][0]))
     lv.rec = coverage_real.Recorder(path, lv.beach, coverage_real.H_NOTE + (
         "plan7 L2 face/lip tricks (face.py): each trial = a riding start of this session "
         "written back (WRITTEN record), %d stops no keys, then the input (c SQUARE, f TRIANGLE, "
         "g CIRCLE, j CROSS; tap %d frames, gaps %s), then no keys to %d stops. Trial names, "
         "starts, key-down records, states and request words in the .log.%s"
         % (a.lead, a.tap, a.gaps, a.frames, "" if a.marker_z is None else
-           " LIVE WRITE: f32 0x9527d8 (marker 0x2b z) := %g for the whole file." % a.marker_z)))
+           " LIVE WRITE: f32 0x9527d8 (marker 0x2b z) := %g for the whole file." % a.marker_z)
+        + ("" if pb is None else " LIVE WRITE: byte P+%#x := %d after each placement and "
+           "before each step of a trial (records hold the value the frame left)." % (pb[0], pb[1]))))
     for kind in a.kinds.split(","):
         for si, S in enumerate(starts[kind]):
             gap = gaps[si % len(gaps)]
@@ -186,9 +228,14 @@ try:
                 for stp in plan_of(name):
                     plan += [[]] * gap if stp is None else [stp] * a.tap
                 plan = [[]] * a.lead + plan
+                if "@" in name:
+                    hk = name.split("@")[1]
+                    plan = [k + [hk] for k in plan]
                 for _ in range(4):
                     lv.step([])
                 coverage_real.place(lv.rig.g, lv.rig.p, S.regions)
+                if pb:
+                    lv.write(lv.s.pl + pb[0], bytes([pb[1]]))
                 lv.written = True
                 lv.s = lv.rig.stop()
                 first = lv.rec.n
@@ -197,12 +244,16 @@ try:
                 z0, m0 = common.fld(s0, "zone"), mz()
                 lip = z0 in LIP_ZONES and bz(s0) > m0
                 log("trial %s %s s%d gap %d: rec %d start frame %d zone %#x st %#x body z %.3f "
-                    "marker %.3f lip-test %d" % (kind, name, si, gap, first, S.frame, z0,
-                                                 common.fld(s0, "state"), bz(s0), m0, lip))
+                    "marker %.3f lip-test %d yaw %.3f nose z %.3f%s" % (
+                        kind, name, si, gap, first, S.frame, z0, common.fld(s0, "state"), bz(s0), m0,
+                        lip, common.yaw(s0), math.sin(common.yaw(s0)),
+                        "" if not pb else " P+%#x=%d" % (pb[0], P(s0)[pb[0]])))
                 seq, prev_w, prev_btn, prev_stk = [], dict(words(s0)), 0, (0, 0)
                 downs = []
                 for n in range(a.frames):
                     keys = plan[n] if n < len(plan) else []
+                    if pb:
+                        lv.write(lv.s.pl + pb[0], bytes([pb[1]]))
                     s = lv.step(keys, record=True)
                     r = lv.rec.n - 1
                     if s.regions is None:
@@ -219,8 +270,9 @@ try:
                            s.inp[1] < -0.4 and "U" or s.inp[1] > 0.4 and "D" or "")
                     new = btn & ~prev_btn
                     if new or (stk != prev_stk and any(stk)):
-                        downs.append("rec %d btn %#x stick %s zone %#x z %.2f" % (
-                            r, btn, "".join(stk) or "-", common.fld(s, "zone"), bz(s)))
+                        downs.append("rec %d btn %#x stick %s zone %#x z %.2f yaw %.3f st %#x" % (
+                            r, btn, "".join(stk) or "-", common.fld(s, "zone"), bz(s),
+                            common.yaw(s), common.fld(s, "state")))
                     prev_btn, prev_stk = btn, stk
                     w = dict(words(s))
                     ch = ["%s %s->%s" % (k, hex(prev_w[k]) if isinstance(prev_w[k], int) else prev_w[k],
@@ -237,4 +289,7 @@ finally:
     if a.marker_z is not None and "marker0" in globals():
         lv.rig.g.write(MARKER_Z, marker0)
         print("marker 0x2b z restored: %.3f" % struct.unpack("<f", lv.rig.g.read(MARKER_Z, 4))[0], flush=True)
+    if a.pbyte and "pb" in globals() and pb:
+        lv.rig.g.write(lv.rig.stop().pl + pb[0], pb[2])
+        print("pbyte restored: P+%#x = %d" % (pb[0], lv.rig.g.read(lv.rig.stop().pl + pb[0], 1)[0]), flush=True)
     lv.close()
