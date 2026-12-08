@@ -163,7 +163,7 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
   release -> 0x25 with 0x460 and 0x45f set by 0x23's exit (0x45f then cleared by the
   launch), landing_ref 0xdc8 := A. The touchdown runs FUN_004b11f0, which rebuilds the ref
   from the wave axis 0xe00 (Seb (-0.7361,0,-0.6769)); |heading_xz . ref| > 0.5 landed
-  clean in 40/40, <= 0.5 crashed in 21/21 (codes 1,2,3,5,6,7).
+  clean in 25/25, <= 0.5 crashed in 19/19 (codes 1,2,3,5,6,7; plan7_slide_{seb,tre,ind}_1).
 - With 0xe never reached, P+0x1934 reads 0 (M+0x9c0 == P, read live): the forced
   steer_mode := 2 at a 0x23 release stop copies a zero ref (it is rebuilt at touchdown).
 - J held in 0xe past its 0xf exit gives 0x23 from 0xf with 0x460 clear (0xf sets sm 0).
