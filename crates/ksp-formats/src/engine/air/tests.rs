@@ -730,6 +730,92 @@ fn first_touchdown(rs: &[RiderState]) -> Option<Touchdown> {
     None
 }
 
+/// AIRFIX.md (e): the wave row whose tables the game ran, by the record's
+/// own query outputs. Every 25th record with a solved query (`0xcf9`) is
+/// queried cold at its query point (`0xcfc`) on each row's tables; the row
+/// that reproduces the most `surface_point`s (`0xdf4`, x and y to 1e-4)
+/// wins. Eight `plan6_land_*` recordings carry a row word (the 9th wave
+/// global, `wave.raw[32]`) that `land.py`'s write-back of S left at S's,
+/// while the game ran on row 1 or 2's tables (`plan6_land_seb_steer`:
+/// row 1 on 25 of 26 records).
+pub(in crate::engine) fn played_row(game: &std::path::Path, beach: &str, v: &[Frame]) -> u32 {
+    let v3 = |b: &[u8], o: usize| [f32_at(b, o), f32_at(b, o + 4), f32_at(b, o + 8)];
+    let setups: Vec<(u32, WaveSetup)> = (0..8u32).filter_map(|r| Some((r, WaveSetup::load(game, beach, r).ok()?))).collect();
+    let mut hits = vec![0usize; 8];
+    for f in v.iter().step_by(25) {
+        let pr = &f.rider.raw_player;
+        if f.wave.extra.is_none() || pr[0xcf9] == 0 {
+            continue;
+        }
+        let sp = v3(pr, 0xdf4);
+        for (r, setup) in &setups {
+            let hit = crate::engine::query(setup, &f.wave, v3(pr, 0xcfc));
+            if (hit.surface_point[1] - sp[1]).abs() < 1e-4 && (hit.surface_point[0] - sp[0]).abs() < 1e-4 {
+                hits[*r as usize] += 1;
+            }
+        }
+    }
+    (0..8u32).max_by_key(|&r| (hits[r as usize], std::cmp::Reverse(r))).unwrap()
+}
+
+/// AIRFIX.md (e): eight `plan6_land_*` recordings carry a wrong wave-row
+/// word; [`played_row`] finds the row the game ran, as the account lists
+/// it. With it, the touchdown at `plan6_land_seb_steer` frame 18484 (one
+/// step from record N; World `oracle` = record N+1, ORACLE-FED only for
+/// the step's clip-end reads) is made and crashes with code 3, as
+/// recorded; with the recorded word (row 0) the engine finds no contact.
+#[test]
+fn airfix_e_matches_account() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    for (name, word, row) in [
+        ("steer", 0, 1),
+        ("sm2b", 0, 2),
+        ("spin", 0, 1),
+        ("trick_cup", 0, 1),
+        ("trick_g", 0, 1),
+        ("spin12", 0, 1),
+        ("jumps12_long", 0, 1),
+        ("trick12_gdown", 0, 2),
+        ("jumps", 0, 0),
+        ("jumps12", 0, 0),
+    ] {
+        let Some((beach, v)) = load(&format!("plan6_land_seb_{name}.snap")) else {
+            return;
+        };
+        assert_eq!(u32_at(&v[0].wave.raw, 32), word, "{name}: row word");
+        assert_eq!(played_row(&game, &beach, &v), row, "{name}: played row");
+        if name != "steer" {
+            continue;
+        }
+        let i = v.iter().position(|f| f.frame == 18484).expect("frame 18484");
+        let (a, b) = (&v[i], &v[i + 1]);
+        assert!(b.rider.state == 0x54 && u32_at(&b.rider.raw_player, 0x34) == 3, "the recorded crash");
+        for (rw, crash) in [(word, false), (row, true)] {
+            let setup = WaveSetup::load(&game, &beach, rw).unwrap();
+            let w = World {
+                setup: Some(&setup),
+                wave: &b.wave,
+                oracle: Some(&b.rider),
+                prev_buttons: a.inputs.buttons,
+                prev_wave: Some(&a.wave),
+                timers: a.timers.as_deref(),
+            };
+            let n = step(&a.rider, &b.inputs, b.h, &w);
+            let pl = &n.raw_player;
+            assert_eq!(n.state == 0x54 && u32_at(pl, 0x34) == 3, crash, "row {rw}: {:#x}", n.state);
+            if crash {
+                assert_eq!(u32_at(pl, 0xda0), u32_at(&b.rider.raw_player, 0xda0), "row {rw}: crash code");
+                assert_eq!(u32_at(pl, 0xda0), 3, "row {rw}: crash code");
+            } else {
+                assert!(n.airborne, "row {rw}: contact");
+            }
+        }
+    }
+}
+
 /// The trials of a `land.py` recording (plan 6): `(start, end, start
 /// frame)`. Each trial begins with the start S written back (a WRITTEN
 /// record). `plan6_land_seb_sm2b` (the slide launches: `steer_mode := 2`
@@ -740,6 +826,14 @@ fn first_touchdown(rs: &[RiderState]) -> Option<Touchdown> {
 /// `Timeline::from_wave` finds no keyframe), so each start takes S's
 /// `wave2` from `plan6_land_seb_jumps` record 0 (S itself, frame 9176) after
 /// checking the rider and the wave words are S's.
+///
+/// AIRFIX.md (e) asks for each start's row word to be the row the game ran
+/// ([`played_row`]: `plan6_land_seb_sm2b` ran row 2). Not done: the
+/// session takes its tables *and* its timeline row from that one word
+/// (`Timeline::from_wave`, word 8), and S's recorded starts (0, 40) match
+/// no keyframe of row 2 ("timeline: no keyframe gives the recorded starts
+/// 0, 40"). The game ran row 0's timeline words on row 2's tables; a
+/// `Session` cannot be seeded that way yet (a shared-file change).
 #[allow(clippy::type_complexity)]
 fn land_trials(name: &str) -> Option<(String, Vec<Frame>, Vec<(usize, usize, Frame)>)> {
     let (beach, v) = load(name)?;
