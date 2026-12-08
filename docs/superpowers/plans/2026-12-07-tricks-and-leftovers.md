@@ -143,3 +143,16 @@ The owner found face tricks missing (double-tap Square near the lip for a snap).
 **Gate:** as Task 3 with the new states' family, baseline scoreboard-base-plan7b.md
 
 - [ ] Tests: `face_trick_snap_near_lip` (double-tap near the lip enters the snap state on the recorded frame, free-run), `face_tricks_run_without_oracle`.
+
+## Outcome and carried (2026-12-08)
+
+Landed on `tricks`: 0x57/0xf (engine/leftover.rs), the air fixes (spin keys follow the key edge, 0x1880, flight-time order, `Session::with_table_row`), the trick matcher and state 1 (engine/trick.rs, table read from the install at run time), the face and lip tricks (engine/face.rs, cf440 in the mode-2 chain, maneuver-7 force), the 0x4a stand clip block and the viewer's clip hold (owner play-test), stepcheck/handover on the played row, errata in 8 docs.
+Join: chains 55917/55960 = 99.92 %; soak 0.00 % unported on every beach, no NaN (tube never entered: see below); free runs 729/793 trials whole, all 112 plan6_land_* whole; state 1 100 % on the played row; face states 100 % next-state; final review Ready.
+
+Carried to the next plan:
+- Mode 7 (tube) with the column-40 duck-dive read (limits.rs reads an integer column with `float`, so the tube is never entered; fix only with the tube port).
+- The stats-bonus meter 0x1570/0x1574 writer and the 0x5f unlock test FUN_00561e60 (trick.rs treats it as true); 13 free-run 0x57->0x12 launches one record early (meter, inference).
+- 0x48 and the 0x47 request-0x15 rule; the 0xe take-off body jump; the FUN_004ab790 collision test; the rider node in recorder-written cells (0x57/0x59 INDOOR pos p95 0.6192).
+- clip2 on state-1 crash exits; the clip calls of picks 0x2d/0x33/0x26/0x27 and turns 0x1c/0x3d; 3 plan7_face_tre_away trials 0x4a->0x24.
+- jturn mode-5 gate's missing c8f00 writes; FUN_004c8f10 in three copies.
+- Clean-room: master's history before 0c685b7..ac2a9a1 holds 5 verbatim TRICKDATA.DAT rows in a trickdata.rs test literal (now replaced); rewriting history is the owner's call.
