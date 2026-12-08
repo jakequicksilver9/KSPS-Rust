@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn leaving_the_ported_states_ends_the_run() {
         let mut seq = run(0, 10, None);
-        seq[6].as_mut().unwrap().rider.state = 0x01;
+        seq[6].as_mut().unwrap().rider.state = 0x5e;
         let runs = free_runs(seq, Seed::Riding, still, |_, _| None);
         // a second run starts at the next 0x4a record
         assert_eq!(runs.len(), 2);

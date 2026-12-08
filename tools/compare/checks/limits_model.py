@@ -372,6 +372,7 @@ def b1830_code(s, beach):
 
 def crash(s, code, n):
     """FUN_004b0520 -> FUN_004d8db0 -> FUN_004b07c0, as far as the board goes."""
+    # Leaves out FUN_004b0520's FUN_004c8f10 call at 0x4b05f9 and FUN_004d8db0's P+0x1964 := 0.3.
     row = crash_row(code)
     s.code = code; s.wiped = 1; s.wlim = 50.0
     s.state = 0x54; s.mode_copy = s.mode; s.mode = 3; s.clips = row["clips"]

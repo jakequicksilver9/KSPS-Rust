@@ -170,6 +170,12 @@ pub(super) mod p {
     pub const SM_PASS_TIMER: usize = 0x1848;
     pub const IDLE_TIMER: usize = 0x18e0;
     pub const B1913: usize = 0x1913;
+    /// The alternate-clip word (`0x190c`).
+    pub const CLIP_ALT: usize = 0x190c;
+    /// `trick_event_new`: a one-frame flag the trick awards raise.
+    pub const TRICK_EVENT: usize = 0x1824;
+    /// A byte mode 6 raises, the board updates read (not in the field map).
+    pub const B1828: usize = 0x1828;
     pub const STAT: usize = 0x19f8;
     pub const ZONE_EXIT: usize = 0x1a04;
 }
@@ -200,6 +206,26 @@ pub(super) const W_FLIP: usize = 12;
 pub(super) fn deg() -> f32 {
     std::f32::consts::PI * 0.005_555_555_7
 }
+/// `trick_pending` (byte), `trick_event_last`, `trick_current`: the
+/// upside-down entry's writes (FLIP.md 2, 7).
+const FLIP_TRICK_PENDING: usize = 0x1827;
+const FLIP_TRICK_EVENT_LAST: usize = 0x1818;
+const FLIP_TRICK_CURRENT: usize = 0x1814;
+/// `M+0xf0`, `M+0xf1`, `M+0xf2`, `M+0xf6` (`air_lip_launch`, `0x45d`,
+/// `air_pull_line`, `air_assist`), `M+0xa00` / `M+0xa04` (`air_clock`,
+/// `air_time_est`): the airborne branch's words (FLIP.md 4).
+const AIR_LIP_LAUNCH: usize = 0x45c;
+const AIR_45D: usize = 0x45d;
+const AIR_PULL_LINE: usize = 0x45e;
+const AIR_ASSIST: usize = 0x462;
+const AIR_CLOCK: usize = 0xd6c;
+const AIR_TIME_EST: usize = 0xd70;
+/// `0x633024`, `0x62e338`: the `0x462` force's gravity factor and push.
+const ASSIST_G: f32 = 0.8;
+const ASSIST_PUSH: f32 = 15.0;
+/// `0x6322bc`, `0x62e328`: the pull's z offset and rate (`FUN_004b5d40`).
+const PULL_Z: f32 = -0.5;
+const PULL_RATE: f32 = 4.0;
 /// `0x62e5ac`: the airborne height.
 pub(super) const AIR_HEIGHT: f32 = 0.05;
 
@@ -235,6 +261,8 @@ const FALLBACK_FRAMES: i32 = 15;
 const LEAN_TAU: f32 = 0.4;
 /// `0x6330e0`: the normalisation guard.
 pub(super) const TINY: f32 = 1.0e-5;
+/// `0x3e333333`: the blend of the `0x30`/`0x31` picks' clip calls.
+const PICK_BLEND: f32 = 0.175;
 /// `0x66a26c`: the backward timer's scale, 1.0 in the image. Read only at
 /// `0x4b0efd`, `0x4b0f83` and `0x4b10ee`; no instruction stores to it. The
 /// one other reference, `push 0x66a26c` at `0x4e8f98`, registers it with a
@@ -696,6 +724,8 @@ impl Sim<'_> {
         let idle = self.f(p::IDLE_TIMER) + h;
         self.set_f(p::IDLE_TIMER, idle);
         self.state_machine();
+        // FUN_004c7e90(P+0x184c, h) (0x4cc4f2): the rotation driver (air/flight.rs).
+        self.rotation_driver();
         // FUN_004eff90: the body's step. For the free body this is
         // `pos += h * momentum / mass`; the velocity it leaves is
         // `momentum / mass` (measured: velocity(N+1) == momentum(N) / mass
@@ -726,7 +756,13 @@ impl Sim<'_> {
         let h = self.h;
         let clock = self.f(p::SM_CLOCK) + h;
         self.set_f(p::SM_CLOCK, clock);
-        self.set_u(p::SM_DONE, 0);
+        // 0x4d6f56..0x4d6f6b: four byte clears, once per frame
+        // (CARRIED.md 2): done, the trick-event flag `0x1824`, `0x1828`
+        // (read by the board updates FUN_004b11f0/FUN_004b19e0, its writers
+        // are mode 6's) and `0x1913`.
+        wb(&mut self.pl, p::SM_DONE, 0);
+        wb(&mut self.pl, p::TRICK_EVENT, 0);
+        wb(&mut self.pl, p::B1828, 0);
         wb(&mut self.pl, p::B1913, 0);
         self.done = false;
         for _ in 0..16 {
@@ -754,11 +790,25 @@ impl Sim<'_> {
                 }
                 continue;
             }
+            if self.mode() == 6 {
+                // FUN_004d6f30 dispatches mode 6 to FUN_004d48d0 (air.rs):
+                // its own prologue, not FUN_004cf580's.
+                self.mode6();
+                if self.done {
+                    break;
+                }
+                continue;
+            }
             if self.prologue() {
                 break;
             }
             if self.mode() == 3 {
                 // The prologue crashed the rider: the chain goes on in mode 3.
+                continue;
+            }
+            if self.state() == 0x58 {
+                // The mode-2 switch maps 0x58 to `0x4d30ce`, a return with
+                // done clear (`0x4d46c8[0x56]`, FLIP.md 2): mode 6 next.
                 continue;
             }
             // The switch: the state's handler from the family table
@@ -775,12 +825,15 @@ impl Sim<'_> {
                 break;
             }
         }
-        self.set_u(p::SM_DONE, 1);
+        wb(&mut self.pl, p::SM_DONE, 1);
     }
 
     /// The prologue of `FUN_004cf580`. True when it ends the chain in a
     /// state this port does not step.
     fn prologue(&mut self) -> bool {
+        // `0x4cf7a0..0x4cf7b2`: the flag `[esp+0x18]` (state 0x35 or 0x14),
+        // read before the jump test can change the state (FLIP.md 2).
+        let keep_upright = matches!(self.state(), 0x35 | 0x14);
         // The resets on a mode change, `mode_copy`, and the jump test
         // (takeoff.rs).
         self.prologue_takeoff();
@@ -810,11 +863,18 @@ impl Sim<'_> {
                 }
                 return false;
             }
-            if !matches!(self.state(), 0xe | 0x57 | 2) {
+            if !matches!(self.state(), 0xe | 0x57 | 2) && !keep_upright {
+                // `0x4cfdb0..0x4cfdcc` (FLIP.md 2): then FUN_004c8f00
+                // (`0x1814 := 0x1818 := -1`). The chain goes on: the 0x1a04
+                // test below may still replace 0x58, else the mode-2 switch
+                // returns with done clear and mode 6 runs 0x58's first pass
+                // in this frame (`air/flip.rs`).
+                wb(&mut self.pl, p::B15D8, 0);
+                wb(&mut self.pl, FLIP_TRICK_PENDING, 0);
                 self.set_u(p::STATE, 0x58);
                 self.set_u(p::MODE, 6);
-                note("unported:chain to 0x58");
-                return true;
+                self.set_u(FLIP_TRICK_EVENT_LAST, u32::MAX);
+                self.set_u(FLIP_TRICK_CURRENT, u32::MAX);
             }
         }
         if rb(&self.pl, p::ZONE_EXIT) != 0 {
@@ -1015,7 +1075,9 @@ impl Sim<'_> {
     /// (class `0xf`, `0x4d1ad3`), `0x30` (class 4, `0x4d11a7`) and `0x31`
     /// (class 5, `0x4d10c4`). Each sets the maneuver and its lean/turn pair
     /// (`M+0x34..`, `P+0x3a0..`), caches the stick and picks a direction by
-    /// its bucket; all chain. The animation clip calls are left out.
+    /// its bucket; all chain. `0x30` and `0x31` also start the F-turn's or
+    /// the rail grab's clip (CARRIED.md 5); the other picks' clip calls are
+    /// not read.
     fn pick(&mut self) {
         let me = self.state();
         self.set_u(p::BASE_STATE, me);
@@ -1044,6 +1106,21 @@ impl Sim<'_> {
             self.set_u(p::LEAN_STEP, ls as u32);
         }
         let next = if Self::bucket(st) < 0 { left } else { right };
+        // The clip calls of `0x30` and `0x31` (CARRIED.md 5): FUN_004ccc70
+        // (id, 0.175, looped) and FUN_004ccdf0 (id2), `alt` = `0x190c`.
+        // `0x31`: `0x4d1131..0x4d119b`, looped; `0x30`: `0x4d1214..0x4d1296`.
+        let alt = self.u(p::CLIP_ALT) as u16;
+        let clips = match next {
+            0x29 => Some((0x10a_u16.wrapping_add(alt), 0x66_u16.wrapping_add(alt), false)),
+            0x2a => Some((0x10b_u16.wrapping_sub(alt), 0x67_u16.wrapping_sub(alt), false)),
+            0x2b => Some((0xd_u16.wrapping_sub(alt), 0, true)),
+            0x2c => Some((0xc_u16.wrapping_add(alt), 0, true)),
+            _ => None,
+        };
+        if let Some((id, id2, looped)) = clips {
+            self.set_clip(id, PICK_BLEND, looped);
+            self.set_clip2(id2);
+        }
         self.set_u(p::STATE, next);
     }
 
@@ -1195,7 +1272,7 @@ impl Sim<'_> {
         let h = self.h;
         let r = self.rows();
         let off = turn_by([0.0, 0.0, REQUEST_OFFSET], &r);
-        let pos = self.pos();
+        let mut pos = self.pos();
         // zone_prev := zone.
         let z0 = self.zone();
         self.set_u(p::ZONE_PREV, z0);
@@ -1268,6 +1345,21 @@ impl Sim<'_> {
         }
         let gy = -(g * m);
         let mut force: V = [0.0, gy, 0.0];
+        let air_at_entry = self.airborne();
+        if rb(&self.pl, AIR_ASSIST) != 0 && air_at_entry {
+            // `0x4b289c..0x4b2928` (FLIP.md 4.1): k = 0xd6c / 0xd70^2 (1
+            // when 0xd70 <= 0, 0 when k > 1); F.y 0.8, F += 15 k (0,0,1).
+            let d70 = self.f(AIR_TIME_EST);
+            let mut k = 1.0f32;
+            if d70 > 0.0 {
+                k = self.f(AIR_CLOCK) / (d70 * d70);
+                if k > 1.0 {
+                    k = 0.0;
+                }
+            }
+            let k15 = k * ASSIST_PUSH;
+            force = [k15 * 0.0, gy * ASSIST_G + k15 * 0.0, k15 * 1.0];
+        }
 
         // `bl`: zone 0xa, or zone 9 with marker 0x28 ahead of the node.
         let bl = z0 == 0xa || (z0 == 9 && !self.marker28_below());
@@ -1297,6 +1389,10 @@ impl Sim<'_> {
             wv(&mut self.pl, p::SOLVED_COPY_PREV, prev);
             let n = rv(&self.pl, p::NORMAL);
             wv(&mut self.pl, p::SOLVED_COPY, n);
+            if air_at_entry {
+                // FUN_004b5d40 (`0x4b2c00`), after the query's surface point.
+                pos = self.air_pull(pos);
+            }
             height = (off[1] + pos[1]) - solved[1];
             if !self.wiped() && self.state() != 7 {
                 lip = self.lip_routine();
@@ -1306,8 +1402,10 @@ impl Sim<'_> {
                         // it launched (steer_mode 8, `0x4b2d56`), else it
                         // goes on along the general path, now wiped.
                         if self.crash(code) {
+                            // The launch frame keeps the rows: the general
+                            // board update FUN_004b2480 calls no settle
+                            // (CARRIED.md 1.3).
                             self.node_kept = true;
-                            self.flight_orientation();
                             return;
                         }
                     }
@@ -1328,10 +1426,19 @@ impl Sim<'_> {
                 if self.airborne() {
                     self.set_f(p::LEAN_INTEGRAL, 1.0);
                 }
-                if matches!(self.state(), 0xc | 0xb | 0x59 | 1) {
-                    note("unported:landing");
+                // `0x4b2ef4..0x4b2fdf` (FLIP.md 4.4, LANDING.md 2):
+                // turn_rate 0, the landing test, then a clean landing or a
+                // crash (`air/landing.rs`). A `FUN_004b19e0` crash that
+                // launched returns here (`0x4b2fb6`): airborne kept, no
+                // placement and no node mirror.
+                if matches!(self.state(), 0xc | 0xb | 0x59 | 1) && self.landing_branch() {
+                    self.node_kept = true;
+                    return;
                 }
+                // `0x4b2fee`.
                 wb(&mut self.pl, p::AIRBORNE, 0);
+                wb(&mut self.pl, AIR_LIP_LAUNCH, 0);
+                wb(&mut self.pl, AIR_45D, 0);
             }
         } else {
             wb(&mut self.pl, p::AIRBORNE, 1);
@@ -1362,6 +1469,12 @@ impl Sim<'_> {
         } else if state != 7 {
             let mo = add(self.momentum(), mul(force, h));
             wv(&mut self.bd, b::MOMENTUM, mo);
+        }
+
+        if self.airborne() && !self.wiped() {
+            // `0x4b4d06`: the air clock.
+            let t = self.f(AIR_CLOCK) + h;
+            self.set_f(AIR_CLOCK, t);
         }
 
         if !self.airborne() && state != 7 {
@@ -1428,6 +1541,34 @@ impl Sim<'_> {
         wb(&mut self.pl, p::AIRBORNE_PREV, air);
     }
 
+    /// `FUN_004b5d40(&pos, h)` (FLIP.md 4.3): with `0x45c` and `0x45e` set
+    /// and `0x462` clear, the body's x and z ease at 4/s towards this
+    /// frame's surface point `0xdf4`, z offset by -0.5 (0 while the break is
+    /// active in mode 4 or 5); written to the body and returned. f32 in the
+    /// binary's order.
+    fn air_pull(&mut self, pos: V) -> V {
+        if rb(&self.pl, AIR_LIP_LAUNCH) == 0
+            || rb(&self.pl, AIR_PULL_LINE) == 0
+            || rb(&self.pl, AIR_ASSIST) != 0
+        {
+            return pos;
+        }
+        let broke = rb(&self.pl, p::BREAK_ACTIVE) != 0 && matches!(self.u(p::BREAK_MODE), 4 | 5);
+        let (ox, oz) = if broke { (0.0, 0.0) } else { (0.0 * PULL_Z, 1.0 * PULL_Z) };
+        let sp = rv(&self.pl, p::SURFACE_POINT);
+        let h = self.h;
+        let b0 = self.pos();
+        let dx = b0[0] - (ox + sp[0]);
+        let dz = b0[2] - (oz + sp[2]);
+        let out = [
+            b0[0] - dx * h * PULL_RATE,
+            b0[1] - h * 0.0 * PULL_RATE,
+            b0[2] - dz * h * PULL_RATE,
+        ];
+        wv(&mut self.bd, b::POSITION, out);
+        out
+    }
+
     /// The main query (`0x4b2b08`), the zone-16 veto and `FUN_005c22b0`, or
     /// the board update's off-grid branch. Returns the solved point.
     pub(super) fn main_query(&mut self, request: V, warm: bool, d1: f32, d2: f32, pos: V) -> V {
@@ -1478,9 +1619,6 @@ impl Sim<'_> {
                     wb(&mut self.pl, p::TUBE_REFUSED, 0);
                 }
                 wv(&mut self.pl, p::SURFACE_POINT, s.hit.surface_point);
-                if self.airborne() {
-                    note("unported:FUN_004b5d40");
-                }
                 s.point
             }
             Source::Oracle(o) => {
@@ -2342,7 +2480,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x25, 0x4e, 0x12] {
+        for state in [0x57, 0x4e, 0x4c] {
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);

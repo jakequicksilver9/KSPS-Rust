@@ -374,8 +374,8 @@ fn j_frame_runs_the_clip_swap() {
     let clip = |r: &RiderState| {
         i32::from(i16::from_le_bytes([r.raw_player[0x210], r.raw_player[0x211]]))
     };
-    let mut checked = 0;
     for s in [0x2a, 0x29] {
+        let mut checked = 0;
         let t = Turn::of(s).unwrap();
         for i in mid_turn_pairs(&v, s) {
             let (a, bf) = (&v[i], &v[i + 1]);
@@ -395,6 +395,6 @@ fn j_frame_runs_the_clip_swap() {
             assert_eq!(clip(&j), looped, "frame {}: J skipped the swap", a.frame);
             checked += 1;
         }
+        assert!(checked > 0, "no recorded swap frame in {s:#x}");
     }
-    assert!(checked > 0, "no recorded swap frame");
 }

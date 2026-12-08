@@ -1,6 +1,7 @@
 //! The rider's step: one game frame of the player update, for the states
 //! ported so far, and the identity for every other state.
 
+use super::air;
 use super::fturn;
 use super::jturn;
 use super::limits;
@@ -125,6 +126,7 @@ pub const FAMILIES: &[Family] = &[
     takeoff::FAMILY,
     fturn::FAMILY,
     jturn::FAMILY,
+    air::FAMILY,
 ];
 
 /// Whether `step` runs the ported update from `state`.

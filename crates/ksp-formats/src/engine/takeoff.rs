@@ -22,9 +22,6 @@
 //! - `clip_finished` (limits.rs's): "the clip has ended" in states 4, 2 and
 //!   `0xe` when there is no controller to read (no `timers` region and no
 //!   clip set in view, TAKEOFF.md 3.6);
-//! - `jump_settle`: the orientation settle `FUN_004d5bc0(1, h, 1)` of the
-//!   jump's board update; without record N+1 the ported settle
-//!   (`Sim::settle`, the routine the wipe-out uses) runs instead.
 //!
 //! The duck dive's wave call (EXTRA.md 1.4) asks for the wave restart; the
 //! session's clock gate decides it ([`hold_restart_gate`], default open,
@@ -32,7 +29,7 @@
 //! the step respawned the rider for a restart.
 //!
 //! Not ported (counted as `unported:`): states `0x3` (no recording), `0xf`;
-//! the duck dive's +5 s and clock freeze (EXTRA.md 1.7, 5); the zone-9 stand clip;
+//! the zone-9 stand clip;
 //! in `0xe` the surface correction (step 6 of `FUN_004b50e0`), its query
 //! variant `FUN_005c25d0` (the main query stands in), the collision test
 //! `FUN_004ab790` and the marker-`0x15` exit.
@@ -42,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::limits::q::{SETTLE_CLOCK, SETTLE_TIME};
-use super::limits::{Fallback, Track, quat_rows, rows_quat};
+use super::limits::{Fallback, Track};
 use super::ride::{
     BTN_F, BTN_G, BTN_J, Sim, V, add, dot, mul, normalize, note, p, rb, rf, rv, sub, wb, wf,
 };
@@ -76,6 +73,19 @@ fn chain(state: u32) -> Option<Handler> {
 thread_local! {
     static RESTART_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static WAVE_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PENALTY: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Seconds the last step added to the session clock `0x71c07c` (single
+/// player, `FUN_005778c0`): 5 on the duck dive's entry (`0x4ce63c`), 10 on
+/// a crash (`0x4b06f5`), CARRIED.md 4. The session subtracts them from
+/// [`super::timeline::Timeline::remaining`]. Reset by the call.
+pub fn take_penalty() -> f32 {
+    PENALTY.with(|c| c.replace(0.0))
+}
+
+pub(super) fn add_penalty(s: f32) {
+    PENALTY.with(|c| c.set(c.get() + s));
 }
 
 /// The wave restart's gate for the duck dive's wave call (`FUN_005be040`,
@@ -96,6 +106,8 @@ pub fn take_wave_call() -> bool {
     WAVE_CALL.with(|c| c.replace(false))
 }
 
+/// `0x633150`: the duck dive's session-clock penalty (seconds).
+const DUCK_PENALTY: f32 = 5.0;
 /// `0x669f1c`: how long the duck holds clip `0xf8` before it comes up.
 const DUCK_HOLD: f32 = 1.0;
 /// `0x62e478`: the share of clip `0xf9` after which the wave is called.
@@ -104,14 +116,10 @@ const DUCK_CALL: f32 = 0.6;
 /// `forward_local` (ride.rs `forces`).
 pub(super) const DUCK_PUSH: f32 = 4.0;
 pub(super) const DUCK_CAP: f32 = 4.0;
-/// `0x632f84`: the game slerp's dead zone.
-const SLERP_DEAD: f32 = 0.999999;
-/// `0x632f80`: below this angle the slerp returns its start.
-const SLERP_MIN_ANGLE: f32 = 1e-7;
 
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.
-pub const ORACLE_READS: &[&str] = &["jump_settle"];
+pub const ORACLE_READS: &[&str] = &[];
 
 /// Player-object offsets of the take-off words (FIELD_MAP.md).
 pub(super) mod t {
@@ -566,7 +574,7 @@ impl Sim<'_> {
     }
 
     /// `FUN_004ccdf0`: the second channel's clip (nothing here reads it back).
-    fn set_clip2(&mut self, id: u16) {
+    pub(super) fn set_clip2(&mut self, id: u16) {
         if let Some(s) = self.pl.get_mut(t::CLIP2..t::CLIP2 + 2) {
             s.copy_from_slice(&id.to_le_bytes());
         }
@@ -759,8 +767,10 @@ impl Sim<'_> {
             wb(&mut self.pl, super::limits::q::PELVIS_IN_AIR, 0);
             self.set_f(SETTLE_TIME, 0.5);
             self.set_f(SETTLE_CLOCK, 0.0);
-            // TODO(EXTRA.md section 5): the +5 s penalty on the session
-            // clock (single player), and the clock freeze while in state 7.
+            // 0x4ce63c..0x4ce64c (single player): the session clock's
+            // five-second penalty (`[0x633150]`). The clock's freeze in
+            // state 7 is the session's (`Timeline::session_clock`).
+            add_penalty(DUCK_PENALTY);
         }
         wb(&mut self.pl, p::B15D8, 0);
         self.set_u(p::BASE_STATE, 7);
@@ -806,9 +816,9 @@ impl Sim<'_> {
                 }
             }
         }
-        // FUN_004d5bc0(1, h, 1): the settle on the body (EXTRA.md 1.6).
-        let rows = self.duck_settle(self.rows());
-        self.set_rows(rows);
+        // FUN_004d5bc0(1, h, 1): the settle on the body (EXTRA.md 1.6,
+        // CARRIED.md 6), the same routine as the flight's and the jump's.
+        self.flight_settle(true);
     }
 
     /// `FUN_004cd020`: channel 0's `t / dur`; 1 when `dur` is 0 or there is
@@ -818,29 +828,6 @@ impl Sim<'_> {
             Some(tr) if tr.end != 0.0 => tr.time / tr.end,
             _ => 1.0,
         }
-    }
-
-    /// `FUN_004d5bc0(1, h, 1)` with the game's slerp `FUN_0049ef10`
-    /// (EXTRA.md 1.6): `settle_clock := min(settle_clock + h, settle_time)`;
-    /// the rows turn toward `[t x f', t, f']`, `t` the world up and `f'`
-    /// row 2 less its up part, by `clock / time`. Used by the duck dive
-    /// only. It is [`Sim::settle`]`(true, ..)` (limits.rs) but for the slerp:
-    /// this one needs the game's dead zone and acos table, which limits.rs's
-    /// plain slerp lacks, so the routine stays separate until the two
-    /// slerps are unified (the quaternion conversions are limits.rs's).
-    fn duck_settle(&mut self, r: [V; 3]) -> [V; 3] {
-        let mut clock = self.f(SETTLE_CLOCK) + self.h;
-        let time = self.f(SETTLE_TIME);
-        if clock >= time {
-            clock = time;
-        }
-        self.set_f(SETTLE_CLOCK, clock);
-        let up: V = [0.0, 1.0, 0.0];
-        let f = r[2];
-        let fp = normalize(sub(f, mul(up, dot(f, up))));
-        let target = [super::ride::cross(up, fp), up, fp];
-        let u = if time > 0.0 { clock / time } else { 1.0 };
-        quat_rows(slerp_game(rows_quat(r), rows_quat(target), u))
     }
 
     /// The take-off (`0x4cde9f..`, `0x4ce25f..`; TAKEOFF.md 2.1). The score
@@ -1277,24 +1264,10 @@ impl Sim<'_> {
         // the clock and time are `0x1960`/`0x1964` for every `which` (the
         // jump's entry sets them to 0 and 1), so the wipe-out's settle
         // (`Sim::settle`, `which` = 2, the rider node) is the same routine.
-        // With record N+1 the rows are still its (the scoreboard keeps its
-        // reference); without (play), the ported settle toward the world up.
-        // Measured against record N+1 over the 508 `0xe` frames of the nine
-        // query/takeoff files: p50 8.1e-7, p95 2.2e-3, max 2.5e-3 (holding
-        // the rows: p50 1.6e-2, max 9.0e-2).
-        if let Some(o) = self.world.oracle {
-            note("oracle:jump_settle");
-            let ob = &o.raw_body;
-            let o_rows = [
-                rv(ob, b::ORIENTATION), // ORACLE-FED: jump_settle
-                rv(ob, b::ORIENTATION + 16),
-                rv(ob, b::ORIENTATION + 32),
-            ];
-            self.set_rows(o_rows);
-        } else {
-            let rows = self.settle(true, self.rows());
-            self.set_rows(rows);
-        }
+        // The `which & 4` copy (`FUN_0048f4b0`) writes the body's own rows.
+        // With the game's slerp: 483/483 `0xe` pairs within 1e-6 of record
+        // N+1 (CARRIED.md 1.4, row 1d), so no oracle read.
+        self.flight_settle(true);
         // The body and the board node go to `p` (`0x4b5653..`), no offset.
         wv(&mut self.bd, b::POSITION, at);
         self.jump_node = true;
@@ -1316,41 +1289,6 @@ impl Sim<'_> {
         // with code 0xc) is not read.
         note("unported:0xe collision test FUN_004ab790");
     }
-}
-
-/// `FUN_0049ef10`, the game's slerp of unit quaternions `(w, x, y, z)`
-/// (EXTRA.md 1.6): the start unchanged when the dot exceeds 0.999999
-/// (compared before the sign flip; the game sums it on the x87 stack in
-/// the order 0, 3, 2, 1, so f64 here); the angle from the table
-/// `0x6d21c8` (`FUN_004a35a0`: `acos(i / 8192 - 1)`, `i = 0..0x4000`) at
-/// `i = trunc((|d| + 1) 8192)`; the start again below 1e-7; the result
-/// renormalised. limits.rs's `slerp` differs (no dead zone, `acos`); it is
-/// left for a later plan.
-pub(super) fn slerp_game(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
-    let wide = |i: usize| f64::from(a[i]) * f64::from(b[i]);
-    // f64 departs from the 24-bit x87 model on purpose: measured, 1 of 298
-    // 0x7 frames needs the wide dot to hit the dead zone as the game did.
-    let d64 = ((wide(0) + wide(3)) + wide(2)) + wide(1);
-    if d64 > f64::from(SLERP_DEAD) {
-        return a;
-    }
-    let mut b = b;
-    let mut d = d64 as f32;
-    if d < 0.0 {
-        b = b.map(|c| -c);
-        d = -d;
-    }
-    // 0x49f0a7: f32, per the 24-bit x87 model (WAVE_QUERY.md).
-    let i = ((d.min(1.0) + 1.0) * 8192.0) as i32;
-    let th = (i as f32 / 8192.0 - 1.0).acos();
-    if th.abs() < SLERP_MIN_ANGLE {
-        return a;
-    }
-    let s = th.sin();
-    let (k0, k1) = (((1.0 - u) * th).sin() / s, (u * th).sin() / s);
-    let r = [0, 1, 2, 3].map(|i| k0 * a[i] + k1 * b[i]);
-    let l = r.iter().map(|c| c * c).sum::<f32>().sqrt();
-    r.map(|c| c / l)
 }
 
 /// `P+0x210`, the clip id.

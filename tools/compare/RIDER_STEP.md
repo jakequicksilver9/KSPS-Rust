@@ -50,9 +50,9 @@ stick_y (Up = -1), `0xcd` J, `0xc9` G, `0xce`/`0xcf` F, `0xd1` C, `0xd3` N,
    `FUN_004cc3d0` (vtable `0x633880`).
 6. `FUN_004cc3d0`, in order:
    - idle timer `0x18e0 += h` (`0x4cc445`);
-   - `FUN_004f1c30` on `P+0xe2c` unless mode `0x34` is 1, 3, 4 or 8;
+   - `FUN_004f1c30` (the trick-input matcher) on `P+0xe2c` unless mode `0x34` is 1, 3, 4 or 8;
    - **the state machine `FUN_004d6f30(h)`** (`0x4cc4e6`), section 2;
-   - `FUN_004c7e90` on `P+0x184c`;
+   - the rotation driver `FUN_004c7e90(P+0x184c, h)` (call at `0x4cc4f2`);
    - **body integration `FUN_004eff90(h)`** (`0x4cc503`, unless mode is 1):
      the RK4 step of FIELD_MAP.md; for the free body this is
      `pos += h * momentum / mass`;
@@ -514,7 +514,9 @@ The force has these terms, all on the riding path (grounded, mode 2):
     `momentum := |momentum| * normalize(momentum - (momentum . n) n)`.
 
 Other direct momentum writes exist but are not on the riding path:
-- landing in states `0xb`, `0xc`, `0x59` or 1 does `momentum.y *= 0.25`;
+- landing in states `0xb`, `0xc`, `0x59` or 1 does `momentum.y *= 0.25`, but
+  only when the landing test passes; state `0x59`'s test returns 0 at once
+  (`0x4b1a13`), so it always takes the 0.25 (`0x4b2fdf`);
 - states `0x47`, `0x48` and `0x4e` have their own path;
 - mode 7 has its own path.
 
@@ -621,7 +623,7 @@ per-level data.
 | markers | `0x952270 + 32 i` (`FUN_005c2470(i)`) | world points derived from the wave: `0x1b`/`0x1d` drag ramp, `0x28` (`FUN_004da5c0`), `0x38`/`0x39` boundary push, `0x2f` crash check | **Built at level load by `FUN_005bcda0`** (from `0x5bbabb`; Task 5). A record is `(column, row)` then the point at `+8`. `x = index_to_x(map_index(column))`, mirrored through `xlo + xhi` when the wave is flipped; `y`, `z` = the cross-section of the unmirrored line (scale 1, offset 0) at `row`. Records: `0x1b` (11.8, 9), `0x1d` (13, 9), `0x28` (4.6, 9), `0x2f` (3, 3), `0x38` (1.5, 1.25), `0x39` (13.5, 13), the same at every beach. The rebuild equals the recorded `wave2` markers (`ride::tests::markers_match_the_recorded_ones`) and the earlier fits (`marker[0x1b] . A = -3.726`, `Delta . A = 27.786`, `marker[0x28].z = 2.415`, `dmz = 6.8875`) |
 | board node world matrix | `*(*(P+0xd24) + 0x4c)` | the lift's up axis `u`, `node` in the lip routine, `0x4a`'s `row2.x` test, the upside-down test | see below |
 | globals | `0x6ee590`, `0x6ecee4`, `0x6ecfdc` | `0x6ee590`: the 0.5 push flag of `0x1c`/`0x3d` (it also stores `0x669f30` = 0.5 to `0x6ecf1c`); `0x6ecee4`: the lip routine's `0x15d8` gate | 0 in the static image |
-| stat | `FUN_004c8d20(1)`: `P+0x19f8`, plus a bonus when `FUN_004f6e00(P+0x1568)` | the force scale | `P+0x19f8` is in the snapshot (0.93); the bonus was not observed |
+| stat | `FUN_004c8d20(1)`: `P+0x19f8`, plus a bonus when `FUN_004f6e00(P+0x1568)` | the force scale | `P+0x19f8` is in the snapshot (0.93); the bonus at `P+0x1574` is observed (FLIP.md) |
 | wave life | `rw_life`, `rw_clock` | the prologue's 2.5 s test | in the `wave` region (not oracle-fed; listed for completeness) |
 | animation controller | `P+0x210` and the clip system | clip choice | no effect on state, position, orientation or momentum |
 | tuning constants | `.data` `0x669f2c`, `0x669f30`, `0x669f34`, `0x6e2b28`, `0x668300`, `0x62e328`, `0x631e98`; `M+4` = 17; `M+0x34..0x40` = 45, 4, 52, 6 | static; `M+...` are in the player region | — |

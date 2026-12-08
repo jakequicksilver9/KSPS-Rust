@@ -10,7 +10,8 @@ skip a failure. Rust: `engine/testdata.rs`; Python: `tools/compare/dataroot.py`.
 
 Input is read once, first. Then `h` (elapsed time, clamped at 0.1 s, 1/30 under a flag),
 the wave tick (`FUN_005bb5d0`, `rw_clock += G_DT`), then the world update, which runs the
-player update `FUN_004cc3d0`: idle timer, the state machine `FUN_004d6f30(h)`, body RK4
+player update `FUN_004cc3d0`: idle timer, the trick-input matcher `FUN_004f1c30`, the state
+machine `FUN_004d6f30(h)`, the rotation driver `FUN_004c7e90(P+0x184c, h)` (`0x4cc4f2`), body RK4
 (`FUN_004eff90`), then the board update `FUN_004d78b0` (wave query, momentum, placement,
 orientation, node mirror, lean). **The wave ticks before the rider**, so the step from
 record N to N+1 sees N+1's wave globals, N+1's `inputs` and N+1's `h` (the step's own

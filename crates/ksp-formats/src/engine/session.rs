@@ -15,10 +15,6 @@
 //! path takes its port's own prediction where it has one, else holds the
 //! value it had; every firing is a note ([`Session::notes`]):
 //!
-//! - `flight_orientation` (`FUN_004d5bc0` in the flight): rows held;
-//!   `unported:flight orientation (FUN_004d5bc0)`.
-//! - `jump_settle` (the `0xe` settle, `FUN_004d5bc0`): the ported settle
-//!   (`Sim::settle` toward the world up), no note.
 //! - `duck_ratio` (`0x47`): the previous ratio held (the break-segment
 //!   table it comes from is built by the wave's breaking code, not ported),
 //!   0.8 before the first (FITTED: the clamp, far from every segment);
@@ -246,6 +242,18 @@ fn fresh_rider() -> RiderState {
     // board row of 0x6a7460 picked by the profile; neither is read here
     // (SESSION_START.md section 2).
     put_f(&mut pl, 0x19f8, 0.93);
+    // FITTED: the other rider stats FUN_004c8d20(i) reads (P+0x19f4 + 4 i),
+    // the values in every recording: 0x19f4 = 0.7 (the 0x12 launch),
+    // 0x19fc = 0.634 (the air turn, the spins), 0x1a00 = 0.5. Same writer
+    // and run-time sources as 0x19f8.
+    put_f(&mut pl, 0x19f4, 0.7);
+    put_f(&mut pl, 0x19fc, 0.634);
+    put_f(&mut pl, 0x1a00, 0.5);
+    // FUN_004c7e50 (0x4c7e60..0x4c7e75, AIR.md 6.2): the spin durations of
+    // the rotation object's types 0..3.
+    for (i, v) in [0.4f32, 0.96, 1.44, 1.92].iter().enumerate() {
+        put_f(&mut pl, 0x1860 + 4 * i, *v);
+    }
     // The constructor FUN_004c91b0: u16 0x210 = 0xff, 0x216 = 0x59, byte
     // 0x15b0 = 1, 0x1ec = 0.2; 0x18e0, 0x19cc, 0x190c, 0x1824 zero.
     pl[0x210..0x212].copy_from_slice(&0xffu16.to_le_bytes());
@@ -512,11 +520,20 @@ impl Session {
             self.notes.clear();
         }
         let prev_wave = self.wave.clone();
+        // 0x5174a7..0x5174be, before the wave tick: the session clock,
+        // frozen in mode 3 and state 7 (record N's, CARRIED.md 4).
+        let mode = ride::ru(&self.rider.raw_player, ride::p::MODE);
+        self.timeline
+            .session_clock(DT, mode == 3 || self.rider.state == 7);
         self.timeline.tick(DT, Some(self.rider.body_pos[0]));
         self.timeline.write(&mut self.wave);
         self.notes.append(&mut self.timeline.notes);
         let now = self.rider.clone();
-        if !ported(now.state) {
+        // Mode 6 steps only the air family's states (`air::mode6`): another
+        // family's state id there (state 2, whose mode-6 arm hangs the
+        // game, FLIP.md 1) is not ported either.
+        let in_air = mode == 6 && !super::air::STATES.contains(&now.state);
+        if !ported(now.state) || in_air {
             self.notes
                 .push(format!("not ported: state {:#x}", now.state));
             self.unported += 1;
@@ -541,6 +558,7 @@ impl Session {
         // gate decides it (EXTRA.md 1.4, section 5).
         takeoff::hold_restart_gate(self.timeline.restart_allowed());
         let _ = takeoff::take_wave_call();
+        let _ = takeoff::take_penalty();
         let (mut next, mut timers) = self.step(&now, &inputs, &prev_wave);
         let wave_call = takeoff::take_wave_call();
         if (now.state == 0x54 && next.state == 4) || (now.state == 7 && wave_call) {
@@ -561,9 +579,12 @@ impl Session {
             );
             let _ = ride::take_counts();
             let _ = surface::take_iter_cap();
+            // The rerun is the frame the game ran: only its penalties count.
+            let _ = takeoff::take_penalty();
             (next, timers) = self.step(&now, &inputs, &prev_wave);
             let _ = takeoff::take_wave_call();
         }
+        self.timeline.penalise(takeoff::take_penalty());
         self.rider = next;
         self.timers = timers;
         self.collect_counts();
@@ -586,7 +607,10 @@ impl Session {
             prev_wave: Some(prev_wave),
             timers: self.timers.as_deref(),
         };
+        // Live, N/M start no spin (`air::hold_spin_starts`, inference).
+        super::air::hold_spin_starts(false);
         let out = step_with_timers(now, inputs, DT, &world);
+        super::air::hold_spin_starts(true);
         if let Some(r) = limits::take_duck_ratio() {
             self.duck_ratio = Some(r);
         }

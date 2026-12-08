@@ -207,7 +207,11 @@ Static reading (capstone on the analysed image), then checked against memory:
   `+0xc`, index `+0x10`). The value comes from device `*(M+0x2c+4*key)`,
   vtable `+0x14` → `FUN_004a1410` → **`FUN_004a1530(control, dev+0x134)`**.
   Non-analogue ids are clamped to −1/0/1.
-- The live map holds exactly the registrations of `0x4c8b80`: `0xcb` → control
+- The live map holds the registrations of `0x4c8b80` and two more
+  (erratum: not exactly `0x4c8b80`): `FUN_00513730` registers `0xbc` -> control
+  `0x10` and `0xbf` -> `0x11` on device 1 (`PUSH 0xbc` at `0x51386b`, `PUSH 0xbf`
+  at `0x51389b`) before calling `FUN_004c8b80` (Spin Left N, Spin Right M;
+  LIVE_NOTES.md). `0x4c8b80`'s own: `0xcb` → control
   2 (analogue), `0xcc` → 3 (analogue), `0xc8/0xc9/0xca/0xd0` → 0x0b,
   `0xcd` → 0x0a, `0xce/0xcf` → 0x0e, `0xd1` → 0x0d, `0xd2` → 6, `0xd3` → 0x10,
   `0xd4` → 0x11, `0xd5` → 0x13, `0xd6` → 0x12.

@@ -40,7 +40,8 @@ mode-6 handler `FUN_004d48d0` (section 1). Section 3 gives what `0x25` and
   `0x3e` and `0x2f`; its arm is its own.
 - `FUN_004d48d0` (mode 6) has arms for 1, 2, `0xb`, `0xc`, `0x11`, `0x12`,
   `0x25` (`0x4d528e`), `0x58`, `0x59`, `0x5e` (switch at `0x4d496f`, tables
-  `0x4d5b5c`/`0x4d5b34`).
+  `0x4d5b5c`/`0x4d5b34`). Erratum: 2 is not an arm; table `0x4d5b5c` sends
+  state 2 to the default `0x4d5b17`, which returns without setting done.
 - **Who sets `0x23`.** Every store of the immediate `0x23` to `P+0x2c` in the
   export (`grep "+ 0x2c],0x23"` over `captures/re/disasm`):
   - `0x4d0314`, the `0x4a` arm: J held (`FUN_004c8c80(0xcd) != 0`) -> state

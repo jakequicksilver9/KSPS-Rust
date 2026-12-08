@@ -978,6 +978,24 @@ impl Timeline {
         }
     }
 
+    /// `FUN_00577840(dt, advance)` from `FUN_00517340` (`0x517483..0x5174be`,
+    /// before the wave tick, single player): the session clock `0x71c07c`
+    /// advances by the step (1/60 when `0x71c088 & 1`, else `dt`; the
+    /// session's `dt` is always 1/60) unless `frozen`: the rider in mode 3
+    /// or state 7, read before the frame's rider update (CARRIED.md 4).
+    /// `remaining` is `[0x71c080] - [0x71c07c]`.
+    pub fn session_clock(&mut self, dt: f32, frozen: bool) {
+        if !frozen {
+            self.remaining -= dt;
+        }
+    }
+
+    /// `FUN_005778c0(0x71c07c + s)`: a penalty of `s` seconds on the
+    /// session clock (the duck dive's +5, the crash's +10).
+    pub fn penalise(&mut self, s: f32) {
+        self.remaining -= s;
+    }
+
     /// The restart's gate (`FUN_005be040`, `0x5be040..0x5be060`): infinite
     /// session time, or `[0x71c080] - [0x71c07c]` not below 0.
     pub fn restart_allowed(&self) -> bool {

@@ -654,3 +654,91 @@ Target < 10 %: Trestles (9.6 %; 10.6 % with the surfer policy) and the Wave Hous
 mode 6 the share is 0.5 % (Sebastian), 0.9 % (Trestles), 0.7 % (Wave House).
 Mean stay per entry in the soak: 0x07 166 ticks, 0x56 51, 0x23 44, 0x2c 43,
 0x2b 38, 0x29 33, 0x2a 29, 0x1d 5, 0x3e 5, 0x2f 1.
+
+## Plan 6 join: mode 6 hand-overs, the 10-minute soak, the spin keys
+
+Commit base `aa55caa` (lanes A, B and C landed: flight 0x25/0x12/0x11 with
+the spin controller, flip 0x58/0x59/0xb/0xc/1 with ride.rs's clean-landing
+stub, the carried items). The landing tests (task B4) are not ported.
+
+### Hand-overs (`cross_family_chains`)
+
+`python tools/compare/checks/chains_plan6.py` runs the `handover` example
+over `snap/*.snap`, `plan5_*.snap`, `plan6_*.snap` and `repeat_*` (117
+recordings, 53698 state changes) and keeps every state change with record N
+or N+1 in mode 6 (or an air state on either side). Next state predicted from
+record N plus the step's inputs (measured):
+
+| kind | pairs | next state agrees |
+|---|---|---|
+| entry (mode 5 / ride -> 0x25, 0x12, 0x58) | 785 | 785 (100 %) |
+| within mode 6 (0x25 -> 0xc / 1, 0x12 -> 0xb / 1, 0x58 -> 0x59, 0xb / 0xc / 0x59 -> 0x11, 0xb / 0xc <-> 1) | 1810 | 1782 (98.45 %) |
+| exit (0x11 -> ride / limits, air -> 0x54) | 419 | 372 (88.78 %) |
+| exit into an unported state (-> 0x57) | 19 | 19 (100 %) |
+| from an unported N (0x57 -> 0x12, mode 2; not gated) | 502 | 0 |
+| FORCED (`plan6_force5e`, `plan5_extra_1`; not gated) | 8 | 0 |
+
+Gate 2958 / 3033 = **97.53 %, below the 99 % target (exit 1)**. Every miss
+needs a piece no lane has ported (FLIP.md 10, 11):
+- landing test (LANDING.md, task B4), 47: touchdowns that crash, `0x1`,
+  `0xb`, `0xc`, `0x25` -> `0x54`; ride.rs's stub lands them clean, so the
+  engine stays airborne or goes on to `0x11`.
+- trick inputs `FUN_004f1c30` (they set `0x1827`) and state 1's clip logic,
+  28: `0xb` / `0xc` / `0x12` -> `1` (the engine never enters state 1
+  without the trick flag) and `1` -> `0xb` (the trick's end).
+Without those 75 the rest agree, 2958 / 2958. Every flight -> flip
+hand-over across the A/B file boundary (`0x25` -> `0xc` 189, `0x12` ->
+`0xb` 806, `0xb` / `0xc` / `0x59` -> `0x11` 520) agrees. The 502
+`0x57 -> 0x12` pairs are one looping sequence in `coverage_sebastian_2`
+(0x57, mode 2, re-launching every ~30 frames); 0x57 is not ported.
+ORACLE-FED: 1095 of the gated pairs took a record-N+1 read, nearly all the
+query outputs of records with no `wave2` (1062); `clip_blend_done` 687 (the
+0x12 blend without a `timers` region), `query2_point` 364, `pelvis_bone`
+110, `clip_finished` 103.
+
+### Soak
+
+`soak <Game/Data> <BEACH> --ticks 36000 --seed n --policy random|surfer`,
+seeds 1-3, both policies, 18 runs of 10 minutes (648000 ticks); full output
+in `captures/compare/soak-plan6.md` (untracked). No panic, no NaN, no
+unported state held past 120 ticks.
+
+| beach | ticks | NaN | unported % (all) | random | surfer | plan 5 | unported states, episodes / ticks |
+|---|---|---|---|---|---|---|---|
+| SEBASTIAN | 216000 | 0 | 0.78 | 1.00 | 0.56 | 14.0 | 0x57 10 / 1200, 0xf 4 / 480 |
+| TRESTLES | 216000 | 0 | 1.33 | 1.22 | 1.44 | 9.6 | 0x57 22 / 2640, 0xf 2 / 240 |
+| INDOOR | 216000 | 0 | 1.39 | 1.56 | 1.22 | 8.8 | 0x57 22 / 2640, 0xf 3 / 360 |
+
+Target < 3 % met on every beach. Mode 6 now steps throughout; what remains
+held is `0x57` (mode 2; AIR.md 6.2 names its arm's level-out; recorded entries from `0xb`, `0xc`,
+`0x11`, `0x59`) and `0xf`. Air states' entries / ticks over the six runs
+(Sebastian; the other beaches alike): `0x25` 159 / 3816 (24 ticks each, the
+hop clip), `0x12` 69 / 414, `0xc` 159 / 3985, `0xb` 69 / 4366, `0x11` 222 /
+6475, `0x58` 7 / 7, `0x59` 7 / 358; state 1 is never entered (the trick
+inputs are not ported). ride.rs's clean-landing stub ran 228 / 208 / 189
+times (Sebastian / Trestles / Wave House).
+
+### Spin keys under the auto-yaw (`spin_keys_start_no_spin_under_auto_yaw`)
+
+Session test in `engine/air/tests.rs`, from LIVE_NOTES.md (N/M): Spin Left
+/ Right (`air::BTN_SPIN_LEFT` / `BTN_SPIN_RIGHT`) pressed and released
+in turn
+1. in `0x12` with the launch's type-4 auto-yaw running: `0x184c` stays 0,
+   `0x1858` stays 4, `0x1878` stays set, and the button clock `0x1854`
+   grows while a key is held and resets to 0 when none is;
+2. in `0x25` with that controller carried in (FORCED: the rider re-seeded as
+   `0x25`, base `0x25`): no spin starts;
+3. in `0x25` from a session's J release (no controller): no spin starts and
+   `0x1854` stays 0.
+Passes: neither flight arm calls `spin_start`.
+
+Finding (not fixed, `#[ignore]`d test
+`spin_keys_start_no_spin_in_0xb_under_auto_yaw`): in `0xb` (after the same
+`0x12` launch, auto-yaw active) the first N press starts a spin, `0x184c`
+0 -> 1, type 0. Code path: `air/flip.rs` `air_after_jump` ->
+`air_controls` -> `spin_start(0, ±1)` on the press edge (FLIP.md 3.3 step
+5, `0x4d64e6` / `0x4d6539`). LIVE_NOTES.md says N/M start no spin in
+`0xb` / `0xc` either, while AIR.md 6.2's census counts 100 recorded spin
+starts (`0x1878` 0 -> 1, type < 4). The account and the live note
+disagree; FLIP.md 3.3 also says "neither control is bound on the PC",
+which AIR.md 6.2 and LIVE_NOTES.md contradict.

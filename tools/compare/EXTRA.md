@@ -12,7 +12,7 @@ controller (PRIMER.md; TAKEOFF.md 1).
 | state | what it is (clip names from manifest 0 of `REPLAY8.RPL`) | handler | port goes to |
 |---|---|---|---|
 | `0x07` | the **duck dive** from the prone states (`ALL_BAS_DUCKDIVE_DOWN_1 / IDLE_1 / UP_1`) | mode **4**, the prone handler `FUN_004cdd00`, arm `0x4ce5c7` | `takeoff.rs` (section 1.1) |
-| `0x56` | the **late take-off**: the stand-up ends too late, the rider wobbles (`ALL_W_1_TAK_FLAT_WOBBLE`) and wipes out | mode 2, `FUN_004cf580` arm `0x4d0059` | `extra.rs` |
+| `0x56` | the **late take-off**: the stand-up ends too late, the rider wobbles (`ALL_W_1_TAK_FLAT_WOBBLE`) and wipes out | mode 2, `FUN_004cf580` arm `0x4d0059` | `takeoff.rs` |
 | `0x2c` | the **rail grab** to the right (`ALL_BAS_R_GRAB`); `0x2b` is its mirror (`ALL_BAS_L_GRAB`) | mode 2, arms `0x4d15b0` (`0x2c`), `0x4d16cb` (`0x2b`) | the F-turn family (controller's ruling); section 3 lists only the differences from FTURN.md |
 
 The names come from `checks/extra/examples/extra_clips.rs` (build with
@@ -34,8 +34,8 @@ State 7 never leaves mode 4.
 **Placement.** The port belongs in `takeoff.rs`, beside states 4, 5, 6: the same
 function's prologue runs before it on every pass, `takeoff.rs` already sets state 7 from
 the G branch (it notes `unported:prone state 7`), and the arm needs that module's clip
-controller (`Sim::set_clip`, the clip lengths), its clip-end test and the settle. Neither
-`extra.rs` nor `limits.rs` holds any of that. The board update's state-7 path (1.5) is a
+controller (`Sim::set_clip`, the clip lengths), its clip-end test and the settle.
+`limits.rs` holds none of that (there is no `extra.rs`; `0x56` went to `takeoff.rs` too). The board update's state-7 path (1.5) is a
 change to `ride.rs`'s general path, which every family shares. The controller rules.
 
 ### 1.2 Entry: the G branch of states 5 and 6
@@ -203,7 +203,9 @@ first is shown by the recordings:
 
 - when the quaternion dot exceeds 0.999999 (`0x632f84`, compared before the sign flip),
   it returns the start unchanged. The game sums the dot on the x87 stack (order 0, 3, 2, 1,
-  `0x49efb2..0x49efcc`) and compares it before storing: **compute it in f64**. Without
+  `0x49efb2..0x49efcc`) and compares it before storing. **Erratum:** an f64 dot is wrong;
+  the whole f32 chain gives 298/298, and the renormalisation is `FUN_004d6000`, not the
+  slerp (CARRIED.md section 1, `FUN_0049ef10`). Without
   the dead zone 279 of 298 frames miss by more than 1e-5 (p95 2.26e-3, review
   recomputation);
 - the angle is not `acos(d)` but the table `0x6d21c8` built by `FUN_004a35a0`:
@@ -215,7 +217,8 @@ first is shown by the recordings:
 Measured (`check_extra.py`, `body rows (settle)`, the 298 pairs with state 7 at N): p95
 6.2e-8, max 1.3e-3, 1 frame over 1e-5 (`body rows > 1e-5`); holding the rows instead gives
 max 1.75e-3. With an f32 dot, frames 1647152 and 1647154 both miss; with the f64 dot one
-of them remains. Both are dead-zone decisions: the dot there is 0.99999903..0.99999906,
+of them remains (superseded: the whole f32 chain gives 298/298, CARRIED.md section 1).
+Both were dead-zone decisions: the dot there is 0.99999903..0.99999906,
 within the precision of the threshold. The rows then converge to a tilt of about 1.5e-3 rad
 from the world up, not to it.
 
@@ -377,7 +380,7 @@ None of the three needs a new ORACLE-FED read in the port:
 | `0x07` momentum | exact | momentum, `forward_local` | `h` | same |
 | `0x07` position x/z | max 1.9e-6 | position, momentum, mass | `h` | same |
 | `0x07` position y | p95 3.3e-3 (max 5.7e-3); 1.4e-8 with N+1's solved y (ORACLE-FED) | position, momentum | `h` (solved y) | same |
-| `0x07` body rows (settle) | p95 6.2e-8, max 1.3e-3, 1 of 298 over 1e-5 (f64 dot) | rows, settle clock/time, base | `h` | same |
+| `0x07` body rows (settle) | p95 6.2e-8, max 1.3e-3, 1 of 298 over 1e-5 (f64 dot; superseded, f32 chain 298/298, CARRIED.md section 1) | rows, settle clock/time, base | `h` | same |
 | `0x07` wave-call respawn x/z | 9.5e-7 (1 call; state, clip, x/z only) | controller (`t / dur`) | wave (marker `0x33`, WAVEDATA, box) and `rw_wave + 1` (the restart's own output) | same |
 | `0x56` entry | 89/89 to `0x4a`, none to `0x56` | controller, `takeoff_late`, surface point, node z | marker `0x11` | the four take-off files |
 | `0x2c` next state | 299/299 | state, base, `turned_abs`, `steer_cached`, classifier fields, stance | buttons, stick; board crash test fed N+1's query (ORACLE-FED) | plan5_spin_sebastian_1 |
@@ -395,6 +398,6 @@ Clip lengths: `extra_clips` on the install (`0xf7` 0x3f955556, `0xf8` 0x3f800000
 - `FUN_005bdfd0`'s first two calls (`FUN_004ec670`, `FUN_004ec810`, on the global
   `0x6e3078`) are not read.
 - The respawned body after the wave call: momentum, y and rows are not modelled (1.4).
-- The slerp's dead-zone boundary (1.6) is decided at x87 precision; with an f64 dot one
-  frame of 298 still misses.
+- The slerp's dead-zone boundary (1.6) was thought to be decided at x87 precision (an f64 dot
+  still misses one frame of 298); the whole f32 chain gives 298/298 (CARRIED.md section 1).
 - The acos table (1.6) is read, not discriminated by the recordings.
