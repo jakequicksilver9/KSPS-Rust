@@ -28,7 +28,8 @@
 //! as in every recording), and [`take_wave_call`] tells the session that
 //! the step respawned the rider for a restart.
 //!
-//! Not ported (counted as `unported:`): states `0x3` (no recording), `0xf`;
+//! Not ported (counted as `unported:`): state `0x3` (no recording; `0xf`
+//! is leftover.rs's);
 //! the zone-9 stand clip;
 //! in `0xe` the surface correction (step 6 of `FUN_004b50e0`), its query
 //! variant `FUN_005c25d0` (the main query stands in), the collision test
@@ -847,10 +848,12 @@ impl Sim<'_> {
     /// The riding prologue's part from `0x4cf5c2` to the jump test
     /// (TAKEOFF.md 5.1, 5.3): the resets on a mode change, then on every
     /// pass `0x15b0 := 1`, the bytes `0x45f..0x461` and the jump test.
-    /// `FUN_004f1c80(P+0x120c)` and `FUN_004f10a0(P+0xe2c)` are not read.
+    /// `FUN_004f1c80(P+0x120c)` is not read.
     pub(super) fn prologue_takeoff(&mut self) {
         if self.u(p::MODE_COPY) != self.mode() {
             if self.u(p::BASE_STATE) != 0x11 {
+                // 0x4cf5e3: FUN_004f10a0(P+0xe2c), the trick matcher's flush.
+                self.trick_flush();
                 wb(&mut self.pl, p::B15D8, 0);
                 wb(&mut self.pl, t::B1827, 0);
             }
@@ -907,7 +910,9 @@ impl Sim<'_> {
         }
         if st == 0xe && !cl {
             // State 0xf and its impulse `-2 (0,0,1) mass` (FUN_0040f010).
-            note("unported:0xe -> 0xf");
+            // The prologue goes on (the gate included) into the switch: 0xf's
+            // first pass, or 0x57's if the gate fires, runs in this frame
+            // (`0x4cf957`, LEFTOVER.md 2.2; leftover.rs).
             self.set_u(p::STATE, 0xf);
             self.impulse(-2.0);
             self.set_u(p::STEER_MODE, 0);
@@ -928,6 +933,8 @@ impl Sim<'_> {
             if self.u(p::STEER_MODE) != 2 {
                 self.set_u(t::JUMP_CLIP, u32::MAX);
                 self.jump_entry();
+                // 0x4cfa94: FUN_004f10a0(P+0xe2c).
+                self.trick_flush();
                 self.jump_speed();
                 self.set_u(t::P194C, 0);
             }
@@ -1039,8 +1046,9 @@ impl Sim<'_> {
             self.done = false;
             return;
         }
-        // `FUN_004f10a0(P+0xe2c)` (not read); the score call has no effect
-        // on the rider.
+        // 0x4d0011: FUN_004f10a0(P+0xe2c); the score call has no effect on
+        // the rider.
+        self.trick_flush();
         self.set_u(p::STATE, 0x4a);
         self.set_u(p::MODE, 2);
         wb(&mut self.pl, B15B0, 1);
@@ -1080,8 +1088,20 @@ impl Sim<'_> {
         self.set_u(t::STAND_INDEX, i);
         let z = self.zone();
         if z == 9 && self.marker28_below() {
-            note("unported:stand clip zone 9 (session table)");
-            return self.u(t::STAND_CLIP_Z9) as u16;
+            // `0x4db395..0x4db3e6`: the level table's `+0x84` set: `0x6d`
+            // when the break flag and the stance agree, else `0x74`;
+            // clear: `P+0x68`.
+            return match self.tube_table() {
+                Some(true) => {
+                    let stance = rb(&self.pl, 0x1dc) != 0;
+                    if self.beach.breaks_right == stance { 0x6d } else { 0x74 }
+                }
+                Some(false) => self.u(t::STAND_CLIP_Z9) as u16,
+                None => {
+                    note("unported:stand clip zone 9 (no BEACHDATA column 40)");
+                    self.u(t::STAND_CLIP_Z9) as u16
+                }
+            };
         }
         let base = if matches!(z, 5 | 0xc | 0xb | 3 | 0) {
             t::STAND_CLIPS_ZONE
@@ -1142,8 +1162,8 @@ impl Sim<'_> {
                 return;
             }
         }
-        // State 0xf and the impulse `-2 (0,0,1) mass`.
-        note("unported:0xe -> 0xf");
+        // State 0xf and the impulse `-2 (0,0,1) mass`. Done is set: 0xf's
+        // first pass runs next frame (LEFTOVER.md 2.2; leftover.rs).
         self.set_u(p::STATE, 0xf);
         self.impulse(-2.0);
         self.set_u(p::STEER_MODE, 0);

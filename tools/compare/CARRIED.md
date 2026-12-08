@@ -125,6 +125,11 @@ Every port of a mode-6 arm that settles should call the same routine.
 | 1d jump settle `0x4d0ce0` | 483 | **483/483**, max 3.6e-7 | 483/483 | 263/483, p95 2.2e-3 | 176/483 | the three above, takeoff_sebastian_2, takeoff_wavehouse_1, takeoff_trestles_1 |
 | 1e duck settle `0x4ce7cf` | 298 | **298/298**, max 1.2e-7 | 297/298 (max 1.3e-3) | 19/298, p50 1.5e-3 | 279/298 | plan5_duck_sebastian_1 |
 
+**Plan 7 erratum:** the Rust `settle_matches_account` test (`limits.rs`) takes its seven
+(R, T, u) inputs from `checks/carried/emit_settle_cases.py`; they have no recorded
+source (commit 5612f94 does not name their records). The test checks the port against
+`carried_model.py` on those inputs, not against a recording.
+
 Of 1a's 823 pairs, 693 keep the rows within 1e-6 of record N (*inference*: the dead
 zone), so they test the dead zone and the renormalisation; only the **130** pairs where the rows move (row 1b's frames) test the
 angle path, and the binary's slerp has all 130 as well. The misses of `limits.rs`'s

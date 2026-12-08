@@ -485,7 +485,7 @@ fn square_and_circle_turns_lean() {
 /// `fresh_rider` leaves at 0 (SESSION_START.md section 3, "Constant in the
 /// recordings, not read"): the tables `0x104..=0x160`, `0x21c..=0x278`,
 /// `0x28c..=0x358`, `0x1860..=0x186c`, the singles `0xd30`, `0xd40`,
-/// `0xff8`, `0xffc`, `0x15a0`, `0x1920`, `0x19f0`, the stats words
+/// `0x15a0`, `0x1920`, `0x19f0`, the stats words
 /// `0x19f4`, `0x19fc`, `0x1a00` and the presets with no writer `0x410`,
 /// `0x414`; and body `0x68`.
 fn unread_words() -> (Vec<usize>, Vec<usize>) {
@@ -495,7 +495,7 @@ fn unread_words() -> (Vec<usize>, Vec<usize>) {
         .step_by(4)
         .collect();
     pl.extend([
-        0xd30, 0xd40, 0xff8, 0xffc, 0x15a0, 0x1920, 0x19f0, 0x410, 0x414,
+        0xd30, 0xd40, 0x15a0, 0x1920, 0x19f0, 0x410, 0x414,
     ]);
     (pl, vec![0x68])
 }

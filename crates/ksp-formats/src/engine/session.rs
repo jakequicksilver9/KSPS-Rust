@@ -88,6 +88,9 @@ pub struct Session {
     duck_ratio: Option<f32>,
     reseed: Reseed,
     seeds: Vec<u32>,
+    /// The rider step's tables row when it differs from the timeline's
+    /// ([`Session::with_table_row`]); cleared at the next wave start.
+    table_row: Option<usize>,
 }
 
 fn clock_seed() -> u32 {
@@ -260,6 +263,10 @@ fn fresh_rider() -> RiderState {
     pl[0x216..0x218].copy_from_slice(&0x59u16.to_le_bytes());
     pl[0x15b0] = 1;
     put_f(&mut pl, 0x1ec, 0.2);
+    // FUN_004f1000 from the constructor (TRICK.md 1): the trick matcher's
+    // window scale T+0x1d0 = 0x3c888889 (1/60), T+0x1cc = -1.
+    put_u(&mut pl, 0xffc, 0x3c88_8889);
+    put_u(&mut pl, 0xff8, u32::MAX);
     // M = P+0x36c: its constructor FUN_004ad940 (M+0xe8/0xe9 = 1,
     // M+0xec = -1, M+0x9ac/0xa2c/0xa40/0xa70 = 1, M+0xa84 = 7) and init
     // FUN_004adb50 (M+4 = 17, M+0xc and M+0xf8 = (0, 0, 1), M+0x18 = 0, and
@@ -366,6 +373,7 @@ impl Session {
             duck_ratio: None,
             reseed,
             seeds: vec![seed],
+            table_row: None,
         };
         // FUN_005bdd00: rw_wave := 0 and the wave start.
         timeline.start(0, None);
@@ -413,6 +421,7 @@ impl Session {
             duck_ratio: None,
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
+            table_row: None,
         })
     }
 
@@ -431,9 +440,19 @@ impl Session {
         write_axes(&self.setups[w], flip, &mut self.rider.raw_player);
     }
 
-    /// The current wave row's tables.
+    /// Runs the rider step on row `row`'s tables while the timeline keeps
+    /// its own row, until the next wave start. For a seed whose wave words
+    /// say one row while the game had another row's tables loaded
+    /// (AIRFIX.md (e): `land.py`'s write-back restores the row word, not
+    /// the tables). Seeding only: play never calls it.
+    pub fn with_table_row(mut self, row: usize) -> Session {
+        self.table_row = Some(row);
+        self
+    }
+
+    /// The current wave row's tables (or [`Session::with_table_row`]'s).
     pub fn setup(&self) -> &WaveSetup {
-        let w = self.timeline.wave as usize;
+        let w = self.table_row.unwrap_or(self.timeline.wave as usize);
         &self.setups[w.min(self.setups.len() - 1)]
     }
 
@@ -497,6 +516,7 @@ impl Session {
     /// `FUN_005bdfd0(1)` from the respawn: the next wave row from clock 0,
     /// the rolls, the reseed after it, the wave build.
     fn next_wave(&mut self, body_x: f32) {
+        self.table_row = None;
         self.timeline.next_wave(Some(body_x));
         let seed = match &mut self.reseed {
             Reseed::Clock => clock_seed(),
@@ -607,10 +627,7 @@ impl Session {
             prev_wave: Some(prev_wave),
             timers: self.timers.as_deref(),
         };
-        // Live, N/M start no spin (`air::hold_spin_starts`, inference).
-        super::air::hold_spin_starts(false);
         let out = step_with_timers(now, inputs, DT, &world);
-        super::air::hold_spin_starts(true);
         if let Some(r) = limits::take_duck_ratio() {
             self.duck_ratio = Some(r);
         }

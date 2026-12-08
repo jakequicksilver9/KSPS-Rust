@@ -157,7 +157,9 @@ In order:
 2. **State `0x59`** (`0x4b1a13`): grade := 0, return 0. The upside-down
    recovery always lands clean.
 3. **`0x1828` or `0x15d8` set** (`0x4b1a1d`, `0x4b1a25`). `0x1828` means
-   the state-1 (trick) arm ran this frame. `0x15d8` means the trick inputs
+   the state-1 (trick) arm ran this frame, also on the frame of the release
+   exit, where the state is already `0xb` (plan 7, TRICK.md 7: the touchdown
+   takes the trick branch; `FUN_004b11f0` step 2 likewise). `0x15d8` means the trick inputs
    queued a trick with flag `0x20` (section 11):
    - `0x19d0..0x19ec` := 0 (`0x4b1a31..0x4b1a5b`);
    - if `DAT_006ecfdc` is 0: `FUN_004b1520()` writes the trick-crash code
@@ -582,7 +584,8 @@ bands (`0x461` gate), so no score depends on it.
 The spin controller's button clock: in `coverage_wavehouse_1` (10
 touchdowns, records 52837..54232) a type-0 spin is running with Spin Left
 or Right held (bits `0x10`/`0x20`) and its clock already past 0.2 s. With
-the buttons read as 0 (AIR.md 13) the spin ends there; the game turns the
+the buttons read as 0 (AIR.md 13: the checker's choice; the buttons are bits
+4 and 5 of the record, plan 7 erratum) the spin ends there; the game turns the
 nose 4.755° that frame, and the model matches it (3e-7) only with the
 buttons fed. These touchdowns are `0x461` gated, so the scores do not
 depend on it either.

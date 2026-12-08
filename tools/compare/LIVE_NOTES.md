@@ -14,7 +14,7 @@ PROBES.md, TAKEOFF.md, LIMITS.md; this file is what to type and what bites.
 
 ## Where recordings go
 
-- New recordings: `captures/compare/plan5_*.snap` (+ `.log`, `.cells.json`).
+- New recordings: `captures/compare/planN_*.snap` (+ `.log`, `.cells.json`), N = the plan.
   New recordings go to `captures/compare/`, never `captures/compare/snap/`: that
   folder is the gate's input set and is read-only. (The first
   plan-5 Sebastian files, `snap/plan5_{duck,spin,bog30,e30,late}_*`, went
@@ -138,10 +138,165 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
   release only gives steer_mode 4/5 (no 0x460).
 - Trick keys need button + direction (C+Up, G+Down); G alone does nothing. In
   0x25/0xc C+Up enters state 1 at once and every touchdown in state 1 crashes
-  (code 0); in 0x12/0xb the keys do nothing while the auto-yaw (0x1878) runs.
+  (code 0); in 0x12/0xb the keys do nothing while the auto-yaw (0x1878) runs
+  [corrected (plan 7): the entry test has no 0x1878 term (TRICK.md 5); the
+  keys did nothing there for another reason, see TRICK.md].
 - N/M (Spin Left/Right) reach the input model (bits 0x10/0x20) and run the
   controller's button clock 0x1854 while it is active, but start no spin in
-  0x25/0xc/0x12/0xb (0x184c count 0, 0x1858 type unchanged).
+  0x25/0xc/0x12/0xb (0x184c count 0, 0x1858 type unchanged) [corrected
+  (plan 7): holds only for keys that went down outside 0xb/0xc; the L1
+  report measures starts in 0xc and 0xb (AIRFIX.md errata)].
 - `bash -c '...'` variables come through empty from Git Bash; also set
   `MSYS_NO_PATHCONV=1` before `wsl.exe ... bash /mnt/c/...script.sh`, or Git Bash
   rewrites the path.
+
+## Drivers added in plan 7 (L1)
+
+| driver | does |
+|---|---|
+| `slide.py --out T [--entries K] [--waits] [--jf] [--holds] [--noj-only] [--noj-arrows A,B]` | hunts the F-release jump state 0xe (feedback ride + F taps; 0xe in 12-1100 frames on all three beaches), then trials from each 0xe stop written back: no J (0xe -> 0xf -> 0x4a / 0x57 -> 0x12), or wait d, J jf, release (the slide launch), arrow h; logs state paths, J release (A 0x1934, ref 0xdc8, 0x460), touchdowns with vectors. `plan7_slide_<T>` |
+| `spinkeys.py --start F --target S --out T [--cancel-j N --cancel-key Left]` | N/M pressed fresh once the rider is in state S, airborne, 0x1878 clear; `--cancel-j` holds an arrow first to clear a type-4 auto-yaw (0xb arm). `plan7_spinkeys_<T>` |
+| `hunt57.py --start F --want 0x57 --out T` | fixed key plans from S, unrecorded; replays the hits with recording |
+| `peek.py p:0xOFF[:f] a:0xADDR` | read-only P-relative / absolute words (no stepping) |
+| `land.py` | now `--prefix` (file name), `--force-460`, `--vec` (A, ref, heading at the release and touchdowns) |
+
+## Learned in plan 7 (L1)
+
+- The natural slide launch: riding, an F tap whose release passes the jump test -> 0xe
+  (steer_mode 2, A = P+0x1934 := (+-1,0,0)); J in 0xe -> 0x23 (mode 5, sm stays 2); the J
+  release -> 0x25 with 0x460 set, landing_ref 0xdc8 := A. (That 0x23's exit also sets
+  0x45f and the launch clears it is *inference* from the decomp: 0x45f reads 0 on the
+  stop before and the release record.) The touchdown runs FUN_004b11f0, which rebuilds the
+  ref from the wave axis 0xe00 (Seb (-0.7361,0,-0.6769)); with d = normalise(h.x, 0, h.z) .
+  ref (h = heading 0x378 at N), |d| > 0.5 landed clean in 25/25, |d| <= 0.5 crashed in
+  19/19 (codes 1,2,3,5,6,7; plan7_slide_{seb,tre,ind}_1).
+- With 0xe never reached, P+0x1934 reads 0 (M+0x9c0 == P, read live): the forced
+  steer_mode := 2 at a 0x23 release stop copies a zero ref (it is rebuilt at touchdown).
+- J held in 0xe past its 0xf exit gives 0x23 from 0xf with 0x460 clear (0xf sets sm 0).
+- 0xe -> 0xf exits on its own (no keys; 67-137 frames in 0xe, start-dependent). The zone on
+  the 0xf-entry record decides: zone 7 -> 0x57 on the next record (14/14), then 0x12 with
+  0x461; zone 5 -> 0x4a ~31 records later. plan7_slide_ind_0xf: 12 entries (8 -> 0x4a, 4
+  -> 0x57); plan7_slide_seb_0xf also has 0xf -> 0x54 (Up held) and 0xe -> 0x54 right after
+  a placement.
+- Spin keys (measured): in 0xb/0xc a spin starts (0x184c 1, 0x1858 0, air_spin +-0.083
+  /frame) on the record N or M goes down in that state; a key held over from 0x25 starts
+  nothing (6/6), and a fresh press in 0x25 or 0x12 starts nothing. That the arm reads an
+  edge (FUN_004c8ca0) is *inference* from the decomp. The type-4 auto-yaw does **not** block
+  it (corrected, LIVE_REQUEST C1): N/M pressed in 0xb with 0x1878 = 1, 0x1858 = 4 start a
+  spin on the key-down record (0x184c 0 -> 1, 0x1858 4 -> 0, 4/4,
+  `spinkeys.py --any-controller`, plan7_spinkeys_seb_bany, 495 records; the earlier
+  "blocked" came from the driver waiting for 0x1878 to clear, so it never pressed).
+  Action 0xcb is control 2 (stick x); an arrow held clears 0x1878/0x184c
+  within one frame (`spinkeys.py --cancel-key Left`, plan7_spinkeys_seb_b3 12/12,
+  plan7_spinkeys_seb_bl3 4/4); J held 3 frames does not (`--cancel-key j`,
+  plan7_spinkeys_seb_bj3: 0x1878 stays 1 until the touchdown, 4/4; the earlier
+  plan7_spinkeys_seb_b2 came from a driver variant with J hard-wired, since replaced).
+- `spinkeys.py` before the flown-flag fix ended a trial at once when S is grounded
+  (plan7_spinkeys_seb_bj/_bl, 180 records each, hold no flight: void). In the 0x57 -> 0x12
+  flight (plan7_spinkeys_seb_bj2/_bl2) 0xb runs with 0x1858 = 5 and 0x1878 clear: a press
+  starts a spin with no cancel.
+- `land.py`'s gate now reads row1y at N (the test's rows); N+1's row1y is post-placement.
+- Bindings (device 1): 0xbc -> control 0x10 (N), 0xbf -> 0x11 (M), 0xcb -> 2 (stick x),
+  0xcc -> 3, 0xcd -> 0xa (J), 0xce/0xcf -> 0xe (F). `bindings.py` needs `PYTHONPATH=..`.
+- Run scripts in WSL via a script file taking one quoted command (`eval "$@"`): `$VAR`
+  and loop variables inside it still came through empty; write literal paths.
+
+## Level objects (LIVE_REQUEST C1, FUN_004ab790's list)
+
+`levelobj.py` (read-only): list head `*(0x6e8d60)+0x29c`, linked through `+4`. Sebastian,
+free surf, session clock 826 s (plan7_levelobj_seb_2.log): mgr+0x2a0 (current break) 2,
+mgr+0x2a8 0; 23 entries.
+- 11 entries with obj 0: +0xc 2 (x3, +0x16 1), 1 (x4), 0 (x4) (+0x16 0); +0x15 0, +0x18 0.
+- 11 entries: +0xc -1, +0x15 0, +0x16 1, +0x18 1, vtable 0x62e6c8, obj+0x70 0x20010103 ->
+  vtbl+0xa8 answer 0.
+- 1 entry: +0xc -1, +0x15 0, +0x16 1, +0x18 0, vtable 0x62e6c8, obj+0x70 0x14300 -> answer 1.
+- vtbl+0xa8 = 0x41b020: `8b 41 70 c1 e8 09 24 01 c3` = `mov eax,[ecx+0x70]; shr eax,9;
+  and al,1; ret`: the answer is bit 9 of obj+0x70.
+So no entry passes +0x16 && +0x18 && answer at Sebastian: the collision test tests nothing.
+
+## Face and lip tricks (plan 7, task 14, L2)
+
+Drivers: `face.py --out T [--kinds lip,away] [--inputs ...] [--away-fail] [--marker-z Z]`
+hunts riding starts (feedback steer, not recorded; "lip" = zone 5/0xb, "away" = any
+other zone), then per start and input: start written back, 2 stops idle, the keys
+(tap 3 frames; double = tap, gap 4/8/12 frames by start index, tap), idle to 80 stops.
+An input `row:N` presses trick row N's own keys, read from the installed game's
+TRICKDATA.DAT at run time (nothing of the table is in the driver).
+`--marker-z` writes f32 `0x9527d8` (marker 0x2b z, FUN_004cf440's height bound) live and
+restores it. `facesum.py F.log...` (offline) prints per input: start zone, lip test,
+key-down records, `0x181c` requests, non-riding states. Keys: c SQUARE, f TRIANGLE,
+g CIRCLE, j CROSS (TRICK.md 2.1). Files `captures/compare/plan7_face_*` (3 starts x 23
+inputs per file, 5589 records, 205 MB; keep files under 250 MB: a record is ~36.7 KB).
+
+Measured (logs of plan7_face_{seb,tre}_{lip,away}, tre_highmarker; offsets are records
+after the start record):
+- A face trick starts on the record the second key goes down, in mode 2, from 0x4a/0x1c/
+  0x3d/0x32. Request id -> state (two sets): SQ,SQ 3 -> 0x18 / 0x39; TRI,TRI 4 -> 0x17 /
+  0x38; CIR,CIR 6 -> 0x19 / 0x3a; SQ then TRI (or both in one frame) 7 -> 0x1a / 0x3b;
+  TRI then SQ 8 -> 0x1b / 0x3c. On that record `0x181c` = `0x1814` := id, `0x15d8` := 1,
+  `0x1913` := 1 (back to 0 the next record), in all 66 entries.
+- `0x1827` reads 0 on every face-entry record; it does go 0 -> 1 on 15 records, all in D,D
+  trials (request 0x15). That the face path sets it and clears it within the frame is from
+  the binary (FUN_004c8e40 sets it; FUN_004cf440 clears it at `0x4cf4c5` and stores
+  `0x1913` := 1 and state 0x2e at `0x4cf4cd`/`0x4cf4d4`), not from the recordings; 0x2e
+  was never recorded.
+- Exits within 80 records (4 files): 0x18 -> 0x43 (4), 0x39 -> 0x43 (8), 0x38 -> 0x42 (1),
+  0x19 -> 0x44 (3), 0x3a -> 0x44 (8), 0x1b / 0x3c -> 0x46 (3 / 3), and -> 0x24 from 0x19,
+  0x1a, 0x1b (Tre away s2, +54 / +28 / +32). No exit within 80 records: 0x17 (4 of 4
+  entries), 0x38 (2 of 3), 0x1a (6 of 7), 0x3b (17 of 17). `0x1814` := -1 and `0x15d8` := 0
+  on the 0x42/0x43/0x44/0x46 records.
+- Which set (0x17..0x1b or 0x38..0x3c) is entered is not a function of the start: from
+  the same start (Seb lip s1) SQ+TRI in one frame (+3) gave 0x3b and SQ then TRI (+14)
+  gave 0x1a. The set is chosen in the frame (by the 0x2e arm, per the binary; A3 reads it).
+- Every ridden start passed FUN_004cf440's test (zones 3,6,9,0xb,0xe; body z = f32
+  body+0x28 above marker z: Seb -1.272, Tre -8.563), "away" (zone 0xe, z -3.5..2) as much
+  as "lip". With `--marker-z 30` (test fails), 42 trials: the face pairs set `0x181c` := id
+  and no face-trick state was entered; `0x1814`, `0x15d8`, `0x1913` were not written on the
+  face path. Other paths still ran: 0xe after TRI taps (`0x1814` := 0x40, 8 trials),
+  0x47/0x48 on D,D, and 0x54 (`0x181c` := -1) from the zone-9 start.
+- Single taps of SQ/CIR, and Up/Left/Right + SQ/CIR/TRI request nothing. Down + a button
+  entered 0x47 in 18 of 36 trials (Seb lip 3/9, Seb away 6/9, Tre lip 0/9, Tre away 9/9).
+  The three-tap direction-and-button sequences tried made no request in any trial. D,D
+  requests 0x15 (the duck dive's id; 0x47 -> 0x48 when in 0x47).
+- TRI taps: the release often passes the F-release jump test (0xe on key-down + 3), which
+  flushes the matcher; then TRI,TRI and TRI then SQ start nothing (start-dependent).
+- X (J) single or double: 0x23 -> 0x25 -> 0xc -> 0x11 (jump); no request.
+- Sebastian never gave a riding start below the marker (seb_below.snap: header, 0 records,
+  hunt with --z-target -6 --away-fail).
+
+## Snap and the 0x2e stick branches (plan 7, LIVE_REQUEST A3)
+
+`face.py` additions: `--kinds up` (zone 5/0xb/0xc, nose z = sin(yaw) > `--up-min` 0.34,
+riding the next 12 stops), `--climb P` (hunt: steer toward yaw pi/2 +- 0.7 for up to 45
+frames), input `NAME@KEY` (KEY held from the first lead stop through the taps), `--pbyte
+OFF=V` (byte P+OFF := V after each placement and before each step; restored at the end;
+every record of such a file is WRITTEN). `rngpeek.py` (stepping, read-only) prints two
+pointer globals and their targets per frame.
+
+Measured:
+- `0x6ed9b8` = 0x1d4bdf4, `0x6edea8` = 0x1d4bdf8 (adjacent dwords, not the same address);
+  targets 0xaacb3785 / 0xf5e70701 unchanged over 40 prone frames of one session
+  (captures/compare/live/plan7-face-a3/rngpeek_seb.log). Whether they are one generator
+  was not settled (no draw was seen).
+- SQ,SQ riding up the face (start nose z 0.84..1.0), request 3 on the 2nd key-down record
+  in all 36 trials (neutral in seb_up, seb_up2, tre_up; held arrow in seb_up2, tre_up).
+  States: neutral 0x14 (10), 0x35 (4), 0x39 (2, zone 3); Left held 0x14 (8), 0x18 (2);
+  Right held 0x35 (9), 0x39 (1, zone 3). The side (0x14.. vs 0x35..) follows FACETRICK's
+  X . e at record N in 36/36 (`check_facetrick`, lane A3). The two Left 0x18 cases are
+  different: one in zone 3, the other in zone 0xb with snap dot 0.319 (A3's figure), the
+  only recorded test of the 0.342 bound. The yaws in the logs come from the record that
+  already shows the face state; a yaw rule (e.g. "0x14 when yaw > pi/2") is *inference*
+  and has a counterexample (seb_up s2: yaw 1.554 at the 1st tap, 0x14). That 0x14/0x35 is
+  the snap is *inference* (A3).
+- An arrow pressed on the same frame as the 2nd tap kills the request (seb_up cc_L/cc_R,
+  12/12; A3's matcher model gives no request for all 12). Why: *inference* from the
+  matcher model, the direction press lands between the two SQ presses in the event ring
+  (TRICK.md 2.1 writes directions before buttons). Hold the arrow from before the first tap.
+- P+0x1574 := 1 reads 0 on every record after the write: seb_row1574 wrote it only after
+  each placement, seb_row1574b also before every step; 2560 of 2592 records read 0 (the 32
+  ones are the start records). Rows 9..0x10 (`row:N`) made no request in either file, from
+  lip and up starts. *Inference* (L3 review, from the binary): the write probably worked
+  for the matcher, which runs (`0x4cc4de`) before FUN_004f6ae0 (`0x4cc55b`), and only
+  FUN_004f6d80 sets or clears the byte (clear `0x4f6da0`, set `0x4f6ded`; reset
+  `0x4f6ac5`); the likelier block is the unlock test FUN_00561e60 (virtual call `0x4cc4ba`
+  not traced).

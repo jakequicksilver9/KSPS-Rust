@@ -2,13 +2,16 @@
 //! ported so far, and the identity for every other state.
 
 use super::air;
+use super::face;
 use super::fturn;
 use super::jturn;
+use super::leftover;
 use super::limits;
 use super::ride;
 use super::state::{Inputs, RiderState, WaveGlobals};
 use super::surface::WaveSetup;
 use super::takeoff;
+use super::trick;
 
 /// What a step reads besides the rider itself.
 ///
@@ -127,6 +130,9 @@ pub const FAMILIES: &[Family] = &[
     fturn::FAMILY,
     jturn::FAMILY,
     air::FAMILY,
+    trick::FAMILY,
+    leftover::FAMILY,
+    face::FAMILY,
 ];
 
 /// Whether `step` runs the ported update from `state`.

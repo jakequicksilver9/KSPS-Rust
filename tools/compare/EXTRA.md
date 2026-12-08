@@ -213,6 +213,11 @@ first is shown by the recordings:
   `i = trunc((|d| + 1) · 8192)`; below 1e-7 (`0x632f80`) the start is returned too.
   **Read, not discriminated by the recordings**: a plain `acos` gives the same figures on
   the duck file, because the renormalisation hides the table's error at small angles.
+  **Corrected (plan 7, LEFTOVER.md 5):** the table is not `f32(acos(i/8192 - 1))`.
+  `FUN_004a35a0` calls the CRT acos with the FPU at 24 bits (`FUN_0060d9d5`):
+  `(1+x)(1-x)` and the square root round to f32 before `FPATAN`; 1237 of 16385
+  entries differ by one ulp. Discriminated by the level-out duration: 66/66
+  exact with the 24-bit entries, 59/66 without.
 
 Measured (`check_extra.py`, `body rows (settle)`, the 298 pairs with state 7 at N): p95
 6.2e-8, max 1.3e-3, 1 frame over 1e-5 (`body rows > 1e-5`); holding the rows instead gives

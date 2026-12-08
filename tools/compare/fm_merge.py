@@ -90,6 +90,12 @@ def run(copies, frag_dir, check=False):
 
 
 def main(argv):
+    # Anything but --check (--help included) is refused before any merge runs:
+    # an unknown argument used to fall through to a real merge.
+    unknown = [a for a in argv if a != "--check"]
+    if unknown:
+        print("usage: fm_merge.py [--check]  (unknown argument: %s)" % " ".join(unknown), file=sys.stderr)
+        return 2
     check = "--check" in argv
     try:
         changed = run([TOOLS_COPY, ENGINE_COPY], FRAG_DIR, check=check)

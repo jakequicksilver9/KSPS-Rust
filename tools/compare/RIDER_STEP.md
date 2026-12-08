@@ -493,6 +493,14 @@ The force has these terms, all on the riding path (grounded, mode 2):
 9. **Forward assist.** In zone 4 or `0xe` with mode 2 or 5, `+5 * z`.
    Otherwise, when `R'` row 1 `. y > 0.966` and the mode is not 4, `+z`.
    - Measured: the `+5` case fires on 1499 pairs, the `+1` case on 2648.
+9a. **Maneuver 7** (the snap, `0x14`/`0x35`, FACETRICK.md 4;
+   `FUN_004b2480` `0x4b3bef..0x4b3c33`): when `M+0xa68` (`0xdd4`) is 7,
+   `F.x := 0`; the body's momentum z (`body+0x74`) `:= 0` when it is above
+   0 (`0x62e2b0`); `F.z := 0` when it is above 0. Then item 10.
+   - Measured: with it, every `0x14`/`0x35` pair of `plan7_face_seb_up`,
+     `_seb_up2` and `_tre_up` steps with pos and speed error below 1e-5 on
+     the played row (`face::tests::snap_pairs_exact`); without it, speed
+     p95 is 0.09-0.10.
 10. `+ M+0x1c..0x24` (zero in every record).
 11. If the lip routine returned 1: `F.z := min(F.z, 0)` (`0x4b3c40`).
 12. **Scale** `F *= stat * S` (`0x4b3c79`). `F` is the single accumulator

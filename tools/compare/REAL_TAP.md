@@ -205,7 +205,7 @@ Static reading (capstone on the analysed image), then checked against memory:
   (MSVC tree, head `*(M+0x1c)`, node key `+0xc`, analogue flag `+0x14`,
   binding list head `+0x1c`, count `+0x20`; binding = devnum `+8`, control
   `+0xc`, index `+0x10`). The value comes from device `*(M+0x2c+4*key)`,
-  vtable `+0x14` → `FUN_004a1410` → **`FUN_004a1530(control, dev+0x134)`**.
+  vtable `+0x14` → `FUN_004a13e0` (corrected, plan 7: it answers control `0x16` itself and calls `FUN_004a1410` otherwise; vtable `0x632f88`) → **`FUN_004a1530(control, dev+0x134)`**. Also `+0x18` = `0x4a1370` (the previous state `+0x344`), `+0x1c` = `0x4a13b0`, and the poll `+0x24` = `0x4a1f70` copies `+0x134` → `+0x344` (`0x4a1fed..0x4a2003`).
   Non-analogue ids are clamped to −1/0/1.
 - The live map holds the registrations of `0x4c8b80` and two more
   (erratum: not exactly `0x4c8b80`): `FUN_00513730` registers `0xbc` -> control

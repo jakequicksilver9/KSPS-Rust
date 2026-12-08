@@ -275,7 +275,8 @@ impl Sim<'_> {
         self.air_lean_set();
         if self.u(p::BASE_STATE) != 0x25 {
             self.c8f10();
-            // FUN_004f10a0(P+0xe2c): the trick-score object (not modelled).
+            // 0x4d52db: FUN_004f10a0(P+0xe2c), the trick matcher's flush.
+            self.trick_flush();
             self.set_clip(0x113, CLIP_BLEND, false);
             self.set_clip2(0x6d);
             self.air_launch();
@@ -311,7 +312,8 @@ impl Sim<'_> {
             self.set_clip(0x10e, CLIP_BLEND, false);
             self.set_clip2(0x68);
             self.air_launch();
-            // FUN_004f10a0(P+0xe2c): not modelled.
+            // 0x4d4ede: FUN_004f10a0(P+0xe2c).
+            self.trick_flush();
             let tt = self.f(a::AIR_TIME_EST);
             self.set_f(a::FLIGHT_TIME, tt);
             self.set_f(a::P1E4, 0.0);
@@ -428,35 +430,9 @@ impl Sim<'_> {
         }
     }
 
-    /// `FUN_004cf440`: the trick-request check (only called with `0x1827`
-    /// set). True when it picked a state.
-    fn cf440(&mut self) -> bool {
-        let m2b = self.air_marker(0x2b);
-        let ok = !(self.pos()[2] <= m2b[2])
-            && matches!(self.zone(), 3 | 5 | 0xc | 0xb | 6 | 9 | 0xe | 10 | 0xd);
-        let st = self.state();
-        let ok = ok && !matches!(st, 0x56 | 2);
-        let c = self.u(a::P181C) as i32;
-        if matches!(c, 3 | 4 | 6 | 7 | 8) && st != 2 {
-            wb(&mut self.pl, t::B1827, 0);
-            if ok {
-                wb(&mut self.pl, p::B1913, 1);
-                self.set_u(p::STATE, 0x2e);
-                return true;
-            }
-            wb(&mut self.pl, p::B15D8, 0);
-            return false;
-        }
-        if (9..=0x10).contains(&c) {
-            wb(&mut self.pl, t::B1827, 0);
-            self.set_u(p::STATE, 0x5f);
-            return true;
-        }
-        false
-    }
-
-    /// A take-off marker's point (`TAKEOFF_MARKERS`).
-    fn air_marker(&self, idx: usize) -> V {
+    /// A take-off marker's point (`TAKEOFF_MARKERS`). `FUN_004cf440`
+    /// (`face.rs`, `Sim::cf440`) reads marker `0x2b` through it.
+    pub(in crate::engine) fn air_marker(&self, idx: usize) -> V {
         let m = TAKEOFF_MARKERS
             .iter()
             .find(|m| m.0 == idx)
@@ -580,10 +556,14 @@ impl Sim<'_> {
         if k == 0.0 {
             return 0.0;
         }
-        (-1.0 / k) * (1.0 / m) * self.momentum()[1]
+        // `((1/m) mom_y) (-1/k)`, each product rounded to f32 (the x87 at
+        // 24-bit precision; LEFTOVER.md errata, lane B). AIR.md 5 writes
+        // `(-1/k)(1/m) mom_y`; the 137 recorded launches do not tell the
+        // two apart (`flight_time_order_matches_account`).
+        (1.0 / m) * self.momentum()[1] * (-1.0 / k)
     }
 
-    fn air_launch(&mut self) {
+    pub(in crate::engine) fn air_launch(&mut self) {
         for o in [q::P462, a::B45E, t::B45F, a::B45C, a::B45D] {
             wb(&mut self.pl, o, 0);
         }
@@ -617,9 +597,8 @@ impl Sim<'_> {
                     // measured on every recorded 0x12 launch with 0x461
                     // clear (95 of 95: record N+1's 0xdc8 is record N's
                     // 0x378, bit for bit). No other recorded launch writes
-                    // it (0 of 728 0x25, 0x58 and 0x57-arm launches). The
-                    // field map's "slide branch (from P+0x1934)" is not
-                    // seen in the recordings and is not ported.
+                    // it (0 of 728 0x25, 0x58 and 0x57-arm launches; the
+                    // slide branch below writes it too, from `0x1934`).
                     let hd = rv(&self.pl, p::HEADING);
                     wv(&mut self.pl, a::LANDING_REF, hd);
                     let w = rv(&self.pl, p::WATER_VELOCITY);
@@ -658,6 +637,16 @@ impl Sim<'_> {
         }
         if generic {
             if matches!(steer, 1 | 2) || b460 {
+                // The slide branch (`LAB_004afece`, decomp of FUN_004af8d0
+                // lines 186-199): landing_ref_dir `M+0xa5c..0xa64`
+                // (`P+0xdc8`) := `P+0x1934..0x193c` (the jump axis
+                // `FUN_004cd4a0` writes), read before the momentum changes.
+                // Recorded: `plan6_land_seb_sm2b` (six `0x23` releases with
+                // `steer_mode` 2 written), whose `0x1934` is zero, so the
+                // copy is seen only as `0xdc8` staying zero; pinned by
+                // `slide_launch_sets_landing_ref`.
+                let ax = rv(&self.pl, t::JUMP_AXIS);
+                wv(&mut self.pl, a::LANDING_REF, ax);
                 mo[1] += 12.0;
                 mo[2] -= 4.5;
                 self.set_u(p::STEER_MODE, 0);
@@ -700,6 +689,10 @@ impl Sim<'_> {
     /// bringing the nose round to the mirror of its launch heading over the
     /// flight time `T`.
     fn auto_yaw(&mut self, tt: f32) {
+        // The prologue `0x4c8073..0x4c8097`, every call: the axis
+        // `o+0x34` (`P+0x1880`) := `*0x6e9768`, the zero vector (AIRFIX.md
+        // (b)), before the `v.z < 0` return (`0x4c81cf`).
+        wv(&mut self.pl, a::ROT_AXIS, [0.0; 3]);
         let v = self.node_rows[2];
         let u = self.node_rows[1];
         if v[2] < 0.0 {
@@ -730,11 +723,14 @@ impl Sim<'_> {
 
     /// `FUN_004c8070(o, t, a)` for the spins, types 0..3 (`0x4c8070..
     /// 0x4c8148`): started by the flip arms (lane B) on Spin Left/Right.
-    /// `a == 0` sets nothing. Type `t` is `t + 1` half turns over its
+    /// `a == 0` sets nothing but the zeroed axis. Type `t` is `t + 1` half turns over its
     /// duration `o[t + 5]` (`FUN_004c7e50`: 0.4, 0.96, 1.44, 1.92 s).
     /// The tail `0x4c8148` also zeroes the button clock (`MOV [ESI+8], 0`,
     /// `0x4c8162`).
     pub(in crate::engine) fn spin_start(&mut self, ty: u32, amount: f32) {
+        // The prologue `0x4c8073..0x4c8097` zeroes the axis on every call,
+        // `a == 0` (`0x4c80b1`) included (AIRFIX.md (b)).
+        wv(&mut self.pl, a::ROT_AXIS, [0.0; 3]);
         if amount == 0.0 || ty > 3 {
             return;
         }

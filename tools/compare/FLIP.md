@@ -238,9 +238,10 @@ other place in the image that tests the state lists both or neither:
      (`FUN_004c8070(…, 0, ∓1)` on `P+0x184c`). When `0xbc` starts one,
      the steering below is skipped for this pass (`0x4d658c` jumps past
      it); after `0xbf` the steering test still runs, and `0x1878` decides
-     it. **Neither control is bound on the PC.** The live control map
-     holds only the ids that `0x4c8b80` registers (REAL_TAP.md, "The
-     input path"), so both read 0.
+     it. **Corrected (plan 7): both controls are bound on the PC** (Spin
+     Left/Right, controls `0x10`/`0x11`, registered by `FUN_00513730`,
+     `0x51386b`, `0x51389b`; AIR.md 6.2). The start needs the value read
+     and the edge read (`0x4d64e6..0x4d650d`) and has no `0x1878` test.
    - When `0x1878` is clear: `FUN_004cdb30(h)`, the steering in the air
      (below).
 6. **The trick exit.** When `0x1827` is set and `0x461` is clear:
@@ -307,8 +308,11 @@ Never recorded, so this section is read from the binary only.
      (`0x1814 := 0x181c`).
    - `0x1827 := 0`; `0x1e8 := 0`.
 3. When `0x1826` and `*(P+0xff4)` are set, `FUN_004f1370()` is false,
-   `FUN_004cd150()` (the clip is blending) is true and `0x19b4 ≥ 0.5`:
-   state `0xb`, `FUN_004c8f00`, done `:= 0`.
+   `FUN_004cd150()` (corrected, plan 7: "the blend is done", it returns 0
+   only while track 0's blend runs, `0x4cd150..0x4cd179`) is true and
+   `0x19b4 ≥ 0.5`: state `0xb`, `FUN_004c8f00`, done `:= 0`. The pass
+   **goes on**: `0x4d67b9` falls through to `0x4d67c0` (TRICK.md 6 step 3),
+   and the row -1 type read at `0x66c8a0` is `0x3f800000`, not 6.
 4. When airborne is clear: state `0x11`, done `:= 0`, `0x15d8 := 0`.
 5. Otherwise the trick continues:
    - The table's `+0x14 == 6` marks a held trick (`b`).
@@ -417,7 +421,7 @@ arms here, two facts:
 | `0xb`, `0xc` | airborne clear | `0x11` | as above |
 | `0xb`, `0xc` | `0x1827` and not `0x461` | 1 | the state-1 arm |
 | 1 | airborne clear | `0x11` | as above |
-| 1 | trick clip ends (not held), or blends with `0x19b4 ≥ 0.5` | `0xb` | the `0xb` arm |
+| 1 | trick clip ends (not held), or its blend is done with `0x19b4 ≥ 0.5` (`FUN_004cd150` = "blend done", plan 7) | `0xb` | the `0xb` arm |
 | `0x5e` | clip ended | `0x4a`, mode 2 | the `0x4a` arm |
 | `0xb`, `0xc`, 1 | landing in the board update, test fails (see LANDING.md) | crash (`0x54`, mode 3) | record N+1 |
 | `0x59` -> `0x11` | the `0x11` frame's board update | crash | AIR.md |
@@ -464,7 +468,7 @@ board update), so every exit's next state is a prediction from record N.
 | contact: solved point `0xcfc` of this frame's query | board update, `0x59`/`0xb`/`0xc`/1 | record N+1 | run the ported wave query at the body position after this frame's body step `FUN_004eff90` and before the pull `FUN_004b5d40`, as ride.rs does for the grounded states (RIDER_STEP.md 4); no stall: the query always answers. The height test then uses the pulled position (`flip_model.step`) |
 | `surface_point 0xdf4` for the pull | `FUN_004b5d40` | record N+1 | the same query (its `FUN_005c22b0` output) |
 | the lift's normal, and the grounded path after a landing | board update | record N+1 | ride.rs's existing oracle reads and their play-time behaviour |
-| clip ended / blending (`FUN_004cd070`, `FUN_004cd150`, `FUN_004cd020`) | `0xb`/`0xc` (restart only), 1 (exits), `0x5e` | not predicted (no state 1 recorded) | the ported animation controller (TAKEOFF.md 3.4). For `0xb`/`0xc` it changes no state, word or position: a port may skip it |
+| clip ended / blend done (`FUN_004cd070`, `FUN_004cd150`, `FUN_004cd020`) | `0xb`/`0xc` (restart only), 1 (exits), `0x5e` | not predicted (no state 1 recorded) | the ported animation controller (TAKEOFF.md 3.4). For `0xb`/`0xc` it changes no state, word or position: a port may skip it |
 
 **Landing frames are outside the headline.** On a landing the grounded
 path (RIDER_STEP.md 3) runs in the same board update after the placement,

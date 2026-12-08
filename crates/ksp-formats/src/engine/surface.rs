@@ -332,6 +332,9 @@ pub struct WaveSetup {
     /// Clip id to the `PELVIS` node's position stream, from the same files
     /// (the pelvis bone the wipe-out reads, LIMITS.md 3.5).
     pub clip_pelvis: Option<std::sync::Arc<std::collections::BTreeMap<u16, crate::anmx::Stream>>>,
+    /// The trick table (TRICK.md 3: the exe's columns and `TRICKDATA.DAT`
+    /// from `SYSTEM.ST2`), read from the install by [`WaveSetup::load`].
+    pub tricks: Option<std::sync::Arc<super::trick::TrickTable>>,
     /// The row's whole `WAVEDATA.DAT` record, as the wave build copies it
     /// (`wave2 +0x68dc`, slot `i` at `+4i`): the timeline's speeds and grid
     /// scales (WAVE_TIMELINE.md section 2) and the words the rider reads.
@@ -440,6 +443,7 @@ impl WaveSetup {
         setup.clip_lengths = super::takeoff::load_clip_lengths(game_dir);
         setup.clip_roots = super::takeoff::load_clip_roots(game_dir);
         setup.clip_pelvis = super::takeoff::load_clip_pelvis(game_dir);
+        setup.tricks = super::trick::load_table(game_dir);
         Ok(setup)
     }
 
@@ -554,6 +558,7 @@ impl WaveSetup {
             clip_lengths: None,
             clip_roots: None,
             clip_pelvis: None,
+            tricks: None,
             wavedata: None,
             beach_rows: wave_slot + 1,
         }

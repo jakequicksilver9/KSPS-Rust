@@ -742,3 +742,138 @@ Finding (not fixed, `#[ignore]`d test
 starts (`0x1878` 0 -> 1, type < 4). The account and the live note
 disagree; FLIP.md 3.3 also says "neither control is bound on the PC",
 which AIR.md 6.2 and LIVE_NOTES.md contradict.
+
+## Plan 7 join: every state change, the 10-minute soak, free runs, the played row
+
+Commit base `8ad5409` (all plan-7 ports landed: the trick input and state 1,
+`0x57` / `0xf`, the air fixes, the face and lip tricks). Lane outputs in
+`.superpowers/lane/` of the join worktree; soak in
+`captures/compare/soak-plan7.md` (untracked).
+
+### The played row in the check tools (AIRFIX.md (e))
+
+`stepcheck` and `handover` now load the step's tables from the played row,
+not the recorded row word, wherever they differ
+(`crates/ksp-formats/examples/common/played_row.rs`: per row word, every
+25th record with a solved query is queried cold on each row's tables; a
+word maps to another row only when that row reproduces strictly more
+recorded surface points, ties keep the word). Reads record N's own fields
+only. `--row-word` restores the old rule. Overrides are listed in the
+scoreboard's Files section: 28 of the 46 `plan6_land_*` / `plan7_*` files
+(all eight AIRFIX.md (e) files, 10 of 12 `plan7_face_*`, `plan7_land_seb_12b`
+/ `_12scan`, 8 of 12 `plan7_spinkeys_*`), and over all recordings three
+more, `plan6_hunt58_tre_1..3` (`_2` is split: rows 1 and 2 reproduce 4 and 6 of
+11 samples, a mixed file the rule maps to row 2); none of the baseline set
+(`snap/*`, `repeat_*`): its scoreboard is byte-identical to
+`scoreboard-base-plan7b.md` in every table (scorediff: 34 rows, 0
+regressions).
+
+Re-scored over all 152 recordings (measured; recorded word -> played row):
+
+| state | frames | next-state | pos p95 | speed p95 | verdict |
+|---|---|---|---|---|---|
+| 1 | 904 | 98.8 -> **100.0** (Sebastian 97.7 -> 100.0) | 0 | 0 | fail -> pass |
+| 0x14 | 882 | 100.0 | 0.1281 -> 0 | 0.0027 -> 0 | fail -> pass |
+| 0x35 | 637 | 100.0 | 0.0639 -> 0 | 0.0015 -> 0 | fail -> pass |
+| 0x38, 0x3c | 153, 120 | 100.0 | 0.039 / 0.047 -> 0 | -> 0 | fail -> pass |
+| 0x17..0x1b, 0x39..0x3b, 0x43, 0x44, 0x46 | 3504 | 100.0 | 0.03-0.13 | up to 0.06 | fail |
+| 0x57 | 6994 | 100.0 | 0.6192 | 0 | fail (accepted: INDOOR rider node) |
+| 0xf | 1023 | 99.9 | 0 | 0 | pass |
+
+The face rows still failing come from one file: scored alone, every other
+`plan7_face_*` file has no failing face row. In `plan7_face_seb_lip` the
+first start's 23 trials (records 0-1862) are exact; from record 1863 (the
+second and third starts) the recorded surface point matches no row's
+tables (y off by 0.1-0.35, linear in the row): the write-back left that
+file's wave state unlike any row, so no table choice can fix it.
+`plan7_face_tre_away` / `_tre_highmarker` fail only `0x54` pos (0.6192, the
+rider-node offset).
+
+### Hand-overs (`cross_family_chains`)
+
+`python tools/compare/checks/chains_plan7.py` runs `handover` over all
+recordings (129 files that have state changes, 56123 lines) and gates every
+recorded state change, any family (measured; next state from record N plus
+the step's inputs):
+
+| | pairs | next state agrees |
+|---|---|---|
+| all gated | 55960 | 55917 (**99.92 %**; recorded word's tables: 99.90 %) |
+| state 1 entry / exit | 38 / 38 | 38 / 38 |
+| 0x57 / 0xf entry / within / exit | 91 / 22 / 675 | 91 / 22 / 674 |
+| face entry / within / exit | 102 / 37 / 40 | 102 / 37 / 40 |
+| from an unported N (tube 0x4c / 0x4e / 0x4f, 0x48, FORCED 0x5e; not gated) | 121 | 0 |
+| FORCED files (not gated) | 42 | 34 |
+
+Gate >= 99.5 %: PASS. The 43 misses: 40 enter a state no port runs (the
+tube 0x4e / 0x4c from 0x47, 0x4a, 0x32: 33; 0x48 from 0x4a, the D,D rule
+deferred by ruling: 6; 0x4c 1 more), and 3 crashes the engine does not
+make: `plan7_slide_seb_0xf` 6798 `0xf -> 0x54` and 7056 `0xe -> 0x54` (the
+collision test `FUN_004ab790`, unported; the step notes it), and
+`query_sebastian_long_1` 6424 `0x1c -> 0x54` (*inference*: the same
+collision test). ORACLE-FED: 31006 gated pairs took a record-N+1 read,
+nearly all the query outputs of records with no `wave2` (30646);
+`clip_blend_done` 687, `clip_finished` 589, `pelvis_bone` 585,
+`pelvis_query` 82, `duck_ratio` 77, `flight_query` 20.
+
+### Soak
+
+`soak <Game/Data> <BEACH> --ticks 36000 --seed 1..3 --policy random|surfer`,
+18 runs of 10 minutes. No panic, no NaN.
+
+| beach | ticks | NaN | unported % | plan 6 | state 1 | 0xf | 0x57 | 0x1a / 0x3b (face) |
+|---|---|---|---|---|---|---|---|---|
+| SEBASTIAN | 216000 | 0 | **0.00** | 0.78 | 19 / 291 | 5 / 96 | 9 / 153 | 23 / 1911, 32 / 2420 |
+| TRESTLES | 216000 | 0 | **0.00** | 1.33 | 7 / 136 | 1 / 31 | 24 / 488 | 33 / 2741, 31 / 2363 |
+| INDOOR | 216000 | 0 | **0.00** | 1.39 | 8 / 186 | 1 / 31 | 18 / 291 | 23 / 1858, 20 / 1489 |
+
+(entries / ticks). Target < 0.3 %: met, but only because play never
+reaches the tube. The column is not missing: the tube entry
+(`engine/limits.rs`, duck dive, `FUN_004da400`) reads BEACHDATA column 40
+with `float(40)`, and column 40 is an integer column (`%d`,
+`beachdata::INT_COLUMNS`), so the read is always `None` and the step notes
+`unported:tube entry (no BEACHDATA column 40)` (86 / 27 / 47 ticks)
+instead of entering mode 7. The recorded tube states (0x4c, 0x4e, 0x4f)
+therefore never appear, and the final review traces 33 of the 43 chain
+misses to it. The read is left as is on purpose: fixing it alone would
+send play into the unported tube states; it is carried with mode 7. Paths still
+noted unported in play: `FUN_004ab790` (collision), the `0x47` ratio held,
+the pelvis bone and row window, wipe phase 1.
+
+### Free runs from each trial's start
+
+`trialrun <snap>... --game <dir>` (new example): every run of at least 10
+consecutive records in the 46 `plan6_land_*` / `plan7_*` files is seeded
+in a `Session` from its first record on the played row's tables
+(`with_table_row`) and ticked with the recorded inputs only.
+
+| | trials | agrees |
+|---|---|---|
+| whole state sequence | 793 | 729 |
+| touchdowns (rec 330, engine 328): same record | 330 | 320 |
+| + same outcome, grade / crash code | 330 | 320 |
+| state 1 entries + exits | 34 | 34 (0 extra) |
+| 0x57 / 0xf entries + exits | 126 | 105 (21 extra in the engine) |
+| face entries + exits | 179 | 179 (16 extra) |
+
+Every `plan6_land_*` trial (112) agrees whole, touchdowns 105 / 105 on
+record, outcome and grade (`_trick_cup`, `_trick12_gdown`: 34 / 34 state-1
+events). The 64 trials that differ, by cause:
+- 23 `plan7_face_seb_row1574`: the engine enters `0x5f` (+17 / +25) or
+  `0x53` (+58 / +59) where the game stays in `0x4a`; the `0x5f` unlock
+  test `FUN_00561e60` is unported and taken as true (carried from the L3
+  review). All 16 extra face events are these.
+- 13 (`plan7_slide_seb_0xf` 5, `plan7_spinkeys_seb_bj2` 4, `_bl2` 4): the
+  `0x57 -> 0x12` launch one record early (+128 against +129); one-step
+  chains on the same pairs agree, so the engine carries something the game
+  writes differently in the trial (*inference*: the stats-bonus meter
+  `0x1570` / `0x1574`, no writer ported, B2 carried item).
+- 11: the tube (`0x4e`) or `0x48` entered by the game, not ported.
+- 6 `plan7_face_seb_lip` (second and third starts): no row's tables
+  reproduce the recording (above).
+- 4 `plan7_slide_ind_0xf`: the take-off's recorded body jump in `0xe` (B2
+  carried item) makes the `0x57` launch late; touchdowns 3 records late.
+- 3 `plan7_face_tre_away` (+29): the game goes `0x4a -> 0x24`, the engine
+  stays; not analysed.
+- 4 `plan7_slide_seb_0xf`: the `0xf -> 0x54` and `0xe -> 0x54` collision
+  crashes (`FUN_004ab790`), and two touchdowns one record early.

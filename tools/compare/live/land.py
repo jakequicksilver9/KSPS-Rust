@@ -55,6 +55,12 @@ ap.add_argument("--hunt12", type=int, default=0,
 ap.add_argument("--hunt-from", default=None, help="the file whose record 0 the hunt starts from")
 ap.add_argument("--force-sm", type=int, default=None,
                 help="write steer_mode P+0xd14 := V at the stop where the plan first lets J go")
+ap.add_argument("--force-460", action="store_true",
+                help="write the byte P+0x460 (M+0xf4) := 1 at that same stop")
+ap.add_argument("--prefix", default="plan6", help="file name prefix: <prefix>_land_<out>.snap")
+ap.add_argument("--vec", action="store_true",
+                help="log P+0x1934 (axis A), landing_ref_dir 0xdc8 and heading 0x378 at the "
+                     "J release and at each touchdown (N and N+1)")
 a = ap.parse_args()
 
 J_BIT = 2
@@ -76,6 +82,10 @@ def f32(s, o):
 def row1y(s):
     body = coverage_real.regions_of(s.regions)["body"]
     return struct.unpack_from("<f", body, coverage_real.B_ORIENT + 16 + 4)[0]
+
+
+def v3(s, o):
+    return "(%.4f %.4f %.4f)" % struct.unpack_from("<3f", s.regions[0], o)
 
 
 def plans():
@@ -109,7 +119,9 @@ def gate(n, n1):
         return False
     if b(n, 0x460) and not b(n, 0x45f):
         return True                      # FUN_004b11f0 grades without the tilt gate
-    if b(n, 0x461) or common.fld(n1, "zone") in (7, 8, 0) or abs(row1y(n1)) > 0.9063:
+    # the tilt gate reads the body rows at the test (record N's, before the touchdown
+    # frame's placement levels them); N+1's row1y is post-placement
+    if b(n, 0x461) or common.fld(n1, "zone") in (7, 8, 0) or abs(row1y(n)) > 0.9063:
         return False
     return True
 
@@ -197,13 +209,18 @@ try:
             raise SystemExit("no standing start")
         S = lv.s
         log("start S:", common.desc(S))
-    path = os.path.join(common.CAPTURES, "plan6_land_%s.snap" % a.out)
+    path = os.path.join(common.CAPTURES, "%s_land_%s.snap" % (a.prefix, a.out))
     if os.path.exists(path):
         raise SystemExit("exists: " + path)
     lv.rec = coverage_real.Recorder(path, lv.beach, coverage_real.H_NOTE + (
-        "plan6 L2 landings, part %s (land.py): each trial starts with the start S (frame %d) "
+        "%s landings, part %s (land.py): each trial starts with the start S (frame %d) "
         "written back (a WRITTEN record), then one record per frame of the trial's key plan; "
-        "trial names and J releases in the .log." % (a.part, S.frame)))
+        "trial names and J releases in the .log.%s" % (
+            a.prefix, a.part, S.frame,
+            (" steer_mode := %d" % a.force_sm if a.force_sm is not None else "")
+            + (" 0x460 := 1" if a.force_460 else "")
+            + (" written at the stop before the J release." if a.force_sm is not None
+               or a.force_460 else ""))))
     tot = {"td": 0, "graded": 0, "grades": {}}
     for name, plan in plans():
         for _ in range(4):
@@ -217,11 +234,16 @@ try:
         prev, prevj, td_at, n = lv.s, False, None, 0
         while n < a.max:
             keys = plan[n] if n < len(plan) else []
-            if (a.force_sm is not None and 0 < n <= len(plan) and "j" in plan[n - 1]
-                    and "j" not in keys):
-                lv.write(lv.s.pl + 0xD14, struct.pack("<i", a.force_sm))
-                log("  wrote steer_mode := %d at record %d (state %#x)" % (
-                    a.force_sm, lv.rec.n - 1, common.fld(lv.s, "state")))
+            if ((a.force_sm is not None or a.force_460) and 0 < n <= len(plan)
+                    and "j" in plan[n - 1] and "j" not in keys):
+                if a.force_sm is not None:
+                    lv.write(lv.s.pl + 0xD14, struct.pack("<i", a.force_sm))
+                if a.force_460:
+                    lv.write(lv.s.pl + 0x460, b"\x01")
+                log("  wrote%s%s at record %d (state %#x sm %d 460 %d)" % (
+                    " steer_mode := %d" % a.force_sm if a.force_sm is not None else "",
+                    " 0x460 := 1" if a.force_460 else "",
+                    lv.rec.n - 1, common.fld(lv.s, "state"), i32(lv.s, 0xd14), b(lv.s, 0x460)))
             s = lv.step(keys, record=True)
             n += 1
             if s.regions is None or prev.regions is None:
@@ -231,6 +253,9 @@ try:
                 log("  J release: record %d frame %d state %#x mode %d sm %d air %d 45f %d 460 %d" % (
                     lv.rec.n - 1, s.frame, common.fld(s, "state"), common.fld(s, "mode"),
                     i32(s, 0xd14), common.airborne(s), b(s, 0x45f), b(s, 0x460)))
+                if a.vec:
+                    log("    A 1934 %s ref dc8 %s heading 378 %s 461 %d mom.y? air_time %.3f" % (
+                        v3(s, 0x1934), v3(s, 0xdc8), v3(s, 0x378), b(s, 0x461), f32(s, 0xd70)))
             prevj = j
             if a.part == "spin" and common.fld(s, "mode") == 6:
                 log("    rec %d st %#x btn %#x cnt %d type %d act %d bclk %.3f air_spin %.3f" % (
@@ -247,13 +272,17 @@ try:
                 gr = i32(s, 0xd9c)
                 tot["grades"][gr] = tot["grades"].get(gr, 0) + 1
                 log("  touchdown rec %d->%d %#x->%#x/%d  45f %d 460 %d 461 %d 462 %d 15d8 %d sm %d "
-                    "F %d 1924 %d zone %#x row1y %.3f grade %d->%d code %d->%d 1878 %d%s" % (
+                    "F %d 1924 %d zone %#x row1y(N) %.3f row1y(N+1) %.3f grade %d->%d code %d->%d 1878 %d%s" % (
                         lv.rec.n - 2, lv.rec.n - 1, ps, st, common.fld(s, "mode"),
                         b(prev, 0x45f), b(prev, 0x460), b(prev, 0x461), b(prev, 0x462),
                         b(prev, 0x15d8), i32(prev, 0xd14), bool(s.inp[2] & F_BIT),
-                        i32(prev, 0x1924), common.fld(s, "zone"), row1y(s), i32(prev, 0xd9c), gr,
+                        i32(prev, 0x1924), common.fld(s, "zone"), row1y(prev), row1y(s), i32(prev, 0xd9c), gr,
                         i32(prev, 0xda0), i32(s, 0xda0), b(prev, 0x1878),
                         "  GRADED" if g else ""))
+                if a.vec:
+                    log("    N: heading %s ref %s A %s | N+1: heading %s ref %s" % (
+                        v3(prev, 0x378), v3(prev, 0xdc8), v3(prev, 0x1934),
+                        v3(s, 0x378), v3(s, 0xdc8)))
                 td_at = n
             if td_at is None and st == 0x54 and ps != 0x54:
                 log("  wipe-out entry rec %d from %#x" % (lv.rec.n - 1, ps))

@@ -231,6 +231,11 @@ fn touchdown_census() {
             continue;
         };
         let name = f.file_name().unwrap().to_string_lossy().to_string();
+        // AIRFIX.md (e): `land.py`'s write-back leaves the row word at S's
+        // while the game runs another row's tables; take the row it ran.
+        let played = name
+            .starts_with("plan6_land_seb_")
+            .then(|| crate::engine::air::tests::played_row(&game, &beach, &frames));
         for i in 0..frames.len().saturating_sub(1) {
             let (a, b) = (&frames[i], &frames[i + 1]);
             let mode = u32_at(&a.rider.raw_player, 0x34);
@@ -242,7 +247,7 @@ fn touchdown_census() {
             {
                 continue;
             }
-            let rw = u32_at(&b.wave.raw, 32);
+            let rw = played.unwrap_or(u32_at(&b.wave.raw, 32));
             let Some(setup) = setups
                 .entry((beach.clone(), rw))
                 .or_insert_with(|| WaveSetup::load(&game, &beach, rw).ok())
@@ -300,10 +305,8 @@ fn touchdown_census() {
         println!("{l}");
     }
     assert!(n_all > 0);
-    // Contact is the ported wave query's (plan6_land_seb_steer frame
-    // 18484: the engine's height stays above 0.05); every touchdown the
-    // engine makes agrees.
-    assert!(miss.keys().all(|k| *k == "contact"), "{miss:?}");
-    assert!(miss.get("contact").copied().unwrap_or(0) <= 1, "{miss:?}");
+    // Every touchdown is made and agrees. plan6_land_seb_steer frame 18484
+    // missed contact on its recorded row word, not the query: AIRFIX.md (e).
+    assert!(miss.is_empty(), "{miss:?}");
 }
 

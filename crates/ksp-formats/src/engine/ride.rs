@@ -246,6 +246,13 @@ const RAMP_SLOPE: f32 = 15.0;
 /// `0x62e3b4`: the share of the along-wave water speed the keel ignores, and
 /// the blend weight's floor.
 const HALF: f32 = 0.5;
+/// `0x62e478`: the share of the water velocity the keel and the drag of
+/// state 0x57 / zone 7 read (LEFTOVER.md 6.2).
+const WATER_BACK: f32 = 0.6;
+/// Byte `P+0x1574`: the stats' bonus; `0x669f58` (`k_1`) and `0x669f60`.
+const B1574: usize = 0x1574;
+const STAT1_K: f32 = 0.85;
+const STAT_BONUS: f32 = 0.1;
 /// `0x633670`: forward assist on an upright board.
 const UPRIGHT: f32 = 0.966;
 /// `0x668330`: forward assist in zones 4 and `0xe`.
@@ -303,6 +310,11 @@ const M_BOX_B: (usize, f32, f32) = (0x39, 13.5, 13.0);
 // ---------------------------------------------------------------------------
 // The beach
 // ---------------------------------------------------------------------------
+
+/// `[0x633900]`: `0x4a`'s stick-back bound for clip `0xfa` (`0x4d00fc`).
+const STAND_LEAN_BACK: f32 = -0.85;
+/// `0x3e99999a`: the blend of `0x4a`'s clip sets.
+const STAND_BLEND: f32 = 0.3;
 
 /// The per-beach constants `FUN_004add10` copies out of the level's
 /// `BEACHDATA.DAT` record (`0x6e9910 + level * 0x214`, which starts at
@@ -720,9 +732,12 @@ impl Sim<'_> {
 
     fn frame(&mut self) {
         let h = self.h;
-        // FUN_004cc3d0: the idle timer, then the state machine.
+        // FUN_004cc3d0: the idle timer, the trick-input matcher, then the
+        // state machine.
         let idle = self.f(p::IDLE_TIMER) + h;
         self.set_f(p::IDLE_TIMER, idle);
+        // FUN_004f1c30: the trick-input matcher (trick.rs).
+        self.trick_input();
         self.state_machine();
         // FUN_004c7e90(P+0x184c, h) (0x4cc4f2): the rotation driver (air/flight.rs).
         self.rotation_driver();
@@ -837,16 +852,26 @@ impl Sim<'_> {
         // The resets on a mode change, `mode_copy`, and the jump test
         // (takeoff.rs).
         self.prologue_takeoff();
+        // `0x4cfb05`: FUN_004cf440, the trick-request check (face.rs,
+        // FACETRICK.md 2). The return value is ignored: a picked `0x2e` or
+        // `0x5f` runs in the switch below. The `0x47`/request-`0x15` rule
+        // that follows (`0x4cfb0a`, state `0x48`) is deferred.
+        self.cf440();
         // FUN_004cdc80: a grounded rider in zones 7, 0x10, 8, 2, 0xf.
         let zone = self.zone();
         if !self.airborne() && matches!(zone, 7 | 0x10 | 8 | 2 | 0xf) {
             let broke =
                 rb(&self.pl, p::BREAK_ACTIVE) != 0 && matches!(self.u(p::BREAK_MODE), 4 | 5);
             if !(broke && self.state() == 0xe) {
+                // `0x4cdcd2..0x4cdcec`: state 0x57, `0x15d8` and `0x1827`
+                // := 0, FUN_004c8f00, mode 2. Mode 2 ignores the return
+                // value: the prologue goes on and the switch runs 0x57's arm
+                // (leftover.rs) in this frame (LEFTOVER.md 2.1).
                 self.set_u(p::STATE, 0x57);
+                wb(&mut self.pl, p::B15D8, 0);
+                wb(&mut self.pl, FLIP_TRICK_PENDING, 0);
+                self.c8f00();
                 self.set_u(p::MODE, 2);
-                note("unported:chain to 0x57");
-                return true;
             }
         }
         // Upside down: the board node's up axis (`(0,1,0)` through the node,
@@ -1018,6 +1043,9 @@ impl Sim<'_> {
         let (a, c) = (self.f(p::M3C), self.f(p::M40));
         self.set_f(p::LEAN_MAX, a);
         self.set_f(p::TURN_SCALE, c);
+        // `0x4d00ef`: `0x15b0 := 1`; then the clip, before the base is set.
+        wb(&mut self.pl, 0x15b0, 1);
+        self.stand_clips();
         self.set_u(p::BASE_STATE, 0x4a);
         // `0x4d0253`: C held pushes `0.05 * M+4` (`0x62e5ac`).
         if self.held(BTN_C) {
@@ -1047,6 +1075,71 @@ impl Sim<'_> {
             self.done = true;
         } else {
             self.set_u(p::STATE, 0x32);
+        }
+    }
+
+    /// `0x4d00e3..0x4d024b`, the clip block of `0x4a` (read from the
+    /// disassembly; no account covers it). `sy` is `FUN_004c8c80(0xcc)`,
+    /// `[0x633900]` is -0.85. Every set has blend 0.3 (`0x3e99999a`).
+    ///
+    /// - clip not `0xfa` and `sy < -0.85`: clip `0xfa` looped, clip2 `0x54`;
+    /// - else the stand clip `FUN_004db360` (looped, clip2 0) when the clip
+    ///   is `0xfa` (`sy >= -0.85`), on the first pass (state != base), or
+    ///   when the zone changed (`0xdb8 != 0xdb4`, clip not `0xfa`);
+    /// - else in zone 9 with marker `0x28` at or below the node: the level
+    ///   table's `+0x84` clear: `P+0x68` unless already playing; set: by
+    ///   the break flag and the stance, `0x99` unless the clip is `0x6d`,
+    ///   or `0x74` unless the clip is `0x90` (the binary compares and plays
+    ///   different ids, `0x4d01cf`, `0x4d01ef`); clip2 0.
+    fn stand_clips(&mut self) {
+        let clip = self.clip();
+        let sy = self.sy;
+        if clip != 0xfa && sy < STAND_LEAN_BACK {
+            self.set_clip(0xfa, STAND_BLEND, true);
+            self.set_clip2(0x54);
+            return;
+        }
+        let first = self.state() != self.u(p::BASE_STATE);
+        let zone_changed = clip != 0xfa && self.u(p::ZONE_PREV) != self.zone();
+        if (clip == 0xfa && sy >= STAND_LEAN_BACK) || first || zone_changed {
+            let c = self.stand_clip();
+            self.set_clip(c, STAND_BLEND, true);
+            self.set_clip2(0);
+            return;
+        }
+        if self.zone() != 9 || !self.marker28_below() {
+            return;
+        }
+        let next = match self.tube_table() {
+            None => {
+                note("unported:0x4a zone-9 clip (no BEACHDATA column 40)");
+                return;
+            }
+            Some(false) => {
+                let c = self.u(0x68) as i32;
+                (clip != c).then_some(c as u16)
+            }
+            Some(true) => {
+                let stance = rb(&self.pl, 0x1dc) != 0;
+                if self.beach.breaks_right == stance {
+                    (clip != 0x6d).then_some(0x99)
+                } else {
+                    (clip != 0x90).then_some(0x74)
+                }
+            }
+        };
+        if let Some(c) = next {
+            self.set_clip(c, STAND_BLEND, true);
+            self.set_clip2(0);
+        }
+    }
+
+    /// The level table's `+0x84` (`0x6e9994 + 0x214 level`, BEACHDATA
+    /// column 40, read with `%d`) nonzero; `None` without the column.
+    pub(super) fn tube_table(&self) -> Option<bool> {
+        match self.world.setup?.beach_row.as_ref()?.fields.get(40)? {
+            crate::beachdata::Field::Int(v) => Some(*v != 0),
+            _ => None,
         }
     }
 
@@ -1905,17 +1998,37 @@ impl Sim<'_> {
         } else {
             0.0
         };
+        // FUN_004c8d20(1) with the `0x1574` bonus (`0x4b3c81`; LEFTOVER.md
+        // 6.4), times `0x668328` (1) and the beach's scale.
+        let scale = self.stat1() * 1.0 * self.beach.scale;
         if state == 0xf {
-            note("unported:state 0xf force");
-            return f0;
+            // `0x4b3268 -> 0x4b3c35` (LEFTOVER.md 6.1): f0, the boundary
+            // push and `M+0x1c`, the lip clamp, the scale. No keel, drag,
+            // pump or forward assist.
+            f = add(f, rv(&self.pl, p::EXTRA_FORCE));
+            if lip && f[2] > 0.0 {
+                f[2] = 0.0;
+            }
+            return mul(f, scale);
         }
-        // `[0x6ecee8]` is 0 in the image: no along-wave share in mode 4
-        // (TAKEOFF.md section 4).
-        if mode != 4 {
-            vr[0] += w[0] * HALF;
-        }
-        let d = dot(vr, c);
-        let keel = mul(sub(vr, mul(c, d)), -self.beach.keel);
+        // `0x4b34b2`/`0x4b34c1` -> `0x4b363e`, path `0x4b386e` (state not
+        // 0x11): state 0x57 or zone 7, after the duck dive and mode 4.
+        let back = state != 7 && mode != 4 && state != 0x11 && (state == 0x57 || zone == 7);
+        let keel = if back {
+            // `wa = 0.6 w` (`0x62e478`) is both the keel's and the drag's
+            // velocity (LEFTOVER.md 6.2).
+            vr = mul(w, WATER_BACK);
+            let d = dot(vr, c);
+            mul(sub(vr, mul(c, d)), -self.beach.keel)
+        } else {
+            // `[0x6ecee8]` is 0 in the image: no along-wave share in mode 4
+            // (TAKEOFF.md section 4).
+            if mode != 4 {
+                vr[0] += w[0] * HALF;
+            }
+            let d = dot(vr, c);
+            mul(sub(vr, mul(c, d)), -self.beach.keel)
+        };
         let mut l74 = 1.0f32;
         let mut l60 = 1.0f32;
         let bl = zone == 0xa || (zone == 9 && !self.marker28_below());
@@ -1938,8 +2051,26 @@ impl Sim<'_> {
             let k = if bl { 10.0 } else { 5.0 };
             l74 = k;
             l60 = k;
+        } else if back {
+            // `0x4b3900..0x4b39c3`: gravity off node2's up `u`; when it
+            // points along +z the force loses twice that part.
+            let gy = -(1.0 * self.beach.gravity * self.mass());
+            let u = self.node_rows[1];
+            let q = u[1] * gy;
+            let gp = [0.0 - u[0] * q, gy - u[1] * q, 0.0 - u[2] * q];
+            if gp[2] > 0.0 {
+                f = sub(f, mul(gp, 2.0));
+            }
+            // `0x4b39c7`: the body's mom.z := min(mom.z, 0).
+            let mut mo = self.momentum();
+            if mo[2] > 0.0 {
+                mo[2] = 0.0;
+                wv(&mut self.bd, b::MOMENTUM, mo);
+            }
         } else if state == 0x57 || zone == 7 {
-            note("unported:zone-7 keel");
+            // State 0x11 in zone 7 (`0x4b366b`, LEFTOVER.md 6.3): read in
+            // the account, not checked (no pairs).
+            note("unported:0x11 zone-7 keel");
         } else if bl {
             l74 = 0.22;
             l60 = 0.22;
@@ -1982,16 +2113,36 @@ impl Sim<'_> {
             f = add(f, [0.0, 0.0, 1.0]);
         }
         if self.maneuver() == 7 {
-            note("unported:maneuver-7 force");
+            // `0x4b3bef..0x4b3c33` (RIDER_STEP.md 3, item 9a): the snap
+            // (`0x14`/`0x35`) has no x force, no forward force, and the
+            // body's forward momentum is cut to at most 0.
+            f[0] = 0.0;
+            let mut mo = self.momentum();
+            if 0.0 < mo[2] {
+                mo[2] = 0.0;
+                wv(&mut self.bd, b::MOMENTUM, mo);
+            }
+            if 0.0 < f[2] {
+                f[2] = 0.0;
+            }
         }
         f = add(f, rv(&self.pl, p::EXTRA_FORCE));
         // `0x4b3c40`: after the lip routine acted, no forward force.
         if lip && f[2] > 0.0 {
             f[2] = 0.0;
         }
-        // FUN_004c8d20(1): the stat; `0x668328` is 1.
-        let k = self.f(p::STAT) * 1.0 * self.beach.scale;
-        mul(f, k)
+        mul(f, scale)
+    }
+
+    /// `FUN_004c8d20(1)`: the stat `0x19f8`, with the `0x1574` bonus
+    /// `(1 - 0.85) 0.1` (`0x669f58`, `0x669f60`; as `air/flight.rs` `stat`).
+    /// The cheat flags `0x6e28b7..0x6e28bd` are taken clear (play: clear).
+    fn stat1(&self) -> f32 {
+        let v = self.f(p::STAT);
+        if rb(&self.pl, B1574) != 0 {
+            return v + (1.0 - STAT1_K) * STAT_BONUS;
+        }
+        v
     }
 
     /// The orientation rebuild (`0x4b4323..0x4b4b18`): the lean integral,
@@ -2480,7 +2631,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x57, 0x4e, 0x4c] {
+        for state in [0x4e, 0x4c] {
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);
