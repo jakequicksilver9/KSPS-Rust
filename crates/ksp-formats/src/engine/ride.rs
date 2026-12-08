@@ -847,6 +847,11 @@ impl Sim<'_> {
         // The resets on a mode change, `mode_copy`, and the jump test
         // (takeoff.rs).
         self.prologue_takeoff();
+        // `0x4cfb05`: FUN_004cf440, the trick-request check (face.rs,
+        // FACETRICK.md 2). The return value is ignored: a picked `0x2e` or
+        // `0x5f` runs in the switch below. The `0x47`/request-`0x15` rule
+        // that follows (`0x4cfb0a`, state `0x48`) is deferred.
+        self.cf440();
         // FUN_004cdc80: a grounded rider in zones 7, 0x10, 8, 2, 0xf.
         let zone = self.zone();
         if !self.airborne() && matches!(zone, 7 | 0x10 | 8 | 2 | 0xf) {

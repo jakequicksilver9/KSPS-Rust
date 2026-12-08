@@ -430,35 +430,9 @@ impl Sim<'_> {
         }
     }
 
-    /// `FUN_004cf440`: the trick-request check (only called with `0x1827`
-    /// set). True when it picked a state.
-    fn cf440(&mut self) -> bool {
-        let m2b = self.air_marker(0x2b);
-        let ok = !(self.pos()[2] <= m2b[2])
-            && matches!(self.zone(), 3 | 5 | 0xc | 0xb | 6 | 9 | 0xe | 10 | 0xd);
-        let st = self.state();
-        let ok = ok && !matches!(st, 0x56 | 2);
-        let c = self.u(a::P181C) as i32;
-        if matches!(c, 3 | 4 | 6 | 7 | 8) && st != 2 {
-            wb(&mut self.pl, t::B1827, 0);
-            if ok {
-                wb(&mut self.pl, p::B1913, 1);
-                self.set_u(p::STATE, 0x2e);
-                return true;
-            }
-            wb(&mut self.pl, p::B15D8, 0);
-            return false;
-        }
-        if (9..=0x10).contains(&c) {
-            wb(&mut self.pl, t::B1827, 0);
-            self.set_u(p::STATE, 0x5f);
-            return true;
-        }
-        false
-    }
-
-    /// A take-off marker's point (`TAKEOFF_MARKERS`).
-    fn air_marker(&self, idx: usize) -> V {
+    /// A take-off marker's point (`TAKEOFF_MARKERS`). `FUN_004cf440`
+    /// (`face.rs`, `Sim::cf440`) reads marker `0x2b` through it.
+    pub(in crate::engine) fn air_marker(&self, idx: usize) -> V {
         let m = TAKEOFF_MARKERS
             .iter()
             .find(|m| m.0 == idx)

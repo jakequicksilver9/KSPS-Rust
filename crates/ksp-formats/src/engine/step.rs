@@ -2,6 +2,7 @@
 //! ported so far, and the identity for every other state.
 
 use super::air;
+use super::face;
 use super::fturn;
 use super::jturn;
 use super::leftover;
@@ -131,6 +132,7 @@ pub const FAMILIES: &[Family] = &[
     air::FAMILY,
     trick::FAMILY,
     leftover::FAMILY,
+    face::FAMILY,
 ];
 
 /// Whether `step` runs the ported update from `state`.

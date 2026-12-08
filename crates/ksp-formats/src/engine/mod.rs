@@ -2,6 +2,7 @@
 //! against real frames from the snapshot recorder. No Bevy, no I/O.
 
 pub mod air;
+pub mod face;
 pub mod freerun;
 pub mod fturn;
 pub mod jturn;
