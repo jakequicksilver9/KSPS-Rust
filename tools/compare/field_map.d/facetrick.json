@@ -1,0 +1,47 @@
+[
+ {
+  "region": "player",
+  "offset": 6419,
+  "type": "u8",
+  "name": "face_pick",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "FACETRICK.md 2: FUN_004cf440 sets it to 1 with state 0x2e when it takes a face request 3/4/6/7/8 (0x4cf4cd); the driver FUN_004d6f30 clears it every frame (0x4d6f6b) and the classifier FUN_004cd8c0 clears it after reading it (class 7); 0x4a leaves the stand state while it is set. Measured 1 on the entry frame and 0 after it on every recorded face-trick entry (check_facetrick.py, tools/compare/checks/facetrick, plan7_face_* recordings)."
+ },
+ {
+  "region": "player",
+  "offset": 80,
+  "type": "u32",
+  "name": "face_entry_zone",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "FACETRICK.md 4, 6: the zone 0xdb4 stored by the first pass of the face-trick arms (0x14, 0x17..0x1b, 0x35, 0x38..0x3c) and of 0x5f; read at their exits: when it is not 9 and the zone is now 9, the score event 0x3f (FUN_004f4300). Equal to record N's zone on every recorded entry (check_facetrick.py, groups dispatch and freerun)."
+ },
+ {
+  "region": "player",
+  "offset": 60,
+  "type": "u32",
+  "name": "face_saved_base",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "FACETRICK.md 4: 0x1a and 0x3b store base_state 0x30 here on their first pass (0x4d357b, 0x4d28bf), i.e. 0x2e when entered from a request. Measured 0x2e after every recorded 0x1a/0x3b entry (check_facetrick.py). Other readers and writers not traced."
+ },
+ {
+  "region": "player",
+  "offset": 6504,
+  "type": "vec3",
+  "name": "face_heading",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FACETRICK.md 4: the board node's row 2 (FUN_004d4740: (0,0,1) through *(P+0xd24)+0x4c), stored by the first pass of 0x17..0x1b and 0x38..0x3c (0x4d3246 etc.). While the clip plays, F . P+0xe00 > 0.866 gates the push of 0x17/0x38 (extra force 32 F) and 0x18/0x39 (-21 F + 5 row 2)."
+ },
+ {
+  "region": "player",
+  "offset": 3552,
+  "type": "vec3",
+  "name": "pick_back_axis",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "FACETRICK.md 3: the pick state 0x2e stores minus the board node's row 2 at M+0xa74 (0x4d1ca1..0x4d1cb1, FUN_00406ba0). Readers not traced."
+ }
+]
