@@ -274,19 +274,29 @@ every record of such a file is WRITTEN). `rngpeek.py` (stepping, read-only) prin
 pointer globals and their targets per frame.
 
 Measured:
-- `0x6ed9b8` = 0x1d4bdf4, `0x6edea8` = 0x1d4bdf8 (adjacent dwords, not the same address),
-  the same before and after a restart; targets 0xaacb3785 / 0xf5e70701 unchanged over 40
-  prone frames (captures/compare/live/plan7-face-a3/rngpeek_seb.log). Whether they are one
-  generator was not settled (no draw was seen).
-- SQ,SQ riding up the face (start nose z 0.84..1.0), on the 2nd key-down record:
-  stick neutral -> 0x14 when yaw > pi/2 (10/10), 0x35 when yaw < pi/2 in zone 5/0xb (4/4),
-  0x39 in zone 3 (2/2); Left held -> 0x14 (8) or 0x18 (2: zone 3; yaw 2.854, nose z 0.28);
-  Right held -> 0x35 (9) or 0x39 (1: zone 3). Request 3 in all 36 (neutral in seb_up, seb_up2, tre_up; held in seb_up2, tre_up).
-  That 0x14/0x35 is the snap and the nose-z bound is 0.342 is *inference* (A3).
+- `0x6ed9b8` = 0x1d4bdf4, `0x6edea8` = 0x1d4bdf8 (adjacent dwords, not the same address);
+  targets 0xaacb3785 / 0xf5e70701 unchanged over 40 prone frames of one session
+  (captures/compare/live/plan7-face-a3/rngpeek_seb.log). Whether they are one generator
+  was not settled (no draw was seen).
+- SQ,SQ riding up the face (start nose z 0.84..1.0), request 3 on the 2nd key-down record
+  in all 36 trials (neutral in seb_up, seb_up2, tre_up; held arrow in seb_up2, tre_up).
+  States: neutral 0x14 (10), 0x35 (4), 0x39 (2, zone 3); Left held 0x14 (8), 0x18 (2);
+  Right held 0x35 (9), 0x39 (1, zone 3). The side (0x14.. vs 0x35..) follows FACETRICK's
+  X . e at record N in 36/36 (`check_facetrick`, lane A3). The two Left 0x18 cases are
+  different: one in zone 3, the other in zone 0xb with snap dot 0.319 (A3's figure), the
+  only recorded test of the 0.342 bound. The yaws in the logs come from the record that
+  already shows the face state; a yaw rule (e.g. "0x14 when yaw > pi/2") is *inference*
+  and has a counterexample (seb_up s2: yaw 1.554 at the 1st tap, 0x14). That 0x14/0x35 is
+  the snap is *inference* (A3).
 - An arrow pressed on the same frame as the 2nd tap kills the request (seb_up cc_L/cc_R,
-  12/12): the direction press lands between the two SQ presses in the event ring
-  (TRICK.md 2.1 writes directions before buttons). Hold it from before the first tap.
-- P+0x1574 := 1 does not survive a frame: written after placement and before every step,
-  every following record reads 0 (2560 of 2592; the 32 ones are the start records).
-  Rows 9..0x10 (`row:N`) made no request with it, from lip and up starts (seb_row1574,
-  seb_row1574b). Whether the game clears it before the matcher reads it is not measured.
+  12/12; A3's matcher model gives no request for all 12). Why: *inference* from the
+  matcher model, the direction press lands between the two SQ presses in the event ring
+  (TRICK.md 2.1 writes directions before buttons). Hold the arrow from before the first tap.
+- P+0x1574 := 1 reads 0 on every record after the write: seb_row1574 wrote it only after
+  each placement, seb_row1574b also before every step; 2560 of 2592 records read 0 (the 32
+  ones are the start records). Rows 9..0x10 (`row:N`) made no request in either file, from
+  lip and up starts. *Inference* (L3 review, from the binary): the write probably worked
+  for the matcher, which runs (`0x4cc4de`) before FUN_004f6ae0 (`0x4cc55b`), and only
+  FUN_004f6d80 sets or clears the byte (clear `0x4f6da0`, set `0x4f6ded`; reset
+  `0x4f6ac5`); the likelier block is the unlock test FUN_00561e60 (virtual call `0x4cc4ba`
+  not traced).
