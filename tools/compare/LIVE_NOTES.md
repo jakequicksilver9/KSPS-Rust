@@ -177,8 +177,12 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
 - Spin keys (measured): in 0xb/0xc a spin starts (0x184c 1, 0x1858 0, air_spin +-0.083
   /frame) on the record N or M goes down in that state; a key held over from 0x25 starts
   nothing (6/6), and a fresh press in 0x25 or 0x12 starts nothing. That the arm reads an
-  edge (FUN_004c8ca0) is *inference* from the decomp. In 0xb the type-4 auto-yaw blocks it
-  until cleared: action 0xcb is control 2 (stick x); an arrow held clears 0x1878/0x184c
+  edge (FUN_004c8ca0) is *inference* from the decomp. The type-4 auto-yaw does **not** block
+  it (corrected, LIVE_REQUEST C1): N/M pressed in 0xb with 0x1878 = 1, 0x1858 = 4 start a
+  spin on the key-down record (0x184c 0 -> 1, 0x1858 4 -> 0, 4/4,
+  `spinkeys.py --any-controller`, plan7_spinkeys_seb_bany, 495 records; the earlier
+  "blocked" came from the driver waiting for 0x1878 to clear, so it never pressed).
+  Action 0xcb is control 2 (stick x); an arrow held clears 0x1878/0x184c
   within one frame (`spinkeys.py --cancel-key Left`, plan7_spinkeys_seb_b3 12/12,
   plan7_spinkeys_seb_bl3 4/4); J held 3 frames does not (`--cancel-key j`,
   plan7_spinkeys_seb_bj3: 0x1878 stays 1 until the touchdown, 4/4; the earlier
@@ -192,3 +196,16 @@ Run from that folder in WSL with `KSP_LEASE_OWNER` set; each refuses to overwrit
   0xcc -> 3, 0xcd -> 0xa (J), 0xce/0xcf -> 0xe (F). `bindings.py` needs `PYTHONPATH=..`.
 - Run scripts in WSL via a script file taking one quoted command (`eval "$@"`): `$VAR`
   and loop variables inside it still came through empty; write literal paths.
+
+## Level objects (LIVE_REQUEST C1, FUN_004ab790's list)
+
+`levelobj.py` (read-only): list head `*(0x6e8d60)+0x29c`, linked through `+4`. Sebastian,
+free surf, session clock 826 s (plan7_levelobj_seb_2.log): mgr+0x2a0 (current break) 2,
+mgr+0x2a8 0; 23 entries.
+- 11 entries with obj 0: +0xc 2 (x3, +0x16 1), 1 (x4), 0 (x4) (+0x16 0); +0x15 0, +0x18 0.
+- 11 entries: +0xc -1, +0x15 0, +0x16 1, +0x18 1, vtable 0x62e6c8, obj+0x70 0x20010103 ->
+  vtbl+0xa8 answer 0.
+- 1 entry: +0xc -1, +0x15 0, +0x16 1, +0x18 0, vtable 0x62e6c8, obj+0x70 0x14300 -> answer 1.
+- vtbl+0xa8 = 0x41b020: `8b 41 70 c1 e8 09 24 01 c3` = `mov eax,[ecx+0x70]; shr eax,9;
+  and al,1; ret`: the answer is bit 9 of obj+0x70.
+So no entry passes +0x16 && +0x18 && answer at Sebastian: the collision test tests nothing.

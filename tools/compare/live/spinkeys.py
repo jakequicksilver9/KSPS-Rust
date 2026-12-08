@@ -39,6 +39,8 @@ ap.add_argument("--cancel-j", type=int, default=0,
                      "(the 0xb/0xc arm clears a type-4 controller while action 0xcb, control 2 = "
                      "stick x, is nonzero), then let go")
 ap.add_argument("--cancel-key", default="Left")
+ap.add_argument("--any-controller", action="store_true",
+                help="press whatever 0x1878 holds (do not wait for it to clear)")
 a = ap.parse_args()
 targets = {int(x, 0) for x in a.target.split(",")}
 log = lambda *x: print(*x, flush=True)
@@ -112,7 +114,8 @@ try:
                         continue
                     st, md = common.fld(s, "state"), common.fld(s, "mode")
                     if n > a.jf and press_at is None and td is None:
-                        ok = (st in targets and common.airborne(s) and not b(s, 0x1878))
+                        ok = (st in targets and common.airborne(s)
+                              and (a.any_controller or not b(s, 0x1878)))
                         inside = inside + 1 if ok else 0
                         if ok and inside > after:
                             press_at = n         # the key is down in the next step
