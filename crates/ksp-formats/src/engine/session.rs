@@ -88,6 +88,9 @@ pub struct Session {
     duck_ratio: Option<f32>,
     reseed: Reseed,
     seeds: Vec<u32>,
+    /// The rider step's tables row when it differs from the timeline's
+    /// ([`Session::with_table_row`]); cleared at the next wave start.
+    table_row: Option<usize>,
 }
 
 fn clock_seed() -> u32 {
@@ -366,6 +369,7 @@ impl Session {
             duck_ratio: None,
             reseed,
             seeds: vec![seed],
+            table_row: None,
         };
         // FUN_005bdd00: rw_wave := 0 and the wave start.
         timeline.start(0, None);
@@ -413,6 +417,7 @@ impl Session {
             duck_ratio: None,
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
+            table_row: None,
         })
     }
 
@@ -431,9 +436,19 @@ impl Session {
         write_axes(&self.setups[w], flip, &mut self.rider.raw_player);
     }
 
-    /// The current wave row's tables.
+    /// Runs the rider step on row `row`'s tables while the timeline keeps
+    /// its own row, until the next wave start. For a seed whose wave words
+    /// say one row while the game had another row's tables loaded
+    /// (AIRFIX.md (e): `land.py`'s write-back restores the row word, not
+    /// the tables). Seeding only: play never calls it.
+    pub fn with_table_row(mut self, row: usize) -> Session {
+        self.table_row = Some(row);
+        self
+    }
+
+    /// The current wave row's tables (or [`Session::with_table_row`]'s).
     pub fn setup(&self) -> &WaveSetup {
-        let w = self.timeline.wave as usize;
+        let w = self.table_row.unwrap_or(self.timeline.wave as usize);
         &self.setups[w.min(self.setups.len() - 1)]
     }
 
@@ -497,6 +512,7 @@ impl Session {
     /// `FUN_005bdfd0(1)` from the respawn: the next wave row from clock 0,
     /// the rolls, the reseed after it, the wave build.
     fn next_wave(&mut self, body_x: f32) {
+        self.table_row = None;
         self.timeline.next_wave(Some(body_x));
         let seed = match &mut self.reseed {
             Reseed::Clock => clock_seed(),

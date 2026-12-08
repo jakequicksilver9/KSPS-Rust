@@ -887,16 +887,20 @@ fn flight_time_order_matches_account() {
 /// `wave2` from `plan6_land_seb_jumps` record 0 (S itself, frame 9176) after
 /// checking the rider and the wave words are S's.
 ///
-/// AIRFIX.md (e) asks for each start's row word to be the row the game ran
-/// ([`played_row`]: `plan6_land_seb_sm2b` ran row 2). Not done: the
-/// session takes its tables *and* its timeline row from that one word
-/// (`Timeline::from_wave`, word 8), and S's recorded starts (0, 40) match
-/// no keyframe of row 2 ("timeline: no keyframe gives the recorded starts
-/// 0, 40"). The game ran row 0's timeline words on row 2's tables; a
-/// `Session` cannot be seeded that way yet (a shared-file change).
+/// Also returned: the row whose tables the game ran ([`played_row`],
+/// AIRFIX.md (e): `plan6_land_seb_sm2b` ran row 2 with the row word at
+/// S's 0). The row word stays as recorded: the timeline takes its row from
+/// it (`Timeline::from_wave`, word 8), and S's starts (0, 40) match no
+/// keyframe of row 2. The game ran row 0's timeline on row 2's tables, so
+/// [`run_trial`] seeds the session that way (`Session::with_table_row`).
 #[allow(clippy::type_complexity)]
-fn land_trials(name: &str) -> Option<(String, Vec<Frame>, Vec<(usize, usize, Frame)>)> {
+fn land_trials(name: &str) -> Option<(String, Vec<Frame>, Vec<(usize, usize, Frame)>, usize)> {
     let (beach, v) = load(name)?;
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return None;
+    };
+    let row = played_row(&game, &beach, &v) as usize;
     let sm2 = name.starts_with("plan6_land_seb_sm2");
     let mut starts = vec![0];
     if sm2 {
@@ -921,7 +925,7 @@ fn land_trials(name: &str) -> Option<(String, Vec<Frame>, Vec<(usize, usize, Fra
         }
         out.push((w[0], w[1], f0));
     }
-    Some((beach, v, out))
+    Some((beach, v, out, row))
 }
 
 /// Free-runs one `land.py` trial in a `Session` from its start frame with the
@@ -930,8 +934,9 @@ fn land_trials(name: &str) -> Option<(String, Vec<Frame>, Vec<(usize, usize, Fra
 /// `steer_mode := 2` after record N was taken, its log) the same write is
 /// made on the engine's own rider: the session is re-seeded from its own
 /// rider, wave and controller with `steer_mode` 2.
-fn run_trial(game: &std::path::Path, beach: &str, v: &[Frame], s0: usize, e: usize, f0: &Frame) -> Vec<RiderState> {
-    let mut s = Session::from_frame(game, beach, f0, f0.timers.clone(), 1).unwrap();
+#[allow(clippy::too_many_arguments)]
+fn run_trial(game: &std::path::Path, beach: &str, v: &[Frame], s0: usize, e: usize, f0: &Frame, row: usize) -> Vec<RiderState> {
+    let mut s = Session::from_frame(game, beach, f0, f0.timers.clone(), 1).unwrap().with_table_row(row);
     let mut eng = vec![s.rider().clone()];
     for i in s0 + 1..e {
         if v[i].flags & 8 != 0 {
@@ -940,7 +945,7 @@ fn run_trial(game: &std::path::Path, beach: &str, v: &[Frame], s0: usize, e: usi
             put_u(&mut f.rider, 0xd14, 2);
             f.wave = s.wave().clone();
             let t = s.timers().map(|t| t.to_vec());
-            s = Session::from_frame(game, beach, &f, t, 1).unwrap();
+            s = Session::from_frame(game, beach, &f, t, 1).unwrap().with_table_row(row);
         }
         s.tick(v[i].inputs.clone());
         eng.push(s.rider().clone());
@@ -965,21 +970,22 @@ fn air_landing_clean_in_play() {
     };
     // `(recording, trials at least, touchdown record tolerance)`.
     // `plan6_land_seb_sm2b`: the slide launches (Review Focus 1, plan 7).
-    // Its starts run in S's `wave2` (see `land_trials`), not the one the game
-    // ran: the free run is off by 0.023 in position from the first step
-    // (exact on every `jumps` start), and touches down one record early.
+    // Its starts run in S's `wave2` on the played row's tables (see
+    // `land_trials`): every touchdown lands on the recorded record. On the
+    // recorded row word (row 0's tables) it touched down one record early
+    // (AIRFIX.md (e)).
     for (name, min, tol) in [
         ("plan6_land_seb_jumps12.snap", 20, 0),
         ("plan6_land_seb_jumps.snap", 20, 0),
-        ("plan6_land_seb_sm2b.snap", 6, 1),
+        ("plan6_land_seb_sm2b.snap", 6, 0),
     ] {
-        let Some((beach, v, trials)) = land_trials(name) else {
+        let Some((beach, v, trials, row)) = land_trials(name) else {
             return;
         };
         let mut n = 0;
         for (s0, e, f0) in trials {
             let rec: Vec<RiderState> = v[s0..e].iter().map(|f| f.rider.clone()).collect();
-            let eng = run_trial(&game, &beach, &v, s0, e, &f0);
+            let eng = run_trial(&game, &beach, &v, s0, e, &f0, row);
             let at = format!("{name} trial at record {s0}");
             let tr = first_touchdown(&rec).unwrap_or_else(|| panic!("{at}: no recorded touchdown"));
             let te = first_touchdown(&eng).unwrap_or_else(|| panic!("{at}: the engine never touched down"));
@@ -1055,7 +1061,7 @@ fn slide_launch_sets_landing_ref() {
         crate::engine::testdata::skip("no game install");
         return;
     };
-    let Some((beach, v, trials)) = land_trials("plan6_land_seb_sm2b.snap") else {
+    let Some((beach, v, trials, row)) = land_trials("plan6_land_seb_sm2b.snap") else {
         return;
     };
     let put_v = |r: &mut RiderState, o: usize, x: [f32; 3]| {
@@ -1071,7 +1077,7 @@ fn slide_launch_sets_landing_ref() {
         put_v(&mut f0.rider, 0x1934, axis);
         put_v(&mut f0.rider, 0xdc8, [0.0, 0.0, 1.0]);
         let rec: Vec<RiderState> = v[s0..e].iter().map(|f| f.rider.clone()).collect();
-        let eng = run_trial(&game, &beach, &v, s0, e, &f0);
+        let eng = run_trial(&game, &beach, &v, s0, e, &f0, row);
         let k = (1..eng.len())
             .find(|&k| u32_at(&eng[k].raw_player, 0x30) == 0x25 && u32_at(&eng[k - 1].raw_player, 0x30) != 0x25)
             .unwrap_or_else(|| panic!("{at}: no launch"));
@@ -1082,8 +1088,8 @@ fn slide_launch_sets_landing_ref() {
         assert_eq!(v3(&eng[k].raw_player, 0xdc8), axis, "{at}: landing_ref_dir after the launch");
         let tr = first_touchdown(&rec).unwrap_or_else(|| panic!("{at}: no recorded touchdown"));
         let te = first_touchdown(&eng).unwrap_or_else(|| panic!("{at}: the engine never touched down"));
-        // One record early: S's `wave2` (see `air_landing_clean_in_play`).
-        assert!(te.0.abs_diff(tr.0) <= 1, "{at}: touchdown {te:?} vs recorded {tr:?}");
+        // On the played row's tables (AIRFIX.md (e)): the recorded record.
+        assert!(te.0.abs_diff(tr.0) <= 0, "{at}: touchdown {te:?} vs recorded {tr:?}");
         eprintln!("{at}: launch {k}, touchdown {te:?} (recorded {tr:?})");
         n += 1;
     }
