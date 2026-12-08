@@ -279,9 +279,9 @@ Measured:
   prone frames (captures/compare/live/plan7-face-a3/rngpeek_seb.log). Whether they are one
   generator was not settled (no draw was seen).
 - SQ,SQ riding up the face (start nose z 0.84..1.0), on the 2nd key-down record:
-  stick neutral -> 0x14 when yaw > pi/2 (9/9), 0x35 when yaw < pi/2 in zone 5/0xb (4/4),
-  0x39 in zone 3 (2/2); Left held -> 0x14 (9) or 0x18 (2: zone 3; yaw 2.854, nose z 0.28);
-  Right held -> 0x35 (9) or 0x39 (1: zone 3). Request 3 in all 36 (seb_up2, tre_up).
+  stick neutral -> 0x14 when yaw > pi/2 (10/10), 0x35 when yaw < pi/2 in zone 5/0xb (4/4),
+  0x39 in zone 3 (2/2); Left held -> 0x14 (8) or 0x18 (2: zone 3; yaw 2.854, nose z 0.28);
+  Right held -> 0x35 (9) or 0x39 (1: zone 3). Request 3 in all 36 (neutral in seb_up, seb_up2, tre_up; held in seb_up2, tre_up).
   That 0x14/0x35 is the snap and the nose-z bound is 0.342 is *inference* (A3).
 - An arrow pressed on the same frame as the 2nd tap kills the request (seb_up cc_L/cc_R,
   12/12): the direction press lands between the two SQ presses in the event ring
