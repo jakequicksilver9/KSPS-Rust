@@ -213,3 +213,53 @@ mgr+0x2a8 0; 23 entries.
 - vtbl+0xa8 = 0x41b020: `8b 41 70 c1 e8 09 24 01 c3` = `mov eax,[ecx+0x70]; shr eax,9;
   and al,1; ret`: the answer is bit 9 of obj+0x70.
 So no entry passes +0x16 && +0x18 && answer at Sebastian: the collision test tests nothing.
+
+## Face and lip tricks (plan 7, task 14, L2)
+
+Drivers: `face.py --out T [--kinds lip,away] [--inputs ...] [--away-fail] [--marker-z Z]`
+hunts riding starts (feedback steer, not recorded; "lip" = zone 5/0xb, "away" = any
+other zone), then per start and input: start written back, 2 stops idle, the keys
+(tap 3 frames; double = tap, gap 4/8/12 frames by start index, tap), idle to 80 stops.
+An input `row:N` presses trick row N's own keys, read from the installed game's
+TRICKDATA.DAT at run time (nothing of the table is in the driver).
+`--marker-z` writes f32 `0x9527d8` (marker 0x2b z, FUN_004cf440's height bound) live and
+restores it. `facesum.py F.log...` (offline) prints per input: start zone, lip test,
+key-down records, `0x181c` requests, non-riding states. Keys: c SQUARE, f TRIANGLE,
+g CIRCLE, j CROSS (TRICK.md 2.1). Files `captures/compare/plan7_face_*` (3 starts x 23
+inputs per file, 5589 records, 205 MB; keep files under 250 MB: a record is ~36.7 KB).
+
+Measured (logs of plan7_face_{seb,tre}_{lip,away}, tre_highmarker; offsets are records
+after the start record):
+- A face trick starts on the record the second key goes down, in mode 2, from 0x4a/0x1c/
+  0x3d/0x32. Request id -> state (two sets): SQ,SQ 3 -> 0x18 / 0x39; TRI,TRI 4 -> 0x17 /
+  0x38; CIR,CIR 6 -> 0x19 / 0x3a; SQ then TRI (or both in one frame) 7 -> 0x1a / 0x3b;
+  TRI then SQ 8 -> 0x1b / 0x3c. On that record `0x181c` = `0x1814` := id, `0x15d8` := 1,
+  `0x1913` := 1 (back to 0 the next record), in all 66 entries.
+- `0x1827` reads 0 on every face-entry record; it does go 0 -> 1 on 15 records, all in D,D
+  trials (request 0x15). That the face path sets it and clears it within the frame is from
+  the binary (FUN_004c8e40 sets it; FUN_004cf440 clears it at `0x4cf4c5` and stores
+  `0x1913` := 1 and state 0x2e at `0x4cf4cd`/`0x4cf4d4`), not from the recordings; 0x2e
+  was never recorded.
+- Exits within 80 records (4 files): 0x18 -> 0x43 (4), 0x39 -> 0x43 (8), 0x38 -> 0x42 (1),
+  0x19 -> 0x44 (3), 0x3a -> 0x44 (8), 0x1b / 0x3c -> 0x46 (3 / 3), and -> 0x24 from 0x19,
+  0x1a, 0x1b (Tre away s2, +54 / +28 / +32). No exit within 80 records: 0x17 (4 of 4
+  entries), 0x38 (2 of 3), 0x1a (6 of 7), 0x3b (17 of 17). `0x1814` := -1 and `0x15d8` := 0
+  on the 0x42/0x43/0x44/0x46 records.
+- Which set (0x17..0x1b or 0x38..0x3c) is entered is not a function of the start: from
+  the same start (Seb lip s1) SQ+TRI in one frame (+3) gave 0x3b and SQ then TRI (+14)
+  gave 0x1a. The set is chosen in the frame (by the 0x2e arm, per the binary; A3 reads it).
+- Every ridden start passed FUN_004cf440's test (zones 3,6,9,0xb,0xe; body z = f32
+  body+0x28 above marker z: Seb -1.272, Tre -8.563), "away" (zone 0xe, z -3.5..2) as much
+  as "lip". With `--marker-z 30` (test fails), 42 trials: the face pairs set `0x181c` := id
+  and no face-trick state was entered; `0x1814`, `0x15d8`, `0x1913` were not written on the
+  face path. Other paths still ran: 0xe after TRI taps (`0x1814` := 0x40, 8 trials),
+  0x47/0x48 on D,D, and 0x54 (`0x181c` := -1) from the zone-9 start.
+- Single taps of SQ/CIR, and Up/Left/Right + SQ/CIR/TRI request nothing. Down + a button
+  entered 0x47 in 18 of 36 trials (Seb lip 3/9, Seb away 6/9, Tre lip 0/9, Tre away 9/9).
+  The three-tap direction-and-button sequences tried made no request in any trial. D,D
+  requests 0x15 (the duck dive's id; 0x47 -> 0x48 when in 0x47).
+- TRI taps: the release often passes the F-release jump test (0xe on key-down + 3), which
+  flushes the matcher; then TRI,TRI and TRI then SQ start nothing (start-dependent).
+- X (J) single or double: 0x23 -> 0x25 -> 0xc -> 0x11 (jump); no request.
+- Sebastian never gave a riding start below the marker (seb_below.snap: header, 0 records,
+  hunt with --z-target -6 --away-fail).
