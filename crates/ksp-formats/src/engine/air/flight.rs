@@ -580,7 +580,11 @@ impl Sim<'_> {
         if k == 0.0 {
             return 0.0;
         }
-        (-1.0 / k) * (1.0 / m) * self.momentum()[1]
+        // `((1/m) mom_y) (-1/k)`, each product rounded to f32 (the x87 at
+        // 24-bit precision; LEFTOVER.md errata, lane B). AIR.md 5 writes
+        // `(-1/k)(1/m) mom_y`; the 137 recorded launches do not tell the
+        // two apart (`flight_time_order_matches_account`).
+        (1.0 / m) * self.momentum()[1] * (-1.0 / k)
     }
 
     pub(in crate::engine) fn air_launch(&mut self) {

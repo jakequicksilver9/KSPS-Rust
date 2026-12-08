@@ -816,6 +816,64 @@ fn airfix_e_matches_account() {
     }
 }
 
+/// LEFTOVER.md errata (lane B): the launch's flight time `FUN_004b5e80`
+/// is `((1/m) mom_y) (-1/k)`, each product rounded to f32 (the game's
+/// 24-bit precision: it stores 0.12499999 where the other order or an f64
+/// chain gives 0.125). One step from record N into each first `0x12` pass
+/// (World `oracle` = record N+1, ORACLE-FED only for the step's clip-end
+/// reads): the engine's `air_time_est` `P+0xd70` (2 T) is the record's to
+/// the bit. AIR.md 5 writes the other order (`-1/k * (1/m) * mom_y`);
+/// the order here is lane B's (LEFTOVER.md errata), taken on its word.
+#[test]
+fn flight_time_order_matches_account() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let (mut n_all, mut same) = (0, 0);
+    let mut bad = Vec::new();
+    // Over every recording in `snap/` and every `plan6_*` (137 launches)
+    // both orders are bit-equal to the record: no recorded launch tells
+    // them apart. Two files are read here (19 launches).
+    for name in ["coverage_wavehouse_1.snap", "plan6_land_seb_jumps.snap"] {
+        let Some((beach, v)) = load(name) else {
+            return;
+        };
+        let mut setups: BTreeMap<u32, Option<WaveSetup>> = BTreeMap::new();
+        for i in 1..v.len() {
+            let (a, b) = (&v[i - 1], &v[i]);
+            if b.rider.state != 0x12 || a.rider.state == 0x12 || !consecutive(a, b) {
+                continue;
+            }
+            let rw = u32_at(&b.wave.raw, 32);
+            let Some(setup) = setups.entry(rw).or_insert_with(|| WaveSetup::load(&game, &beach, rw).ok()).as_ref() else {
+                continue;
+            };
+            let w = World {
+                setup: Some(setup),
+                wave: &b.wave,
+                oracle: Some(&b.rider),
+                prev_buttons: a.inputs.buttons,
+                prev_wave: Some(&a.wave),
+                timers: a.timers.as_deref(),
+            };
+            let n = step(&a.rider, &b.inputs, b.h, &w);
+            if n.state != 0x12 {
+                continue;
+            }
+            n_all += 1;
+            let (e, r) = (u32_at(&n.raw_player, 0xd70), u32_at(&b.rider.raw_player, 0xd70));
+            if e == r {
+                same += 1;
+            } else {
+                bad.push(format!("{name} record {i}: {} vs {}", f32::from_bits(e), f32::from_bits(r)));
+            }
+        }
+    }
+    eprintln!("launches {n_all}, air_time_est bit-equal {same}; {:?}", &bad[..bad.len().min(10)]);
+    assert!(n_all >= 19 && same == n_all, "{same} of {n_all}: {:?}", &bad[..bad.len().min(10)]);
+}
+
 /// The trials of a `land.py` recording (plan 6): `(start, end, start
 /// frame)`. Each trial begins with the start S written back (a WRITTEN
 /// record). `plan6_land_seb_sm2b` (the slide launches: `steer_mode := 2`
