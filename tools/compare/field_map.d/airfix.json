@@ -1,0 +1,11 @@
+[
+ {
+  "region": "player",
+  "offset": 6272,
+  "type": "vec3",
+  "name": "spin_axis",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "AIRFIX.md (b): o+0x34..0x3c of the rotation object at P+0x184c. FUN_004c8070's prologue (0x4c8073..0x4c8097) sets it to the zero vector 0x6e9768 (static init 0x4a9ea0) on every call; the set-ups then write sign x up (types 0..3) or sign x node2 row 1 (type 4); the type-4 early return (v.z < 0, 0x4c81cf) and a == 0 (0x4c80b1) leave it zero. Nothing in the image reads it (no +0x1880 operand in the export; FUN_004c7e90 does not read o+0x34); callers discard the returned copy. One step into each first 0x12 pass (check_airfix.py, airfix axis): 111/111 auto-yaw starts equal; 5/5 passes the game zeroed differ in the engine, which skips the prologue."
+ }
+]
