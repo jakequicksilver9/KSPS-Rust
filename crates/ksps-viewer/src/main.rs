@@ -2663,7 +2663,12 @@ fn spawn_viewpoint(
     // depth precision usable across that range.
     let far = (reach_to.max(reach) * 2.5).max(100.0);
     let projection = Projection::Perspective(PerspectiveProjection {
-        near: (far / 20_000.0).max(0.02),
+        // The near plane is small and fixed. It used to scale with `far`
+        // (about 1.5 units on a beach), and the chase camera sits closer
+        // than that to the water when paddling, so the water under the
+        // bottom of the frame was clipped and the sea floor showed through.
+        // Bevy's depth is reversed-Z float, so a small near costs no range.
+        near: 0.02,
         far,
         // The engine's own field of view: `DAT_0067bc94` times a right angle,
         // and that global is 0.8, so 72 degrees. `FUN_00514110` writes it on

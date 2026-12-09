@@ -1361,9 +1361,10 @@ fn warped_mesh(
     }
     let _ = scale;
 
-    let mut indices = Vec::with_capacity((WARP_COLUMNS - 1) * (nz - 1) * 6);
+    let (ncol, nz) = crate::engine_mode::pad_to_open_water(&mut positions, &mut colors, WARP_COLUMNS, nz);
+    let mut indices = Vec::with_capacity((ncol - 1) * (nz - 1) * 6);
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
-    for ix in 0..WARP_COLUMNS - 1 {
+    for ix in 0..ncol - 1 {
         for iz in 0..nz - 1 {
             let (a, b, c, d) = (
                 vid(ix, iz),
@@ -1375,7 +1376,7 @@ fn warped_mesh(
         }
     }
 
-    let normals = warp_normals(&positions, WARP_COLUMNS, nz);
+    let normals = warp_normals(&positions, ncol, nz);
     // World-unit texture coordinates, as in `engine_surface`: the warp moves
     // columns about, so index-space coordinates would stretch the water
     // exactly where the wave is steepest and the stretch would show most.

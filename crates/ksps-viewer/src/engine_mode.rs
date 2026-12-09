@@ -648,6 +648,48 @@ fn draw_wave(
     }
 }
 
+/// How far the water skirt runs past the wave's grid, in world units.
+const OPEN_WATER: f32 = 4000.0;
+
+/// Surround the wave's grid (`nx` columns of `nz` vertices, column-major)
+/// with a skirt one cell wide on every side, running out to `OPEN_WATER`
+/// at the height of the edge it grows from, so the water never ends short of
+/// the camera and the sea floor cannot show past it. The skirt's colour is
+/// the edge's with the foam taken out. Returns the new `(nx, nz)`.
+pub fn pad_to_open_water(
+    positions: &mut Vec<[f32; 3]>,
+    colors: &mut Vec<[f32; 4]>,
+    nx: usize,
+    nz: usize,
+) -> (usize, usize) {
+    let (px, pz) = (nx + 2, nz + 2);
+    let mut np = Vec::with_capacity(px * pz);
+    let mut nc = Vec::with_capacity(px * pz);
+    for ix in 0..px {
+        let sx = ix.clamp(1, nx) - 1;
+        for iz in 0..pz {
+            let sz = iz.clamp(1, nz) - 1;
+            let mut p = positions[sx * nz + sz];
+            let mut c = colors[sx * nz + sz];
+            let (ex, ez) = (ix == 0 || ix == px - 1, iz == 0 || iz == pz - 1);
+            if ex {
+                p[0] += if ix == 0 { -OPEN_WATER } else { OPEN_WATER };
+            }
+            if ez {
+                p[2] += if iz == 0 { -OPEN_WATER } else { OPEN_WATER };
+            }
+            if ex || ez {
+                c = crate::look::water::vertex_color([1.0; 3], p[1], 0.0);
+            }
+            np.push(p);
+            nc.push(c);
+        }
+    }
+    *positions = np;
+    *colors = nc;
+    (px, pz)
+}
+
 /// The engine's surface as a mesh: the same attributes as the old warped
 /// view (position, normal, uv, colour with the foam weight in alpha,
 /// tangents), so the water material draws it the same way.
@@ -690,9 +732,11 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
             colors.push(crate::look::water::vertex_color(tint, y, k));
         }
     }
+    let (mut positions, mut colors) = (positions, colors);
+    let (ncol, nz) = pad_to_open_water(&mut positions, &mut colors, COLUMNS, nz);
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
-    let mut indices = Vec::with_capacity((COLUMNS - 1) * (nz - 1) * 6);
-    for ix in 0..COLUMNS - 1 {
+    let mut indices = Vec::with_capacity((ncol - 1) * (nz - 1) * 6);
+    for ix in 0..ncol - 1 {
         for iz in 0..nz - 1 {
             let (a, b, c, d) = (
                 vid(ix, iz),
@@ -705,9 +749,9 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
     }
     let at = |ix: usize, iz: usize| Vec3::from(positions[ix * nz + iz]);
     let mut normals = Vec::with_capacity(positions.len());
-    for ix in 0..COLUMNS {
+    for ix in 0..ncol {
         for iz in 0..nz {
-            let dx = at((ix + 1).min(COLUMNS - 1), iz) - at(ix.saturating_sub(1), iz);
+            let dx = at((ix + 1).min(ncol - 1), iz) - at(ix.saturating_sub(1), iz);
             let dz = at(ix, (iz + 1).min(nz - 1)) - at(ix, iz.saturating_sub(1));
             normals.push(dz.cross(dx).try_normalize().unwrap_or(Vec3::Y).to_array());
         }
@@ -1373,17 +1417,20 @@ mod tests {
             panic!("no positions");
         };
         let nz = (setup.rows - 1) * ROW_SUBDIV + 1;
-        assert_eq!(p.len(), COLUMNS * nz);
+        // The grid sits inside a one-cell skirt of open water.
+        let pnz = nz + 2;
+        assert_eq!(p.len(), (COLUMNS + 2) * pnz);
         assert!(p.iter().flatten().all(|v| v.is_finite()));
+        assert!(p[0][0] < -1000.0 && p[p.len() - 1][0] > 1000.0);
         // Each vertex is the ported cross-section at the ported line.
         let g = Globals::from_wave(setup, s.wave());
         for ix in [0, COLUMNS / 3, COLUMNS - 1] {
-            let x = p[ix * nz][0];
+            let x = p[(ix + 1) * pnz + 1][0];
             let line = surface::breaking_line(setup, &g, x);
             let sec = surface::cross_section(setup, &g, x, line);
             for iz in [0, nz / 2, nz - 1] {
                 let (y, z) = surface::section_point(setup, &sec, iz as f32 / ROW_SUBDIV as f32);
-                assert_eq!(p[ix * nz + iz], [x, y, z]);
+                assert_eq!(p[(ix + 1) * pnz + iz + 1], [x, y, z]);
             }
         }
     }
