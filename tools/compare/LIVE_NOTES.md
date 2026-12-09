@@ -29,6 +29,15 @@ Restart, then drive the menus: `WINEPREFIX=/root/kspswine wineserver -k`,
 starts on Sebastian: `"Right"` -> INDOOR (Wave House), `"Right Right"` -> TRESTLES.
 A restart also undoes every live write.
 
+All beaches unlocked (cheat, 2026-12-08; in memory, and saved as career slot `J`):
+22 beaches, and the map cursor starts where it was last left, so key counts are not
+beaches. Use `--to-freesurf --beach NAME` (finds the highlight ring on screen; names
+in `MAP_SPOTS`). From a running session it goes pause menu -> BEACH SELECT (checked
+row by row, never RETURN TO BOAT) -> map -> loads directly, no board select, no
+restart. Session rows checked: Sebastian 9, Bells 1, Trestles 11, Wave House 12.
+Menu pitfalls: NEW CAREER then G clears the running career; SAVE needs a career
+with a surfer chosen; J types a letter on the save-name screen (Return confirms).
+
 ## Shell pitfall
 
 `wsl.exe -d Ubuntu -- bash -c '...'` from Git Bash: shell variables set inside
