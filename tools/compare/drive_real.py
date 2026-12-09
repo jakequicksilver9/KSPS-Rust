@@ -359,6 +359,9 @@ def main():
     ap.add_argument("--to-freesurf", action="store_true")
     ap.add_argument("--beach-keys", default="",
                     help="--to-freesurf: keys to tap on the beach map before J, e.g. 'Right Right'")
+    ap.add_argument("--beach", default="",
+                    help="--to-freesurf: tap Right on the beach map until NAME is highlighted "
+                         "(map names, see MAP_SPOTS; e.g. Sebastian, Bells, Trestles, 'Wave House')")
     ap.add_argument("--snapdir", default=None, help="save a frame after each step")
     ap.add_argument("--seconds", type=float, default=60, help="ride: how long")
     ap.add_argument("--seed", type=int, default=1, help="ride: steering schedule seed")
@@ -757,6 +760,16 @@ def to_freesurf(disp, a):
         time.sleep(0.3)
         return m.f32(G_CLOCK) != c
 
+    def in_ride():
+        """A session is running (any rider state; demos excluded)."""
+        game = m.u32(G_GAME)
+        pl = m.u32(game + 0x140) if game else 0
+        if not pl or m.u32(REPLAY_MODE) == 2:
+            return False
+        c = m.f32(G_CLOCK)
+        time.sleep(0.3)
+        return m.f32(G_CLOCK) != c
+
     def step(key, want, timeout=8.0, tries=4):
         """Press key until screen() == want (a name, or a callable)."""
         ok = want if callable(want) else (lambda: screen(disp) == want)
@@ -774,9 +787,14 @@ def to_freesurf(disp, a):
                                                else "?"))
         return None
 
-    if riding():
-        say("already in a session")
-        return done()
+    if riding() or (getattr(a, "beach", "") and in_ride()):
+        if not getattr(a, "beach", ""):
+            say("already in a session")
+            return done()
+        say("in a session: pause menu -> BEACH SELECT")
+        err = pause_to_beach_select(disp, inj, hold, say)
+        if err:
+            return err
     where = screen(disp)
     if where not in ("surfer", "beach"):
         # 1. To the boat: Return until a hint bar shows and no demo plays.
@@ -806,13 +824,173 @@ def to_freesurf(disp, a):
         say("beach select: %s" % k)
         inj.tap(k, hold)
         time.sleep(1.5)
+    if getattr(a, "beach", ""):
+        err = pick_beach(disp, inj, hold, a.beach, say)
+        if err:
+            return err
     say("beach select: J on the highlighted beach")
-    if not step("j", "menu"):
+    # The pause menu's BEACH SELECT loads the beach straight away (no board select).
+    if not step("j", lambda: screen(disp) == "menu" or riding(), timeout=90, tries=2):
         return "board select did not appear"
+    if riding():
+        return done()
     say("board select: J")
     if not step("j", riding, timeout=90, tries=2):
         return "no rider after loading"
     return done()
+
+
+# The beach map's highlight ring (bright green) sits on the beach's dot; its
+# centre in the 640x480 frame names the spot: first as the boat's map draws it
+# (FREESURF -> surfer select -> map), then as the pause menu's BEACH SELECT
+# draws it (a larger map; same order). Spots shared by several beaches
+# list them in the order Right visits them. Measured on the unlocked profile
+# (all 22 beaches), where Right cycles: Mundaka Cloudy, J-Bay, G-Land, G-Land
+# Cloudy, Currens Point, Wave House, Bells, Bells Night, Kirra Dusk, Kirra,
+# Pipeline, Jaws, Teahupoo, Teahupoo B.C., Teahupoo Evening, Cortez Bank,
+# Mavericks, Trestles, Sebastian, Cosmos, Antarctica, Mundaka. The map cursor
+# starts where it was last left, so a fixed key count is not a beach.
+MAP_SPOTS = [
+    ((313, 112), (312, 134), ["MUNDAKA", "MUNDAKA CLOUDY"]),
+    ((363, 305), (360, 322), ["J-BAY"]),
+    ((521, 242), (514, 261), ["G-LAND", "G-LAND CLOUDY"]),
+    ((557, 132), (549, 154), ["CURRENS POINT"]),
+    ((564, 117), (555, 138), ["WAVE HOUSE"]),
+    ((567, 317), (559, 333), ["BELLS", "BELLS NIGHT"]),
+    ((584, 292), (575, 308), ["KIRRA DUSK", "KIRRA"]),
+    ((46, 163), (52, 184), ["PIPELINE"]),
+    ((58, 172), (63, 193), ["JAWS"]),
+    ((66, 265), (72, 282), ["TEAHUPOO", "TEAHUPOO B.C.", "TEAHUPOO EVENING"]),
+    ((106, 143), (111, 164), ["CORTEZ BANK"]),
+    ((114, 128), (118, 150), ["MAVERICKS"]),
+    ((123, 142), (128, 163), ["TRESTLES"]),
+    ((183, 151), (185, 172), ["SEBASTIAN"]),
+    ((201, 156), (203, 176), ["COSMOS"]),
+    ((210, 386), (212, 393), ["ANTARCTICA"]),
+]
+
+
+def ring_spot(disp):
+    """Index into MAP_SPOTS of the highlight ring on the beach map, or None."""
+    rgb, w, h = disp.grab_rgb(disp.find(DESKTOP))
+    if not rgb or w < 640 or h < 400:
+        return None
+    sx = sy = n = 0
+    for y in range(0, 400):
+        row = y * w * 3
+        for x in range(0, 640):
+            o = row + 3 * x
+            r, g, b = rgb[o], rgb[o + 1], rgb[o + 2]
+            if g > 180 and r < 120 and b < 120:
+                sx += x
+                sy += y
+                n += 1
+    if n < 60:
+        return None
+    cx, cy = sx / n, sy / n
+    d, i = min(((cx - x) ** 2 + (cy - y) ** 2, i)
+               for i, (boat, pause, _) in enumerate(MAP_SPOTS) for x, y in (boat, pause))
+    return i if d <= 25 else None
+
+
+# Pause menu rows (640x480 frame, text centre y); the highlighted row is drawn yellow.
+PAUSE_ROWS = ["CONTINUE", "RETRY", "OPTIONS", "TRICK BOOK", "BEACH SELECT", "RETURN TO BOAT"]
+PAUSE_ROW_Y = [168, 197, 225, 253, 281, 309]
+
+
+def pause_row(disp):
+    """Index into PAUSE_ROWS of the highlighted pause-menu row, or None."""
+    rgb, w, h = disp.grab_rgb(disp.find(DESKTOP))
+    if not rgb or w < 640 or h < 400:
+        return None
+    best, row = 0, None
+    for i, yc in enumerate(PAUSE_ROW_Y):
+        n = 0
+        for y in range(yc - 6, yc + 7, 2):
+            for x in range(200, 440, 2):
+                o = (y * w + x) * 3
+                r, g, b = rgb[o], rgb[o + 1], rgb[o + 2]
+                if r > 190 and 120 < g < 200 and b < 90:
+                    n += 1
+        if n > best:
+            best, row = n, i
+    return row if best >= 15 else None
+
+
+def pause_to_beach_select(disp, inj, hold, say):
+    """In a ride: Escape opens the pause menu; move the highlight to BEACH SELECT
+    (checked on screen after every tap, so a dropped tap cannot land on RETURN
+    TO BOAT, which once hung the game) and J. Returns None, or an error string."""
+    target = PAUSE_ROWS.index("BEACH SELECT")
+    row = None
+    for _ in range(4):
+        inj.tap("Escape", hold)
+        if wait_until(lambda: pause_row(disp) is not None, 4.0, poll=0.3):
+            time.sleep(1.0)
+            row = pause_row(disp)
+            break
+    if row is None:
+        return "pause menu did not appear"
+    for _ in range(12):
+        if row == target:
+            break
+        inj.tap("Down" if row < target else "Up", hold)
+        time.sleep(1.0)
+        row = pause_row(disp)
+        if row is None:
+            return "pause menu highlight lost"
+    else:
+        return "could not reach BEACH SELECT in the pause menu"
+    say("pause menu: J on BEACH SELECT")
+    inj.tap("j", hold)
+    if not wait_until(lambda: screen(disp) == "beach", 15.0, poll=0.5):
+        return "beach map did not appear after BEACH SELECT"
+    time.sleep(1.5)
+    return None
+
+
+def pick_beach(disp, inj, hold, name, say):
+    """On the beach map, tap Right until `name` (a MAP_SPOTS name) is highlighted.
+    Arrive at its spot from another spot, then tap Right once per beach listed
+    before it at that spot. Returns None, or an error string."""
+    want = name.strip().upper()
+    spot = [i for i, (_, _, names) in enumerate(MAP_SPOTS) if want in names]
+    if not spot:
+        return "unknown beach %r (MAP_SPOTS names: %s)" % (
+            name, ", ".join(n for _, _, ns in MAP_SPOTS for n in ns))
+    spot = spot[0]
+    extra = MAP_SPOTS[spot][2].index(want)
+
+    def tap_right():
+        inj.tap("Right", hold)
+        time.sleep(1.5)
+        return ring_spot(disp)
+
+    cur = None
+    for _ in range(20):              # the ring is drawn a moment after the map
+        cur = ring_spot(disp)
+        if cur is not None:
+            break
+        time.sleep(0.5)
+    if cur is None:
+        return "no highlight ring found on the beach map"
+    left_target = cur != spot       # on the spot already: which beach is unknown
+    for _ in range(60):
+        if cur == spot and left_target:
+            break
+        cur = tap_right()
+        if cur is None:
+            return "highlight ring lost on the beach map"
+        if cur != spot:
+            left_target = True
+    else:
+        return "never reached %s on the beach map" % want
+    for _ in range(extra):
+        cur = tap_right()
+        if cur != spot:
+            return "%s: fewer beaches at its spot than MAP_SPOTS lists" % want
+    say("beach select: %s highlighted" % want)
+    return None
 
 
 BEACH_ROWS = [

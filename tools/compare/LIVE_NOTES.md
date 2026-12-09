@@ -29,6 +29,15 @@ Restart, then drive the menus: `WINEPREFIX=/root/kspswine wineserver -k`,
 starts on Sebastian: `"Right"` -> INDOOR (Wave House), `"Right Right"` -> TRESTLES.
 A restart also undoes every live write.
 
+All beaches unlocked (cheat, 2026-12-08; in memory, and saved as career slot `J`):
+22 beaches, and the map cursor starts where it was last left, so key counts are not
+beaches. Use `--to-freesurf --beach NAME` (finds the highlight ring on screen; names
+in `MAP_SPOTS`). From a running session it goes pause menu -> BEACH SELECT (checked
+row by row, never RETURN TO BOAT) -> map -> loads directly, no board select, no
+restart. Session rows checked: Sebastian 9, Bells 1, Trestles 11, Wave House 12.
+Menu pitfalls: NEW CAREER then G clears the running career; SAVE needs a career
+with a surfer chosen; J types a letter on the save-name screen (Return confirms).
+
 ## Shell pitfall
 
 `wsl.exe -d Ubuntu -- bash -c '...'` from Git Bash: shell variables set inside
@@ -300,3 +309,8 @@ Measured:
   FUN_004f6d80 sets or clears the byte (clear `0x4f6da0`, set `0x4f6ded`; reset
   `0x4f6ac5`); the likelier block is the unlock test FUN_00561e60 (virtual call `0x4cc4ba`
   not traced).
+
+**Never start `drive_real.py ride` while the game is paused** (2026-12-09). Ride
+reads state 4 and holds Up, which moves the pause highlight to RETURN TO BOAT,
+and its clock-stall J taps then confirm it and walk the boat menus. Unpause
+(and check the clock is running) first; stop ride the moment the clock stalls.
