@@ -43,10 +43,12 @@
 ### Task 3 (V1): Water colour and lighting
 **Kind:** viewer  **Needs:** V0, L0
 - [ ] Find why the water is washed-out cyan (vertex tint, base colour, light, tone mapping, exposure, PBR roughness/metallic) and move the water material into `look/water.rs`. Match the real teal-green, darker trough, and the ripple highlights. Per-beach where the real game differs per beach. Iterate on pairs; owner sign-off. Commit.
+- [ ] **Added 2026-12-09 (owner review):** colour-match **every** beach, not only the four: `ksps-live` captures reference shots of each remaining beach (face and wide shot) into `captures/compare/gfx-ref/<beach>/`; each beach gets its own palette in `look/water.rs` (no beach silently falling back to Sebastian's). A sheet with one row per beach for sign-off.
+- [ ] **Added 2026-12-09:** the water must be opaque: the sea floor (sand) shows through along the bottom edge of the frame (owner's paused frame, `captures/compare/user-paused4.png`). Find why (mesh edge short of the camera, a gap between wave grid and flat sea, alpha blending, or the depth/draw order) and close it; the real game never shows the floor through open water.
 
 ### Task 4 (V2): Wave shape
 **Kind:** viewer  **Needs:** V1 signed off
-- [ ] Check whether `ksps_formats::engine` surface (`engine::query` / `WaveSetup`) already gives the lip and curl. If yes, build the in-session wave mesh from it in `look/wavemesh.rs` (no hard shoulder edge), with a translucent lip. If no, stop and report to the controller (the owner decides). Pairs on four beaches, including a barrel moment; owner sign-off. Commit.
+- [ ] Check whether `ksps_formats::engine` surface (`engine::query` / `WaveSetup`) already gives the lip and curl. If yes, build the in-session wave mesh from it in `look/wavemesh.rs` (no hard shoulder edge), with a translucent lip. If no, stop and report to the controller (the owner decides). **Foam placement (added 2026-12-09, from the owner's review against `gfx-ref/sebastian/real-01, -06, -08`):** the open face carries no whitewater, even under the crest; whitewater sits on the underside of the pitching lip and in the barrel where it falls, the outer lip stays green; the white streaks on the face are the rider's spray (Task 6), not water foam. Foam is white to pale blue (ours is pinkish: fix the tint). Until the lip curls, the crest foam from `look::water::foam_weight` is a stand-in to be replaced here. Pairs on four beaches, including a barrel moment; owner sign-off. Commit.
 
 ### Task 5 (V3): Rider and board lighting
 **Kind:** viewer  **Needs:** V2 signed off
