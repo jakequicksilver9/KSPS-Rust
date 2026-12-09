@@ -35,6 +35,24 @@ beaches. Use `--to-freesurf --beach NAME` (finds the highlight ring on screen; n
 in `MAP_SPOTS`). From a running session it goes pause menu -> BEACH SELECT (checked
 row by row, never RETURN TO BOAT) -> map -> loads directly, no board select, no
 restart. Session rows checked: Sebastian 9, Bells 1, Trestles 11, Wave House 12.
+A WSLg reset (e.g. /mnt/wslg rebuilt after an RDP reconnect, 2026-12-09 10:16) drops the
+game's X window: ksps.exe keeps running (frame counter advances) but `drive_real.py probe`
+lists nothing and no grab or key works; only a game restart brings it back.
+The unlock does NOT survive a restart (2026-12-09: FREESURF map after restart shows only
+Sebastian, Wave House, Trestles; gfx-ref/_unlock/map-after-restart.png). Re-type the cheat after every restart
+(the owner did; map-after-cheat2.png: 22 beaches). Loading career slot J (CAREER > SAVE/LOAD >
+LOAD > J > YES, "load done") was tried before the cheat was re-typed, but the map was not checked
+in between, so whether J restores the unlock is not known.
+Boat menu: `--to-freesurf` presses Left once after reaching the boat. That is only right when the
+boat opens on CAREER; from FREESURF it lands on OPTIONS. Check where the boat menu is first.
+Session beach row = stash name: BEACH_ROWS[row] matches Data/BEACHES/<8-char>.ST2 (e.g.
+JEFFERSONBAY -> JEFFERSO, CORTESBANK -> CORTESBA). Map -> row (2026-12-09): Mundaka Cloudy
+MUNDAKA2, G-Land Cloudy GLAND2, Bells Night BELLSNIGHT, Kirra Dusk KIRRA, Kirra KIRRA2,
+Teahupoo B.C. TEANIGHT, Teahupoo Evening TEAEVE. The open SOUNDS/Streams/*_ambtrk.bik
+(/proc/PID/fd) names only the base beach (MUNDAKA2 plays mundaka_ambtrk).
+`pause_row` misses the pause highlight while it pulses bright yellow (g > 200): "pause menu
+highlight lost" with the game left paused on the menu. Allowing g > 120, b < 110 read rows 1-4
+correctly on grabs.
 Menu pitfalls: NEW CAREER then G clears the running career; SAVE needs a career
 with a surfer chosen; J types a letter on the save-name screen (Return confirms).
 
