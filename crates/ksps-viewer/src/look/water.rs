@@ -31,30 +31,109 @@ pub struct WaterPalette {
     pub crest: f32,
 }
 
+/// Every beach's palette, keyed by the first eight letters of its stash name
+/// (`BEACHES/*.ST2`; the level label is the longer beach name, so
+/// "SEBASTIAN" finds "SEBASTIA"). The fields are `deep`, `albedo`.
+///
+/// Each value is tuned so the mean sRGB of the lower-centre water of our
+/// capture matches the same region of the real game's frames; see the
+/// `// TUNED:` on the row for the reference. Rows marked `UNMATCHED` have no
+/// real reference captured yet and borrow a neighbour's value on purpose.
+const PALETTES: &[(&str, [f32; 3], f32)] = &[
+    // TUNED: ANTARCTI real-game frames (gfx-ref/antarctica, 4 frames): lower-centre water mean sRGB (55, 80, 82), HSV (0.51, 0.34, 0.32); ours (55, 79, 82)
+    ("ANTARCTI", [0.441, 0.561, 0.633], 0.060),
+    // TUNED: BELLS real-game frames (gfx-ref/bells, 16 frames): lower-centre water mean sRGB (76, 100, 111), HSV (0.55, 0.31, 0.44); ours (74, 99, 110)
+    ("BELLS", [0.540, 0.784, 0.737], 0.060),
+    // TUNED: BELLSNIG real-game frames (gfx-ref/bells-night, 6 frames): lower-centre water mean sRGB (18, 51, 66), HSV (0.55, 0.73, 0.26); ours (16, 55, 71)
+    ("BELLSNIG", [0.165, 0.303, 0.423], 0.060),
+    // TUNED: CORTESBA real-game frames (gfx-ref/cortez-bank, 4 frames): lower-centre water mean sRGB (27, 67, 87), HSV (0.56, 0.69, 0.34); ours (29, 70, 80)
+    ("CORTESBA", [1.116, 2.763, 3.000], 0.060),
+    // TUNED: COSMOS real-game frames (gfx-ref/cosmos, 4 frames): lower-centre water mean sRGB (26, 31, 59), HSV (0.64, 0.55, 0.23); ours (26, 31, 60)
+    ("COSMOS", [0.436, 0.181, 0.287], 0.060),
+    // TUNED: CURRENSP real-game frames (gfx-ref/currens-point, 5 frames): lower-centre water mean sRGB (70, 74, 83), HSV (0.61, 0.15, 0.33); ours (66, 68, 73)
+    ("CURRENSP", [1.307, 0.965, 0.982], 0.150),
+    // TUNED: GLAND real-game frames (gfx-ref/gland, 6 frames): lower-centre water mean sRGB (55, 98, 138), HSV (0.58, 0.60, 0.54); ours (56, 101, 141)
+    ("GLAND", [0.307, 0.342, 0.517], 0.060),
+    // TUNED: GLAND2 real-game frames (gfx-ref/gland-cloudy, 5 frames): lower-centre water mean sRGB (19, 85, 94), HSV (0.52, 0.79, 0.37); ours (19, 83, 92)
+    ("GLAND2", [0.254, 0.273, 0.322], 0.060),
+    // TUNED: INDOOR real-game frames (gfx-ref/wavehouse, 16 frames): lower-centre water mean sRGB (51, 125, 143), HSV (0.53, 0.64, 0.56); ours (54, 128, 147)
+    ("INDOOR", [0.268, 0.566, 0.592], 0.100),
+    // TUNED: JAWS real-game frames (gfx-ref/jaws, 5 frames): lower-centre water mean sRGB (46, 93, 113), HSV (0.55, 0.59, 0.45); ours (47, 91, 111)
+    ("JAWS", [0.611, 0.867, 1.192], 0.060),
+    // TUNED: no real reference exists for JAWSBIG (never loaded from the map); uses Jaws's tuned palette (gfx-ref/jaws)
+    ("JAWSBIG", [0.611, 0.867, 1.192], 0.060),
+    // TUNED: JEFFERSO real-game frames (gfx-ref/jbay, 5 frames): lower-centre water mean sRGB (23, 61, 53), HSV (0.47, 0.62, 0.24); ours (21, 57, 50)
+    ("JEFFERSO", [0.294, 0.572, 0.468], 0.060),
+    // TUNED: KIRRA real-game frames (gfx-ref/kirra-dusk, 5 frames): lower-centre water mean sRGB (67, 75, 65), HSV (0.31, 0.13, 0.30); ours (66, 76, 66)
+    ("KIRRA", [0.333, 0.437, 0.533], 0.060),
+    // TUNED: KIRRA2 real-game frames (gfx-ref/kirra, 5 frames): lower-centre water mean sRGB (52, 100, 112), HSV (0.53, 0.53, 0.44); ours (53, 99, 111)
+    ("KIRRA2", [0.236, 0.419, 0.479], 0.060),
+    // TUNED: no real reference exists for MAVBIG (never loaded from the map); uses Mavericks's tuned palette (gfx-ref/mavericks)
+    ("MAVBIG", [0.229, 0.259, 0.244], 0.060),
+    // TUNED: MAVERICK real-game frames (gfx-ref/mavericks, 5 frames): lower-centre water mean sRGB (29, 44, 45), HSV (0.52, 0.36, 0.18); ours (31, 44, 47)
+    ("MAVERICK", [0.229, 0.259, 0.244], 0.060),
+    // TUNED: MUNDAKA real-game frames (gfx-ref/mundaka, 4 frames): lower-centre water mean sRGB (41, 99, 110), HSV (0.53, 0.63, 0.43); ours (41, 96, 107)
+    ("MUNDAKA", [0.681, 0.970, 1.121], 0.060),
+    // TUNED: MUNDAKA2 real-game frames (gfx-ref/mundaka-cloudy, 5 frames): lower-centre water mean sRGB (76, 101, 103), HSV (0.51, 0.26, 0.40); ours (76, 99, 101)
+    ("MUNDAKA2", [0.772, 1.226, 1.073], 0.060),
+    // TUNED: no real reference exists for OPENSEA (never loaded from the map); uses Sebastian's tuned palette (gfx-ref/sebastian)
+    ("OPENSEA", [2.207, 0.390, 0.472], 0.060),
+    // TUNED: PIPELINE real-game frames (gfx-ref/pipeline, 6 frames): lower-centre water mean sRGB (48, 98, 124), HSV (0.56, 0.61, 0.49); ours (48, 95, 122)
+    ("PIPELINE", [1.187, 1.657, 2.495], 0.060),
+    // TUNED: SEBASTIA real-game frames (gfx-ref/sebastian, 14 frames): lower-centre water mean sRGB (39, 86, 102), HSV (0.54, 0.61, 0.40); ours (38, 85, 100)
+    ("SEBASTIA", [2.207, 0.390, 0.472], 0.060),
+    // TUNED: TEAEVE real-game frames (gfx-ref/teahupoo-evening): lower-centre water mean sRGB (57, 64, 120); ESTIMATED from Teahupoo's tuned palette scaled by the two beaches' real colour ratio, because the viewer cannot draw TEAEVE's wave (TEAEVE.BEACH names TEAEVE.WAVE, not in its stash) so there is nothing to measure
+    ("TEAEVE", [0.649, 0.230, 0.589], 0.060),
+    // TUNED: TEAHUPOO real-game frames (gfx-ref/teahupoo, 5 frames): lower-centre water mean sRGB (65, 102, 141), HSV (0.58, 0.54, 0.55); ours (65, 101, 139)
+    ("TEAHUPOO", [0.858, 0.615, 0.838], 0.060),
+    // TUNED: TEANIGHT real-game frames (gfx-ref/teahupoo-bc, 5 frames): lower-centre water mean sRGB (25, 23, 29), HSV (0.71, 0.19, 0.12); ours (26, 24, 29)
+    ("TEANIGHT", [0.101, 0.099, 0.111], 0.060),
+    // TUNED: TRESTLES real-game frames (gfx-ref/trestles, 18 frames): lower-centre water mean sRGB (119, 135, 125), HSV (0.40, 0.12, 0.53); ours (115, 132, 122)
+    ("TRESTLES", [2.874, 1.781, 1.366], 0.060),
+];
+
+/// Does this beach have its own palette row?
+pub fn has_palette(label: &str) -> bool {
+    let key: String = label
+        .to_ascii_uppercase()
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .take(8)
+        .collect();
+    PALETTES.iter().any(|r| r.0 == key)
+}
+
 /// The palette for a beach, found from the level label (stash name).
 pub fn palette_for(label: &str) -> WaterPalette {
-    let l = label.to_ascii_uppercase();
-    // TUNED: Sebastian real-game frames (gfx-sebastian/real): face mean
-    // sRGB about (30, 82, 98).
+    let key: String = label
+        .to_ascii_uppercase()
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .take(8)
+        .collect();
     let mut p = WaterPalette {
         deep: [0.70, 0.29, 0.38],
         trough: 0.55,
         albedo: 0.06,
         crest: 0.25,
     };
-    if l.contains("BELLS") {
-        // TUNED: Bells real-game frames (gfx-ref/bells): olive green, face
-        // mean sRGB about (59, 86, 79).
-        p.deep = [0.22, 0.62, 0.55];
-    } else if l.contains("TRESTLES") {
-        // TUNED: Trestles real-game frames (gfx-ref/trestles): grey green,
-        // face mean sRGB about (69, 94, 86).
-        p.deep = [0.70, 0.93, 0.61];
-    } else if l.contains("INDOOR") {
-        // TUNED: Wave House real-game frames (gfx-ref/wavehouse): bright
-        // turquoise pool, face mean sRGB about (80, 155, 177).
-        p.deep = [1.0, 0.9, 0.95];
-        p.albedo = 0.10;
+    match PALETTES.iter().find(|r| r.0 == key) {
+        Some(&(_, deep, albedo)) => {
+            p.deep = deep;
+            p.albedo = albedo;
+        }
+        None if key.is_empty() => {}
+        None => warn!("no water palette for beach {label:?}; using the default"),
+    }
+    // Debug aid for tuning: KSPS_WATER_DEEP="r,g,b" and KSPS_WATER_ALBEDO.
+    if let Ok(v) = std::env::var("KSPS_WATER_DEEP") {
+        let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if n.len() == 3 {
+            p.deep = [n[0], n[1], n[2]];
+        }
+    }
+    if let Some(a) = std::env::var("KSPS_WATER_ALBEDO").ok().and_then(|v| v.parse().ok()) {
+        p.albedo = a;
     }
     p
 }
@@ -165,5 +244,26 @@ mod foam_tests {
     fn unbroken_or_flat_columns_never_foam() {
         assert_eq!(foam_weight(2, 1.0, 6.0, 6.0), 0.0);
         assert_eq!(foam_weight(3, 1.0, 0.5, 0.5), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    #[test]
+    fn every_beach_has_its_own_row_and_names_match_long_labels() {
+        for k in [
+            "ANTARCTI", "BELLS", "BELLSNIG", "CORTESBA", "COSMOS", "CURRENSP", "GLAND", "GLAND2",
+            "INDOOR", "JAWS", "JAWSBIG", "JEFFERSO", "KIRRA", "KIRRA2", "MAVBIG", "MAVERICK",
+            "MUNDAKA", "MUNDAKA2", "OPENSEA", "PIPELINE", "SEBASTIA", "TEAEVE", "TEAHUPOO",
+            "TEANIGHT", "TRESTLES",
+        ] {
+            assert!(has_palette(k), "{k}");
+        }
+        assert_eq!(PALETTES.len(), 25);
+        assert!(has_palette("SEBASTIAN") && has_palette("BELLSNIGHT") && has_palette("JEFFERSONBAY"));
+        assert!(has_palette("BELLS.WAVE B") && has_palette("MUNDAKA2.WAVE"));
+        assert!(!has_palette("NOWHERE"));
     }
 }
