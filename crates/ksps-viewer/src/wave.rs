@@ -1361,17 +1361,7 @@ fn warped_mesh(
                 f32::from(p.tint[1]) / 128.0,
                 f32::from(p.tint[2]) / 128.0,
             ];
-            let water = [0.06 * tint[0], 0.26 * tint[1], 0.42 * tint[2]];
-            colors.push([
-                water[0] + (1.0 - water[0]) * w,
-                water[1] + (1.0 - water[1]) * w,
-                water[2] + (1.0 - water[2]) * w,
-                // The alpha carries the whiteness, which the opaque water
-                // ignores and the foam pass uses: the foam texture then shows
-                // exactly where the wave is breaking, with no second mesh and
-                // no second idea of where the whitewater is.
-                w,
-            ]);
+            colors.push(crate::look::water::vertex_color(tint, y, w));
         }
     }
     let _ = scale;
@@ -1475,22 +1465,8 @@ pub fn spawn_warped(
     // dark base multiplied by vertex colour swallowed the foam entirely,
     // which is why the water once looked uniform. `wtcnormal` is what gives
     // it a surface rather than a shade.
-    let water_material = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        normal_map_texture: water.normal.first().cloned(),
-        unlit: false,
-        // Water is smooth, and the roughness is what decides whether the
-        // normal map reads at all -- but at 0.22 with the sun raised to
-        // daylight the highlights blow out into chrome. The real game's
-        // water is a softer, more diffuse surface: the ripple shows as
-        // texture rather than as mirror glare. Against the Sebastian capture
-        // this reads much closer.
-        perceptual_roughness: 0.42,
-        reflectance: 0.22,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
-    });
+    crate::look::water::set_beach(label);
+    let water_material = materials.add(crate::look::water::material(water.normal.first().cloned()));
     commands.spawn((
         Mesh3d(handle.clone()),
         MeshMaterial3d(water_material.clone()),

@@ -690,13 +690,7 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
             });
             let up = (y / 6.0).clamp(0.0, 1.0);
             let k = (foam * (0.35 + 0.65 * up)).clamp(0.0, 1.0);
-            let water = [0.06 * tint[0], 0.26 * tint[1], 0.42 * tint[2]];
-            colors.push([
-                water[0] + (1.0 - water[0]) * k,
-                water[1] + (1.0 - water[1]) * k,
-                water[2] + (1.0 - water[2]) * k,
-                k,
-            ]);
+            colors.push(crate::look::water::vertex_color(tint, y, k));
         }
     }
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
