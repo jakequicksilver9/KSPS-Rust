@@ -45,16 +45,16 @@ pub fn palette_for(label: &str) -> WaterPalette {
     if l.contains("BELLS") {
         // TUNED: Bells real-game frames (gfx-ref/bells): olive green, face
         // mean sRGB about (59, 86, 79).
-        p.deep = [0.26, 0.42, 0.23];
+        p.deep = [0.22, 0.62, 0.55];
     } else if l.contains("TRESTLES") {
         // TUNED: Trestles real-game frames (gfx-ref/trestles): grey green,
         // face mean sRGB about (69, 94, 86).
-        p.deep = [0.58, 0.58, 0.36];
+        p.deep = [0.70, 0.93, 0.61];
     } else if l.contains("INDOOR") {
         // TUNED: Wave House real-game frames (gfx-ref/wavehouse): bright
         // turquoise pool, face mean sRGB about (80, 155, 177).
         p.deep = [1.0, 0.9, 0.95];
-        p.albedo = 0.085;
+        p.albedo = 0.10;
     }
     p
 }
@@ -87,7 +87,7 @@ pub fn material(normal: Option<Handle<Image>>) -> StandardMaterial {
         unlit: false,
         // TUNED: roughness decides whether the ripple reads as texture
         // rather than chrome; matched against the real water's soft ripples.
-        perceptual_roughness: 0.6,
+        perceptual_roughness: 0.7,
         reflectance: 0.08,
         double_sided: true,
         cull_mode: None,
