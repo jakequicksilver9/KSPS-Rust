@@ -20,6 +20,7 @@ mod demo;
 mod engine_mode;
 mod fall;
 mod level;
+mod look;
 mod mirror;
 mod pad;
 mod spray;
@@ -1680,6 +1681,7 @@ fn main() -> AppExit {
         .init_resource::<Palette>()
         // Flip the finished picture to the real game's left-handed sense.
         .add_plugins(mirror::MirrorPlugin)
+        .add_plugins(look::LookPlugin)
         .add_systems(Startup, load_mesh)
         .add_systems(Update, capture_frames)
         .add_systems(

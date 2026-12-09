@@ -1,0 +1,23 @@
+//! Look plugins: match the surfing scene's graphics by eye.
+
+use bevy::prelude::*;
+
+pub mod rider;
+pub mod sky;
+pub mod spray;
+pub mod water;
+pub mod wavemesh;
+
+pub struct LookPlugin;
+
+impl Plugin for LookPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins((
+            water::WaterLookPlugin,
+            wavemesh::WaveMeshPlugin,
+            rider::RiderLookPlugin,
+            spray::SprayLookPlugin,
+            sky::SkyLookPlugin,
+        ));
+    }
+}
