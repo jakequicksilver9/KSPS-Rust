@@ -1478,7 +1478,7 @@ struct Framing {
     radius: f32,
 }
 
-/// The wave's own framing, kept aside so `[f]` can swap to it.
+/// The wave's own framing, kept aside so `[F3]` can swap to it.
 ///
 /// A level is mostly backdrop -- Jaws' beach card is radius 1,325 and its sky
 /// domes 12,000 -- while the wave is radius 110. Framed on the whole scene the
@@ -1610,7 +1610,7 @@ struct Palette {
 }
 
 const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause spin, [t] texture, \n                        [u] unlit, [p] play clip, [n] isolate next piece, 
-                        [b] show all, [w] cycle wave surface, [m] marker path, [c] break band, \n                        [f] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [g] play the demo, [r] reset
+                        [b] show all, [w] cycle wave surface, [m] marker path, [F2] break band, \n                        [F3] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [F4] play the demo, [r] reset
                         arrows ride: left/right turn, up/down paddle; [shift] carve, [x] grab turn, [z] tail slide\n                        pad: left stick turns, up or [A] for speed, [X] carve, [B] grab turn, [Y] tail slide, right stick looks, [start] resets";
 
 fn data_root() -> PathBuf {
@@ -1870,9 +1870,9 @@ fn input(
             }
         );
     }
-    // [back] on the pad does the same as [g], and [start] the same as [r].
+    // [back] on the pad does the same as [F4]; [start] pauses (pause.rs).
     let controls = pad::read(&pads, &keys);
-    if (keys.just_pressed(KeyCode::KeyG) || controls.toggle_demo)
+    if (keys.just_pressed(KeyCode::F4) || controls.toggle_demo)
         && let Some(d) = demo.as_mut()
     {
         d.playing = !d.playing;
@@ -1895,7 +1895,7 @@ fn input(
         view.time_scale = 1.0;
         info!("wave clock 1x -- the engine's own rate, 1/60 s per frame");
     }
-    if keys.just_pressed(KeyCode::KeyC) {
+    if keys.just_pressed(KeyCode::F2) {
         view.wave_break_band = !view.wave_break_band;
         info!(
             "break band {}",
@@ -1909,7 +1909,7 @@ fn input(
             if view.wave_markers { "shown" } else { "hidden" }
         );
     }
-    if keys.just_pressed(KeyCode::KeyF)
+    if keys.just_pressed(KeyCode::F3)
         && let (Some(wave), Some(framing)) = (wave_framing.as_ref(), framing.as_mut())
     {
         // Swap by distance to whichever centre we are not at.
@@ -2248,12 +2248,12 @@ fn load_mesh(
                         w.beach, w.grid, w.scale, w.triangles, w.height, w.duration
                     );
                     info!(
-                        "wave spans x {:.0}..{:.0}  y {:.2}..{:.2}  z {:.0}..{:.0}; [f] frames it, [w] recolours it",
+                        "wave spans x {:.0}..{:.0}  y {:.2}..{:.2}  z {:.0}..{:.0}; [F3] frames it, [w] recolours it",
                         w.min.x, w.max.x, w.min.y, w.max.y, w.min.z, w.max.z
                     );
                     info!(
                         "the wave itself occupies x {:.0}..{:.0}  z {:.0}..{:.0} of that \
-                         -- the rest is flat water, and [f] frames this part",
+                         -- the rest is flat water, and [F3] frames this part",
                         w.active_min.x, w.active_max.x, w.active_min.z, w.active_max.z
                     );
                     // Measured against Kelly's own posed height of 1.59 units,
