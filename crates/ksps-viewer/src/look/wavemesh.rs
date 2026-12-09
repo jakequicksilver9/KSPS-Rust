@@ -147,7 +147,7 @@ pub fn soften_shoulders(cols: &mut [Column]) {
 /// The most foam any vertex carries: the real barrel is green with white
 /// swirls on it, not a white sheet.
 // TUNED: against gfx-ref/mundaka real-03, real-05 and gfx-ref/teahupoo real-03.
-const FOAM_MAX: f32 = 0.7;
+const FOAM_MAX: f32 = 0.45;
 
 /// Per-vertex whitewater (0..1) for each column. Foam sits only where the
 /// section has doubled back: the underside of the pitching lip and the barrel
@@ -162,49 +162,65 @@ pub fn foam(cols: &[Column]) -> Vec<Vec<f32>> {
     cols.iter()
         .map(|c| {
             let depth = fold_depth(c);
-            let amp = smoothstep(0.4, 2.0, depth.iter().cloned().fold(0.0, f32::max));
+            let peak = depth.iter().cloned().fold(0.0, f32::max);
+            let amp = smoothstep(0.6, 2.5, peak);
             depth
                 .iter()
-                .map(|&d| smoothstep(0.05, 0.8, d) * amp * FOAM_MAX)
-                .collect()
-        })
-        .collect()
-}
-
-/// How much light passes through the lip at each vertex (0..1): the outer lip,
-/// from the point where the face is steepest up to where the section turns
-/// back, is thin and glows pale green. Zero where there is no fold.
-// TUNED: the top 40 percent of the face height up to the lip tip, against the
-// real lip's bright translucent green (gfx-ref/mundaka real-03, real-05).
-pub fn lip_glow(cols: &[Column]) -> Vec<Vec<f32>> {
-    cols.iter()
-        .map(|c| {
-            let depth = fold_depth(c);
-            let amp = smoothstep(0.2, 1.5, depth.iter().cloned().fold(0.0, f32::max));
-            // Up to the tip: the first point that has doubled back.
-            let tip = depth.iter().position(|&d| d > 1e-3).unwrap_or(c.len());
-            let (lo, hi) = c
-                .iter()
-                .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.0), h.max(p.0)));
-            c.iter()
-                .enumerate()
-                .map(|(i, &(y, _))| {
-                    if i + 1 < tip || tip == c.len() {
-                        0.0
-                    } else {
-                        smoothstep(lo + 0.6 * (hi - lo), hi, y) * amp
-                    }
+                .map(|&d| {
+                    // A thin band just under the lip's tip, gone by the time
+                    // the lip hangs deep, so green shows through.
+                    let band = smoothstep(0.15, 0.5, d) * (1.0 - smoothstep(0.9, 1.8, d));
+                    band * amp * FOAM_MAX
                 })
                 .collect()
         })
         .collect()
 }
 
+/// How much light passes through each vertex (0..1), which the renderer
+/// shows as a lighter, more translucent green. The whole fold (the lip
+/// hanging over the face) brightens toward its edge so it reads as a thin
+/// see-through lip; the upper face glows a little everywhere, as the real
+/// game's faces do toward the top.
+// TUNED: gfx-ref/sebastian real-01, real-06, gfx-ref/mundaka real-03,
+// gfx-ref/teahupoo real-05: the lip is the brightest green in the frame and
+// the face brightens toward the top.
+pub fn lip_glow(cols: &[Column]) -> Vec<Vec<f32>> {
+    cols.iter()
+        .map(|c| {
+            let depth = fold_depth(c);
+            let peak = depth.iter().cloned().fold(0.0, f32::max);
+            let amp = smoothstep(0.2, 1.5, peak);
+            let (lo, hi) = c
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.0), h.max(p.0)));
+            let tip = depth.iter().position(|&d| d > 1e-3).unwrap_or(c.len());
+            c.iter()
+                .enumerate()
+                .map(|(i, &(y, _))| {
+                    let face = smoothstep(lo + 0.3 * (hi - lo), hi, y) * FACE_GLOW;
+                    let fold = if depth[i] > 0.0 {
+                        (0.45 + 0.55 * smoothstep(0.0, peak.max(1e-3), depth[i])) * amp
+                    } else if i + 1 >= tip && tip < c.len() {
+                        smoothstep(lo + 0.6 * (hi - lo), hi, y) * amp
+                    } else {
+                        0.0
+                    };
+                    fold.max(face)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Glow on the upper open face. TUNED: see `lip_glow`.
+const FACE_GLOW: f32 = 0.6;
+
 /// Lighten a vertex colour toward the lip's translucent green.
 pub fn glow_color(c: [f32; 4], glow: f32) -> [f32; 4] {
     // TUNED: pale aquamarine, against the real lip's colour (gfx-ref/mundaka real-03).
-    const LIP: [f32; 3] = [0.9, 2.4, 2.0];
-    let k = glow * 0.7;
+    const LIP: [f32; 3] = [1.3, 3.6, 3.1];
+    let k = glow * 0.8;
     [
         c[0] + (LIP[0] - c[0]) * k,
         c[1] + (LIP[1] - c[1]) * k,
@@ -297,16 +313,16 @@ mod tests {
     fn open_face_has_no_foam_and_no_glow() {
         let cols = vec![section(0.0); 4];
         assert!(foam(&cols).iter().flatten().all(|&f| f == 0.0));
-        assert!(lip_glow(&cols).iter().flatten().all(|&f| f == 0.0));
+        assert!(lip_glow(&cols).iter().flatten().all(|&f| f <= FACE_GLOW + 1e-6));
     }
 
     #[test]
     fn foam_is_only_under_the_lip() {
-        let cols = vec![section(2.0); 3];
+        let cols = vec![section(1.2); 3];
         let f = foam(&cols);
-        // The face, rows 0..=6, is clean; the doubled-back point is white.
+        // The face, rows 0..=6, is clean; the doubled-back point has a thin band.
         assert!(f[1][..7].iter().all(|&v| v == 0.0), "{:?}", f[1]);
-        assert!(f[1][7] > 0.6, "{:?}", f[1]);
+        assert!(f[1][7] > 0.01 && f[1][7] <= FOAM_MAX, "{:?}", f[1]);
     }
 
     #[test]
