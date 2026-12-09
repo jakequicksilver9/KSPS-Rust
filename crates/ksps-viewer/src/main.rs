@@ -21,6 +21,7 @@ mod engine_mode;
 mod fall;
 mod level;
 mod look;
+mod pause;
 mod mirror;
 mod pad;
 mod spray;
@@ -1682,6 +1683,7 @@ fn main() -> AppExit {
         // Flip the finished picture to the real game's left-handed sense.
         .add_plugins(mirror::MirrorPlugin)
         .add_plugins(look::LookPlugin)
+        .add_plugins(pause::PausePlugin)
         .add_systems(Startup, load_mesh)
         .add_systems(Update, capture_frames)
         .add_systems(

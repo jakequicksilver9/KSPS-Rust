@@ -318,7 +318,7 @@ pub fn read(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> Controls {
             }
         }
     }
-    c.reset |= pad.just_pressed(GamepadButton::Start);
+    // Start pauses (pause.rs); R alone resets the view.
     c.toggle_demo |= pad.just_pressed(GamepadButton::Select);
     c
 }
@@ -525,10 +525,10 @@ pub const REAL_BUTTONS: [RealButton; 8] = [
 /// Keys the owner device also reads for a control (`FUN_004a1530`, the
 /// switch at `0x4a1be0`; `tap_real.py`): control `0x0a` (Jump, bit 1) reads
 /// Enter and keypad Enter, control `0x0b` (Grab Turns, bit 2) reads Esc.
-pub const OWNER_EXTRA_KEYS: [(KeyCode, u32, &str); 3] = [
+/// Esc is left out here: in this viewer it pauses (`pause.rs`).
+pub const OWNER_EXTRA_KEYS: [(KeyCode, u32, &str); 2] = [
     (KeyCode::Enter, 1, "Enter"),
     (KeyCode::NumpadEnter, 1, "KP Enter"),
-    (KeyCode::Escape, 2, "Esc"),
 ];
 
 /// What a pad reports, as plain data, so the mapping can be tested without
@@ -659,7 +659,7 @@ pub fn real_mapping_table() -> String {
         let bit = format!(" {}", b.bit);
         s.push_str(&row(&bit, b.playstation, b.label, b.key_name, b.pad_name));
     }
-    s.push_str("also: Enter / KP Enter = Jump, Esc = Grab Turns (the owner device's extra keys)\n");
+    s.push_str("also: Enter / KP Enter = Jump (the owner device's extra key); Esc / Start = pause\n");
     s.push_str("stick y is -1 for up: up paddles; Triangle (KP8 / Y) held while paddling stands up");
     s
 }
