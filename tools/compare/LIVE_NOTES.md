@@ -309,3 +309,8 @@ Measured:
   FUN_004f6d80 sets or clears the byte (clear `0x4f6da0`, set `0x4f6ded`; reset
   `0x4f6ac5`); the likelier block is the unlock test FUN_00561e60 (virtual call `0x4cc4ba`
   not traced).
+
+**Never start `drive_real.py ride` while the game is paused** (2026-12-09). Ride
+reads state 4 and holds Up, which moves the pause highlight to RETURN TO BOAT,
+and its clock-stall J taps then confirm it and walk the boat menus. Unpause
+(and check the clock is running) first; stop ride the moment the clock stalls.
