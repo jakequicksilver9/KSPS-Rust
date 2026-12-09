@@ -1332,11 +1332,7 @@ fn warped_mesh(
         // Only the two breaking bands are whitewater. Zone 2 is the face
         // just ahead of the break and zone 0 is open water; foaming either
         // puts most of the crest in white and hides the band that moves.
-        let foam = match zone {
-            3 => 0.55 + 0.45 * weight,
-            1 => 0.35 + 0.45 * weight,
-            _ => 0.0,
-        };
+        let crest = (0..nz).fold(f32::MIN, |m, iz| m.max(profile.at(iz as f32 * row_step).0));
         for iz in 0..nz {
             let row = iz as f32 * row_step;
             let (y, z) = profile.at(row);
@@ -1351,9 +1347,8 @@ fn warped_mesh(
                     (row.round() as usize).min(grid.z_samples - 1),
                 )
                 .expect("in range");
-            // Foam rides the top of the water, so weight it by height too.
-            let up = ((y - 0.0) / 6.0).clamp(0.0, 1.0);
-            let w = (foam * (0.35 + 0.65 * up)).clamp(0.0, 1.0);
+            // Foam only near the top of a breaking column.
+            let w = crate::look::water::foam_weight(zone, weight, y, crest);
             // Deep water to white foam. The authored tint modulates the
             // water, and the zone weight takes it to white.
             let tint = [

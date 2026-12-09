@@ -668,14 +668,12 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
         let section = surface::cross_section(setup, &g, x, line);
         // The whitewater band, as the old warped view finds it.
         let (zone, weight) = thresholds.map_or((0, 0.0), |th| grid.zone_at(line, th));
-        let foam = match zone {
-            3 => 0.55 + 0.45 * weight,
-            1 => 0.35 + 0.45 * weight,
-            _ => 0.0,
-        };
-        for iz in 0..nz {
+        let points: Vec<(f32, f32)> = (0..nz)
+            .map(|iz| surface::section_point(setup, &section, iz as f32 / ROW_SUBDIV as f32))
+            .collect();
+        let crest = points.iter().fold(f32::MIN, |m, p| m.max(p.0));
+        for (iz, &(y, z)) in points.iter().enumerate() {
             let t = iz as f32 / ROW_SUBDIV as f32;
-            let (y, z) = surface::section_point(setup, &section, t);
             positions.push([x, y, z]);
             let p = grid.point(
                 ((f * (grid.x_samples - 1) as f32).round() as usize).min(grid.x_samples - 1),
@@ -688,8 +686,7 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
                     f32::from(p.tint[2]) / 128.0,
                 ]
             });
-            let up = (y / 6.0).clamp(0.0, 1.0);
-            let k = (foam * (0.35 + 0.65 * up)).clamp(0.0, 1.0);
+            let k = crate::look::water::foam_weight(zone, weight, y, crest);
             colors.push(crate::look::water::vertex_color(tint, y, k));
         }
     }
