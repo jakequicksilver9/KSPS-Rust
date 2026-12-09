@@ -174,33 +174,9 @@ pub fn material(normal: Option<Handle<Image>>) -> StandardMaterial {
     }
 }
 
-/// How much whitewater one vertex carries.
-///
-/// `zone`/`weight` are the column's break band (zones 3 and 1 break; the
-/// rest do not), `y` the vertex height and `crest` the highest point of its
-/// column. Foam sits only near the top of a breaking column: it fades in over
-/// the top quarter of the column's height and is zero below that and on any
-/// column lower than one unit, so a breaking column no longer paints a
-/// stripe down the face and across the flat water.
-// TUNED: the top-quarter band and the 1-unit floor, against the real game's
-// whitewater sitting at the lip (captures/compare/gfx-ref/*).
-pub fn foam_weight(zone: u8, weight: f32, y: f32, crest: f32) -> f32 {
-    let base = match zone {
-        3 => 0.55 + 0.45 * weight,
-        1 => 0.35 + 0.45 * weight,
-        _ => 0.0,
-    };
-    if base == 0.0 || crest < 1.0 {
-        return 0.0;
-    }
-    let start = 0.75 * crest;
-    let t = ((y - start) / (crest - start)).clamp(0.0, 1.0);
-    (base * t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0)
-}
-
 /// Vertex colour for one water vertex: the authored tint (1.0 = neutral)
 /// modulates the deep colour, the trough darkens it, and `foam` (0..1) takes
-/// it to white. Returns RGBA with the foam amount in alpha.
+/// it to pale blue-white. Returns RGBA with the foam amount in alpha.
 pub fn vertex_color(tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
     let palette = &current();
     // Height above the still level, 0 at rest, ~1 at the crest.
@@ -216,36 +192,23 @@ pub fn vertex_color(tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
         palette.deep[1] * tint[1] * shade,
         palette.deep[2] * tint[2] * shade,
     ];
+    // Whitewater is white to pale blue, not neutral white (the neutral foam
+    // read pinkish under the warm sun). The albedo scales every vertex colour,
+    // so the foam target scales with it to stay the same brightness.
+    // TUNED: pale blue-white, against the real game's whitewater
+    // (captures/compare/gfx-ref/sebastian real-08, mundaka real-05).
+    let f = FOAM.map(|c| c * 0.06 / palette.albedo);
     [
-        w[0] + (1.0 - w[0]) * foam,
-        w[1] + (1.0 - w[1]) * foam,
-        w[2] + (1.0 - w[2]) * foam,
+        w[0] + (f[0] - w[0]) * foam,
+        w[1] + (f[1] - w[1]) * foam,
+        w[2] + (f[2] - w[2]) * foam,
         foam,
     ]
 }
 
-#[cfg(test)]
-mod foam_tests {
-    use super::foam_weight;
-
-    #[test]
-    fn breaking_column_has_no_foam_on_flat_water_or_low_face() {
-        assert_eq!(foam_weight(3, 1.0, 0.0, 6.0), 0.0);
-        assert_eq!(foam_weight(3, 1.0, 4.0, 6.0), 0.0);
-    }
-
-    #[test]
-    fn breaking_column_foams_at_the_crest() {
-        assert!((foam_weight(3, 1.0, 6.0, 6.0) - 1.0).abs() < 1e-6);
-        assert!(foam_weight(1, 0.0, 6.0, 6.0) > 0.3);
-    }
-
-    #[test]
-    fn unbroken_or_flat_columns_never_foam() {
-        assert_eq!(foam_weight(2, 1.0, 6.0, 6.0), 0.0);
-        assert_eq!(foam_weight(3, 1.0, 0.5, 0.5), 0.0);
-    }
-}
+/// The whitewater colour at the reference albedo (0.06), linear.
+// TUNED: see `vertex_color`.
+const FOAM: [f32; 3] = [4.3, 4.7, 5.0];
 
 #[cfg(test)]
 mod palette_tests {

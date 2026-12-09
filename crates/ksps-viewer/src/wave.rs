@@ -1297,9 +1297,8 @@ fn warped_mesh(
         grid.point(grid.x_samples - 1, 0).expect("in range").pos[0],
     );
 
-    let thresholds = grid.zone_thresholds();
-    let mut positions = Vec::with_capacity(WARP_COLUMNS * nz);
-    let mut colors = Vec::with_capacity(WARP_COLUMNS * nz);
+    let mut xs = Vec::with_capacity(WARP_COLUMNS);
+    let mut cols: Vec<crate::look::wavemesh::Column> = Vec::with_capacity(WARP_COLUMNS);
     for ix in 0..WARP_COLUMNS {
         let f = ix as f32 / (WARP_COLUMNS - 1) as f32;
         let x = b4 + (b8 - b4) * f;
@@ -1319,24 +1318,21 @@ fn warped_mesh(
         // oscillator, z offset by the second. Taking z from here rather than
         // from the row index is what lets the surface overhang.
         let profile = surface.profile(line, osc.0, osc.1);
-        // How broken this column is, from the zone bands the marker planes
-        // define. This is the signal that actually travels: the geometry only
-        // wobbles about twenty units, while the zone boundary sweeps the
-        // crest, which is the whitewater line you watch when a wave breaks.
-        let (zone, weight) = match thresholds {
-            Some(th) => grid.zone_at(line, th),
-            None => (0, 0.0),
-        };
-        // Zone 2 is the band just ahead of the break, 3 and 1 the breaking
-        // bands. Weight them so the whitewater reads as a band with an edge.
-        // Only the two breaking bands are whitewater. Zone 2 is the face
-        // just ahead of the break and zone 0 is open water; foaming either
-        // puts most of the crest in white and hides the band that moves.
-        let crest = (0..nz).fold(f32::MIN, |m, iz| m.max(profile.at(iz as f32 * row_step).0));
-        for iz in 0..nz {
+        xs.push(x);
+        cols.push((0..nz).map(|iz| profile.at(iz as f32 * row_step)).collect());
+    }
+    crate::look::wavemesh::soften_shoulders(&mut cols);
+    // Whitewater only where the lip has pitched over (under it and in the
+    // barrel), and a translucent glow on the outer lip.
+    let foam = crate::look::wavemesh::foam(&cols);
+    let glow = crate::look::wavemesh::lip_glow(&cols);
+    let mut positions = Vec::with_capacity(WARP_COLUMNS * nz);
+    let mut colors = Vec::with_capacity(WARP_COLUMNS * nz);
+    for (ix, points) in cols.iter().enumerate() {
+        let f = ix as f32 / (WARP_COLUMNS - 1) as f32;
+        for (iz, &(y, z)) in points.iter().enumerate() {
             let row = iz as f32 * row_step;
-            let (y, z) = profile.at(row);
-            positions.push([x, y, z]);
+            positions.push([xs[ix], y, z]);
             // The authored point this subdivided vertex sits nearest, for
             // its tint. `iz` now steps in fractions of a row, so it is not an
             // index into the grid any more.
@@ -1347,20 +1343,18 @@ fn warped_mesh(
                     (row.round() as usize).min(grid.z_samples - 1),
                 )
                 .expect("in range");
-            // Foam only near the top of a breaking column.
-            let w = crate::look::water::foam_weight(zone, weight, y, crest);
-            // Deep water to white foam. The authored tint modulates the
-            // water, and the zone weight takes it to white.
             let tint = [
                 f32::from(p.tint[0]) / 128.0,
                 f32::from(p.tint[1]) / 128.0,
                 f32::from(p.tint[2]) / 128.0,
             ];
-            colors.push(crate::look::water::vertex_color(tint, y, w));
+            let c = crate::look::water::vertex_color(tint, y, foam[ix][iz]);
+            colors.push(crate::look::wavemesh::glow_color(c, glow[ix][iz]));
         }
     }
     let _ = scale;
 
+    let tz = crate::look::wavemesh::texture_z(&cols);
     let (ncol, nz) = crate::engine_mode::pad_to_open_water(&mut positions, &mut colors, WARP_COLUMNS, nz);
     let mut indices = Vec::with_capacity((ncol - 1) * (nz - 1) * 6);
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
@@ -1377,6 +1371,7 @@ fn warped_mesh(
     }
 
     let normals = warp_normals(&positions, ncol, nz);
+    crate::look::wavemesh::backlight(&positions, &normals, &mut colors);
     // World-unit texture coordinates, as in `engine_surface`: the warp moves
     // columns about, so index-space coordinates would stretch the water
     // exactly where the wave is steepest and the stretch would show most.
@@ -1384,15 +1379,7 @@ fn warped_mesh(
     // sitting still under it. The rate is the beach's own SpeedX and SpeedZ
     // -- the speeds the wave itself travels at, already recovered -- so the
     // surface flows at the speed the water is going.
-    let uvs: Vec<[f32; 2]> = positions
-        .iter()
-        .map(|p| {
-            [
-                (p[0] + flow.x) / WATER_TILE,
-                (p[2] + flow.y) / WATER_TILE,
-            ]
-        })
-        .collect();
+    let uvs = crate::look::wavemesh::uvs(&positions, ncol, nz, &tz, flow, WATER_TILE);
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),

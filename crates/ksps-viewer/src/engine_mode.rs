@@ -700,23 +700,30 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
     let cols = setup.cols.max(2);
     let (x0, x1) = (setup.x_knots[0], setup.x_knots[cols - 1]);
     let grid = &setup.grid;
-    let thresholds = grid.zone_thresholds();
-    let mut positions = Vec::with_capacity(COLUMNS * nz);
-    let mut colors = Vec::with_capacity(COLUMNS * nz);
+    let mut xs = Vec::with_capacity(COLUMNS);
+    let mut cols: Vec<crate::look::wavemesh::Column> = Vec::with_capacity(COLUMNS);
     for ix in 0..COLUMNS {
         let f = ix as f32 / (COLUMNS - 1) as f32;
         let x = x0 + (x1 - x0) * f;
         let line = surface::breaking_line(setup, &g, x);
         let section = surface::cross_section(setup, &g, x, line);
-        // The whitewater band, as the old warped view finds it.
-        let (zone, weight) = thresholds.map_or((0, 0.0), |th| grid.zone_at(line, th));
-        let points: Vec<(f32, f32)> = (0..nz)
-            .map(|iz| surface::section_point(setup, &section, iz as f32 / ROW_SUBDIV as f32))
-            .collect();
-        let crest = points.iter().fold(f32::MIN, |m, p| m.max(p.0));
+        xs.push(x);
+        cols.push(
+            (0..nz)
+                .map(|iz| surface::section_point(setup, &section, iz as f32 / ROW_SUBDIV as f32))
+                .collect(),
+        );
+    }
+    crate::look::wavemesh::soften_shoulders(&mut cols);
+    let foam = crate::look::wavemesh::foam(&cols);
+    let glow = crate::look::wavemesh::lip_glow(&cols);
+    let mut positions = Vec::with_capacity(COLUMNS * nz);
+    let mut colors = Vec::with_capacity(COLUMNS * nz);
+    for (ix, points) in cols.iter().enumerate() {
+        let f = ix as f32 / (COLUMNS - 1) as f32;
         for (iz, &(y, z)) in points.iter().enumerate() {
             let t = iz as f32 / ROW_SUBDIV as f32;
-            positions.push([x, y, z]);
+            positions.push([xs[ix], y, z]);
             let p = grid.point(
                 ((f * (grid.x_samples - 1) as f32).round() as usize).min(grid.x_samples - 1),
                 (t.round() as usize).min(grid.z_samples - 1),
@@ -728,10 +735,11 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
                     f32::from(p.tint[2]) / 128.0,
                 ]
             });
-            let k = crate::look::water::foam_weight(zone, weight, y, crest);
-            colors.push(crate::look::water::vertex_color(tint, y, k));
+            let c = crate::look::water::vertex_color(tint, y, foam[ix][iz]);
+            colors.push(crate::look::wavemesh::glow_color(c, glow[ix][iz]));
         }
     }
+    let tz = crate::look::wavemesh::texture_z(&cols);
     let (mut positions, mut colors) = (positions, colors);
     let (ncol, nz) = pad_to_open_water(&mut positions, &mut colors, COLUMNS, nz);
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
@@ -756,6 +764,7 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
             normals.push(dz.cross(dx).try_normalize().unwrap_or(Vec3::Y).to_array());
         }
     }
+    crate::look::wavemesh::backlight(&positions, &normals, &mut colors);
     // The water scrolls with the wave's phase accumulator at the wave's own
     // speeds, as in the old view.
     let flow = Vec2::new(setup.speeds[0], setup.speeds[1]) * w.phase;
@@ -763,15 +772,7 @@ pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
         flow.x.rem_euclid(wave::WATER_TILE),
         flow.y.rem_euclid(wave::WATER_TILE),
     );
-    let uvs: Vec<[f32; 2]> = positions
-        .iter()
-        .map(|p| {
-            [
-                (p[0] + flow.x) / wave::WATER_TILE,
-                (p[2] + flow.y) / wave::WATER_TILE,
-            ]
-        })
-        .collect();
+    let uvs = crate::look::wavemesh::uvs(&positions, ncol, nz, &tz, flow, wave::WATER_TILE);
     let mut mesh = Mesh::new(
         bevy::mesh::PrimitiveTopology::TriangleList,
         bevy::asset::RenderAssetUsages::default(),
