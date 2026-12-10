@@ -320,7 +320,8 @@ variants.
 
 The two .bss vectors the snapshot lacks come from their static initializers:
 `DAT_006e6814 = (1, 0, 0)` (`0x4a9e10`) and `DAT_006e91e0 = (0, 0, 1)` (`0x4a9e70`). The
-data agree with both but cannot single them out (section 4.1). Nothing is fitted.
+data agree with both but cannot single them out (section 4.1); the agreement is a consistency
+check, not a proof of the values.
 
 Not exercised by any recording: the break-script modes 1..4 (4.3), `C+0x318`, the air,
 tube (mode 7), duck-dive, steer_mode-1 and `P+0x460` branches, FOLLOW_CLOSE / FPS /
