@@ -332,3 +332,5 @@ Measured:
 reads state 4 and holds Up, which moves the pause highlight to RETURN TO BOAT,
 and its clock-stall J taps then confirm it and walk the boat menus. Unpause
 (and check the clock is running) first; stop ride the moment the clock stalls.
+
+- 2026-12-09: `pause_row` lost the pulsing highlight again from a running session (`--beach TEAHUPOO` landed on RETRY). Escape closes the pause menu and resumes play; do that and stop rather than retry blind.
