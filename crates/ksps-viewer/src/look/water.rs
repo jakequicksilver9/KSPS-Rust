@@ -227,6 +227,149 @@ pub fn vertex_color(tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
 // TUNED: see `vertex_color`.
 const FOAM: [f32; 3] = [4.3, 4.7, 5.0];
 
+/// The beach's `CUBEENV.DDS`: six 128^2 faces (D3D order +X -X +Y -Y +Z -Z),
+/// decoded to linear RGB on the CPU. The wave's vertex colours sample it
+/// (VISUALS.md section 5: the reflection is added to the lit water colour).
+pub struct CubeEnv {
+    pub size: usize,
+    faces: Vec<Vec<[f32; 3]>>,
+}
+
+fn rgb565(c: u16) -> [f32; 3] {
+    let f = |v: u16, max: f32| v as f32 / max;
+    [f((c >> 11) & 31, 31.0), f((c >> 5) & 63, 63.0), f(c & 31, 31.0)]
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+impl CubeEnv {
+    /// DXT1 or DXT3 cube DDS; the top mip of each face is read.
+    pub fn from_dds(b: &[u8]) -> Option<Self> {
+        if b.len() < 128 || &b[..4] != b"DDS " {
+            return None;
+        }
+        let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+        let (h, w, mips) = (u(12), u(16), u(28).max(1));
+        if u(112) & 0x200 == 0 || w != h || w < 4 {
+            return None;
+        }
+        let block = match &b[84..88] {
+            b"DXT1" => 8,
+            b"DXT3" => 16,
+            _ => return None,
+        };
+        let mut face_bytes = 0;
+        for m in 0..mips {
+            let s = (w >> m).max(1);
+            face_bytes += s.div_ceil(4).max(1) * s.div_ceil(4).max(1) * block;
+        }
+        if b.len() < 128 + 6 * face_bytes {
+            return None;
+        }
+        let mut faces = Vec::new();
+        for f in 0..6 {
+            let base = 128 + f * face_bytes;
+            let mut px = vec![[0.0f32; 3]; w * w];
+            for by in 0..w / 4 {
+                for bx in 0..w / 4 {
+                    let o = base + (by * (w / 4) + bx) * block + (block - 8);
+                    let c0 = u16::from_le_bytes([b[o], b[o + 1]]);
+                    let c1 = u16::from_le_bytes([b[o + 2], b[o + 3]]);
+                    let (e0, e1) = (rgb565(c0), rgb565(c1));
+                    let mix = |a: f32, bb: f32, t: f32| a + (bb - a) * t;
+                    let pal: [[f32; 3]; 4] = if c0 > c1 || block == 16 {
+                        [e0, e1, std::array::from_fn(|k| mix(e0[k], e1[k], 1.0 / 3.0)), std::array::from_fn(|k| mix(e0[k], e1[k], 2.0 / 3.0))]
+                    } else {
+                        [e0, e1, std::array::from_fn(|k| mix(e0[k], e1[k], 0.5)), [0.0; 3]]
+                    };
+                    let bits = u32::from_le_bytes(b[o + 4..o + 8].try_into().unwrap());
+                    for i in 0..16 {
+                        let c = pal[((bits >> (2 * i)) & 3) as usize];
+                        px[(by * 4 + i / 4) * w + bx * 4 + i % 4] = c.map(srgb_to_linear);
+                    }
+                }
+            }
+            faces.push(px);
+        }
+        Some(Self { size: w, faces })
+    }
+
+    /// Nearest-texel sample along `d` (D3D cube convention, left-handed).
+    pub fn sample(&self, d: Vec3) -> [f32; 3] {
+        let a = d.abs();
+        let (face, ma, uc, vc) = if a.x >= a.y && a.x >= a.z {
+            if d.x > 0.0 { (0, a.x, -d.z, -d.y) } else { (1, a.x, d.z, -d.y) }
+        } else if a.y >= a.z {
+            if d.y > 0.0 { (2, a.y, d.x, d.z) } else { (3, a.y, d.x, -d.z) }
+        } else if d.z > 0.0 {
+            (4, a.z, d.x, -d.y)
+        } else {
+            (5, a.z, -d.x, -d.y)
+        };
+        let n = self.size;
+        let s = ((uc / ma.max(1e-6) + 1.0) * 0.5 * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
+        let t = ((vc / ma.max(1e-6) + 1.0) * 0.5 * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
+        self.faces[face][t * n + s]
+    }
+}
+
+static CUBE_ENV: std::sync::RwLock<Option<std::sync::Arc<CubeEnv>>> = std::sync::RwLock::new(None);
+
+/// Set (or clear) the beach's cube map.
+pub fn set_cube_env(c: Option<CubeEnv>) {
+    if let Ok(mut g) = CUBE_ENV.write() {
+        *g = c.map(std::sync::Arc::new);
+    }
+}
+
+/// The beach's cube map, if one loaded.
+pub fn cube_env() -> Option<std::sync::Arc<CubeEnv>> {
+    CUBE_ENV.read().ok().and_then(|g| g.clone())
+}
+
+#[cfg(test)]
+mod cube_tests {
+    use super::*;
+
+    #[test]
+    fn dxt1_cube_faces_sample_by_major_axis() {
+        // Six faces of one solid colour each: red, green, blue, white, black, grey.
+        let cols: [u16; 6] = [0xF800, 0x07E0, 0x001F, 0xFFFF, 0x0000, 0x8410];
+        let mut b = vec![0u8; 128];
+        b[..4].copy_from_slice(b"DDS ");
+        b[12..16].copy_from_slice(&8u32.to_le_bytes());
+        b[16..20].copy_from_slice(&8u32.to_le_bytes());
+        b[84..88].copy_from_slice(b"DXT1");
+        b[112..116].copy_from_slice(&0x200u32.to_le_bytes());
+        for c in cols {
+            for _ in 0..4 {
+                b.extend_from_slice(&c.to_le_bytes());
+                b.extend_from_slice(&c.to_le_bytes());
+                b.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+        let cube = CubeEnv::from_dds(&b).unwrap();
+        assert_eq!(cube.sample(Vec3::X)[0], 1.0);
+        assert_eq!(cube.sample(Vec3::NEG_X)[1], 1.0);
+        assert_eq!(cube.sample(Vec3::Y)[2], 1.0);
+        assert_eq!(cube.sample(Vec3::NEG_Y), [1.0; 3]);
+        assert_eq!(cube.sample(Vec3::Z), [0.0; 3]);
+        assert!(cube.sample(Vec3::NEG_Z)[0] > 0.1);
+    }
+
+    #[test]
+    fn a_non_cube_dds_is_refused() {
+        let mut b = vec![0u8; 128 + 64];
+        b[..4].copy_from_slice(b"DDS ");
+        b[12..16].copy_from_slice(&8u32.to_le_bytes());
+        b[16..20].copy_from_slice(&8u32.to_le_bytes());
+        b[84..88].copy_from_slice(b"DXT1");
+        assert!(CubeEnv::from_dds(&b).is_none());
+    }
+}
+
 #[cfg(test)]
 mod palette_tests {
     use super::*;

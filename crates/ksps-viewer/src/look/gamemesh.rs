@@ -168,6 +168,24 @@ fn ramp(setup: &WaveSetup, cos: f32) -> [f32; 3] {
     m
 }
 
+/// `BumpFalloff(cos)`: BEACHDATA columns 53..56 (scale, offset, min, max),
+/// `clamp((cos + off - 0.5) * scale + 0.5, min, max)` as `FUN_004a8410` packs it.
+fn bump_falloff(setup: &WaveSetup, cos: f32) -> f32 {
+    let Some(b) = setup.beach_row.as_ref() else {
+        return 1.0;
+    };
+    let (s, o) = (b.float(53).unwrap_or(1.0), b.float(54).unwrap_or(0.0));
+    let (lo, hi) = (b.float(55).unwrap_or(0.0), b.float(56).unwrap_or(1.0));
+    ((cos + o - 0.5) * s + 0.5).clamp(lo.min(hi), hi.max(lo))
+}
+
+/// Cube sample to vertex-colour units. The vertex colour is multiplied by the
+/// material albedo (0.06) and lit, while the game adds the cube after lighting.
+// TUNED: against the bright lips of gfx-ref teahupoo real-05 and mundaka real-03.
+const CUBE_GAIN: f32 = 2.4;
+/// Share of the base colour the reflection displaces at full weight.
+const BASE_DIM: f32 = 0.35;
+
 /// Alpha of the front water: `1 - A(cos) * (1 - mask)`, with the beach's
 /// alpha falloff (columns 57..60) and the camera-height fade.
 fn front_alpha(setup: &WaveSetup, cos: f32, cam_y: f32) -> f32 {
@@ -194,6 +212,7 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
     let nxk = setup.cols.min(xk.len());
     let (xlo, xhi) = (setup.xlo, setup.xhi);
     let (cam, _) = view();
+    let cube = crate::look::water::cube_env();
 
     let mut positions = Vec::with_capacity(COLS * ROWS);
     let mut normals = Vec::with_capacity(COLS * ROWS);
@@ -254,12 +273,27 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
             for k in 0..3 {
                 c4[k] *= m[k];
             }
-            // The cube-map reflection, approximated: the faces turned away
-            // from the camera and high on the wave catch the sky and glow.
-            let up = smoothstep(REFLECT_FROM, REFLECT_TO, p[1]);
-            let w = (1.0 - cos).powf(REFLECT_POWER) * up * REFLECT;
-            for k in 0..3 {
-                c4[k] += (LIP[k] - c4[k]) * w;
+            // The CUBEENV reflection, ADDED to the lit colour with weight
+            // `1 - BumpFalloff(cos)` (VISUALS.md section 5; the pixel shader is
+            // `(1 - v1.a) * cube + v0`).
+            let to_cam = (cam - pv).normalize_or_zero();
+            let nf = if n.dot(to_cam) < 0.0 { -n } else { n };
+            let w = 1.0 - bump_falloff(setup, cos);
+            if let Some(cube) = &cube {
+                let refl = 2.0 * nf.dot(to_cam) * nf - to_cam;
+                let s = cube.sample(refl);
+                for k in 0..3 {
+                    // TUNED: the signed-off palettes were matched against the
+                    // real frames, which already include the reflection, so the
+                    // base gives way to it by the same weight.
+                    c4[k] = c4[k] * (1.0 - w * BASE_DIM) + w * s[k] * CUBE_GAIN;
+                }
+            } else {
+                let up = smoothstep(REFLECT_FROM, REFLECT_TO, p[1]);
+                let w = (1.0 - cos).powf(REFLECT_POWER) * up * REFLECT;
+                for k in 0..3 {
+                    c4[k] += (LIP[k] - c4[k]) * w;
+                }
             }
             // The flat water in front is see-through; there is nothing lit
             // behind it to blend with, so it darkens by what it lets through.
