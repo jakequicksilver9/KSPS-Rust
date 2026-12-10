@@ -6,26 +6,39 @@ What it predicts, from the first record of each file that has a `wave2` region:
          FUN_005bf930 sampling the row distribution {knots 0..n-1, widths,
          masses at 0x684178} into 30 equal-mass parts (FUN_005bf230 row half,
          0x6842dc clear).
-  tint   slot plane 0 `+0x0/+0x4/+0x8` of every grid point (the vertex colour's
-         B, G, R bytes before interpolation): the .WAVE file's 6th, 7th, 8th
-         integers (FUN_005bb1e0).
+  tint   slot plane 0 `+0x0/+0x4/+0x8` of every grid point: the .WAVE file's
+         6th, 7th, 8th integers (FUN_005bb1e0). This checks the load only; the
+         bilinear vertex colour built from it is checked by `probe vertices`
+         against the live buffer (below).
   alpha  slot plane 0 `+0xc` (the vertex colour's alpha byte, the
          translucency mask): FUN_005bbf80, 0x684538 for interior grid points
          whose row index is below marker 30's row, 0x684534 elsewhere.
+         0x684538 is 0 when the beach's stash holds both CUBEENV and WTCNORMAL
+         (the store at 0x5bc314), else its image value 216 (0x5bc322).
   foam   slot plane 0 `+0x10` (the vertex foam byte): FUN_005bbf80 with the
          beach's foam mode (BEACHDATA column 35); mode 1 = 255 inside the
          marker-41..42 index box where the region is 1 or 9, else 0.
+         The recordings cover modes 1 and 3 only; mode 0 is not exercised.
+         As a control, the mode-1 files are also scored against the mode-0
+         prediction, which must differ (it does on the 30 foam points).
 
 Inputs: record N's wave2 (slot planes, region plane, row knots, marker
 records, rows count), the shipped .WAVE and BEACHDATA.DAT, and constants read
 from kspsOLD.exe. Nothing is read from record N+1; nothing is fitted.
 
+Then, when the live dump `captures/live/wavemesh/<beach>/` exists (0x90e718
+and its tables, read at the frame of its one-record wavemesh.snap), it builds
+and runs `probe vertices` on it: the whole vertex buffer predicted from that
+record (positions, normals, packed colour, foam byte, uv) against the dump.
+
 usage: python check_wavemesh.py [snap ...]     (default: every query_* and
-       takeoff_* recording). Detail goes to .superpowers/lane/wavemesh.txt.
+       takeoff_* recording). Detail goes to .superpowers/lane/wavemesh.txt
+       and .superpowers/lane/vertices_<beach>.txt.
 """
 import glob
 import os
 import struct
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -199,14 +212,26 @@ def check_file(path, game, modes, consts, log):
     c_lo, r_lo = ftol(mk[41][0]), ftol(mk[41][1])  # 0x952788, 0x95278c
     c_hi, r_hi = ftol(mk[42][0]), ftol(mk[42][1])  # 0x9527a8, 0x9527ac
     mode = modes.get(beach[:8], modes.get(beach))
-    bad_a = bad_f = 0
+    have = set()
+    if st2path:
+        with st2.Stash(st2path) as s:
+            for e in s.entries:
+                try:
+                    nm = e.name.upper()
+                except Exception:
+                    continue
+                for t in ('CUBEENV', 'WTCNORMAL'):
+                    if nm.startswith(t + '.'):
+                        have.add(t)
+    alpha_inner = 0.0 if len(have) == 2 else consts['alpha_216']
+    bad_a = bad_f = control = 0
     foam_pts = 0
     for r in range(nrows):
         for c in range(ncols):
             base = 0x140 * c + 0x14 * r
             region = slot_i(slot, 0x2000 + 4 * c + 0x40 * r)
             inner = r < row_limit and r != 0 and c != 0 and c != ncols - 1
-            want_a = consts['alpha_inner'] if inner else consts['alpha_outer']
+            want_a = alpha_inner if inner else consts['alpha_outer']
             if mode == 1:
                 inbox = r_lo <= r <= r_hi and c_lo <= c <= c_hi and region in (1, 9)
                 want_f = 255.0 if inbox else 0.0
@@ -218,9 +243,13 @@ def check_file(path, game, modes, consts, log):
             bad_a += got_a != want_a
             if want_f is not None:
                 bad_f += got_f != want_f
+            control += got_f != 0.0  # mode-0 prediction
             foam_pts += got_f > 0
     res['alpha'] = (bad_a, ncols * nrows)
     res['foam'] = (mode, bad_f, ncols * nrows, foam_pts)
+    res['control'] = control
+    log.append('  textures %s -> 0x684538 = %g; mode-0 control differs on %d points'
+               % (sorted(have), alpha_inner, control))
     log.append('  markers 30 %s 41 %s 42 %s, foam mode %s' % (mk[30], mk[41], mk[42], mode))
     log.append('  alpha: %d/%d differ; foam: %d/%d differ (%d points carry foam)'
                % (bad_a, ncols * nrows, bad_f, ncols * nrows, foam_pts))
@@ -238,10 +267,9 @@ def main(argv):
     consts = {
         'row_masses': exe.f32(0x684178, 16),
         'alpha_outer': exe.f32(0x684534)[0],
-        # 0x684538 (216 in the image) is overwritten with 0 when CubeEnv and
-        # wtcnormal both load (FUN_005bbf80, 0x5bc322); the recorded beaches
-        # have both, so the prediction is 0.
-        'alpha_inner': 0.0,
+        # 0x684538: 216 in the image (stored again at 0x5bc322 when a texture
+        # is missing), 0 when CubeEnv and wtcnormal both load (0x5bc314).
+        'alpha_216': exe.f32(0x684538)[0],
     }
     modes = beachdata_foam_modes(game)
     log, results = [], []
@@ -253,14 +281,32 @@ def main(argv):
     with open(DETAIL, 'w') as f:
         f.write('\n'.join(log) + '\n')
     ok = True
-    print('file                         beach      rows(max diff)  tint differ  alpha differ  foam(mode, differ, carrying)')
+    print('file                         beach      rows(max diff)  tint differ  alpha differ  foam(mode, differ, carrying)  mode-0 control')
     for r in results:
         tint = '-' if r['tint'] is None else '%d/%d' % (r['tint'][2], r['tint'][3])
-        print('%-28s %-10s %9.2e      %-12s %-13s %s' % (
+        print('%-28s %-10s %9.2e      %-12s %-13s %-29s %d' % (
             r['file'][:28], r['beach'][:10], r['rows'][1], tint,
-            '%d/%d' % r['alpha'], '%s, %d/%d, %d' % r['foam']))
+            '%d/%d' % r['alpha'], '%s, %d/%d, %d' % r['foam'], r['control']))
         ok &= r['rows'][1] < 1e-4 and (r['tint'] is None or r['tint'][2] == 0) \
             and r['alpha'][0] == 0 and r['foam'][1] == 0
+        if r['foam'][0] == 1:
+            ok &= r['control'] > 0  # the foam check can fail
+    live = os.path.join(dataroot.captures(), 'live', 'wavemesh')
+    for d in sorted(glob.glob(os.path.join(live, '*'))):
+        if not os.path.exists(os.path.join(d, '0x90e718.bin')):
+            continue
+        name = os.path.basename(d)
+        env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(REPO, '.superpowers', 'lane', 'target'))
+        cmd = ['cargo', 'run', '-q', '--release', '--', 'vertices', d,
+               os.path.join(REPO, '.superpowers', 'lane', 'vertices_%s.txt' % name)]
+        p = subprocess.run(cmd, cwd=os.path.join(HERE, 'probe'), env=env,
+                           capture_output=True, text=True)
+        print('live vertex buffer, %s:' % name)
+        for line in p.stdout.strip().splitlines():
+            print('  ' + line)
+        if p.returncode != 0 and 'RESULT' not in p.stdout:
+            print('  probe failed: ' + p.stderr.strip()[-300:])
+        ok &= p.returncode == 0
     print('RESULT: %s (%d files; detail %s)' % ('PASS' if ok else 'FAIL', len(results), DETAIL))
     return 0 if ok else 1
 

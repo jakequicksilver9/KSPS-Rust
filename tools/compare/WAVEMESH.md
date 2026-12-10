@@ -12,7 +12,10 @@ with the two scripts in `tools/compare/checks/wavemesh/`. Each claim is marked
 ## 0. The answer
 
 **The visible wave is the gameplay section. There is no separate render
-mesh, no draw-time deformation and no extra scale.** Confirmed:
+mesh, no draw-time deformation and no extra scale.** Confirmed, and confirmed
+live: the whole vertex buffer read from the running game at Sebastian
+(1581 vertices) equals the prediction from that frame's record to the bit for
+positions, colours and foam bytes (section 7.2).
 
 - `FUN_005c0030` builds every wave vertex as `(x, Y(r), Z(r))`, where `Y`, `Z`
   are the two natural cubics `FUN_005be520(x, line, buf, 1)` fits for that
@@ -99,7 +102,7 @@ else:
     Y = ((a3 u + a2) u + a1) u + a0                (buf Y set, inline)
     Z = FUN_005c0730(Z set, r)                     (same cubic, Z set)
     Y' = (3 a3 u + 2 a2) u + a1 ;  Z' = FUN_005c0770(Z set, r)
-    P = (x, Y, Z),  N = (0, Z', -Y')  (unnormalised)
+    P = (x, Y, Z),  N = normalize(0, Z', -Y')     (FUN_00402630 at 0x5c02c7)
 ```
 
 In the ring branch the height comes from `FUN_005b71b0` (`fld [0x62e2b0]`;
@@ -112,13 +115,13 @@ The vertex record is `0x4c` bytes (19 dwords) at `0x90e718 + 0x4c*(31c + j)`:
 | dword | value |
 | --- | --- |
 | 0..2 | position `(x, Y, Z)` |
-| 3..5 | `(0, Z', -Y')` |
+| 3..5 | `N = (0, Z', -Y') / L`, `L = sqrt(Y'^2 + Z'^2)`; `(0, 1, 0)` on the ring |
 | 6 | packed colour `A<<24 \| c2<<16 \| c1<<8 \| c0` (below) |
 | 7 | `u = 0x92bcbc * x + 0x950e28` |
 | 8 | `v = 0x92bcb8 * rz + 0x950e2c` |
 | 9..12 | `1, 0, 0, 0` |
 | 13..15 | `(Y'/L, Z'/L, 0)`, `L = sqrt(Y'^2 + Z'^2)` |
-| 16..17 | `Z', -Y'` |
+| 16..17 | `N.y, N.z` (normalised; live dump) |
 | 18 (byte) | foam weight byte (below) |
 
 `v` follows the **rest** z of the row, not the vertex's own z: the texture is
@@ -170,7 +173,17 @@ The colour comes from plane 0 of the wave slot: 16x16 records of five f32
 (`slot + 0x140*column + 0x14*row`). The vertex takes the bilinear mix of the
 four records round `(seg, i)` with weights `(1-cf)(1-f)`, `(1-cf)f`,
 `cf(1-f)`, `cf f` (`f = r - trunc(r)`), then truncates each channel
-(confirmed, `0x5c0300`..`0x5c03fd`).
+(confirmed, `0x5c0300`..`0x5c03fd`). The ring vertices get their colour the
+same way (live dump: `0xff808080` at Sebastian's edge).
+
+To reproduce the bytes exactly, every step must round to f32: the weights,
+each product and each partial sum (the x87 runs at 24-bit precision; *inferred*
+to be Direct3D's default FPU mode, since the match is exact with per-operation
+f32 rounding and 441 of 1581 colours are off by one with the weights stored
+as f32 but summed in extended precision). The four colour bytes sum
+`((w11 P11 + w01 P01) + w10 P10) + w00 P00`; the foam byte sums
+`((w11 P11 + w10 P10) + w01 P01) + w00 P00` (`0x5c03cd`..`0x5c03fb`), and
+that order changes 15 of 1581 foam bytes by one.
 
 | plane-0 field | written by | becomes | value |
 | --- | --- | --- | --- |
@@ -184,8 +197,10 @@ the recorded slots (section 7).
 **Translucency mask** (`+0xc`, confirmed): `0x684538` for grid points whose
 row index is below marker 30's row (`0x95262c`), except row 0 and the first
 and last column; `0x684534` (255) everywhere else. `0x684538` is 216 in the
-image and is set to 0 when both `CubeEnv` and `wtcnormal` load
-(`0x5bc322`), which they do on the recorded beaches. Marker 30 is
+image; `FUN_005bbf80` stores 0 at `0x5bc314` and, when the texture lookup
+`0x5fbb60` returns 0, stores 216.0 (`0x43580000`) back at `0x5bc322`. So it
+is 0 when both `CubeEnv` and `wtcnormal` load, which they do on every
+recorded beach (the checker reads both names from the beach's `.ST2`). Marker 30 is
 `(0, 2.3)` in every recording, so only rows 1 and 2, the flat water in front
 of the wave, carry alpha 0. The lip is **not** in the mask: rows 3..11 are
 255.
@@ -213,7 +228,9 @@ In the Teahupoo grid, region 9 is the tube floor and back wall (rows 2..5) and
 region 1 the ceiling and lip (rows 6..8) of the broken columns; *inferred*:
 mode 1's box is "whitewater over the part of the wave that has already
 closed out". The bright white of Teahupoo's lip in the reference frames is
-not from this weight (Teahupoo is mode 0): see section 5.
+not from this weight (Teahupoo is mode 0; that part is read in the binary).
+What it comes from instead (the colour ramp and the cube-map reflection,
+section 5) is *inferred*: no Teahupoo frame or dump was compared.
 
 ## 5. Shading: the two passes and the shader
 
@@ -289,7 +306,8 @@ which pixel shader each pass binds, are set at run time):
 So the "thin translucent lip" in the reference frames is not geometry and not
 alpha: it is the view-angle colour ramp, the cube-map reflection through the
 animated bump map, and (on mode-1 beaches) the FomE layer. *Inferred* from the
-above; not measured against a frame.
+above; not measured against a frame. That includes the white streaks on
+Teahupoo's lip: attributing them to the cube map and the ramp is *inferred*.
 
 ## 6. How much curl the section has (measured)
 
@@ -329,15 +347,49 @@ or 6 s (others, 30 s); detail in `.superpowers/lane/probe_<BEACH>.txt`.
 | takeoff_trestles_1 | TRESTLES | 0 | 0/225 | 0/225 | 1, 0/225, 30 |
 | takeoff_wavehouse_1 | INDOOR | 0 | 0/225 | 0/225 | 3, 0/225, 0 |
 
+The tint column checks the load (plane 0 against the `.WAVE` integers), not
+the bilinear vertex colour; that is checked byte for byte against the live
+buffer in 7.2. The alpha prediction for interior points is 0 or 216 by
+whether the beach's `.ST2` holds both `CUBEENV` and `WTCNORMAL` (all recorded
+beaches do, so 0). Foam mode 0 is not exercised by any recording (Sebastian
+and Trestles are mode 1, Indoor mode 3); as a control the checker also scores
+each mode-1 file against the mode-0 prediction, which differs on the 30 foam
+points, so the foam column can fail.
+
 `RESULT: PASS (9 files)`. Inputs all from record N (wave2 slot planes, region
 plane, row knots, marker records 30/41/42, row count), the shipped `.WAVE` and
 `BEACHDATA.DAT`, and constants read from the exe. None from N+1; nothing
 fitted.
 
-Not verified: the vertex positions themselves. They are the gameplay
-section, which `wavecheck` already scores against the recorded queries, but
-the assembled vertex buffer (`0x90e718`) has never been read live. See
-LIVE_REQUEST in the report.
+### 7.2 The live vertex buffer (Sebastian)
+
+A dump read from the running game (`captures/live/wavemesh/sebastian/`:
+`0x90e718` 120,156 bytes, the five tables, and a one-record `wavemesh.snap`
+of the same frame, 924976). The game was held at the frame start under the
+recorder rig (fixed step, h = 1/60), rider riding (state `0x4a`), `wphase`
+just entered 1 (`k` 0.000672). `check_wavemesh.py` builds and runs
+`probe vertices` on it:
+
+| quantity | predicted from the record | against the dump |
+| --- | --- | --- |
+| render columns `0x951088` (wave2 + `xhi`) | | 0 difference, 51/51 |
+| lines `0x948dd0` (end columns `xhi`/`xlo` under `rw_flip`, else `surface::breaking_line`) | | 0 difference, 51/51 |
+| rows `0x950e38` (wave2 + last knot) | | 0 difference |
+| rest `0x951008` (`setup.rest` at each row) | | 0 difference |
+| row segments `0x948f88` (`i` = last knot below `r`) | | 31/31 |
+| positions, ring and interior (section 2) | | 0 difference, 1581/1581 |
+| normals and dwords 13..17 | | max 4.2e-7 |
+| dwords 9..12 = `(1, 0, 0, 0)` | | 1581/1581 |
+| uv slopes `TileU/(xhi-xlo)` = 0.104002 (positive: `rw_flip` set), `TileV/(zhi-zlo)` = 0.120258 | | max 1.2e-7 (ORACLE-FED offsets, below) |
+| packed colour (section 4) | | exact, 1581/1581 |
+| foam byte | | exact, 1581/1581 (239 non-zero) |
+
+Inputs from the record (N = the dumped frame): wave globals, wave2 render
+columns and rows, the slot's plane 0, plus the game install. The dumped tables
+are compared, not used. **ORACLE-FED**: the uv scroll offsets
+`0x950e28/0x950e2c` are not recorded, so `u0, v0` come from the dumped
+vertex 0; only the slopes are predicted. One frame, one beach, early in
+`wphase` 1: Teahupoo was not dumped.
 
 ## 8. What the viewer needs
 
@@ -355,6 +407,18 @@ LIVE_REQUEST in the report.
    46..66 and 35.
 6. UVs: `u = ±TileU*x/(xhi-xlo) + scroll`, `v = TileV*rest(r)/(zhi-zlo) +
    scroll`.
+
+**Why our wave looks like a wall** (*inferred*, not measured against our
+frames). The viewer already draws the section with a 6..7 unit fold at
+Teahupoo-class beaches, matching section 6, so the geometry formula is not
+what is missing. The likeliest cause is capture timing: in `wphase` 0 the
+render columns are shifted by `W*(1-wk)` (WAVE_TIMELINE.md section 5), and
+per the review of this account the fold on screen stays 0 until `wk` is about
+0.9, roughly 8 s of the ~18 s cycle (that figure is the reviewer's, not
+re-measured here), so a frame taken then shows a wall in the real game too. Check the `wphase` and `k` of the frames our gfx-wave comparison
+used before changing geometry. Other candidates: the camera (a view along
+the face hides the throw) and the shading (without section 5's ramp and
+cube map the folded rows read as one flat face).
 
 ## 9. Open questions
 
@@ -381,4 +445,5 @@ LIVE_REQUEST in the report.
 | render rows equal the static 30-part sample, 0 difference, 9 files | wave2 row knots, row count; exe masses `0x684178` | none | `check_wavemesh.py` |
 | plane-0 tint, alpha mask, foam weight exact, 225/225 points, 9 files | wave2 slot (planes, regions), markers 30/41/42; `.WAVE`; BEACHDATA col 35; exe `0x684534` | none | `check_wavemesh.py` |
 | object transform is the identity | static initialisers `0x5b9750`, `0x5b9950`, `0x5b9990`; byte scan of the exe | none | `pe.py`, read in the binary |
+| live vertex buffer equals the prediction, 1581/1581 (positions 0 difference, colour and foam bytes exact) | the dump's one-record snapshot (wave globals, wave2 columns, rows, slot plane 0); game install | none (uv offsets from the dumped vertex 0: ORACLE-FED, slopes predicted) | `check_wavemesh.py` -> `probe vertices` |
 | section throw up to 7.6 Teahupoo .. 3.3 Sebastian | game install, session seed 1, no input | none (no recording) | `probe` |
