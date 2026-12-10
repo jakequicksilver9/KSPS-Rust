@@ -334,3 +334,15 @@ and its clock-stall J taps then confirm it and walk the boat menus. Unpause
 (and check the clock is running) first; stop ride the moment the clock stalls.
 
 - 2026-12-09: `pause_row` lost the pulsing highlight again from a running session (`--beach TEAHUPOO` landed on RETRY). Escape closes the pause menu and resumes play; do that and stop rather than retry blind.
+
+## Camera (plan 8, graphics-match)
+
+- `live/camera.py --out DIR --snap F.snap [--frames N --curl-after K --curl-xmax X --shot-every M]`:
+  FeedbackSteer ride, snapshot + `camera.csv` (eye/look from the view matrix 0x954030, rider,
+  active camera) + `cams.bin` (active camera and BEACH_CAM objects raw) + window PNGs. Stops on
+  PAUSED (never presses in a menu). Output: captures/live/camera/sebastian/ (README there).
+- Active camera pointer P+0x1a08; BEACH_CAM P+0x1a0c, FOLLOW_CLOSE_CAM P+0x1a3c, FPS_CAM
+  P+0x1a48 (toggle action 0xd6, latch P+0x204). BEACH_CAM held on all 5000 records, barrel and
+  wipe-outs included. BEACH_CAM+0x3c = the view eye.
+- The game was found paused on CONTINUE (2026-12-10); Escape resumed it.
+- test_lease prints "held by 'cli' ... lease released" from its temp lease: not the real one.
