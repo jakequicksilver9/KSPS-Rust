@@ -1509,6 +1509,12 @@ struct View {
     chase: bool,
     /// The direction the chase camera is looking along, eased.
     chase_dir: Vec3,
+    /// The player's free look on top of the chase camera (yaw, pitch),
+    /// zero by default. Kept apart from `yaw`/`pitch`, which frame the wave
+    /// in orbit mode and are set to 2.50/0.30 when a beach loads: the chase
+    /// camera used to read those, which swung its eye 50 degrees round the
+    /// rider (bearing -175 instead of -125 on a right) and lifted it 0.9.
+    chase_look: Vec2,
     /// The in-ride camera's position filter, `FUN_004df3e0`'s state.
     cam_pos: Smoothed,
     /// The chase camera's look-at point during a wipe-out, eased
@@ -1554,6 +1560,7 @@ impl Default for View {
             // surface and nothing else.
             chase: std::env::var_os("KSPS_ORBIT").is_none(),
             chase_dir: Vec3::ZERO,
+            chase_look: Vec2::ZERO,
             cam_pos: Smoothed::default(),
             cam_look: None,
             cam_breaks_right: true,
@@ -1778,8 +1785,15 @@ fn input(
         for moved in motion.read() {
             // The picture may be flipped, so a drag to screen-right is
             // world-left; the sign keeps the orbit following the cursor.
-            view.yaw -= moved.delta.x * mirror.sign() * 0.01;
-            view.pitch = (view.pitch + moved.delta.y * 0.01).clamp(-1.5, 1.5);
+            if view.chase {
+                view.chase_look = chase_cam::free_look(
+                    view.chase_look,
+                    Vec2::new(-moved.delta.x * mirror.sign() * 0.01, moved.delta.y * 0.01),
+                );
+            } else {
+                view.yaw -= moved.delta.x * mirror.sign() * 0.01;
+                view.pitch = (view.pitch + moved.delta.y * 0.01).clamp(-1.5, 1.5);
+            }
             view.spinning = false;
         }
     } else {
@@ -2726,8 +2740,15 @@ fn orbit(
     let controls = pad::read(&pads, &keys);
     if controls.look != Vec2::ZERO {
         let dt = time.delta_secs();
-        view.yaw += controls.look.x * 2.5 * dt;
-        view.pitch = (view.pitch + controls.look.y * 1.5 * dt).clamp(-1.2, 1.4);
+        if view.chase {
+            view.chase_look = chase_cam::free_look(
+                view.chase_look,
+                Vec2::new(controls.look.x * 2.5 * dt, controls.look.y * 1.5 * dt),
+            );
+        } else {
+            view.yaw += controls.look.x * 2.5 * dt;
+            view.pitch = (view.pitch + controls.look.y * 1.5 * dt).clamp(-1.2, 1.4);
+        }
     }
     // Chase the board when there is one. Dragging still steers the camera:
     // yaw and pitch swing it around the rider rather than around the wave.
@@ -2785,9 +2806,8 @@ fn orbit(
         // The beach's own distance and spring rate.
         let (dist_scale, spring) = view.cam_columns;
         let offset = chase_cam::beach_cam_offset(dir, dist_scale);
-        // The player's own orbit still applies on top, so the free look and
-        // the pitch control keep working.
-        let orbit = Quat::from_rotation_y(view.yaw * 0.35);
+        // The player's own free look applies on top (zero unless dragged or
+        // the right stick is used).
         // In engine mode the camera moves onto the rider while he is thrown
         // clear of the board (a wipe-out).
         let (focus_at, cam_lift) = match focus {
@@ -2802,10 +2822,7 @@ fn orbit(
         // away, under the water) drove the underdamped spring into overshoot
         // and put the eye inside the wave.
         let board_at = target.translation;
-        let eye_want = board_at
-            + Vec3::Y * (cam_lift * 2.0)
-            + orbit * offset
-            + Vec3::Y * (view.pitch.clamp(-0.4, 1.2) * 3.0);
+        let eye_want = chase_cam::eye_want(board_at, offset, view.chase_look, cam_lift);
         for mut transform in &mut camera {
             let snap = transform.translation.distance(eye_want) > 40.0;
             let eye = if snap {
@@ -2827,6 +2844,7 @@ fn orbit(
             let look = board_at.lerp(eased, cam_lift);
             transform.translation = eye;
             transform.look_at(look, Vec3::Y);
+            chase_cam::log(time.elapsed_secs(), board_at, eye, look);
         }
         return;
     }

@@ -67,6 +67,45 @@ pub fn ease_dir(prev: Vec3, want: Vec3, dt: f32) -> Vec3 {
     (prev * (1.0 - k) + want * k).normalize_or(want)
 }
 
+/// Add a free-look step (yaw, pitch) to the chase camera's free look.
+pub fn free_look(look: Vec2, step: Vec2) -> Vec2 {
+    Vec2::new(look.x + step.x, (look.y + step.y).clamp(-0.4, 1.2))
+}
+
+/// Where the eye wants to be: the rider, the `BEACH_CAM` offset swung by the
+/// player's free look (`look.x` turns it about the rider, `look.y` lifts it),
+/// and the wipe-out lift. With no free look and no lift this is exactly
+/// `rider + offset`, the real camera's placement.
+pub fn eye_want(rider: Vec3, offset: Vec3, look: Vec2, lift: f32) -> Vec3 {
+    rider
+        + Vec3::Y * (lift * 2.0)
+        + Quat::from_rotation_y(look.x * 0.35) * offset
+        + Vec3::Y * (look.y.clamp(-0.4, 1.2) * 3.0)
+}
+
+/// `KSPS_CAMLOG=1`: twice a second, log the rider, eye, look and the eye's
+/// bearing from the rider, in the same world frame as `camera.csv`.
+pub fn log(t: f32, rider: Vec3, eye: Vec3, look: Vec3) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
+    if !*ON.get_or_init(|| std::env::var_os("KSPS_CAMLOG").is_some()) {
+        return;
+    }
+    let slot = (t * 2.0) as u32;
+    if LAST.swap(slot, Ordering::Relaxed) == slot {
+        return;
+    }
+    let d = eye - rider;
+    let l = (look - eye).normalize_or_zero();
+    info!(
+        "camlog t {t:6.2} rider ({:7.2} {:6.2} {:7.2}) eye ({:7.2} {:6.2} {:7.2}) look ({:+.2} {:+.2} {:+.2}) bearing {:7.1} dist_h {:5.2}",
+        rider.x, rider.y, rider.z, eye.x, eye.y, eye.z, l.x, l.y, l.z,
+        d.z.atan2(d.x).to_degrees(),
+        Vec2::new(d.x, d.z).length()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +123,44 @@ mod tests {
         assert!((b + 125.0).abs() < 0.01, "{b}");
         let b = bearing_deg(beach_cam_dir(false));
         assert!((b + 55.0).abs() < 0.01, "{b}");
+    }
+
+    /// Steady state of what `orbit` builds with a fresh viewer's free look,
+    /// for one break direction: (eye bearing from the rider in degrees, the
+    /// x component of the game's screen-right).
+    fn steady(breaks_right: bool) -> (f32, f32) {
+        let look0 = crate::View::default().chase_look;
+        let rider = Vec3::new(20.0, 0.0, 5.0);
+        let eye = eye_want(rider, beach_cam_offset(beach_cam_dir(breaks_right), 0.873), look0, 0.0);
+        let d = eye - rider;
+        // The game projects left-handed: screen right = Y x L
+        // (`tools/compare/REAL_TAP.md`, "Is the picture mirrored?"), and the
+        // viewer's flipped picture shows the same (`mirror.rs` tests).
+        let l = (rider - eye).with_y(0.0).normalize();
+        let right = Vec3::Y.cross(l);
+        (bearing_deg(d), right.x)
+    }
+
+    /// Sebastian (flag 1): eye at -125 deg (camera.csv rest frames, e.g.
+    /// 1087201 at -131), eye 0.87 above, and +x (where the right's curl is,
+    /// rider x 42..64 near it) on screen right, as in shots/f1086901.
+    #[test]
+    fn right_break_puts_the_eye_at_minus_125_and_the_curl_on_screen_right() {
+        let (b, rx) = steady(true);
+        assert!((b + 125.0).abs() < 0.5, "bearing {b}");
+        assert!(rx > 0.5, "screen right x {rx}");
+        let look0 = crate::View::default().chase_look;
+        let up = eye_want(Vec3::ZERO, beach_cam_offset(beach_cam_dir(true), 0.873), look0, 0.0).y;
+        assert!((up - 0.873).abs() < 0.01, "eye height {up}");
+    }
+
+    /// A left (flag 0) is the x-mirror: eye at -55 deg, -x (the left's curl)
+    /// on screen left, as the real Mundaka and Teahupoo captures show.
+    #[test]
+    fn left_break_is_the_mirror() {
+        let (b, rx) = steady(false);
+        assert!((b + 55.0).abs() < 0.5, "bearing {b}");
+        assert!(rx > 0.5, "screen right x {rx}: -x must be screen left");
     }
 
     struct Row {
@@ -170,6 +247,7 @@ mod tests {
     /// Also checks the median horizontal distance and height per class.
     fn replay(rows: &[Row], want: Vec3, scale: f32, spring: f32) -> (f32, f32) {
         let dt = 1.0 / 60.0;
+        let look0 = crate::View::default().chase_look;
         let mut dir = Vec3::ZERO;
         let mut pos = Smoothed::default();
         // (label, ours, real) bearing / dist_h / dy per class.
@@ -183,7 +261,11 @@ mod tests {
             }
             last = Some(r.rider);
             dir = ease_dir(dir, want, dt);
-            let eye = pos.step(r.rider + beach_cam_offset(dir, scale), dt, spring);
+            // Through the same function `orbit` uses, with the free look a
+            // fresh viewer starts with (so a default that swings the eye, as
+            // the orbit framing's yaw 2.50 did, fails here).
+            let want_eye = eye_want(r.rider, beach_cam_offset(dir, scale), look0, 0.0);
+            let eye = pos.step(want_eye, dt, spring);
             let riding = matches!(r.state, 0x4a | 0x1c | 0x3d | 0x32) && !r.air;
             if !riding {
                 continue;
