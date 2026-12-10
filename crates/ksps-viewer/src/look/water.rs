@@ -138,11 +138,28 @@ pub fn palette_for(label: &str) -> WaterPalette {
     p
 }
 
+/// The level label last given to [`set_beach`], for other looks that key on the beach.
+static LABEL: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// The beach's stash key (first eight letters of the label, uppercased).
+pub fn beach_key() -> String {
+    let label = LABEL.read().map(|g| g.clone()).unwrap_or_default();
+    label
+        .to_ascii_uppercase()
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .take(8)
+        .collect()
+}
+
 static BEACH: std::sync::RwLock<Option<WaterPalette>> = std::sync::RwLock::new(None);
 
 /// Select the palette for the level being spawned. The mesh builder is not a
 /// system, so it reads the choice from here.
 pub fn set_beach(label: &str) {
+    if let Ok(mut g) = LABEL.write() {
+        *g = label.to_string();
+    }
     if let Ok(mut g) = BEACH.write() {
         *g = Some(palette_for(label));
     }
