@@ -173,6 +173,7 @@ impl Demo {
     /// component order is **not settled** (see the module docs), while the
     /// velocity needs no convention at all. Anything that only wants to know
     /// which way the rider is going should use this.
+    #[allow(dead_code)] // the chase camera no longer reads it
     pub fn velocity(&self) -> Option<Vec3> {
         let (frame, _) = self.frame_at(self.clock);
         let i = frame / replay::SAMPLE_EVERY as usize;

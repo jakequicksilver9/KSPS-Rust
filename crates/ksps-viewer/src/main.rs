@@ -1368,62 +1368,6 @@ fn measuring() -> bool {
 
 const CAMERA_TRAIL: f32 = 0.55;
 
-/// The engine's camera smoothing filter, `FUN_004df3e0`.
-///
-/// A two-pole low-pass, used for the camera's position and again for its
-/// look-at offset. Ported as written, including the one line that looks like
-/// a slip:
-///
-/// ```text
-/// dt = clamp(dt, 0.014, 0.1)
-/// p  = 0.36787945 ^ (6.9282 * rate * dt)        // e^-1 to the power
-/// th = 4 * rate2 * dt
-/// K  = 1 - 2p*cos(th) + p*p
-/// out = (1 + p*p) * y1 - p*p * y2 + K * d_prev
-/// y2 = y1;  y1 = out;  d_prev = d;  d = x - y1_old
-/// ```
-///
-/// `y1`'s coefficient is `1 + p^2` where a textbook two-pole would have
-/// `2p cos(th)`. That is what the instructions do, so it is what this does:
-/// the filter's actual response is the thing being matched, not the filter it
-/// was meant to be. Nominally omega_n = 8*rate and zeta = 6.9282/8 = 0.866.
-#[derive(Default, Clone, Copy)]
-struct Smoothed {
-    y1: Vec3,
-    y2: Vec3,
-    d: Vec3,
-    d_prev: Vec3,
-    started: bool,
-}
-
-impl Smoothed {
-    fn step(&mut self, x: Vec3, dt: f32, rate: f32) -> Vec3 {
-        if !self.started {
-            self.y1 = x;
-            self.y2 = x;
-            self.d = Vec3::ZERO;
-            self.d_prev = Vec3::ZERO;
-            self.started = true;
-            return x;
-        }
-        let dt = dt.clamp(0.014, 0.1);
-        let p = 0.367_879_45f32.powf(6.9282 * rate * dt);
-        let th = 4.0 * rate * dt;
-        let k = 1.0 - 2.0 * p * th.cos() + p * p;
-        let was = self.y1;
-        let out = self.y1 * (1.0 + p * p) - self.y2 * (p * p) + self.d_prev * k;
-        self.y2 = self.y1;
-        self.y1 = out;
-        self.d_prev = self.d;
-        self.d = x - was;
-        out
-    }
-}
-
-/// How fast (1/s) the look point eases onto the rider during a wipe-out.
-/// A viewer choice: the game's wipe-out camera is not ported.
-const WIPE_LOOK_RATE: f32 = 3.0;
-
 /// The field of view, as `DAT_0067bc94` times a right angle.
 ///
 /// 0.8, so 72 degrees, written by `FUN_00514110` on every camera install;
@@ -1507,20 +1451,15 @@ struct View {
     /// on a wave 210 units wide, so from a camera framing the whole wave it is
     /// a few pixels, which is correct and unplayable.
     chase: bool,
-    /// The direction the chase camera is looking along, eased.
-    chase_dir: Vec3,
     /// The player's free look on top of the chase camera (yaw, pitch),
     /// zero by default. Kept apart from `yaw`/`pitch`, which frame the wave
     /// in orbit mode and are set to 2.50/0.30 when a beach loads: the chase
     /// camera used to read those, which swung its eye 50 degrees round the
     /// rider (bearing -175 instead of -125 on a right) and lifted it 0.9.
     chase_look: Vec2,
-    /// The in-ride camera's position filter, `FUN_004df3e0`'s state.
-    cam_pos: Smoothed,
-    /// The chase camera's look-at point during a wipe-out, eased
-    /// exponentially. Used only in proportion to the wipe-out focus weight:
-    /// the in-ride camera looks straight at the board.
-    cam_look: Option<Vec3>,
+    /// The player's camera: BEACH_CAM and the wipe-out camera
+    /// (`chase_cam::ChaseCam`, CAMERA.md).
+    cam: chase_cam::ChaseCam,
     /// Whether this beach breaks right, which flips the camera's yaw.
     cam_breaks_right: bool,
     /// The beach's camera distance scale and spring rate: BEACHDATA columns
@@ -1559,10 +1498,8 @@ impl Default for View {
             // does or not. KSPS_ORBIT pins it so a capture measures the
             // surface and nothing else.
             chase: std::env::var_os("KSPS_ORBIT").is_none(),
-            chase_dir: Vec3::ZERO,
             chase_look: Vec2::ZERO,
-            cam_pos: Smoothed::default(),
-            cam_look: None,
+            cam: chase_cam::ChaseCam::default(),
             cam_breaks_right: true,
             // Bells' own columns, until a beach says otherwise.
             cam_columns: (1.0 * 0.97, 1.15 * 0.667 * 1.1),
@@ -2732,8 +2669,7 @@ fn orbit(
     pads: Query<&bevy::input::gamepad::Gamepad>,
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
-    rider: Option<Res<surf::Surfer>>,
-    focus: Option<ResMut<engine_mode::CamFocus>>,
+    engine: Option<NonSend<engine_mode::Engine>>,
     mut camera: Query<&mut Transform, With<Orbit>>,
 ) {
     // The right stick swings the camera, the same way dragging does.
@@ -2753,98 +2689,43 @@ fn orbit(
     // Chase the board when there is one. Dragging still steers the camera:
     // yaw and pitch swing it around the rider rather than around the wave.
     if view.chase && let Ok(target) = board.single() {
-        // The board's own axes. Bevy's `forward()` is -Z, while the board's
-        // rotation is built with its travel direction as +Z, so asking for
-        // `forward()` puts the camera on the wrong side of the rider -- which
-        // is how it ended up inside the water.
-        // With a demo playing, take the direction of travel from the recorded
-        // velocity instead. The recorded quaternions' component order is not
-        // settled, and a camera placed along an axis of an unverified rotation
-        // ends up somewhere arbitrary; a velocity needs no convention.
-        let want = demo
-            .as_ref()
-            .and_then(|d| d.velocity())
-            .filter(|v| v.length() > 1.0)
-            .map(|v| v.normalize())
-            .unwrap_or_else(|| {
-                // Where he is **going**, not where the board points. The two
-                // are different now that the board slides, and a camera on
-                // the board's nose swings sideways through every carve.
-                rider
-                    .as_ref()
-                    .map(|s| Vec3::new(s.travel.cos(), 0.0, s.travel.sin()))
-                    .unwrap_or_else(|| (target.rotation * Vec3::Z).normalize_or(Vec3::X))
-            });
-        // **The engine's `BEACH_CAM`.** `FUN_004e2770` builds the offset and
-        // `FUN_004e1620` applies it, and the shape of it is not what this
-        // viewer had:
+        // **The engine's player camera** (`tools/compare/CAMERA.md`):
+        // BEACH_CAM (`FUN_004e1620` / `FUN_004e2770`) while riding, with its
+        // default branch (a world bearing, -125 deg on a right, eased as a
+        // 3-D unit offset with its length eased apart), the curl branch near
+        // the break at speed, the prone branch, the spring `FUN_004df3e0`;
+        // WIPEOUT_CAM_2 from the crash to the respawn, then a snapped
+        // BEACH_CAM. Cinematic cameras (fly-by, buoy, photo) never drive it.
         //
-        // ```text
-        // yaw   = +35 degrees on a right (flag 1), -35 on a left
-        // dir   = (-sin yaw, 0, -cos yaw)              // a WORLD bearing
-        // dir   = dir*4*dt + dir_prev*(1 - 4*dt)       // eased
-        // off   = s * (5.8*dir.x, 1.0, 5.8*dir.z)      // s = col16 * 0.97
-        // L     = |off|, eased the same way
-        // P*    = target + unit(off) * L
-        // P     = two-pole filter of P*, rate = col17 * 0.667 * 1.1
-        // ```
-        //
-        // The yaw is a **world bearing**, not an offset from the rider's
-        // heading. The engine's in-ride camera holds a line on the wave and
-        // lets the rider move across the frame; this viewer trailed the
-        // direction of travel, which turns the world instead of the rider and
-        // is why a carve read as the wave spinning about a rider who stood
-        // still. It is also far closer in: 5.63 units at Bells against the
-        // seven, and thirteen before that, guessed here.
-        //
-        // The hand was the wrong way round here (+1 on a right), which put
-        // the eye at bearing -55 deg where the recorded real camera at
-        // Sebastian sits at -125: see `chase_cam::beach_cam_dir`.
-        let bearing = chase_cam::beach_cam_dir(view.cam_breaks_right);
-        view.chase_dir = chase_cam::ease_dir(view.chase_dir, bearing, time.delta_secs());
-        let dir = view.chase_dir;
-        // The beach's own distance and spring rate.
-        let (dist_scale, spring) = view.cam_columns;
-        let offset = chase_cam::beach_cam_offset(dir, dist_scale);
-        // The player's own free look applies on top (zero unless dragged or
-        // the right stick is used).
-        // In engine mode the camera moves onto the rider while he is thrown
-        // clear of the board (a wipe-out).
-        let (focus_at, cam_lift) = match focus {
-            Some(mut f) => {
-                f.ease(time.delta_secs());
-                (f.target(target.translation), f.weight.clamp(0.0, 1.0))
-            }
-            None => (target.translation, 0.0),
+        // In engine mode the camera follows the rider node, as the game's
+        // does (`C+0x1f8`), and reads the player's mode, zone, `P+0xe00`,
+        // board node and wipe-out phase and the wave markers from the
+        // session. Otherwise (the old model, a demo) it follows the board
+        // with the default branch only.
+        let engine = engine.filter(|_| !demo.as_ref().is_some_and(|d| d.playing));
+        let inp = match &engine {
+            Some(e) => engine_mode::cam_inputs(e),
+            None => chase_cam::CamInputs::riding(target.translation),
         };
-        // The eye always hangs off the board, which floats and moves
-        // smoothly: hanging it off the tumbling rider node (20 to 50 units
-        // away, under the water) drove the underdamped spring into overshoot
-        // and put the eye inside the wave.
-        let board_at = target.translation;
-        let eye_want = chase_cam::eye_want(board_at, offset, view.chase_look, cam_lift);
+        let (scale, rate) = view.cam_columns;
+        let beach = chase_cam::CamBeach { right: view.cam_breaks_right, scale, rate };
+        // The player's step is clamped at 0.1 s; the camera gets the same.
+        let h = time.delta_secs().min(0.1);
+        let look_free = view.chase_look;
+        let rider_at = inp.rider;
+        let (eye, look) = view.cam.frame(
+            &inp,
+            h,
+            &beach,
+            |p| engine.as_ref().map_or(0.0, |e| engine_mode::water_height(e, p)),
+            // The player's own free look applies on top (zero unless dragged
+            // or the right stick is used).
+            |t| chase_cam::eye_want(rider_at, t - rider_at, look_free),
+        );
         for mut transform in &mut camera {
-            let snap = transform.translation.distance(eye_want) > 40.0;
-            let eye = if snap {
-                // Nowhere near it, which is the first frame or a respawn:
-                // snap, as the engine's own snap byte does.
-                view.cam_pos = Smoothed::default();
-                eye_want
-            } else {
-                view.cam_pos.step(eye_want, time.delta_secs(), spring)
-            };
-            // During a wipe-out only the look turns toward the rider, eased
-            // exponentially (no overshoot) so it cannot whip.
-            let k = 1.0 - (-WIPE_LOOK_RATE * time.delta_secs()).exp();
-            let eased = match view.cam_look {
-                Some(prev) if !snap => prev.lerp(focus_at, k),
-                _ => focus_at,
-            };
-            view.cam_look = Some(eased);
-            let look = board_at.lerp(eased, cam_lift);
             transform.translation = eye;
             transform.look_at(look, Vec3::Y);
-            chase_cam::log(time.elapsed_secs(), board_at, eye, look);
+            chase_cam::log(time.elapsed_secs(), rider_at, eye, look);
         }
         return;
     }

@@ -17,7 +17,7 @@ use ksps_formats::engine::step::ported;
 use ksps_formats::engine::surface::{self, Globals, WaveSetup};
 
 use crate::pad::RealInput;
-use crate::{AssetIndex, RiderAnchor, RiderClips, View, anim, demo, surf, wave};
+use crate::{AssetIndex, RiderAnchor, RiderClips, View, anim, chase_cam, demo, surf, wave};
 
 /// The environment variable that restores the old rider model.
 pub const OLD_RIDER_ENV: &str = "KSPS_OLD_RIDER";
@@ -230,7 +230,6 @@ pub fn install(app: &mut App, engine: Engine) {
     app.insert_non_send(engine)
         .init_resource::<EngineMode>()
         .init_resource::<Live>()
-        .init_resource::<CamFocus>()
         .init_resource::<ClipView>()
         .add_systems(Startup, (say, spawn_overlay))
         .add_systems(
@@ -541,44 +540,89 @@ fn clip_id(player: &[u8]) -> u16 {
         .map_or(0, |s| u16::from_le_bytes([s[0], s[1]]))
 }
 
-/// Where the chase camera looks in engine mode. Normally at the board; during
-/// a wipe-out the rider node travels 10 to 60 units from the board, so the
-/// camera eases onto the rider node (`weight` 0 = board, 1 = node) and back
-/// once he is on the board again.
-#[derive(Resource, Default)]
-pub struct CamFocus {
-    pub node: Vec3,
-    pub on_rider: bool,
-    pub weight: f32,
+/// The player fields and wave markers the chase camera reads
+/// (`chase_cam::CamInputs`, CAMERA.md sections 3 and 4).
+pub fn cam_inputs(engine: &Engine) -> chase_cam::CamInputs {
+    let s = &engine.session;
+    let flip = s.timeline().flip & 0xff != 0;
+    rider_cam_inputs(s.rider(), Some((s.setup(), flip)))
 }
 
-impl CamFocus {
-    /// The point to look at: the board, or the rider while `weight` is up.
-    /// Never below the board: a wipe-out drags the rider node under the
-    /// water, and the camera hangs off this point, so following him down put
-    /// the camera inside the wave and under the surface. The board floats.
-    pub fn target(&self, board: Vec3) -> Vec3 {
-        let p = board.lerp(self.node, self.weight.clamp(0.0, 1.0));
-        Vec3::new(p.x, p.y.max(board.y), p.z)
-    }
-
-    /// Ease `weight` toward its goal over `dt` seconds.
-    pub fn ease(&mut self, dt: f32) {
-        let goal = if self.on_rider { 1.0 } else { 0.0 };
-        let k = 1.0 - (-5.0 * dt).exp();
-        self.weight += (goal - self.weight) * k;
+/// [`cam_inputs`] from a rider state and, for the curl test, the wave build.
+pub fn rider_cam_inputs(
+    r: &ksps_formats::engine::state::RiderState,
+    wave: Option<(&WaveSetup, bool)>,
+) -> chase_cam::CamInputs {
+    let pl = &r.raw_player;
+    let node = Vec3::from(r.pos);
+    let curl = wave.map(|(setup, flip)| {
+        let m = |(_, c, row): (usize, f32, f32)| Vec3::from(setup.marker_point(c, row, flip));
+        chase_cam::CurlMarkers::new(
+            m(chase_cam::M_MID_A),
+            m(chase_cam::M_MID_B),
+            m(chase_cam::M_LIP),
+        )
+    });
+    chase_cam::CamInputs {
+        rider: node,
+        mode: u32_at(pl, 0x34),
+        zone: u32_at(pl, 0xdb4),
+        node2_z: board_node(r).z,
+        e00: Vec3::new(f32_at(pl, 0xe00), f32_at(pl, 0xe04), f32_at(pl, 0xe08)),
+        curl,
+        wipe_phase: u32_at(pl, 0x18c8),
+        pelvis: node,
     }
 }
 
-/// States where the rider, not the board, is the subject: the wipe-out.
-fn rider_is_subject(state: u32) -> bool {
-    state == 0x54
+/// The board node `*(P+0xe18)`: the body's position plus `(0, 0.1, 0.2)`
+/// in the body's axes (`ride.rs` `node_from_body`, RIDER_STEP.md 3.5).
+pub fn board_node(r: &ksps_formats::engine::state::RiderState) -> Vec3 {
+    let rows = body_rows(&r.raw_body);
+    Vec3::from(r.body_pos) + Vec3::from(rows[1]) * 0.1 + Vec3::from(rows[2]) * 0.2
+}
+
+/// The water height under `p`, for the wipe-out camera. The game asks the
+/// surface query `FUN_005c25d0` at the eye; this takes the drawn surface
+/// instead (the ported cross-section at `p.x`, the highest crossing of
+/// `p.z`), so the eye is placed against the water the picture shows. Off the
+/// grid, or with no crossing, the flat sea at 0.
+pub fn water_height(engine: &Engine, p: Vec3) -> f32 {
+    let s = &engine.session;
+    surface_height(s.setup(), s.wave(), p)
+}
+
+pub fn surface_height(setup: &WaveSetup, wave: &WaveGlobals, p: Vec3) -> f32 {
+    if p.x < setup.xlo || p.x > setup.xhi {
+        return 0.0;
+    }
+    let g = Globals::from_wave(setup, wave);
+    let line = surface::breaking_line(setup, &g, p.x);
+    let sec = surface::cross_section(setup, &g, p.x, line);
+    let (t0, t1) = match (setup.row_knots.first(), setup.row_knots.last()) {
+        (Some(a), Some(b)) => (*a, *b),
+        _ => return 0.0,
+    };
+    const STEPS: usize = 96;
+    let mut best: Option<f32> = None;
+    let mut prev = surface::section_point(setup, &sec, t0);
+    for i in 1..=STEPS {
+        let t = t0 + (t1 - t0) * i as f32 / STEPS as f32;
+        let cur = surface::section_point(setup, &sec, t);
+        let (za, zb) = (prev.1, cur.1);
+        if (za - p.z) * (zb - p.z) <= 0.0 && za != zb {
+            let k = (p.z - za) / (zb - za);
+            let y = prev.0 + (cur.0 - prev.0) * k;
+            best = Some(best.map_or(y, |b: f32| b.max(y)));
+        }
+        prev = cur;
+    }
+    best.unwrap_or(0.0)
 }
 
 /// The board at the body (position and orientation), the rider at the node.
 fn draw_rider(
     engine: NonSend<Engine>,
-    mut focus: ResMut<CamFocus>,
     view: Res<View>,
     demo: Option<Res<demo::Demo>>,
     mut board: Query<(&mut Transform, &mut Visibility), (With<surf::Board>, Without<RiderAnchor>)>,
@@ -588,8 +632,6 @@ fn draw_rider(
         return;
     }
     let r = engine.session.rider();
-    focus.node = Vec3::from(r.pos);
-    focus.on_rider = rider_is_subject(r.state);
     // The session's wave is drawn on the breaking-wave view, so the board
     // belongs there only.
     let shown = view.wave_surface == 3 && view.isolate.is_none();
@@ -1008,20 +1050,6 @@ mod tests {
         assert!((clip_time(&t, 0.8) - 0.5).abs() < 1e-5);
     }
 
-    /// A wipe-out drags the rider node under the water; the camera follows
-    /// him across but not below the board, which floats at the surface.
-    #[test]
-    fn wipeout_focus_stays_above_the_board() {
-        let f = CamFocus { node: Vec3::new(10.0, -6.0, 4.0), on_rider: true, weight: 1.0 };
-        let board = Vec3::new(0.0, 2.0, 0.0);
-        let t = f.target(board);
-        assert_eq!((t.x, t.z), (10.0, 4.0));
-        assert_eq!(t.y, 2.0);
-        // A rider above the board is followed up.
-        let up = CamFocus { node: Vec3::new(0.0, 5.0, 0.0), ..f };
-        assert_eq!(up.target(board).y, 5.0);
-    }
-
     /// The engine's board points along its local +Z (`FORWARD_LOCAL`, up
     /// +Y); the mesh's nose is its -X. A board yawed to face world +X must
     /// draw with its nose at world +X and its deck up.
@@ -1296,30 +1324,6 @@ mod tests {
         .join("\n");
         assert_eq!(parse_script(&own).unwrap()[0].stick_y, -1.0);
         assert!(parse_script(&["x,y", "1,2"].join("\n")).is_err());
-    }
-
-    #[test]
-    fn camera_follows_the_rider_through_a_wipe_out() {
-        assert!(rider_is_subject(0x54));
-        assert!(!rider_is_subject(0x4a) && !rider_is_subject(4));
-        let board = Vec3::new(10.0, 0.0, 0.0);
-        let mut f = CamFocus {
-            node: Vec3::new(10.0, 0.0, 30.0),
-            on_rider: false,
-            weight: 0.0,
-        };
-        assert_eq!(f.target(board), board);
-        f.on_rider = true;
-        for _ in 0..180 {
-            f.ease(1.0 / 60.0);
-        }
-        // Three seconds on: within a unit of the rider, never past him.
-        assert!(f.target(board).distance(f.node) < 0.1);
-        f.on_rider = false;
-        for _ in 0..180 {
-            f.ease(1.0 / 60.0);
-        }
-        assert!(f.target(board).distance(board) < 0.1);
     }
 
     #[test]
