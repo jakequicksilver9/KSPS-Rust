@@ -1321,7 +1321,6 @@ fn warped_mesh(
         xs.push(x);
         cols.push((0..nz).map(|iz| profile.at(iz as f32 * row_step)).collect());
     }
-    crate::look::wavemesh::soften_shoulders(&mut cols);
     // Whitewater only where the lip has pitched over (under it and in the
     // barrel), and a translucent glow on the outer lip.
     let foam = crate::look::wavemesh::foam(&cols);

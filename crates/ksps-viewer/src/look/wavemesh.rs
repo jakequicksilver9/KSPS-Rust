@@ -19,6 +19,11 @@ impl Plugin for WaveMeshPlugin {
 /// water palette is read.
 static VIEW: std::sync::RwLock<Option<(Vec3, Vec3)>> = std::sync::RwLock::new(None);
 
+/// The camera position and the direction toward the sun, once seen.
+pub fn view() -> Option<(Vec3, Vec3)> {
+    VIEW.read().ok().and_then(|v| *v).map(|(sun, cam)| (cam, sun))
+}
+
 fn track_view(
     sun: Query<&GlobalTransform, With<DirectionalLight>>,
     cam: Query<&GlobalTransform, With<Camera3d>>,
@@ -90,54 +95,6 @@ pub fn fold_peak(points: &[(f32, f32)]) -> f32 {
 fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
     let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-/// Columns either side the shoulder is blended over.
-const SHOULDER: usize = 3;
-
-/// Take the hard shoulder out of the wave: where the fold appears or goes
-/// within a few columns (the lip's curl starts and ends in a step a few units
-/// wide in the engine's data), blend each column with its neighbours, twice
-/// over a 1-2-3-2-1 kernel. Columns where the fold does not change are left
-/// exactly as the engine's section gives them, so the rider's surface and the
-/// drawn one agree away from the shoulders.
-// TUNED: one fold unit of change within SHOULDER columns blends fully; set
-// against the gfx-water2 sheet's hard walls (JAWS, PIPELINE, MUNDAKA, ANTARCTI).
-pub fn soften_shoulders(cols: &mut [Column]) {
-    let n = cols.len();
-    if n < 3 {
-        return;
-    }
-    const K: [f32; 5] = [1.0, 2.0, 3.0, 2.0, 1.0];
-    for _ in 0..2 {
-        let peak: Vec<f32> = cols.iter().map(|c| fold_peak(c)).collect();
-        let src: Vec<Column> = cols.to_vec();
-        for ix in 0..n {
-            let (lo, hi) = (ix.saturating_sub(SHOULDER), (ix + SHOULDER).min(n - 1));
-            let (mut mn, mut mx) = (f32::MAX, f32::MIN);
-            for &p in &peak[lo..=hi] {
-                mn = mn.min(p);
-                mx = mx.max(p);
-            }
-            let b = smoothstep(0.0, 1.0, mx - mn);
-            if b <= 0.0 {
-                continue;
-            }
-            for iz in 0..cols[ix].len() {
-                let (mut y, mut z, mut w) = (0.0, 0.0, 0.0);
-                for (k, wk) in K.iter().enumerate() {
-                    let j = (ix + k).saturating_sub(2).min(n - 1);
-                    if let Some(&(py, pz)) = src[j].get(iz) {
-                        y += py * wk;
-                        z += pz * wk;
-                        w += wk;
-                    }
-                }
-                let (sy, sz) = src[ix][iz];
-                cols[ix][iz] = (sy + (y / w - sy) * b, sz + (z / w - sz) * b);
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -331,20 +288,5 @@ mod tests {
         let g = lip_glow(&cols);
         assert_eq!(g[1][0], 0.0);
         assert!(g[1][5] > 0.0 || g[1][6] > 0.0, "{:?}", g[1]);
-    }
-
-    #[test]
-    fn shoulder_step_is_softened_and_flat_columns_untouched() {
-        let mut cols: Vec<Column> = (0..12)
-            .map(|i| if i < 6 { section(3.0) } else { section(0.0) })
-            .collect();
-        let before: Vec<f32> = cols.iter().map(|c| fold_peak(c)).collect();
-        let jump = |p: &[f32]| p.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-        soften_shoulders(&mut cols);
-        let after: Vec<f32> = cols.iter().map(|c| fold_peak(c)).collect();
-        assert!(jump(&after) < 0.6 * jump(&before), "{before:?} {after:?}");
-        let mut flat = vec![section(1.5); 8];
-        soften_shoulders(&mut flat);
-        assert!(flat.iter().all(|c| *c == section(1.5)));
     }
 }

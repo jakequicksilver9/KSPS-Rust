@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod gamemesh;
 pub mod rider;
 pub mod sky;
 pub mod spray;

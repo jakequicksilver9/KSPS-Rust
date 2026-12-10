@@ -643,13 +643,25 @@ fn draw_wave(
         return;
     }
     let mesh = wave_mesh(engine.session.setup(), engine.session.wave());
+    if std::env::var_os("KSPS_WAVELOG").is_some() {
+        // Diagnostic: the wave phase and the deepest fold, twice a second.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n % 30 == 0 {
+            let g = Globals::from_wave(engine.session.setup(), engine.session.wave());
+            let fold = f32::from_bits(
+                crate::look::gamemesh::LAST_FOLD.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            info!("wavelog frame {n}: wphase {} k {:.3} fold {fold:.2}", g.wphase, g.wphase_k);
+        }
+    }
     if let Some(mut slot) = meshes.get_mut(&warp.mesh) {
         *slot = mesh;
     }
 }
 
 /// How far the water skirt runs past the wave's grid, in world units.
-const OPEN_WATER: f32 = 4000.0;
+pub const OPEN_WATER: f32 = 4000.0;
 
 /// Surround the wave's grid (`nx` columns of `nz` vertices, column-major)
 /// with a skirt one cell wide on every side, running out to `OPEN_WATER`
@@ -690,100 +702,16 @@ pub fn pad_to_open_water(
     (px, pz)
 }
 
-/// The engine's surface as a mesh: the same attributes as the old warped
-/// view (position, normal, uv, colour with the foam weight in alpha,
-/// tangents), so the water material draws it the same way.
+/// The engine's surface as a mesh, built as the original builds it
+/// (`look::gamemesh`): position, normal, uv, colour with the foam weight in
+/// alpha, tangents.
 pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
-    let g = Globals::from_wave(setup, w);
-    let rows = setup.rows.max(2);
-    let nz = (rows - 1) * ROW_SUBDIV + 1;
-    let cols = setup.cols.max(2);
-    let (x0, x1) = (setup.x_knots[0], setup.x_knots[cols - 1]);
-    let grid = &setup.grid;
-    let mut xs = Vec::with_capacity(COLUMNS);
-    let mut cols: Vec<crate::look::wavemesh::Column> = Vec::with_capacity(COLUMNS);
-    for ix in 0..COLUMNS {
-        let f = ix as f32 / (COLUMNS - 1) as f32;
-        let x = x0 + (x1 - x0) * f;
-        let line = surface::breaking_line(setup, &g, x);
-        let section = surface::cross_section(setup, &g, x, line);
-        xs.push(x);
-        cols.push(
-            (0..nz)
-                .map(|iz| surface::section_point(setup, &section, iz as f32 / ROW_SUBDIV as f32))
-                .collect(),
-        );
-    }
-    crate::look::wavemesh::soften_shoulders(&mut cols);
-    let foam = crate::look::wavemesh::foam(&cols);
-    let glow = crate::look::wavemesh::lip_glow(&cols);
-    let mut positions = Vec::with_capacity(COLUMNS * nz);
-    let mut colors = Vec::with_capacity(COLUMNS * nz);
-    for (ix, points) in cols.iter().enumerate() {
-        let f = ix as f32 / (COLUMNS - 1) as f32;
-        for (iz, &(y, z)) in points.iter().enumerate() {
-            let t = iz as f32 / ROW_SUBDIV as f32;
-            positions.push([xs[ix], y, z]);
-            let p = grid.point(
-                ((f * (grid.x_samples - 1) as f32).round() as usize).min(grid.x_samples - 1),
-                (t.round() as usize).min(grid.z_samples - 1),
-            );
-            let tint = p.map_or([1.0; 3], |p| {
-                [
-                    f32::from(p.tint[0]) / 128.0,
-                    f32::from(p.tint[1]) / 128.0,
-                    f32::from(p.tint[2]) / 128.0,
-                ]
-            });
-            let c = crate::look::water::vertex_color(tint, y, foam[ix][iz]);
-            colors.push(crate::look::wavemesh::glow_color(c, glow[ix][iz]));
-        }
-    }
-    let tz = crate::look::wavemesh::texture_z(&cols);
-    let (mut positions, mut colors) = (positions, colors);
-    let (ncol, nz) = pad_to_open_water(&mut positions, &mut colors, COLUMNS, nz);
-    let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
-    let mut indices = Vec::with_capacity((ncol - 1) * (nz - 1) * 6);
-    for ix in 0..ncol - 1 {
-        for iz in 0..nz - 1 {
-            let (a, b, c, d) = (
-                vid(ix, iz),
-                vid(ix + 1, iz),
-                vid(ix + 1, iz + 1),
-                vid(ix, iz + 1),
-            );
-            indices.extend_from_slice(&[a, d, c, a, c, b]);
-        }
-    }
-    let at = |ix: usize, iz: usize| Vec3::from(positions[ix * nz + iz]);
-    let mut normals = Vec::with_capacity(positions.len());
-    for ix in 0..ncol {
-        for iz in 0..nz {
-            let dx = at((ix + 1).min(ncol - 1), iz) - at(ix.saturating_sub(1), iz);
-            let dz = at(ix, (iz + 1).min(nz - 1)) - at(ix, iz.saturating_sub(1));
-            normals.push(dz.cross(dx).try_normalize().unwrap_or(Vec3::Y).to_array());
-        }
-    }
-    crate::look::wavemesh::backlight(&positions, &normals, &mut colors);
-    // The water scrolls with the wave's phase accumulator at the wave's own
-    // speeds, as in the old view.
     let flow = Vec2::new(setup.speeds[0], setup.speeds[1]) * w.phase;
     let flow = Vec2::new(
         flow.x.rem_euclid(wave::WATER_TILE),
         flow.y.rem_euclid(wave::WATER_TILE),
     );
-    let uvs = crate::look::wavemesh::uvs(&positions, ncol, nz, &tz, flow, wave::WATER_TILE);
-    let mut mesh = Mesh::new(
-        bevy::mesh::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(bevy::mesh::Indices::U32(indices));
-    let _ = mesh.generate_tangents();
-    mesh
+    crate::look::gamemesh::build(setup, w, flow)
 }
 
 // ---------------------------------------------------------------------------
@@ -1417,22 +1345,26 @@ mod tests {
         else {
             panic!("no positions");
         };
-        let nz = (setup.rows - 1) * ROW_SUBDIV + 1;
+        let nz = crate::look::gamemesh::ROWS;
         // The grid sits inside a one-cell skirt of open water.
         let pnz = nz + 2;
-        assert_eq!(p.len(), (COLUMNS + 2) * pnz);
+        let ncol = crate::look::gamemesh::COLS;
+        assert_eq!(p.len(), (ncol + 2) * pnz);
         assert!(p.iter().flatten().all(|v| v.is_finite()));
         assert!(p[0][0] < -1000.0 && p[p.len() - 1][0] > 1000.0);
-        // Each vertex is the ported cross-section at the ported line.
+        // Interior vertices are the ported cross-section at the ported line,
+        // on the game's rows; the ring is flat water.
         let g = Globals::from_wave(setup, s.wave());
-        for ix in [0, COLUMNS / 3, COLUMNS - 1] {
+        let rows = crate::look::gamemesh::render_rows(&setup.row_knots);
+        for ix in [ncol / 3, ncol / 2] {
             let x = p[(ix + 1) * pnz + 1][0];
             let line = surface::breaking_line(setup, &g, x);
             let sec = surface::cross_section(setup, &g, x, line);
-            for iz in [0, nz / 2, nz - 1] {
-                let (y, z) = surface::section_point(setup, &sec, iz as f32 / ROW_SUBDIV as f32);
+            for iz in [nz / 3, nz / 2, nz - 3] {
+                let (y, z) = surface::section_point(setup, &sec, rows[iz]);
                 assert_eq!(p[(ix + 1) * pnz + iz + 1], [x, y, z]);
             }
         }
+        assert_eq!(p[(ncol / 2 + 1) * pnz + 1][1], 0.0);
     }
 }
