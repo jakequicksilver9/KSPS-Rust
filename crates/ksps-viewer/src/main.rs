@@ -16,6 +16,7 @@
 //! `KSPS_DATA` overrides where `Game/Data` is found.
 
 mod anim;
+mod chase_cam;
 mod demo;
 mod engine_mode;
 mod fall;
@@ -1419,36 +1420,9 @@ impl Smoothed {
     }
 }
 
-/// How far behind the rider the in-ride camera sits, before the beach's own
-/// scale.
-///
-/// `DAT_006355b0` = 5.8, which `FUN_004e2770` multiplies the smoothed
-/// direction by. The beach then scales the whole offset by
-/// `col16 * 0.97 * 1.0`, so Bells comes out at 5.63 units -- far closer than
-/// the thirteen, then seven, this viewer had guessed at.
-const CAM_BACK: f32 = 5.8;
-
 /// How fast (1/s) the look point eases onto the rider during a wipe-out.
 /// A viewer choice: the game's wipe-out camera is not ported.
 const WIPE_LOOK_RATE: f32 = 3.0;
-
-/// How high above the rider it sits. `FUN_004e0f60` writes `DAT_006e2434`
-/// from `DAT_0066a108` = 1.0 on every camera reset. A static initialiser puts
-/// 1.6 there first, which the reset overwrites.
-const CAM_HEIGHT: f32 = 1.0;
-
-/// The yaw the `BEACH_CAM` holds, in degrees, before handedness.
-///
-/// `DAT_006355c0` = -35.0. It is a **world** yaw, not an offset from the
-/// rider's heading: the engine's in-ride camera does not sit behind the
-/// board, it holds a bearing on the wave and lets the rider move across the
-/// frame. That is the single biggest difference from what this viewer did,
-/// which trailed the direction of travel and so turned the world instead of
-/// the rider.
-const CAM_YAW_DEGREES: f32 = -35.0;
-
-/// How fast the yaw's direction eases, per second. `DAT_0062e328` = 4.0.
-const CAM_DIR_RATE: f32 = 4.0;
 
 /// The field of view, as `DAT_0067bc94` times a right angle.
 ///
@@ -2785,7 +2759,7 @@ fn orbit(
         // viewer had:
         //
         // ```text
-        // yaw   = -35 degrees, sign flipped on a left-breaking wave
+        // yaw   = +35 degrees on a right (flag 1), -35 on a left
         // dir   = (-sin yaw, 0, -cos yaw)              // a WORLD bearing
         // dir   = dir*4*dt + dir_prev*(1 - 4*dt)       // eased
         // off   = s * (5.8*dir.x, 1.0, 5.8*dir.z)      // s = col16 * 0.97
@@ -2801,24 +2775,16 @@ fn orbit(
         // is why a carve read as the wave spinning about a rider who stood
         // still. It is also far closer in: 5.63 units at Bells against the
         // seven, and thirteen before that, guessed here.
-        let hand = if view.cam_breaks_right { 1.0 } else { -1.0 };
-        let yaw_deg = CAM_YAW_DEGREES * hand;
-        let yaw_rad = yaw_deg.to_radians();
-        let bearing = Vec3::new(-yaw_rad.sin(), 0.0, -yaw_rad.cos());
-        view.chase_dir = if view.chase_dir.length_squared() < 0.1 {
-            bearing
-        } else {
-            let k = (CAM_DIR_RATE * time.delta_secs()).min(1.0);
-            (view.chase_dir * (1.0 - k) + bearing * k).normalize_or(bearing)
-        };
+        //
+        // The hand was the wrong way round here (+1 on a right), which put
+        // the eye at bearing -55 deg where the recorded real camera at
+        // Sebastian sits at -125: see `chase_cam::beach_cam_dir`.
+        let bearing = chase_cam::beach_cam_dir(view.cam_breaks_right);
+        view.chase_dir = chase_cam::ease_dir(view.chase_dir, bearing, time.delta_secs());
         let dir = view.chase_dir;
         // The beach's own distance and spring rate.
         let (dist_scale, spring) = view.cam_columns;
-        let offset = Vec3::new(
-            dir.x * CAM_BACK * dist_scale,
-            CAM_HEIGHT * dist_scale,
-            dir.z * CAM_BACK * dist_scale,
-        );
+        let offset = chase_cam::beach_cam_offset(dir, dist_scale);
         // The player's own orbit still applies on top, so the free look and
         // the pitch control keep working.
         let orbit = Quat::from_rotation_y(view.yaw * 0.35);
