@@ -1,7 +1,7 @@
 """Particle emitter types of kspsOLD.exe, read from the binary.
 
-usage: python particles.py [--wavedata]   (prints at most 40 lines; full table to
-       .superpowers/lane/particles.txt)
+usage: python particles.py [--out FILE]   (prints at most 40 lines; --out writes the
+       same table to FILE)
 
 The type table is 0x94e6c0 + 0x80*type (bss). Types 0..3 are copied from the
 beach's WAVEDATA record by FUN_005b20f0; types 4.. are written by immediate
@@ -81,7 +81,8 @@ def fmt(v, kind):
     return '%g' % struct.unpack('<f', struct.pack('<I', v))[0]
 
 
-def main():
+def main(argv):
+    out = argv[1] if argv[:1] == ['--out'] else None
     pe = PE(exe_path())
     st = scan(pe)
     lines = []
@@ -91,14 +92,11 @@ def main():
             continue
         parts = ['%s=%s' % (n, fmt(st.get(row + o), k)) for o, (n, k) in sorted(FIELDS.items())]
         lines.append('type %d: ' % t + ' '.join(parts))
-    os.makedirs(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', '.superpowers', 'lane'),
-                exist_ok=True)
-    out = os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', '.superpowers', 'lane',
-                       'particles.txt')
-    open(out, 'w').write('\n'.join(lines) + '\n')
+    if out:
+        open(out, 'w').write('\n'.join(lines) + '\n')
     for ln in lines[:40]:
         print(ln)
 
 
 if __name__ == '__main__':
-    main()
+    main(sys.argv[1:])

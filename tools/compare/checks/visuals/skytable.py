@@ -1,7 +1,7 @@
 """Per-beach sky, distance and light table, read in place from the beach stashes.
 
-usage: python skytable.py [BEACH ...]   (default: every Data/BEACHES/*.ST2)
-Prints at most 40 lines; the full table goes to .superpowers/lane/skytable.txt.
+usage: python skytable.py [--out FILE] [BEACH ...]   (default: every Data/BEACHES/*.ST2)
+Prints at most 40 lines; --out writes the full table to FILE.
 
 For each beach:
   - TER region ambient (+ BEACHDATA col 84 / 256 is added in game, FUN_0055cc20)
@@ -135,6 +135,9 @@ def beach(path):
 
 
 def main(argv):
+    out = None
+    if argv[:1] == ['--out']:
+        out, argv = argv[1], argv[2:]
     if argv:
         paths = [os.path.join(dataroot.game(), 'Data', 'BEACHES', a.upper() + '.ST2') for a in argv]
     else:
@@ -142,13 +145,12 @@ def main(argv):
     allines = []
     for p in paths:
         allines += beach(p)
-    lane = os.path.join(HERE, '..', '..', '..', '..', '.superpowers', 'lane')
-    os.makedirs(lane, exist_ok=True)
-    open(os.path.join(lane, 'skytable.txt'), 'w').write('\n'.join(allines) + '\n')
+    if out:
+        open(out, 'w').write('\n'.join(allines) + '\n')
     for ln in allines[:40]:
         print(ln)
     if len(allines) > 40:
-        print('... %d more lines in .superpowers/lane/skytable.txt' % (len(allines) - 40))
+        print('... %d more lines%s' % (len(allines) - 40, (' in ' + out) if out else ' (use --out FILE)'))
 
 
 if __name__ == '__main__':

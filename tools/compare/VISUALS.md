@@ -14,8 +14,9 @@ Scripts, all under `tools/compare/checks/visuals/`, all read-only:
 
 | script | what it prints |
 | --- | --- |
-| `particles.py` | Hard-coded particle emitter types 4..13. It sweeps the stores in `FUN_005b0640` into the type table at `0x94e6c0`. |
-| `skytable.py` | Per beach: the TER ambient, the SCN lights, and every far or sky mesh placed by SCN/TER (bounds, material, blend, uv scroll), plus the CUBEENV, SKY and FOG DDS headers. |
+| `particles.py [--out F]` | Hard-coded particle emitter types 4..13. It sweeps the stores in `FUN_005b0640` into the type table at `0x94e6c0`. |
+| `skytable.py [--out F] [BEACH..]` | Per beach: the TER ambient, the SCN lights, and every far or sky mesh placed by SCN/TER (bounds, material, blend, uv scroll), plus the CUBEENV, SKY and FOG DDS headers. |
+| `lighting.py [--out F] [BEACH..]` | Per beach: rider ambient A, sun S, lit at N·L = 1 and the shadow:lit ratio per channel, from the section 7 formula. |
 | `beachcols.py COL..` | BEACHDATA.DAT columns for all beaches. |
 | `stashcat.py BEACH NAME..` | One stash asset: text, a DDS header, or a mesh summary. |
 | `disx.py VA [n]` | Capstone disassembly, annotated with the f32/i32 value of each absolute address it uses. |
@@ -137,29 +138,64 @@ drawn by `FUN_005af3d0`.
 
 ### 2.2 Spray strength
 
-- **[C]** `strength = clamp(0.025·200000·w/h, 2, 20)`, where
-  `w = 1 − dot(previous displacement dir, current dir)`.
-- **[C]** `w` is set only when `side·dir > 0`.
-- **[C]** The deceleration term is multiplied by `0x683f14`, which is 0, so it is
-  disabled.
-- **[C]** `FUN_005b4db0` rate-limits the strength by 2 per frame (`DAT_948f5c` = 2).
-- **[C]** When both rails exceed 2, only the stronger rail sprays.
-- **[C]** A boost decays at 10/s (`0x683efc`).
-- **[C]** Spray velocity is `(side + (0,1,0))·strength`.
-- **[C]** Trick multipliers on the rider state at `0xdd4`:
-  - state 15: ×5 (`0x683fa8`)
-  - states 4 and 5: ×5 (`0x683fac`)
-  - state 7: ×25 (`0x683fb0`)
+`FUN_005afc40(side, _, dt, k)` is called once per rail by `FUN_005ad4e0`.
+
+- **[C]** `dt` is the frame time: `FUN_005b4d70` passes `DAT_0071c078` through
+  `FUN_005ad260` into `FUN_005ad4e0`.
+- **[C]** `k = DAT_00948f68 = 200000`, written in `FUN_005b0640`.
+- **[C]** The formula is
+
+      strength = (1/dt) · w · (0.025 + decel·(1/dt)·0) · k  =  5000·w/dt
+
+  - 0.025 is `0x683f10`.
+  - The deceleration term is multiplied by `0x683f14` = 0, so it is disabled.
+- **[C]** `w` comes from a dot product of two normalised vectors whose y components
+  are zeroed first (`0x5afe1d`, `0x5afe25`), so the dot uses x and z only:
+  - `w = 1 − dot` when `dot > 0` (`0x5afebb`..`0x5afeca`);
+  - `w = 0` otherwise.
+  - The first vector starts from `trail+0xcb0`. Inference: it is the previous
+    horizontal heading.
+- **[C]** The whole term is used only when the 3-D dot of `side` with the
+  vector at `[esp+0x30]` is > 0 (`0x5afefe`). Otherwise strength = 0 before
+  clamping.
+- **[C]** The result is clamped to `[DAT_948f60, DAT_948f64]` = [2, 20].
+- **[C]** Trick multipliers. Each one needs **both** a rider state (`+0xdd4`) and
+  a non-zero input channel read through `FUN_004c8c80` → `FUN_00597340`:
+
+  | state | input channel | multiplier | constant |
+  | --- | --- | --- | --- |
+  | 15 | `0xd1` | ×5 | `0x683fa8` |
+  | 4 or 5 | `0xce` | ×5 | `0x683fac` |
+  | 7 | `0xd0` | ×25 | `0x683fb0` |
+
+- **[C]** After the call:
+  - `FUN_005b4db0` rate-limits the strength by 2 per frame (`DAT_948f5c` = 2).
+  - When both rails exceed 2, only the stronger rail sprays.
+  - A boost decays at 10/s (`0x683efc`).
+  - Spray velocity is `(side + (0,1,0))·strength`.
+- Worked figure (arithmetic, not measured): a turn of 1° per frame at 60 fps gives
+  `w = 1.52e-4` and `5000·w·60 = 45.7`, which clamps to 20. Any steady carve sprays
+  at the cap.
 
 ### 2.3 Sheet geometry
 
 **[C]** `FUN_005af3d0`, texture fx_bspray_g, blend mode 2.
 
-- Each history point is drawn as three bands along a ballistic arc from the rail.
-- For band `b`: `t = b·age/3`, and the drop is `−30·(1 − m)·t²`, where
-  `m = max(i/n, age/0.65)`.
-- Lifetime is 0.65 s.
-- Points with `|vel|² ≤ 12` are drawn flat.
+Each history entry `i` of `n` (+0x10 base, +0x24 velocity, +0x34 age) is drawn
+as three bands, `b` = 0..2, along an arc that starts at the rail.
+
+- **[C]** `t_b = b·age/3`. The constant is 0.33333334.
+- **[C]** `m = max(i/n, age/0.65)`. 0.65 is `0x683f3c`.
+- **[C]** `p_b = base + (1 − m)·vel·t_b + (0, −30·(1 − m)·t_b², 0)`
+  (`0x683f28` = −30; `0x683f2c` = 1 multiplies `t²`).
+  - **All three** velocity components are scaled by `(1 − m)`.
+  - The drop is `−30·(1 − m)·t²`, which is `½·g·t²` with `g = 60·(1 − m)`.
+  - The same fade `m` therefore shortens and flattens the arc as the entry ages
+    and as it moves back along the ring.
+- **[C]** A quad joins band `b` to band `b+1`, so the sheet reaches `t = age` at
+  its outer edge.
+- **[C]** Lifetime is 0.65 s.
+- **[C]** Entries with `|vel|² ≤ 12` (`0x683f38`) are drawn flat at the base point.
 - Vertex colour is 0xDEDEDE.
 - Alpha is `255·(1 − 0.25·min(age/0.65, 1))`.
 - Texture coordinates: u = band/3, v = arc length·0.1.
@@ -324,10 +360,38 @@ need to be reproduced.
 gated by the "Shadows" / "Player Shadows" options; the toggle `0x6846b8` = 1.
 
 - **[C]** The board and the rider are rendered from a light camera into a 256×256
-  render target (`0x952b68`).
-  - The target is cleared to (0.5, 0.5, 0.5, 1).
-  - Intensity `0x6846ac` = `0x684730` = 1.0. The height fade is bypassed because
-    `0x68472c` = 1.
+  render target (`0x952b68`; size `0x68469c`/`0x6846a0`). `FUN_005c3c00` clears
+  it in two steps:
+  1. The whole target (viewport 0,0..255,255) is cleared to **(0,0,0,0)**:
+     `FUN_005fb160(0,0,0,0)`, `FUN_005fb200(3)`.
+  2. The inner viewport (1,1..254,254) is cleared to `0x68471c..28` =
+     (0.5, 0.5, 0.5, 1). **But** when `0x684628` ≠ 0 it is cleared to (0,0,0,0)
+     instead, and the file's initial value of `0x684628` is **1**.
+
+  So with the shipped defaults the whole target clears to transparent black. The
+  1-pixel border stays (0,0,0,0) in either case, so projected texels outside the
+  map add nothing.
+  - **[I]** A runtime writer of `0x684628` (options or debug menu) was not
+    searched for.
+- **[C]** The board ("BOARD", via `FUN_0056f750`) is drawn into the target through
+  its draw method, vtable slot +0x40, with these arguments:
+  - flags 3, or `0x103` when `0x684620` ≠ 0 (initial value 1);
+  - intensity `0x6846ac`;
+  - a last argument `0x6846c8` = 1.0.
+- **[C]** When `0x6846b5` ≠ 0 (initial 1), the current surfer is drawn again
+  with view `0x92bf48`.
+- **NOT TRACED:** the silhouette colour. It is decided by the per-object draw
+  method at vtable +0x40, which was not resolved statically.
+  - **[I]** With a transparent clear, the shadow is carried in the alpha written
+    by the silhouette pass, scaled by intensity.
+- **[C]** Intensity `0x6846ac` = `0x684730` = 1.0. The height fade
+  (`FUN_004d9ad0`) is bypassed because `0x68472c` = 1. The pass is skipped
+  below an intensity of 1/128.
+- **[C]** With `0x6846bc` = 1 (initial), the light camera (`FUN_005c3780`) is set
+  up from the gate `FUN_005c35a0`, not from `FUN_005c3c00`.
+  - The gate skips the pass when the current player's object
+    (`*(0x6ee5d0 + 0x140 + 4·player)`) has `+0x34` == 3 or `+0x2c` ∈ {4, 7, 10}.
+    It also skips it in some two-player cases (`0x71bff4 + 0xe4/0xe0`).
 - **[C]** The light camera's projection is `FUN_005c6810(fov 0x6846c0 = 3.0, aspect,
   near 0x952b88, far 0x6846c4 = 100000)`.
 - **[C]** The light eye is the board position plus the offset at
@@ -336,14 +400,15 @@ gated by the "Shadows" / "Player Shadows" options; the toggle `0x6846b8` = 1.
 - **[C]** The `vsf_projector_dir` shader projects the target onto the wave:
   - oT0 is the projective texture coordinate;
   - `oD0.a = max(dot(L, −N), k)·k2`.
-- **[I]** The 0.5 grey clear means the target is a modulate-2x style map: 0.5 leaves
-  the wave unchanged, and the silhouette darkens it.
+- **[C]** The wave gets the target through `FUN_005c3270` → `FUN_00425dd0` in
+  `FUN_005b5cd0`, when render flag `0x40000` is set.
+  - **NOT TRACED:** how the wave's pixel stage combines it.
 - **[C]** Each surfer also ships `SHADOW.XBMESH` (untextured, material 0x149800),
   loaded by `FUN_00520bf0` and `FUN_0041c070("shadow")`. **[I]** It is the fallback
   blob shadow used when projected shadows are off.
 
 Bevy approximation **[I]**: a dark, soft-edged quad or decal under the board, aligned
-to the sun direction, darkening multiplicatively. That is close to the projected
+to the sun direction. How the wave pass combines the map is not traced. That is close to the projected
 silhouette at the default fov of 3.0 rad (very wide) from a distant light.
 
 ## 7. Rider and object lighting, day and night
@@ -362,17 +427,129 @@ silhouette at the default fov of 3.0 rad (very wide) from a distant light.
   BEACHDATA col 86 in `FUN_0051cda0`. Col 86 is 0.75 on every beach.
 - **[C]** Lights are added per object by `FUN_005645a0`, with attenuation from
   `FUN_00544080`.
-- **[C]** Magnitudes from `skytable.py`:
-  - TER ambient is about 0.4–0.7 per channel on every beach, night beaches included.
-  - The FDIRECT colour is about 1.4–6 per channel before the ×0.75 scale.
-  - So ambient is about a quarter to a half of the sun, not a few percent.
-- **[C]** Night beaches are lit the same way. The difference is in the data:
+### 7.1 How ambient and sun combine on the rider
+
+The renderer picks one of two paths at start-up.
+
+- **[C]** `FUN_005f6e00` sets `DAT_00b7cf30` = 1 at `0x5f7203` when the device
+  reports a vertex-shader and a pixel-shader version above 1.0.
+  - With that flag set, meshes are drawn through generated vertex shaders and
+    pixel shaders. This is the path on any shader-1.1 card, and under Wine.
+  - Without it, the fixed-function fallback is used: stage 0 MODULATE in
+    `FUN_005f9d70`, `D3DRS_AMBIENT = 0xff808080` and D3D lights in
+    `FUN_005f8cd0`. **This fallback is not the reference.**
+
+**Shader path.** The vertex shader is assembled by `FUN_006011e0` from the fragments
+at `0x69d3d4..0x69de90`. Its constant `c[k] = (0, 0.5, 1, 2)` is uploaded by
+`FUN_00600ce0` at `0x600e17`; `%s` operands name its components.
+
+    vs.1.1
+    mov r9, c[k].z                       ; 1.0                FUN_00600370
+    ...transform / skin...
+    mul r11, v1, c[tint]                 ; vsf_light_begin     FUN_006007c0 (tinted)
+    dp3 r0, c[Ldir_i], -n̂                ; vsf_light_add_dir   FUN_00600870, once per light
+    mul r0, r0, rsq(|n|²)                ; (n̂ / |n| again: 1 for unit normals)
+    max r0, r0, c[k].x                   ; clamp N·L at 0
+    mad r11, c[Lcol_i], r0, r11
+    mov r9, r11                          ; FUN_006008e0
+    mul oD0.xyz, r9.xyz, c[k].y          ; × 0.5               FUN_006003d0 (0x69d3e8)
+    mov oD0.w, r9.w
+
+The textured pixel shader is PS[1] at `0x69c7ac`:
+
+    tex t0
+    mul_x2 r0.rgb, t0, v0
+    mul r0.a, t0.a, v0.a
+
+- **[C]** `FUN_005fa2e0` selects that pixel shader through `DAT_00a567a0[section+0x3c]`.
+  `FUN_00600fa0` creates the pixel shaders from the pointer table at `0x69cc80`.
+- **[C]** Lights enter the shader key through `FUN_005f9220`:
+  - directional lights (type 2) are always added;
+  - point lights (types 0 and 1) are added within their range.
+  - The key holds the counts in bits 10..17.
+
+  Their direction and colour are uploaded as floats with no clamp
+  (`FUN_005f8cd0`, `0x13c` = SetVertexShaderConstant).
+- **[C]** The tint is set in `FUN_00420ef0` at `0x42116b`..`0x421246`. For a lit
+  mesh with a light manager:
+
+      tint = (entity colour 0x1cc / 255) ⊙ ambient
+
+  - The ambient is the light manager's `+0x14..+0x20`.
+  - `FUN_00545a40` copies that ambient from `0x6ef2cc` (written by `FUN_005455b0`
+    with `ecx = 0x6ef2bc` at `0x545aa2`), clamping each channel to [0,1].
+  - The tint is skipped only when it packs to 0xffffffff.
+- **[C]** The tint enables shader-key bit 0x100 (`FUN_005f8400`). Its value is
+  uploaded to `c[DAT_00a6c168]` (`FUN_005f9470`).
+- **[I, D3D8 API]** The vs.1.1 diffuse output `oD0` is clamped to [0,1] before it
+  is interpolated.
+
+Net per channel, with `ndl = max(N·(−L), 0)`. The [C] parts are the shader text
+and constants above:
+
+    A     = clamp(TER ambient + col84/256, 0, 1) ⊙ entity colour   (entity colour taken as white)
+    S     = Σ (type-2 SCN light colour) · col86
+    pixel = min( tex · 2 · clamp(0.5·(v1·A + S·ndl), 0, 1), 1 )
+          = min( tex · min(v1·A + S·ndl, 2), 1 )
+
+- **The ceiling is 2, not 1.** The `×0.5` in the vertex shader and the `_x2` in
+  the pixel shader cancel. So a texel of 0.5 can reach full white, and the clamp
+  bites at `A + S·ndl = 2`.
+- The vertex colour `v1` multiplies only the ambient term. The sun term is not
+  scaled by `v1`.
+
+### 7.2 Port target: shadow:lit ratio per beach
+
+`lighting.py` evaluates the formula above per beach. Inputs:
+
+- the TER ambient;
+- the SCN type-2 lights;
+- BEACHDATA cols 84 and 86;
+- `v1` = 1 and entity colour = white.
+
+It prints, per channel, `A` (ndl = 0), `S`, `lit = min(A+S, 2)` at ndl = 1, the
+ratio `A/lit`, and the ndl at which a channel first reaches 2. Measured with
+`lighting.py` over all 25 beach stashes (static data, no recordings):
+
+- `A` ranges 0.41–1.00 per channel.
+- `S` (after ×col86) ranges 0.38–4.45 per channel. MAVBIG is the low end (0.5 × 0.75).
+- The ratio `A/lit` ranges **0.21–0.66** per channel.
+  - Six beaches never reach the ceiling: BELLS, GLAND2, JEFFERSO, MAVBIG,
+    MAVERICK and OPENSEA.
+  - The rest reach it at ndl 0.22–0.87.
+- These are the ratios of the shader's lighting factor. For a texel `t > 0.5`,
+  the framebuffer clamp `min(t·lit, 1)` lowers the lit side further. The
+  per-pixel ratio is therefore `t·A / min(t·lit, 1)`.
+
+The earlier "ambient is a quarter to a half of the sun" line in this account was
+wrong and is withdrawn. Per channel, `A/S` ranges from 0.11 (TEANIGHT red) to
+1.9 (MAVBIG blue).
+
+Bevy mapping **[I]**. StandardMaterial's PBR lighting cannot reproduce this
+model: diffuse is `albedo·E·N·L/π` and it has no ceiling at 2. A faithful port
+evaluates
+
+    rgb = tex · min(A + S·max(N·(−L), 0), 2)
+
+directly, then clamps to 1. Two ways to do that:
+
+- an unlit material with a custom fragment or extension shader, with A and S as
+  per-beach uniforms from the stash;
+- per-vertex CPU lighting into vertex colours, with the shader doing `tex·colour`.
+
+Any lighting floor in the viewer should be replaced by the per-beach `A` from
+the formula. This account does not judge the viewer's current constants.
+
+### 7.3 Night beaches
+
+- **[C]** Night beaches use the same code path. The difference is in the data
+  (`skytable.py`, `lighting.py`):
   - the ambient is lower and bluer;
-  - TEANIGHT's key light is a warm, strong orange;
-  - BELLSNIG's key light is cool blue-white, with a direction that has a positive y
-    component.
-- **[I]** On BELLSNIG, either the light shines from below or that SCN's matrix
-  convention differs. Check before relying on it.
+  - TEANIGHT's key light is strong and orange (red saturates at ndl 0.42);
+  - BELLSNIG's key light is blue-white.
+- **[I]** BELLSNIG's light matrix third column has y > 0. Either the light shines
+  from below or that SCN's matrix convention differs. The light-direction source
+  in the SCN loader was not traced.
 
 ---
 
@@ -382,14 +559,15 @@ All figures are static: no recording inputs (N or N+1) are involved anywhere.
 
 | figure | inputs from N | inputs from N+1 | reproduced by |
 | --- | --- | --- | --- |
-| Particle types 4..13 (sizes, colours, life, count, blend) | none (binary) | none | `particles.py` |
+| Particle types 4..13 (sizes, colours, life, count, blend) | none (binary) | none | `particles.py [--out F]` |
 | WAVEDATA slots 22..111 → particle types 0..2 | none (binary) | none | `disx.py 0x5b20f0` |
-| Board spray: 0.65 s life, −30 gravity, strength clamp 2..20, ×5/×5/×25 tricks | none (binary) | none | `disx.py 0x5af3d0`, `disx.py 0x5aedf0` |
+| Board spray: 0.65 s life, −30·(1−m)t² drop, (1−m) on all velocity, strength 5000·w/dt clamped 2..20, ×5/×5/×25 with input channels | none (binary) | none | `disx.py 0x5af3d0`, `disx.py 0x5afc40 320 --noret` |
 | Wake: 30 records, 1/30 s, 1.0 s life, ×1.75 ageing | none (binary) | none | `disx.py 0x5ac880`, `disx.py 0x5ad260` |
-| Sky dome, cloud dome, region plane, backdrop geometry and materials | none (stash) | none | `skytable.py` |
+| Sky dome, cloud dome, region plane, backdrop geometry and materials | none (stash) | none | `skytable.py [--out F] [BEACH..]` |
 | Water skirt 50 and ±39999; projection 0.2..65536 | none (binary) | none | `disx.py 0x5b78b0`, `disx.py 0x5b8d20`, `disx.py 0x4a2a30` |
 | CUBEENV format; reflection weight = 1 − BumpFalloff | none (binary, stash) | none | `stashcat.py TEAHUPOO CUBEENV.DDS`; shader text at `0x667549` |
-| Shadow target 256², grey 0.5 clear, fov 3.0, far 100000 | none (binary) | none | `disx.py 0x5c3780` |
-| Ambient + col84/256; sun × col86 | none (binary, stash) | none | `beachcols.py 84-86`, `skytable.py` |
+| Shadow target 256², border cleared (0,0,0,0), inner (0.5,0.5,0.5,1) only when `0x684628`=0 (file value 1), fov 3.0, far 100000 | none (binary) | none | `disx.py 0x5c3c00 500 --noret`; `pe.py` reads of `0x684620..0x684730` |
+| Rider lighting `min(tex·min(A+S·ndl, 2), 1)`; ×0.5 VS output and mul_x2 PS | none (binary) | none | shader text `0x69d3d4..0x69de90`, `0x69c7ac`; `disx.py 0x600ce0 120 --noret` |
+| Per-beach A 0.41–1.00, S 0.38–4.45, shadow:lit 0.21–0.66 | none (stash) | none | `lighting.py` |
 
 No constant in this account is FITTED, and no check is ORACLE-FED.
