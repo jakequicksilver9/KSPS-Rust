@@ -1,6 +1,6 @@
 """Check the in-ride camera (BEACH_CAM, CAMERA.md) against the Sebastian camera recording.
 
-What it predicts, and from what (CAMERA.md section 6 has the table):
+What it predicts, and from what (CAMERA.md section 9 has the table):
 
   step   One update of BEACH_CAM per record N: FUN_004e1620 (the update, vtable
          slot +0x38) with FUN_004e2770 (the wanted offset, slot +0x324) and the
@@ -9,24 +9,26 @@ What it predicts, and from what (CAMERA.md section 6 has the table):
          offset +0x338 * +0x344); inputs from record N (rider node, h, P+0x34,
          zone P+0xdb4, the board node z, the wave markers, P+0xe00). Predicts
          the spring's target (recovered exactly from record N's spring state as
-         D + y2) and the eye (+0x3c). Nothing from N+1; nothing fitted.
+         D + y2) and the eye (+0x3c). Nothing from N+1.
   chain  The same model run on its own state from the first respawn to the
          end of the file: snap at each respawn (FUN_004e0f60), no update in
          mode 3 (the wipe-out runs WIPEOUT_CAM_2 instead). Inputs from record N
          only. Scored on the eye's bearing / distance against camera.csv (the
          view matrix), on the records where the view is BEACH_CAM's.
-         The same chain with the viewer's model (no tube branch, the spring's
-         difference term one frame later) is scored beside it.
+         Beside it, for comparison: the viewer's chase_cam model as it stands
+         (2-D ease_dir, no length ease, no curl branch, the spring's difference
+         term one call late; the prone branch kept from the game), then each
+         difference alone.
   wipe   BEACH_CAM frozen on every mode-3 record after the first; the view
          leaving the frozen eye on the record wipe_phase (P+0x18c8) becomes 4
          or 5 (FUN_004e3bc0's bVar5 branch).
 
-Constants are read from kspsOLD.exe or BEACHDATA.DAT. Two unknowns are
-resolved from the data and labelled: W = DAT_006e91e0 (solved from the mode-4
-records, (0, 0, 1)) and DAT_006e6814, which only decides the sign of V.z in the
-tube branch: four candidates are tried ((0,0,+-1), +-P+0xe00) and the ones that
-reproduce every tube record are printed. It is not in the recording
-(LIVE_REQUEST in CAMERA.md 7).
+Constants are read from kspsOLD.exe or BEACHDATA.DAT, including the two
+vectors the snapshot does not hold: DAT_006e6814 = (1, 0, 0) (static
+initializer 0x4a9e10) and DAT_006e91e0 = (0, 0, 1) (initializer 0x4a9e70).
+As a control the curl records are also scored with three other values of
+DAT_006e6814: the recording cannot tell (1, 0, 0) from -P+0xe00 (both pass),
+so the static value comes from the binary, not from this fit.
 
 usage: python check_camera.py      (detail: .superpowers/lane/camera.txt)
 """
@@ -70,6 +72,8 @@ DT_MIN, DT_MAX = 0.014, 0.1   # DAT_006348e8, DAT_0062e344
 # Marker indices FUN_004e2770 reads (FUN_005c2470(k) = 0x952270 + 32k).
 M_TUBE_Z, M_MID_A, M_MID_B = 0x28, 0x25, 0x24
 RIDING = (0x4a, 0x1c, 0x3d, 0x32)
+W6814 = (1.0, 0.0, 0.0)  # DAT_006e6814, static initializer 0x4a9e10 (.bss, no other writer)
+W91E0 = (0.0, 0.0, 1.0)  # DAT_006e91e0, static initializer 0x4a9e70
 
 
 def f32(x):
@@ -142,6 +146,7 @@ class Cam:
     +0x338*+0x344 the eye offset, +0x34c the snap byte."""
 
     def __init__(self):
+        self.vdir = np.zeros(3)      # the viewer's 2-D eased direction
         self.u = np.zeros(3)
         self.L = 0.0
         self.y1 = np.zeros(3)
@@ -218,12 +223,32 @@ def want_offset(c, inp, h, right, scale, w6814, tube_on=True):
     return np.array([BACK * v[0] * scale, HEIGHT * scale, BACK * v[2] * scale]), 'default'
 
 
-def update(c, inp, h, right, scale, rate, w6814, viewer=False, tube=True):
+def viewer_offset(c, h, right, scale):
+    """crates/ksps-viewer/src/chase_cam.rs: beach_cam_dir, ease_dir (2-D,
+    renormalised), beach_cam_offset; no length ease, no curl branch."""
+    a = math.radians(YAW * (-1.0 if right else 1.0))
+    want = np.array([-math.sin(a), 0.0, -math.cos(a)])
+    if c.vdir @ c.vdir < 0.1 or c.snap:
+        c.vdir = want
+    else:
+        k = min(DIR_RATE * h, 1.0)
+        v = c.vdir * (1.0 - k) + want * k
+        n = np.linalg.norm(v)
+        c.vdir = v / n if n > 0 else want
+    return np.array([c.vdir[0] * BACK * scale, HEIGHT * scale, c.vdir[2] * BACK * scale])
+
+
+def update(c, inp, h, right, scale, rate, w6814, viewer=False, tube=True, ease2d=False):
     """FUN_004e1620 for the branches the recording reaches (modes 2 and 4).
     Returns (target, eye, branch)."""
     rider = inp['rider']
-    if inp['mode'] == 4:
-        off = PRONE_V * inp['e00'] - PRONE_W * np.array([0.0, 0.0, 1.0])
+    if ease2d and inp['mode'] != 4:
+        off = viewer_offset(c, h, right, scale)
+        c.L = float(np.linalg.norm(off))
+        c.u = off / c.L
+        r, branch = rate, 'default'
+    elif inp['mode'] == 4:
+        off = PRONE_V * inp['e00'] - PRONE_W * np.array(W91E0)
         off[1] = HEIGHT
         L = float(np.linalg.norm(off))
         c.u = off / L
@@ -309,8 +334,9 @@ def main():
 
     # ---- step: camera state from N-1 (recorded), inputs from N ----------------
     best = None
-    cands = {'(0,0,+1)': (0.0, 0.0, 1.0), '(0,0,-1)': (0.0, 0.0, -1.0),
-             '+P+0xe00': tuple(s['e00'][0]), '-P+0xe00': tuple(-s['e00'][0])}
+    cands = {'(1,0,0) static 0x4a9e10': W6814,
+             'control (0,0,+1)': (0.0, 0.0, 1.0), 'control (0,0,-1)': (0.0, 0.0, -1.0),
+             'control -P+0xe00': tuple(-s['e00'][0])}
     passing = []
     for cname, sign in cands.items():
         res = {}
@@ -332,11 +358,11 @@ def main():
         say(f"step: DAT_006e6814 = {cname}: {nbad} of {len(res.get('tube', []))} tube records off")
         if nbad == 0:
             passing.append(cname)
-        if best is None or worst < best[0]:
-            best = (worst, sign, res, cname)
+        if best is None:
+            best = (worst, sign, res, cname)       # the static value, first
     worst, sign, res, cname = best
-    say(f"step (state N-1 from cams.bin, inputs N), DAT_006e6814 = {cname}; candidates that "
-        f"reproduce every tube record: {passing}")
+    say(f"step (state N-1 from cams.bin, inputs N), DAT_006e6814 = {cname}; values that "
+        f"reproduce every curl record: {passing}")
     step_ok = True
     for br, v in sorted(res.items()):
         et = [r[0] for r in v]
@@ -377,7 +403,7 @@ def main():
         dep_ok &= mx is not None and p0 is not None and 0 <= mx - p0 <= 1
 
     # ---- chain: own state from the first respawn, inputs from N -----------------
-    def chain(viewer, tube=True):
+    def chain(viewer, tube=True, ease2d=False):
         c = Cam()
         rows = []
         started = False
@@ -387,7 +413,7 @@ def main():
             if not started or s['mode'][i - 1] == 3:
                 reset(c, inp(i), right, scale, rate, sign)
                 started = True
-            tgt, eye, br = update(c, inp(i), float(s['dt'][i]), right, scale, rate, sign, viewer, tube)
+            tgt, eye, br = update(c, inp(i), float(s['dt'][i]), right, scale, rate, sign, viewer, tube, ease2d)
             rows.append((i, br, eye))
         return rows
 
@@ -422,7 +448,9 @@ def main():
 
     rows = chain(False)
     worst_b, cls = score(rows, 'this account')
-    vworst, vcls = score(chain(True, False), "viewer's model: no tube branch, late difference term")
+    vworst, vcls = score(chain(True, False, True), "viewer's chase_cam model: 2-D ease_dir, "
+                         "no length ease, no curl branch, late difference term")
+    score(chain(True, False), "game's ease, no curl branch, late difference term")
     score(chain(False, False), "no tube branch only")
     score(chain(True, True), "late difference term only")
     tail = cls.get('riding vx>18', [])

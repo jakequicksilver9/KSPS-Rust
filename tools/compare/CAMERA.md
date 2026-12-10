@@ -124,9 +124,10 @@ Branches of step 2 (`R` = rider, `W = DAT_006e91e0`, `height = DAT_006e2434`):
 | otherwise | `T = R - 5.8 W` | 0.8 | no |
 
 `V = P+0xe00` measured `(-0.99912, 0, 0.04187)` on every record (field_map:
-`unk_player_0e00`, constant in live recordings). `W = DAT_006e91e0` is not in the snapshot;
-solved from the 928 mode-4 records as `(0, *, 1)` exactly (*inference* that its y is 0; it
-is replaced by `height` anyway). The mode-4 eye rests at bearing -130.2 deg (camera.csv
+`unk_player_0e00`, constant in live recordings). `W = DAT_006e91e0` (.bss, not in the
+snapshot) is `(0, 0, 1)`, written by the static initializer at `0x4a9e70`; the 928 mode-4
+records agree to 1e-7 (a consistency check, not an independent test: they are the only
+records that read it here). The mode-4 eye rests at bearing -130.2 deg (camera.csv
 "rest" -130.6 including the spring).
 
 `col16`, `col17`, `col18`, `col19` are BEACHDATA columns (the level's record at
@@ -166,10 +167,13 @@ back, no beach scale), bearing -170..-180. Measured: 216 records take this branc
 target matches to 8.2e-06, and the chained eye's bearing to 0.001 deg (it is what the viewer
 lacks: its bearing error there reaches 28.6 deg).
 
-`DAT_006e6814` is not in the snapshot; it only decides `V'.z`'s sign. Of four candidates
-only `-P+0xe00` reproduces all 216 records (`(0,0,+1)` misses 6 where `E.z` is 0.69..0.80;
-`(0,0,-1)` misses 178). *Inference*: `DAT_006e6814 = -V`, a wave-travel vector.
-LIVE_REQUEST in section 9.
+`DAT_006e6814` (.bss, not in the snapshot) is `(1, 0, 0)`, written by the static
+initializer at `0x4a9e10`, its only writer (LEFTOVER.md and `takeoff.rs` read it live as
+(1, 0, 0)). On a right `W' = (-1, 0, 0)`, so `dot(E, W') = -E.x`, and the eye being on the
+-x side makes the test pass: `V'.z = -|V.z|`. It reproduces all 216 curl records. The
+recording cannot separate this from other values: `-P+0xe00` also passes all 216 (as a
+control, `(0,0,+1)` misses 6 and `(0,0,-1)` misses 178), so the value is the binary's, not a
+fit.
 
 ### 4.2 The default branch (`C+0x2a0 == 0`, `C+0x318 == 0`, not the curl): the recording's 2633 riding records
 
@@ -265,8 +269,8 @@ Its update `FUN_004e3bc0` looks at the pelvis bone (`BIP01_PELVIS`) and places t
   and looks down at the sinking pelvis**. Rate 1.8.
 
 Measured (`check_camera.py`, "wipe"): the view's x/z leaves the crash eye exactly one record
-after `wipe_phase` becomes 4/5 (the first wipe-out, airborne, on the same record), in all 5
-wipe-outs, and stays 193..232 records until the respawn. This accounts for the recorded
+after `wipe_phase` becomes 4/5 in all 5 wipe-outs (the airborne one included: phase at
+2140, view at 2141), and stays 193..232 records until the respawn. This accounts for the recorded
 "bearing about -175, eye 0.6..0.96 below the rider node, pitch -40..-50": the bearing is the
 direction frozen at the phase change, the depth is the water surface minus 0.8, the pitch is
 the pelvis below. Not reproduced numerically: the pelvis bone and the water height at the eye
@@ -291,9 +295,11 @@ variants.
 - Default branch: `yaw = -35`, `w = (sin 35, 0, -cos 35)`, eye at bearing **-55 deg**, the
   exact x-mirror of the right's -125; the clamp bounds mirror too (`[-55, 45]`). Read in the
   code; not recorded on a left.
-- Curl branch: the comparisons flip (`R.x < mid`), `W'` is not negated, `V = P+0xe00` and
-  the markers are the left beach's own: whether the result is the mirror depends on those
-  values, which no left recording holds (LIVE_REQUEST).
+- Curl branch: the comparisons flip (`R.x < mid`) and `W'` is **not** negated
+  (`0x4e2922` negates only on a right), so `W' = (1, 0, 0)` and the z-flip test becomes
+  `E.x >= -0.5`. `V = P+0xe00` and the markers are the left beach's own. Whether the result
+  is the mirror of the right depends on those values, which no left recording holds
+  (LIVE_REQUEST).
 - Prone: `2.7 V - 3.3 W` with `W = (0,0,1)`: a mirror only if `V.x` flips on a left
   (*inference*).
 
@@ -308,12 +314,13 @@ variants.
 | respawn eye error | same, reset + update | same | none | 0.051 (the reset's unrecorded rider) |
 | chained eye bearing error, riding (2359) / vx > 18 (174) / curl (216) / ry > 1.5 (873) | same | own state, snapped at each respawn | none | 0.001 / 0.000 / 0.001 / 0.001 deg; dist_h, dy 0.000 |
 | chained, all updated records | same | own | none | 99 % 0.054 deg, max 0.411 (prone after a respawn) |
-| viewer's model, chained (no curl branch, late `D`) | same | own | none | max 40.3 deg; vx > 18 max 28.6; late `D` alone: max 1.6 deg |
-| wipe-out: view leaves the crash eye | P+0x18c8 | | none | 1 record after phase 4/5 (0 for the airborne crash), 5 of 5 |
+| viewer's chase_cam model, chained (2-D ease_dir, no length ease, no curl branch, late `D`) | same | own | none | max 40.6 deg; vx > 18 max 28.8 |
+| the game's ease without the curl branch / with late `D` only | same | own | none | max 40.7 / 1.6 deg |
+| wipe-out: view leaves the crash eye | P+0x18c8 | | none | 1 record after phase 4/5, 5 of 5 |
 
-Two values are resolved from the data, not read: `W = DAT_006e91e0 = (0, *, 1)` (solved
-from mode-4 records) and `DAT_006e6814 = -P+0xe00` (the only candidate that fits). Nothing
-is fitted.
+The two .bss vectors the snapshot lacks come from their static initializers:
+`DAT_006e6814 = (1, 0, 0)` (`0x4a9e10`) and `DAT_006e91e0 = (0, 0, 1)` (`0x4a9e70`). The
+data agree with both but cannot single them out (section 4.1). Nothing is fitted.
 
 Not exercised by any recording: the break-script modes 1..4 (4.3), `C+0x318`, the air,
 tube (mode 7), duck-dive, steer_mode-1 and `P+0x460` branches, FOLLOW_CLOSE / FPS /
@@ -322,10 +329,10 @@ LOOK_BACK, left beaches.
 LIVE_REQUEST (for the controller):
 1. Sebastian free surf, a ride long enough that `0x90e3d4` goes non-zero (no wipe-out for
    about 3300..8400 frames, or until it changes): per record cams.bin as now plus BEACH_CAM
-   `+0x2a0..+0x2b4`, `*0x938748`, `0x90e3d4`; and once, the floats at `0x6e6814..0x6e681c`
-   and `0x6e91e0..0x6e91e8`. Output shape: the same camera.csv + cams.bin.
-2. A left (Teahupoo or Pipeline) free-surf ride with the same capture, including `P+0xe00`
-   and the two globals above, through at least one curl approach and one wipe-out.
+   `+0x2a0..+0x2b4`, `*0x938748`, `0x90e3d4`. Output shape: the same camera.csv +
+   cams.bin.
+2. A left (Teahupoo or Pipeline) free-surf ride with the same capture, including `P+0xe00`,
+   through at least one curl approach and one wipe-out.
 3. For the wipe-out camera: per record during mode 3, the manager camera pointer
    `*(DAT_0071bff4 + 0xb4)`, WIPEOUT_CAM_2 (`P+0x1a34`) `+0x2e0..+0x300` and its matrix, and
    the pelvis bone's world translation.
@@ -342,7 +349,7 @@ The loader resolves it by a **fallback to the beach's own name**, read in the bi
   `FUN_005bdaf0` (table `0x950f90 + 16 i`, at most 3).
 - `FUN_005bb1e0(i)` loads grid `i`: it builds `<name> + ".wave"` (the suffix at `0x682f1c`,
   `0x5bb26f`) and `FUN_0050df30() + ".wave"` (`0x5bb288`), and looks the first up with
-  `FUN_004a5640` (`0x5bb2a5`); **only if that fails** it looks up the second. If both fail the
+  `FUN_004a5640` (`0x5bb2bd`); **only if that fails** it looks up the second (`0x5bb2d4`). If both fail the
   grid table `0x930db0 + 0x2808 i` is zeroed (no wave).
 - `FUN_0050df30` returns the string at `0x6e9860 + 532 * level` (`0x50df67`), which the
   BEACHDATA parser `FUN_004ad6a0` fills from **column 1** (`sscanf` argument order at
