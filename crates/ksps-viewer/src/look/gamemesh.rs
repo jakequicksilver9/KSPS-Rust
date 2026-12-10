@@ -254,6 +254,13 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
             for k in 0..3 {
                 c4[k] *= m[k];
             }
+            // The cube-map reflection, approximated: the faces turned away
+            // from the camera and high on the wave catch the sky and glow.
+            let up = smoothstep(REFLECT_FROM, REFLECT_TO, p[1]);
+            let w = (1.0 - cos).powf(REFLECT_POWER) * up * REFLECT;
+            for k in 0..3 {
+                c4[k] += (LIP[k] - c4[k]) * w;
+            }
             // The flat water in front is see-through; there is nothing lit
             // behind it to blend with, so it darkens by what it lets through.
             // TUNED: against the real front water's depth of colour.
@@ -328,6 +335,22 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
 // TUNED: against gfx-ref/sebastian real-08, mundaka real-05 (the FomE overlay
 // carries the rest).
 const FOAM_MAX: f32 = 0.45;
+
+/// The reflected sky on the lip, as a vertex colour (pale aquamarine).
+// TUNED: against the real lips (gfx-ref/mundaka real-03, teahupoo real-05).
+const LIP: [f32; 3] = [1.3, 3.6, 3.1];
+/// Share of the lip colour at full reflection, the fresnel power, and the
+/// heights over which the reflection comes in.
+// TUNED: see `LIP`.
+const REFLECT: f32 = 0.7;
+const REFLECT_POWER: f32 = 2.0;
+const REFLECT_FROM: f32 = 0.8;
+const REFLECT_TO: f32 = 3.5;
+
+fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// How much of the colour the front water's see-through share removes.
 // TUNED: by eye.
