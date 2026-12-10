@@ -250,6 +250,18 @@ pub struct Terrain {
 }
 
 impl Terrain {
+    /// The region mesh, `<BEACH>R` (the first region's `meshfile`).
+    ///
+    /// The same construct on every beach (VISUALS.md section 4.1): a flat
+    /// plane at y = -625, extent about 8760, uv tiled about +-5.5, textured
+    /// `sky`, material `0x49010` with the fog bit
+    /// ([`crate::xbmesh::material_flags::FOG`]) set. The engine draws it;
+    /// *inferred* to be the far sea floor seen past the end of the water grid.
+    /// Exposed for the caller to draw, not filtered here.
+    pub fn region_mesh(&self) -> Option<&str> {
+        self.regions.iter().find_map(|r| r.meshfile.as_deref())
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         let tokens = tokenize(text);
         let mut terrain = Terrain::default();
@@ -384,5 +396,6 @@ chunkend
         assert_eq!(terrain.regions[0].name, "terrain");
         assert_eq!(terrain.regions[0].meshfile.as_deref(), Some("Jaws000R"));
         assert_eq!(terrain.bsp_nodes, 6);
+        assert_eq!(terrain.region_mesh(), Some("Jaws000R"));
     }
 }

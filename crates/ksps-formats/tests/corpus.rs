@@ -559,9 +559,10 @@ fn every_beach_names_a_wave() {
         }
     }
     assert_eq!((files, rows), (33, 96), "beach files and wave rows");
-    // The three misses are one shipped-asset bug: TEA EVE.BEACH spells its
-    // grid `teaeve`, while the stash ships it as `TEA EVE.WAVE`, with the
-    // space. Same class of slip as LENSFLARE.ENT's missing `chunkend`.
+    // The three misses are TEA EVE.BEACH's grid `teaeve`; the stash ships
+    // `TEA EVE.WAVE`, with the space. Not a dead row: the loader falls back
+    // to BEACHDATA column 1, `TEA EVE` (CAMERA.md section 10; see
+    // every_beach_wave_resolves_with_the_level_name_fallback).
     assert_eq!(resolved, 93, "rows resolving in their own stash");
     assert!(
         unresolved.iter().all(|u| u.contains("TEA EVE")),
@@ -2386,4 +2387,126 @@ fn the_states_are_named_by_what_they_play() {
         };
         let _ = (id, want);
     }
+}
+
+/// `FUN_005bb1e0`'s lookup (CAMERA.md section 10): the row's grid, else the
+/// level name's (BEACHDATA column 1). Every shipped row then resolves, the
+/// three TEA EVE rows through the fallback to `TEA EVE.WAVE`, and OPEN SEA's
+/// `default` registration to `OPEN SEA.WAVE`.
+#[test]
+fn every_beach_wave_resolves_with_the_level_name_fallback() {
+    let Some(root) = data_root() else {
+        return skip("every_beach_wave_resolves_with_the_level_name_fallback");
+    };
+    use ksps_formats::{beachdata, wave};
+    let mut table = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            if e.name().is_ok_and(|n| n.ends_with("BEACHDATA.DAT")) {
+                table = Some(beachdata::parse(stash.payload(e).expect("payload")).expect("parse"));
+            }
+        }
+    }
+    let table = table.expect("found BEACHDATA.DAT");
+    let mut rows = 0usize;
+    let mut fallbacks = Vec::new();
+    let mut open_sea = None;
+    for path in stash_paths(&root) {
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        for e in &stash.entries {
+            let Ok(name) = e.name() else { continue };
+            let Some(stem) = name.strip_suffix(".BEACH") else {
+                continue;
+            };
+            let id = stem.replace(' ', "");
+            let Some(level) = beachdata::find(&table, &id) else {
+                continue;
+            };
+            let exists = |n: &str| stash.find(n).is_some();
+            let beach = wave::parse_beach(stash.payload(e).expect("payload")).expect("parse beach");
+            if beach.is_empty() {
+                let got = wave::resolve_wave_file(wave::DEFAULT_WAVE, level.level_name(), exists);
+                if id == "OPENSEA" {
+                    open_sea = got;
+                }
+                continue;
+            }
+            for w in &beach {
+                rows += 1;
+                let got = wave::resolve_wave_file(&w.wave, level.level_name(), exists)
+                    .unwrap_or_else(|| panic!("{name}: {} resolves to nothing", w.wave));
+                if !got.eq_ignore_ascii_case(&format!("{}.WAVE", w.wave)) {
+                    fallbacks.push(format!("{id}: {got}"));
+                }
+            }
+        }
+    }
+    assert!(rows > 0);
+    assert_eq!(fallbacks, ["TEAEVE: TEA EVE.WAVE"; 3], "rows taking the fallback");
+    assert_eq!(open_sea.as_deref(), Some("OPEN SEA.WAVE"));
+}
+
+/// VISUALS.md section 4.1: the cloud dome scrolls by its material's
+/// `+0xd8`/`+0xdc` rate, and the `<BEACH>R` region plane is a flat fogged
+/// plane at y = -625. Rates as `skytable.py` reads them.
+#[test]
+fn sky_materials_carry_their_scroll_rate_and_fog() {
+    let Some(root) = data_root() else {
+        return skip("sky_materials_carry_their_scroll_rate_and_fog");
+    };
+    use ksps_formats::scene;
+    use ksps_formats::xbmesh::material_flags;
+    let mut checked = 0usize;
+    for (stem, rate) in [("SEBASTIA", 0.04f32), ("BELLS", 0.02)] {
+        let path = stash_paths(&root)
+            .into_iter()
+            .find(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem)))
+            .expect("beach stash");
+        let bytes = fs::read(&path).expect("read stash");
+        let stash = st2::Stash::parse(&bytes).expect("parse stash");
+        let mesh = |name: &str| {
+            let e = stash.find(&format!("{name}.XBMESH")).unwrap_or_else(|| panic!("{stem}: {name}"));
+            stash.payload(e).expect("payload")
+        };
+
+        let clouds = xbmesh::MeshFile::parse(mesh("ANIMCLOUDS")).expect("clouds");
+        let section = &clouds.meshes[0].sections[0];
+        let m = clouds.material(section).expect("material");
+        assert!(m.scrolls() && !m.fogged(), "{stem}: flags {:08x}", m.flags);
+        assert_eq!(m.uv_scroll, [rate, 0.0], "{stem}");
+
+        let ter = stash
+            .entries
+            .iter()
+            .find(|e| e.name().is_ok_and(|n| n.ends_with(".TER")))
+            .expect("terrain");
+        let text = String::from_utf8_lossy(stash.payload(ter).expect("payload")).into_owned();
+        let terrain = scene::Terrain::parse(&text).expect("terrain");
+        let region = terrain.region_mesh().expect("region mesh");
+        assert!(region.to_ascii_uppercase().ends_with("000R"), "{region}");
+        // The `.TER` names the mesh record (`Sebastian000R`), which lives in
+        // the file without the `000` (`SEBASTIANR.XBMESH`).
+        let file = format!("{}R", &region[..region.len() - 4]);
+        let plane = xbmesh::MeshFile::parse(mesh(&file)).expect("region plane");
+        let mut sections = 0usize;
+        for mm in &plane.meshes {
+            assert!(mm.name.eq_ignore_ascii_case(region), "{stem}: {}", mm.name);
+            for sec in &mm.sections {
+                sections += 1;
+                let mat = plane.material(sec).expect("material");
+                assert_eq!(mat.flags, 0x49010, "{stem}: {region}");
+                assert!(mat.flags & material_flags::FOG != 0 && !mat.scrolls());
+                let g = plane.geometry(sec).expect("geometry");
+                for v in plane.vertices(mm, g).expect("vertices") {
+                    assert!((v.position[1] + 624.6).abs() < 0.5, "{stem}: y {}", v.position[1]);
+                }
+            }
+        }
+        assert!(sections > 0, "{stem}: region plane has no sections");
+        checked += 1;
+    }
+    assert_eq!(checked, 2);
 }

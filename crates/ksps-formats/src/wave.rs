@@ -57,7 +57,7 @@
 //!
 //! | offset | contents |
 //! | --- | --- |
-//! | `0x0000` | 16x16 records of five floats (20 B): the four trailing values, then an unused slot |
+//! | `0x0000` | 16x16 records of five floats (20 B): the four trailing values, then the foam weight |
 //! | `0x1400` | x |
 //! | `0x1800` | y |
 //! | `0x1c00` | z |
@@ -92,7 +92,10 @@
 //! flat water behind. It is authored per beach: 24 distinct files hold 18
 //! distinct region planes, shared only between variants of one break
 //! (`BELLS`/`BELLSNIGHT`, the three Teahupoo entries, and four beaches that
-//! reused one template). What consumes it is not yet established.
+//! reused one template). It is the rider's zone plane
+//! (`crate::engine::surface::WaveSetup::zones`), and the foam pass reads it
+//! too: `FUN_005bc3c0` tests it for 1 or 9 when `FUN_005bbf80` builds the
+//! foam weight (WAVEMESH.md section 4).
 //!
 //! [`Point::marker`] is **no longer unattributed**. `FUN_005bc3e0` opens by
 //! walking the marker plane at `+0x2400` in exactly the index order this
@@ -126,9 +129,20 @@
 //!
 //! [`Point::tint`] defaults to 128 in all four components when a line omits
 //! them, and its fourth component is 128 in all 6,075 shipped points while the
-//! first three range over 0 to 255. Read as a colour with 128 for unity — the
-//! convention a doubling blend mode wants — that is an RGB tint with an unused
-//! alpha, and the first three are equal in 78% of points.
+//! first three range over 0 to 255. The mesh builder reads them as the bytes
+//! of a D3D colour in memory order (WAVEMESH.md section 4): `tint[0..3]` are
+//! **B, G, R**, 128 for unity, and the first three are equal in 78% of points.
+//! The fourth is not used as authored: `FUN_005bbf80` overwrites it at load
+//! with the translucency mask, and writes the foam weight into the record's
+//! fifth float (the slot an earlier version of this header called unused).
+//!
+//! ## Which file a `.BEACH` row loads
+//!
+//! `FUN_005bb1e0` looks up `<wave>.wave` and, **only if that fails**,
+//! `<level name>.wave`, the level name being BEACHDATA column 1
+//! (CAMERA.md section 10). If both fail the slot is zeroed and the beach has
+//! no wave. A `.BEACH` with no `wave` line gets one `default` registration
+//! ([`DEFAULT_WAVE`]). See [`resolve_wave_file`].
 
 use crate::{Error, Result};
 
@@ -149,14 +163,17 @@ pub struct Point {
     /// The `y` here is as authored; the engine scales it (see [`Wave::scaled`]).
     pub pos: [f32; 3],
     /// A surface-zone id, 0 to 14, forming contiguous patches over the grid.
-    /// Authored per beach. Its consumer is not yet identified.
+    /// Authored per beach. The rider's zone plane; the foam weight also tests
+    /// it for 1 or 9 (`FUN_005bc3c0`).
     pub region: u8,
     /// A per-point annotation of the breaking line, read by `FUN_005bc3e0`.
     /// 0 almost everywhere; 1, 2 and 3 on the rows at the lip. See the
     /// module docs for what the engine does with each value.
     pub marker: u8,
-    /// Four values defaulting to 128, which the engine widens to floats. The
-    /// fourth is 128 in every shipped point.
+    /// Four values defaulting to 128, which the engine widens to floats: the
+    /// B, G and R bytes of the vertex colour (128 = neutral), then a fourth
+    /// that is 128 in every shipped point and that `FUN_005bbf80` overwrites
+    /// with the translucency mask (WAVEMESH.md section 4).
     pub tint: [u8; 4],
 }
 
@@ -629,4 +646,63 @@ pub fn parse_beach(text: &[u8]) -> Result<Vec<BeachWave>> {
         });
     }
     Ok(out)
+}
+
+/// The grid name `FUN_005bb0f0` registers for a `.BEACH` with no `wave` line
+/// (CAMERA.md section 10). No stash ships `default.wave`, so such a beach
+/// always takes the level-name fallback of [`resolve_wave_file`].
+pub const DEFAULT_WAVE: &str = "default";
+
+/// The two `.WAVE` names `FUN_005bb1e0` tries for grid name `wave`, in its
+/// order: `<wave>.WAVE` (`0x5bb26f`, looked up at `0x5bb2bd`), then
+/// `<level_name>.WAVE` (`0x5bb288`, looked up at `0x5bb2d4` only if the first
+/// fails). `wave` is the `.BEACH` row's wave column, or [`DEFAULT_WAVE`] when
+/// the beach has none; `level_name` is BEACHDATA column 1
+/// ([`crate::beachdata::Beach::level_name`]). The engine appends `.wave`;
+/// stash lookup is case-insensitive, so the upper-case suffix here names the
+/// same entry.
+pub fn wave_file_candidates(wave: &str, level_name: &str) -> [String; 2] {
+    [format!("{wave}.WAVE"), format!("{level_name}.WAVE")]
+}
+
+/// The `.WAVE` file `FUN_005bb1e0` loads for grid name `wave` on the level
+/// named `level_name`, given a lookup `exists` (case-insensitive, as the
+/// stash's is): the first of [`wave_file_candidates`] that exists, else
+/// `None` (the engine zeroes the slot: no wave).
+///
+/// TEAEVE: its `.BEACH` names `teaeve`, no stash holds `TEAEVE.WAVE`, and
+/// column 1 is `TEA EVE`, so it loads `TEA EVE.WAVE`. OPENSEA has no `wave`
+/// line: `default.WAVE` misses and `OPEN SEA.WAVE` loads.
+pub fn resolve_wave_file(
+    wave: &str,
+    level_name: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    wave_file_candidates(wave, level_name)
+        .into_iter()
+        .find(|name| exists(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wave_column_wins_and_the_level_name_is_the_fallback() {
+        let stash = ["TEA EVE.WAVE", "TEAHUPOO.WAVE", "OPEN SEA.WAVE"];
+        let exists = |n: &str| stash.iter().any(|s| s.eq_ignore_ascii_case(n));
+        assert_eq!(
+            resolve_wave_file("teahupoo", "TEA EVE", exists).as_deref(),
+            Some("teahupoo.WAVE")
+        );
+        assert_eq!(
+            resolve_wave_file("teaeve", "TEA EVE", exists).as_deref(),
+            Some("TEA EVE.WAVE")
+        );
+        assert_eq!(
+            resolve_wave_file(DEFAULT_WAVE, "OPEN SEA", exists).as_deref(),
+            Some("OPEN SEA.WAVE")
+        );
+        assert_eq!(resolve_wave_file("nowhere", "NOWHERE", exists), None);
+    }
 }

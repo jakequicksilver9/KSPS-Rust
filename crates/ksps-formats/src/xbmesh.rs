@@ -46,6 +46,25 @@ pub mod mesh_flags {
     pub const SCRATCH: u32 = 0x40_0000;
 }
 
+/// Material flag bits (the dword at material `+0`). The values are read in
+/// the binary; the meanings follow their use (VISUALS.md section 4.1).
+pub mod material_flags {
+    /// Texture slot `n` is used: `0x10 << n`.
+    pub const TEXTURE_SLOT_0: u32 = 0x10;
+    /// Two-sided.
+    pub const TWO_SIDED: u32 = 0x400;
+    /// Back-face cull.
+    pub const BACK_CULL: u32 = 0x800;
+    /// Fogged: the vertex shader's fog constants (FogMin, FogNearZ,
+    /// FogCoeff) are set only for sections with this bit (VISUALS.md 4.3).
+    /// Set on the `<BEACH>R` region plane (`0x49010`).
+    pub const FOG: u32 = 0x4_0000;
+    /// Lit.
+    pub const LIT: u32 = 0x10_0000;
+    /// The uv scrolls by time at [`super::Material::uv_scroll`].
+    pub const UV_SCROLL: u32 = 0x20_0000;
+}
+
 /// Decode an Xbox `NORMPACKED3` normal: `x:11, y:11, z:10`, signed-normalised.
 pub fn unpack_normal(word: u32) -> [f32; 3] {
     let x = (word & 0x7FF) as i32;
@@ -129,8 +148,15 @@ pub struct TextureRef {
 #[derive(Debug, Clone)]
 pub struct Material {
     pub offset: usize,
+    /// See [`material_flags`].
     pub flags: u32,
     pub textures: Vec<TextureRef>,
+    /// The uv scroll rate, `(u, v)` per second, at material `+0xd8` and
+    /// `+0xdc` (VISUALS.md section 4.1). Applied when
+    /// [`material_flags::UV_SCROLL`] is set: `ANIMCLOUDS` at Sebastian
+    /// scrolls `(0.04, 0)`, at Bells `(0.02, 0)`. Exposed as stored whatever
+    /// the flag says.
+    pub uv_scroll: [f32; 2],
 }
 
 impl Material {
@@ -151,11 +177,29 @@ impl Material {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let uv_scroll = [
+            data.f32_at(off + Self::UV_SCROLL_OFFSET, "material uv scroll")?,
+            data.f32_at(off + Self::UV_SCROLL_OFFSET + 4, "material uv scroll")?,
+        ];
         Ok(Material {
             offset: off,
             flags,
             textures,
+            uv_scroll,
         })
+    }
+
+    /// Where the uv scroll rate sits in the material.
+    pub const UV_SCROLL_OFFSET: usize = 0xd8;
+
+    /// [`material_flags::FOG`] is set.
+    pub fn fogged(&self) -> bool {
+        self.flags & material_flags::FOG != 0
+    }
+
+    /// [`material_flags::UV_SCROLL`] is set.
+    pub fn scrolls(&self) -> bool {
+        self.flags & material_flags::UV_SCROLL != 0
     }
 
     /// The textures the material actually uses.

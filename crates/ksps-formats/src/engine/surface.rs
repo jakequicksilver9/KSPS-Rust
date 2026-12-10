@@ -300,6 +300,13 @@ pub struct WaveSetup {
     pub t_star: f32,
     /// Grid x of marker records 15, 17 and 40 (columns 0, 6 and 4.6).
     pub marker_x: [f32; 3],
+    /// Marker records 41 and 42: their static `(column, row)` parameters,
+    /// [`MARKER_FOAM_BOX`]. The corners of the foam box ([`Self::foam_box`]).
+    pub foam_markers: [[f32; 2]; 2],
+    /// The `.WAVE` file the grid was read from, as
+    /// [`crate::wave::resolve_wave_file`] picked it (`TEA EVE.WAVE` for
+    /// TEAEVE). [`WaveSetup::build`] gives `<row.wave>.WAVE`.
+    pub wave_file: String,
     /// The slot's zone plane, `[row][col]`.
     pub zones: Vec<u32>,
     /// The scaled y plane, `[row][col]`, as the slot holds it.
@@ -348,6 +355,14 @@ pub struct WaveSetup {
 /// Marker column parameters for records 15, 17 and 40 (WAVE_QUERY.md).
 const MARKER_COLUMNS: [f32; 3] = [0.0, 6.0, 4.6];
 
+/// Marker records 41 and 42 as `(index, column, row)`: the static
+/// parameters the initialiser stores through `FUN_005b9fd0` (record 41 at
+/// `0x952788`, pushed at `0x5b9e71`/`0x5b9e76`: `(3.0, 3.0)`; record 42 at
+/// `0x9527a8`, `0x5b9e85`/`0x5b9e8a`: `(7.0, 8.0)`). The foam pass
+/// `FUN_005bbf80` truncates them into the grid box of foam mode 1
+/// (WAVEMESH.md section 4).
+pub const MARKER_FOAM_BOX: [(usize, f32, f32); 2] = [(41, 3.0, 3.0), (42, 7.0, 8.0)];
+
 impl WaveSetup {
     /// Load wave `wave_slot` (the `.BEACH` row) of `beach` from an install.
     /// `game_dir` may be the install root or any directory under it that
@@ -365,6 +380,7 @@ impl WaveSetup {
             (!own, p.components().count(), p.clone())
         });
         let mut beach_text: Option<Vec<u8>> = None;
+        // The level's `.BEACH` may carry a space (`TEA EVE.BEACH`).
         let mut wavedata_text: Option<Vec<u8>> = None;
         let mut beachdata_text: Option<Vec<u8>> = None;
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -384,7 +400,7 @@ impl WaveSetup {
                     .unwrap_or(&upper)
                     .to_string();
                 let keep = base.ends_with(".WAVE") || base.ends_with(".BREAK");
-                if base == format!("{want}.BEACH") && beach_text.is_none() {
+                if base.replace(' ', "") == format!("{want}.BEACH") && beach_text.is_none() {
                     beach_text = stash.payload(e).ok().map(<[u8]>::to_vec);
                 } else if base == "WAVEDATA.DAT" && wavedata_text.is_none() {
                     wavedata_text = stash.payload(e).ok().map(<[u8]>::to_vec);
@@ -420,10 +436,19 @@ impl WaveSetup {
                 .find(|(b, _)| *b == n)
                 .map(|(_, p)| p.as_slice())
         };
-        let wave_bytes = find(&format!("{}.WAVE", row.wave)).ok_or_else(|| Error::Grammar {
-            detail: format!("no {}.WAVE", row.wave),
+        let beach_row = beachdata_text
+            .and_then(|t| crate::beachdata::parse(&t).ok())
+            .and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
+        // FUN_005bb1e0: the row's grid, else the level name's (BEACHDATA
+        // column 1), else no wave.
+        let level_name = beach_row.as_ref().map_or("", |b| b.level_name());
+        let wave_file = crate::wave::resolve_wave_file(&row.wave, level_name, |n| {
+            find(n).is_some()
+        })
+        .ok_or_else(|| Error::Grammar {
+            detail: format!("no {}.WAVE (nor {level_name}.WAVE)", row.wave),
         })?;
-        let grid = Wave::parse(wave_bytes)?;
+        let grid = Wave::parse(find(&wave_file).expect("resolved"))?;
         let breaks = find(&format!("{}.BREAK", row.brk)).and_then(|b| BreakScript::parse(b).ok());
         let table = crate::wavedata::parse(&wavedata_text)?;
         let rec = crate::wavedata::find(&table, &row.wavedata).ok_or_else(|| Error::Grammar {
@@ -432,11 +457,9 @@ impl WaveSetup {
         let f = |s: usize| rec.float(s).unwrap_or(0.0);
         let osc = [f(10), f(11), f(12), f(13)];
         let speeds = [f(6), f(7), f(8), f(9)];
-        let beach_row = beachdata_text
-            .and_then(|t| crate::beachdata::parse(&t).ok())
-            .and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
         let mut setup = WaveSetup::build(want, wave_slot, row, grid, breaks, osc, speeds);
         setup.beach_row = beach_row;
+        setup.wave_file = wave_file;
         setup.wavedata = Some(rec.clone());
         setup.beach_rows = rows.len() as u32;
         setup.crash_table = super::limits::load_crash_table(game_dir);
@@ -521,6 +544,8 @@ impl WaveSetup {
         };
 
         let marker_x = MARKER_COLUMNS.map(|c| index_to_x.eval(map_index(&col_knots, c)));
+        let foam_markers = MARKER_FOAM_BOX.map(|(_, c, r)| [c, r]);
+        let wave_file = format!("{}.WAVE", row.wave);
         let ripple = build_mode_object(&index_to_x, crate::wavemode::RIPPLE_SAMPLE_AT, None);
         let modes = MODE_PARAMS
             .iter()
@@ -547,6 +572,8 @@ impl WaveSetup {
             ride,
             t_star: t_star.unwrap_or(0.0),
             marker_x,
+            foam_markers,
+            wave_file,
             zones,
             plane_y,
             ripple,
@@ -583,6 +610,17 @@ impl WaveSetup {
             sec_val(&s, k, n, Y3, row),
             sec_val(&s, k, n, Z3, row),
         ]
+    }
+
+    /// Foam mode 1's grid box (WAVEMESH.md section 4): columns
+    /// `trunc(marker 41 column) ..= trunc(marker 42 column)` and rows
+    /// `trunc(marker 41 row) ..= trunc(marker 42 row)`, as
+    /// `([col_lo, row_lo], [col_hi, row_hi])`. `(3, 3)..(7, 8)` on every
+    /// beach, the parameters being static.
+    pub fn foam_box(&self) -> ([usize; 2], [usize; 2]) {
+        let [[c0, r0], [c1, r1]] = self.foam_markers;
+        let t = |v: f32| ftol(v).max(0) as usize;
+        ([t(c0), t(r0)], [t(c1), t(r1)])
     }
 
     /// The marker x `FUN_005c2510` returns: the stored x is mirrored at build
@@ -2097,5 +2135,39 @@ mod tests {
             check_frame(&setup, "test", None, &frame).unwrap_err(),
             Skip::BeachMismatch
         );
+    }
+
+    /// CAMERA.md section 10: TEAEVE's `.BEACH` names `teaeve`, which no stash
+    /// holds; `FUN_005bb1e0` falls back to BEACHDATA column 1, `TEA EVE`,
+    /// and loads `TEA EVE.WAVE` (byte-identical to `TEAHUPOO.WAVE`).
+    #[test]
+    fn teaeve_loads_the_tea_eve_wave() {
+        let Some(dir) = install() else {
+            crate::engine::testdata::skip("no game install");
+            return;
+        };
+        let eve = WaveSetup::load(&dir, "TEAEVE", 0).unwrap();
+        assert!(eve.row.wave.eq_ignore_ascii_case("teaeve"), "{}", eve.row.wave);
+        assert_eq!(eve.wave_file, "TEA EVE.WAVE");
+        assert_eq!(eve.beach_row.as_ref().map(|b| b.level_name()), Some("TEA EVE"));
+        let tea = WaveSetup::load(&dir, "TEAHUPOO", 0).unwrap();
+        assert!(tea.wave_file.eq_ignore_ascii_case("TEAHUPOO.WAVE"), "{}", tea.wave_file);
+        assert_eq!(eve.grid.points, tea.grid.points);
+    }
+
+    /// WAVEMESH.md section 4: foam mode 1's box is `(3,3)..(7,8)`.
+    #[test]
+    fn markers_41_and_42_give_the_foam_box() {
+        let Some(dir) = install() else {
+            crate::engine::testdata::skip("no game install");
+            return;
+        };
+        let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
+        assert_eq!(setup.foam_markers, [[3.0, 3.0], [7.0, 8.0]]);
+        assert_eq!(setup.foam_box(), ([3, 3], [7, 8]));
+        // 30 grid points, the count WAVEMESH.md gives for Sebastian.
+        let ([c0, r0], [c1, r1]) = setup.foam_box();
+        assert_eq!((c1 - c0 + 1) * (r1 - r0 + 1), 30);
+        assert_eq!(synthetic().foam_box(), ([3, 3], [7, 8]));
     }
 }

@@ -23,6 +23,14 @@
 //! read. A per-beach table whose constant columns name exactly that set is
 //! good evidence it is what it looks like.
 //!
+//! The engine **keeps** all seven (an earlier version of this header said they
+//! were parsed and dropped). The parser `FUN_004ad6a0` hands `sscanf` their
+//! buffers in the level's 532-byte stride, in the 208 bytes just before the
+//! numeric record (argument order at `0x4ad8b2..0x4ad8c0`, CAMERA.md section
+//! 10): see [`NAME_BUFFERS`]. Column 1 is read back by `FUN_0050df30` as the
+//! level's name, and the wave loader falls back to it when the `.BEACH` row's
+//! grid is missing: [`Beach::level_name`], [`crate::wave::resolve_wave_file`].
+//!
 //! **16 of the 88 columns are identical across all 25 beaches.** Constants
 //! parked in a per-beach table are usually engine defaults someone never
 //! lifted out, and they are listed in [`CONSTANT_COLUMNS`] so a reimplementation
@@ -39,11 +47,12 @@ use crate::{Error, Result};
 
 /// The first column stored in the engine's parsed record.
 ///
-/// Each row becomes a 532-byte record at `0x6e9910 + 532 * level`, and the
-/// record begins at **column 7** — the seven leading `%[^,]` strings are
-/// parsed but not kept. So `record dword k` is `column 7 + k`, every stored
-/// field being four bytes wide whether the format calls it `%d`, `%f` or
-/// `%x`.
+/// Each row's numbers become a record at `0x6e9910 + 532 * level`, and the
+/// record begins at **column 7**: the seven leading `%[^,]` strings are kept
+/// in their own buffers in the 208 bytes before it ([`NAME_BUFFERS`]), so the
+/// level's whole 532-byte stride starts at `0x6e9840`. So `record dword k` is
+/// `column 7 + k`, every stored field being four bytes wide whether the
+/// format calls it `%d`, `%f` or `%x`.
 ///
 /// That alignment is not assumed, it is measured. An x87 instruction reading a
 /// field proves the field is a float; a `cmp` proves it is an int; and the
@@ -54,6 +63,27 @@ use crate::{Error, Result};
 /// plain `mov` carries no type information — a block copy moves floats with
 /// integer instructions — so those 41 offsets are not evidence either way.
 pub const RECORD_FIRST_COLUMN: usize = 7;
+
+/// Bytes per level in the engine's BEACHDATA table (`532`, the stride both
+/// the name buffers and the numeric record are indexed by).
+pub const LEVEL_STRIDE: u32 = 532;
+
+/// Where `FUN_004ad6a0` stores the seven leading strings of level 0, as
+/// `(address, buffer bytes)`; level `L` adds `532 * L` ([`LEVEL_STRIDE`]).
+///
+/// Read from the `sscanf` argument order at `0x4ad8b2..0x4ad8c0` (CAMERA.md
+/// section 10): column 0 at `0x6e9840`, 1 at `0x6e9860`, 2 at `0x6e9880`
+/// (16 bytes, the 8.3 stash stem), 3..6 at `0x6e9890..0x6e98f0`, 32 bytes
+/// each. The last ends at `0x6e9910`, where the numeric record begins.
+pub const NAME_BUFFERS: [(u32, usize); NAME_FIELDS] = [
+    (0x6e9840, 32),
+    (0x6e9860, 32),
+    (0x6e9880, 16),
+    (0x6e9890, 32),
+    (0x6e98b0, 32),
+    (0x6e98d0, 32),
+    (0x6e98f0, 32),
+];
 
 /// The rider's five per-beach handling constants: `(column, global)`.
 ///
@@ -246,6 +276,26 @@ impl Beach {
     /// The `.ST2` stem this beach loads from, the third column.
     pub fn stash(&self) -> &str {
         self.fields.get(2).and_then(Field::as_name).unwrap_or("")
+    }
+    /// Leading string `column` (0..7), as the engine keeps it in
+    /// [`NAME_BUFFERS`]. `None` past the seventh.
+    pub fn name(&self, column: usize) -> Option<&str> {
+        if column >= NAME_FIELDS {
+            return None;
+        }
+        self.fields.get(column).and_then(Field::as_name)
+    }
+    /// The seven leading strings, columns 0..7.
+    pub fn names(&self) -> [&str; NAME_FIELDS] {
+        core::array::from_fn(|c| self.name(c).unwrap_or(""))
+    }
+    /// The level's name as `FUN_0050df30` returns it: column 1, the string at
+    /// `0x6e9860 + 532 * level` (`0x50df67`). The wave loader
+    /// `FUN_005bb1e0` looks up `<this>.wave` when the `.BEACH` row's own grid
+    /// is missing ([`crate::wave::resolve_wave_file`]): `TEA EVE` for TEAEVE,
+    /// `OPEN SEA` for OPENSEA. The same string as [`Self::display_name`].
+    pub fn level_name(&self) -> &str {
+        self.name(1).unwrap_or("")
     }
 
     pub fn float(&self, column: usize) -> Option<f32> {
@@ -462,6 +512,25 @@ mod tests {
     #[test]
     fn a_short_row_is_refused() {
         assert!(parse(b"ONE, TWO, THREE,").is_err());
+    }
+
+    #[test]
+    fn the_seven_names_are_kept() {
+        let b = &parse(ROW.as_bytes()).expect("parse")[0];
+        assert_eq!(
+            b.names(),
+            ["ANTARCTICA", "ANTARCTICA", "ANTARCTI", "ANTARCTICA", "ANTARCTICA", "BOTTOM", "BOTTOM_WALL"]
+        );
+        assert_eq!(b.level_name(), "ANTARCTICA");
+        assert_eq!(b.name(7), None);
+        // The buffers tile the 208 bytes before the numeric record.
+        let mut at = NAME_BUFFERS[0].0;
+        for (addr, len) in NAME_BUFFERS {
+            assert_eq!(addr, at);
+            at += len as u32;
+        }
+        assert_eq!(at, 0x6e9910);
+        assert!(b.names().iter().zip(NAME_BUFFERS).all(|(n, (_, len))| n.len() < len));
     }
 
     #[test]

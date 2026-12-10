@@ -67,9 +67,17 @@
 //! varying, a constant, a colour triple, a few varying values, and a run of
 //! zeros. That shape — counts, sizes, lifetimes and a colour ramp — is what a
 //! particle emitter's parameters look like, and the wave has visible spray off
-//! the lip and off the board. But that is a reading of the shape, not
-//! something the loader states, so the blocks are exposed as
-//! [`SUB_BLOCKS`] and left unnamed.
+//! the lip and off the board. They are exposed as [`SUB_BLOCKS`].
+//!
+//! **Correction** (VISUALS.md section 1.1, read in the binary): there are
+//! **three** such blocks, not two, and they are particle emitter types, not
+//! just shaped like them. `FUN_005b20f0` copies slots 22..51, 52..81 and
+//! 82..111 of the level's record into the particle type rows 0, 1 and 2 at
+//! `0x94e6c0 + 0x80 * type` (slot 22 = `0x92c740` -> `0x94e6c0`), then sets
+//! each row's blend (`+0x78`) and flags (`+0x7c`); type 3 is a copy of
+//! type 2. The first block's colour triple is the one at 31/32/33, nine
+//! slots in, as in the other two. See [`PARTICLE_BLOCKS`]; the field map of
+//! a type row is VISUALS.md section 1.1.
 //!
 //! ## What is not known
 //!
@@ -100,8 +108,14 @@ pub const VALUES: usize = 138;
 /// Records the table holds, from the loader's loop bound.
 pub const RECORDS: usize = 31;
 
-/// The two parallel 30-slot sub-blocks, as half-open value ranges.
+/// The two parallel 30-slot sub-blocks, as half-open value ranges. The
+/// last two of [`PARTICLE_BLOCKS`], which supersedes this.
 pub const SUB_BLOCKS: [(usize, usize); 2] = [(52, 82), (82, 112)];
+
+/// The particle emitter types 0, 1 and 2 as half-open value ranges:
+/// `FUN_005b20f0` copies each 30-slot block, in order, into the type row
+/// `0x94e6c0 + 0x80 * type` (row `+0x00..+0x74`; VISUALS.md section 1.1).
+pub const PARTICLE_BLOCKS: [(usize, usize); 3] = [(22, 52), (52, 82), (82, 112)];
 
 /// Value slots the format string reads with `%x`.
 /// The four slots driving the wave surface's two oscillators.
@@ -439,5 +453,18 @@ mod tests {
         assert_eq!(a1, b0, "the blocks are adjacent");
         // The colour triple sits at the same offset within each.
         assert!(HEX_SLOTS.contains(&(a0 + 9)) && HEX_SLOTS.contains(&(b0 + 9)));
+    }
+
+    #[test]
+    fn the_particle_blocks_are_adjacent_with_a_colour_triple_each() {
+        for w in PARTICLE_BLOCKS.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "adjacent");
+        }
+        for (a, b) in PARTICLE_BLOCKS {
+            assert_eq!(b - a, 30);
+            // birth and death colours, row +0x24 and +0x2c
+            assert!([9, 11].iter().all(|k| HEX_SLOTS.contains(&(a + k))), "block {a}");
+        }
+        assert_eq!(&PARTICLE_BLOCKS[1..], &SUB_BLOCKS[..]);
     }
 }
