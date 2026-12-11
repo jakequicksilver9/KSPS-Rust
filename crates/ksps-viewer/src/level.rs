@@ -270,7 +270,11 @@ fn rider_light(scene: &scene::Scene, terrain: &scene::Terrain, stem: &str) -> Op
         .lights()
         .filter_map(|p| {
             let l = p.light.as_ref().filter(|l| l.kind == 2)?;
-            let dir = Vec3::new(p.transform[2], p.transform[6], p.transform[10]).normalize_or_zero();
+            // The matrix's third column is not the travel direction: its x and z are
+            // reversed (the Sebastian flare sun, BEACHDATA 36..38, lies on the side the
+            // column points to, and a rider facing the camera was lit at ndl 0.07
+            // against the measured 0.647). Travel direction = (-c.x, c.y, -c.z).
+            let dir = Vec3::new(-p.transform[2], p.transform[6], -p.transform[10]).normalize_or_zero();
             Some(([l.color[0] * c86, l.color[1] * c86, l.color[2] * c86], dir))
         })
         .collect();
