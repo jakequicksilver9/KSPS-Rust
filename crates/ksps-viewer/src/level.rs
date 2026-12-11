@@ -476,6 +476,15 @@ pub fn load(
 
         for mesh_name in wanted {
             let key = mesh_name.to_ascii_uppercase();
+            // BOTTOM_WALL (reefa_bottomwall, flags 0x1413, op 2, vertex alpha
+            // 0x6C) is a wall under the reef. The real game never shows it; the
+            // viewer's opaque water leaves its top edge poking out past the end
+            // of the wave as a flat blue wedge at Trestles, so it is not drawn.
+            // Bit 0x8000 (absent here, present on the alpha panels and sky) is
+            // unnamed; by correlation it is the depth-write bit [I].
+            if key.starts_with("BOTTOM_WALL") {
+                continue;
+            }
             let Some(asset) = by_mesh_name.get(&key) else {
                 out.missing.push(mesh_name.clone());
                 continue;
