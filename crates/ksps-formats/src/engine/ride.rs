@@ -1190,8 +1190,10 @@ impl Sim<'_> {
     /// (class 5, `0x4d10c4`). Each sets the maneuver and its lean/turn pair
     /// (`M+0x34..`, `P+0x3a0..`), caches the stick and picks a direction by
     /// its bucket; all chain. `0x30` and `0x31` also start the F-turn's or
-    /// the rail grab's clip (CARRIED.md 5); the other picks' clip calls are
-    /// not read.
+    /// the rail grab's clip (CARRIED.md 5); `0x2d`, `0x26` and `0x27` start
+    /// their turn clip ([`Sim::pick_clip`]); `0x33` starts none. The turns
+    /// `0x1c`/`0x3d` themselves call no clip routine (`0x4d3b80..0x4d4081`
+    /// and its callees), so the pick's clip is the turn's.
     fn pick(&mut self) {
         let me = self.state();
         self.set_u(p::BASE_STATE, me);
@@ -1235,7 +1237,59 @@ impl Sim<'_> {
             self.set_clip(id, PICK_BLEND, looped);
             self.set_clip2(id2);
         }
+        // The clip calls of `0x2d`, `0x26` and `0x27` (`0x33` has none,
+        // `0x4d18cf..0x4d194f`): FUN_004ccc70(id, 0.175, looped) and
+        // FUN_004ccdf0(0) on both sides.
+        if let Some(id) = self.pick_clip(me) {
+            match u16::try_from(id) {
+                Ok(c) => {
+                    self.set_clip(c, PICK_BLEND, true);
+                    self.set_clip2(0);
+                }
+                Err(_) => note("unported:clip -1 played"),
+            }
+        }
         self.set_u(p::STATE, next);
+    }
+
+    /// The clip id of picks `0x2d` (`0x4d19b9..0x4d1a5e`), `0x26`
+    /// (`0x4d109c`) and `0x27` (`0x4d1b50..0x4d1bd2`), from the lean step
+    /// `ls` just written, `alt` = `0x190c` and the surfer's clip bases
+    /// (`P+0xb4`/`P+0xd8` for `0x2d`, `P+0x6c`/`P+0x90` for `0x27`;
+    /// FUN_004cba60). The tube set (`0x8f`/`0x98`) is `0x26`'s always, and
+    /// `0x2d`'s/`0x27`'s in zone 9 with the level's tube word (`0x6e9994`)
+    /// set and marker `0x28` below the board (FUN_004da5c0); `0x2d` in zone
+    /// `0xe` adds `0x12` to its plain set.
+    fn pick_clip(&self, me: u32) -> Option<i32> {
+        let ls = self.u(p::LEAN_STEP) as i32;
+        let a9 = (self.u(p::CLIP_ALT) as i32).wrapping_mul(9);
+        let tube = |ls: i32| if ls < 0 { a9 - ls + 0x8f } else { ls - a9 + 0x98 };
+        let plain = |lo: usize, hi: usize, k: i32| {
+            if ls < 0 {
+                a9 + self.u(lo) as i32 - ls + k
+            } else {
+                self.u(hi) as i32 - a9 + k + ls
+            }
+        };
+        let in_tube = || {
+            self.zone() == 9
+                && match self.tube_table() {
+                    Some(t) => t && self.marker28_below(),
+                    None => {
+                        note("unported:pick zone-9 clip (no BEACHDATA column 40)");
+                        false
+                    }
+                }
+        };
+        match me {
+            0x26 => Some(tube(ls)),
+            0x2d if self.zone() == 0xe => Some(plain(0xb4, 0xd8, 0x11)),
+            0x2d if in_tube() => Some(tube(ls)),
+            0x2d => Some(plain(0xb4, 0xd8, -1)),
+            0x27 if in_tube() => Some(tube(ls)),
+            0x27 => Some(plain(0x6c, 0x90, -1)),
+            _ => None,
+        }
     }
 
     /// States `0x1c` (`dir` 5, stick left) and `0x3d` (`dir` 4).
@@ -2037,7 +2091,18 @@ impl Sim<'_> {
         // `0x4b34b2`/`0x4b34c1` -> `0x4b363e`, path `0x4b386e` (state not
         // 0x11): state 0x57 or zone 7, after the duck dive and mode 4.
         let back = state != 7 && mode != 4 && state != 0x11 && (state == 0x57 || zone == 7);
-        let keel = if back {
+        // State 0x11 in zone 7 (`0x4b366b..0x4b3869`, LEFTOVER.md 6.3): the
+        // same `wa` keel, then projected on `A` (`P+0xe00`), and the drag's
+        // velocity is `A (wa . A)`.
+        let keel11 = state == 0x11 && zone == 7 && mode != 4;
+        let keel = if keel11 {
+            let wa = mul(w, WATER_BACK);
+            let d = dot(wa, c);
+            let kr = mul(sub(wa, mul(c, d)), -self.beach.keel);
+            let a = rv(&self.pl, p::AXIS_A);
+            vr = mul(a, dot(wa, a));
+            mul(a, dot(kr, a))
+        } else if back {
             // `wa = 0.6 w` (`0x62e478`) is both the keel's and the drag's
             // velocity (LEFTOVER.md 6.2).
             vr = mul(w, WATER_BACK);
@@ -2090,10 +2155,20 @@ impl Sim<'_> {
                 mo[2] = 0.0;
                 wv(&mut self.bd, b::MOMENTUM, mo);
             }
-        } else if state == 0x57 || zone == 7 {
-            // State 0x11 in zone 7 (`0x4b366b`, LEFTOVER.md 6.3): read in
-            // the account, not checked (no pairs).
-            note("unported:0x11 zone-7 keel");
+        } else if keel11 {
+            // `0x4b374f..0x4b3869`: `g'` as above, taken off once when it
+            // points along +z; then the body's momentum is projected on `A`
+            // whatever the test gave. `l74 = l60 = 1`.
+            let gy = -(1.0 * self.beach.gravity * self.mass());
+            let u = self.node_rows[1];
+            let q = u[1] * gy;
+            let gp = [0.0 - u[0] * q, gy - u[1] * q, 0.0 - u[2] * q];
+            if gp[2] > 0.0 {
+                f = sub(f, gp);
+            }
+            let a = rv(&self.pl, p::AXIS_A);
+            let mo = self.momentum();
+            wv(&mut self.bd, b::MOMENTUM, mul(a, dot(mo, a)));
         } else if bl {
             l74 = 0.22;
             l60 = 0.22;
@@ -2754,3 +2829,7 @@ mod tests {
         assert_eq!(&all[..ORACLE_READS.len()], ORACLE_READS);
     }
 }
+
+#[cfg(test)]
+#[path = "small_tests.rs"]
+mod small_tests;

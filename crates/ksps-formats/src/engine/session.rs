@@ -241,6 +241,14 @@ fn fresh_rider() -> RiderState {
     for i in 0..6 {
         put_u(&mut pl, 0x54 + 4 * i, 0x16a + i as u32);
     }
+    // FUN_004cba60's other two clip-base runs, 0x12 words each (the picks'
+    // clips read them): surfer 3's values, measured (the exe's table and
+    // every recording: P+0xb4 = 0x170, P+0x6c = 0x194). F3 (the surfer
+    // stats writer FUN_004cb740) replaces them with the per-surfer table.
+    for i in 0..0x12 {
+        put_u(&mut pl, 0xb4 + 4 * i, 0x170 + i as u32);
+        put_u(&mut pl, 0x6c + 4 * i, 0x194 + i as u32);
+    }
     // FITTED: the stance byte 0x1dc is 0 (filled at run time; the static
     // .data holds 0).
     pl[0x1dc] = 0;
