@@ -357,7 +357,9 @@ fn session_equals_engine_free_run() {
                 prev_wave: Some(&a.wave),
                 timers: pt.as_deref(),
             };
-            let (n, t) = step_with_timers(&pred, &b.inputs, b.h, &world);
+            let (mut n, t) = step_with_timers(&pred, &b.inputs, b.h, &world);
+            // The session's end-of-frame score updates (`points.rs`).
+            crate::engine::points::frame_end(&pred, &mut n, b.h, &setup);
             pred = n;
             pt = t;
             s.tick(b.inputs.clone());

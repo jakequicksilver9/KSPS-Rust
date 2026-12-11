@@ -23,8 +23,9 @@
 //!
 //! Not modelled (no rider word): the sounds and the generator draws
 //! `FUN_004d4890` (FACETRICK.md 10), the foot effect of `0x14`/`0x35`,
-//! `FUN_005aeaa0`, `FUN_00505620`, the score calls `FUN_004f3fc0` (inside
-//! [`Sim::c8ec0`]) and `FUN_004f4300` (the zone-9 event). Deferred (the
+//! `FUN_005aeaa0`, `FUN_00505620`. The score calls `FUN_004f3fc0` (inside
+//! [`Sim::c8ec0`]) and `FUN_004f4300` (the zone-9 event) go to the score
+//! object (`points.rs`). Deferred (the
 //! review's ruling): the `0x47` request-`0x15` rule of the prologue
 //! (`0x4cfb0a`, it sets `0x48`, which no family steps yet). Not ported: the
 //! dead arms `0x15`, `0x16`, `0x36`, `0x37` and `0x45` (no store of their
@@ -229,12 +230,22 @@ fn away_clips(state: u32) -> Option<(u32, (i32, i32), (i32, i32))> {
 
 impl Sim<'_> {
     /// `FUN_004c8ec0(id)`: when `id` is not the trick playing (`0x1814`),
-    /// the score's event (`FUN_004f3fc0`, not modelled), `0x1824 := 1`,
+    /// the score's trick entry (`FUN_004f3fc0`, `points.rs`), `0x1824 := 1`,
     /// `0x1818 := id` (FACETRICK.md 7).
     pub(super) fn c8ec0(&mut self, id: u32) {
         if id != self.u(q::CURRENT) {
+            super::points::with(self, |s| s.trick(id as i32));
             wb(&mut self.pl, p::TRICK_EVENT, 1);
             self.set_u(q::EVENT_LAST, id);
+        }
+    }
+
+    /// The face-trick exits' zone-9 event (FACETRICK.md 4, 6): when the
+    /// arm started outside zone 9 (`0x50`) and the rider is now in it,
+    /// `FUN_004f4300(0x3f)` on the score object.
+    fn zone9_event(&mut self) {
+        if self.u(q::ENTRY_ZONE) != 9 && self.zone() == 9 {
+            super::points::with(self, |s| s.event(0x3f));
         }
     }
 
@@ -267,6 +278,13 @@ impl Sim<'_> {
     /// trick-request check, called by the mode-2 prologue at `0x4cfb05`
     /// and by the `0x11` arm (`air/flight.rs`). True when it picked a state.
     pub(super) fn cf440(&mut self) -> bool {
+        // The mode-2 prologue's FUN_004d6110(0) (`0x4cf5bd`), run here at
+        // the prologue's first call this family owns: between the two the
+        // prologue (`takeoff.rs`) touches no score word. Only the
+        // prologue's call finds `mode_copy` 2 (the `0x11` arm's finds 6).
+        if self.u(p::MODE_COPY) == 2 {
+            self.set_surface(0);
+        }
         // 1. The body's z above marker `0x2b`'s z (the step's own wave),
         // and the zone.
         let m2b = self.air_marker(0x2b);
@@ -448,12 +466,12 @@ impl Sim<'_> {
                 return;
             }
         }
-        // `FUN_004d4870`, `0x15d8 := 0`, `FUN_004c8f00`; the zone-9 event
-        // (`FUN_004f4300`, the score) is not modelled.
+        // `FUN_004d4870`, `0x15d8 := 0`, `FUN_004c8f00`, the zone-9 event.
         self.set_f(p::TURNED, 0.0);
         self.set_f(p::TURNED_ABS, 0.0);
         wb(&mut self.pl, p::B15D8, 0);
         self.c8f00();
+        self.zone9_event();
         let n2 = self.node_rows[2];
         let next = match arm.exit {
             Exit::Snap => {
@@ -551,8 +569,9 @@ impl Sim<'_> {
             self.done = false;
             wb(&mut self.pl, p::B15D8, 0);
             self.c8f00();
-            // `FUN_004d47b0(0)`; the zone-9 event is not modelled.
+            // `FUN_004d47b0(0)`, the zone-9 event.
             self.set_u(p::STEER_MODE, 0);
+            self.zone9_event();
         }
         self.turn(4, 0.0, RATE_K);
     }

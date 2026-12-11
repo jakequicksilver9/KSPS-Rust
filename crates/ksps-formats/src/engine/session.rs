@@ -103,6 +103,8 @@ fn clock_seed() -> u32 {
 }
 
 fn load_setups(game_dir: &Path, beach: &str) -> Result<Vec<WaveSetup>> {
+    // The score's constants, read once from the install (`points.rs`).
+    super::points::install(game_dir);
     let first = WaveSetup::load(game_dir, beach, 0)?;
     let n = first.beach_rows;
     let mut v = vec![first];
@@ -617,6 +619,8 @@ impl Session {
             let _ = takeoff::take_wave_call();
         }
         self.timeline.penalise(takeoff::take_penalty());
+        // The meter and score updates after the board update (`points.rs`).
+        super::points::frame_end(&now, &mut next, DT, self.setup());
         self.rider = next;
         self.timers = timers;
         self.collect_counts();

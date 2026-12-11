@@ -141,8 +141,8 @@ impl Sim<'_> {
     /// entry frame, state != base), the clip and `0x59` on the second.
     fn upside_down(&mut self) {
         if self.state() == self.u(p::BASE_STATE) {
-            // 0x4d497f: FUN_004f4300(0x3d) on P+0x1008, a score event
-            // (*inference*), not ported.
+            // 0x4d497f: FUN_004f4300(0x3d) on P+0x1008, a score event.
+            super::super::points::with(self, |s| s.event(0x3d));
             if self.flag(o::P461) {
                 self.play_clip(0x10e, BLEND_461, false);
                 self.set_clip2(0x68);
@@ -385,8 +385,7 @@ impl Sim<'_> {
     /// trick requested through the matcher (`trick.rs`). The trick table's
     /// exe columns (clip `+4`, clip2 `+8`, flags, type `+0x18`) come from
     /// the install ([`Sim::trick_row`]). The score calls `FUN_004f3fc0` and
-    /// `FUN_004f4570` are not modelled (they write the score object
-    /// `P+0x1008`, not the rider).
+    /// `FUN_004f4570` go to the score object (`points.rs`).
     fn air_trick(&mut self) {
         let h = self.h;
         // 1.
@@ -490,8 +489,11 @@ impl Sim<'_> {
                 }
             } else if self.f(o::P1E8) > TRICK_DELAY {
                 // FUN_004c8e80, then FUN_004f4570(3, h, 0) on the score
-                // object when `0x1814 == 0x1818` (not modelled).
+                // object when `0x1814 == 0x1818` (`0x4d6a34..0x4d6a53`).
                 self.c8e80();
+                if self.u(o::TRICK_CURRENT) == self.u(o::TRICK_EVENT_LAST) {
+                    super::super::points::with(self, |s| s.entry_word(3, h, 0));
+                }
             }
         }
         // 6.
@@ -523,11 +525,13 @@ impl Sim<'_> {
         }
     }
 
-    /// `FUN_004c8e80`: when `0x1818 != 0x1814`, the score's trick event
-    /// `FUN_004f3fc0` (not modelled), `0x1824 := 1`, `0x1818 := 0x1814`.
+    /// `FUN_004c8e80`: when `0x1818 != 0x1814`, the score's trick entry
+    /// `FUN_004f3fc0(0x1814)` (`points.rs`), `0x1824 := 1`,
+    /// `0x1818 := 0x1814`.
     fn c8e80(&mut self) {
         let cur = self.u(o::TRICK_CURRENT);
         if self.u(o::TRICK_EVENT_LAST) != cur {
+            super::super::points::with(self, |s| s.trick(cur as i32));
             wb(&mut self.pl, p::TRICK_EVENT, 1);
             self.set_u(o::TRICK_EVENT_LAST, cur);
         }

@@ -540,8 +540,14 @@ impl Sim<'_> {
                 if !w.bonus {
                     continue;
                 }
-                // FUN_00561e60(s, id, 0): the unlock test, not traced.
-                note("unported:trick unlock test FUN_00561e60 (taken as true)");
+                // FUN_00561e60(s, id, 0): the unlock test, a save-game
+                // lookup (SCORE.md 8). A clean-room port has no save: the
+                // port option `points::specials_unlocked` stands in (play-
+                // time rule; unlocked unless set), and the full byte above
+                // is always required.
+                if !super::points::specials_unlocked() {
+                    continue;
+                }
             }
             let [k1, k2, k3] = r.keys;
             // 2.
