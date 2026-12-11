@@ -90,7 +90,7 @@ The soak never enters the tube, because the engine cannot.
   `0x48/0x4e momentum` (`ride.rs:1558`). LIMITS.md 2.6 holds only what was read in
   passing; LIMITS.md section 7 says "out of scope".
 - Carried from plan 7 as its first item.
-- Live: the existing coverage rows were recorded without the `timers` region ; a barrel beach (Teahupoo, Pipeline) with `timers` is needed.
+- Live: tube runs on a barrel beach (Teahupoo, Pipeline) with the `timers` region; whether the existing tube rows carry `timers` was not checked here.
 
 ### 2. Score, trick credit and the special meter — RE + live + port, L
 
