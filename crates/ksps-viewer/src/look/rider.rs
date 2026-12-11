@@ -33,9 +33,7 @@
 //! Without a `RiderLight` (INDOOR and other beaches with no SCN lights) the
 //! emissive floor below is used.
 //!
-//! The real game also draws a soft shadow of the rider and board on the water;
-//! a quad under the board did not show through the water pass, so it is left
-//! for a later pass.
+//! The shadow of the rider and board on the water is `shadow.rs`.
 
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
@@ -47,7 +45,7 @@ pub struct RiderLookPlugin;
 
 impl Plugin for RiderLookPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (light_rider_and_board, board_shadow));
+        app.add_systems(Update, light_rider_and_board);
         app.add_systems(
             PostUpdate,
             exact_light.after(bevy::transform::TransformSystems::Propagate),
@@ -137,7 +135,7 @@ fn floors() -> (f32, f32) {
 fn light_rider_and_board(
     exact: Option<Res<RiderLight>>,
     riders: Query<&MeshMaterial3d<StandardMaterial>, With<SkinnedMesh>>,
-    boards: Query<(&MeshMaterial3d<StandardMaterial>, &ChildOf), (Without<SkinnedMesh>, Without<BoardShadow>)>,
+    boards: Query<(&MeshMaterial3d<StandardMaterial>, &ChildOf), Without<SkinnedMesh>>,
     board_roots: Query<(), With<surf::Board>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut done: Local<HashSet<AssetId<StandardMaterial>>>,
@@ -183,7 +181,6 @@ fn exact_light(
     mut commands: Commands,
     meshes_q: Query<
         (Entity, &Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform, Option<&SkinnedMesh>, Option<&ChildOf>),
-        Without<BoardShadow>,
     >,
     board_roots: Query<(), With<surf::Board>>,
     rest: Query<&ExactRest>,
@@ -266,103 +263,6 @@ fn exact_light(
         }
     }
 }
-
-/// Marks the board that has its shadow, and the shadow itself.
-#[derive(Component)]
-struct BoardShadow;
-
-fn board_shadow(
-    boards: Query<(Entity, &Children), (With<surf::Board>, Without<BoardShadow>)>,
-    pieces: Query<&Mesh3d>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    use bevy::mesh::VertexAttributeValues;
-    for (board, children) in &boards {
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for child in children.iter() {
-            let Ok(Mesh3d(handle)) = pieces.get(child) else { continue };
-            let Some(mesh) = meshes.get(handle) else { continue };
-            if let Some(VertexAttributeValues::Float32x3(ps)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
-                for v in ps {
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(v[k]);
-                        hi[k] = hi[k].max(v[k]);
-                    }
-                }
-            }
-        }
-        if lo[0] > hi[0] {
-            continue;
-        }
-        // A disc of vertices that multiplies the water: dark at the centre, unchanged at the rim.
-        let (cx, cz) = ((lo[0] + hi[0]) * 0.5, (lo[2] + hi[2]) * 0.5);
-        let (rx, rz) = ((hi[0] - lo[0]) * 0.5 * SHADOW_GROW, (hi[2] - lo[2]) * 0.5 * SHADOW_GROW);
-        const RINGS: usize = 3;
-        const SEGS: usize = 24;
-        let mut pos = vec![[0.0f32, 0.0, 0.0]];
-        let dark = 1.0 - SHADOW_ALPHA;
-        let mut col = vec![[dark, dark, dark, 1.0]];
-        for r in 1..=RINGS {
-            let t = r as f32 / RINGS as f32;
-            for k in 0..SEGS {
-                let a = k as f32 / SEGS as f32 * std::f32::consts::TAU;
-                pos.push([a.cos() * rx * t, 0.0, a.sin() * rz * t]);
-                let d = 1.0 - SHADOW_ALPHA * (1.0 - t).powi(2);
-                col.push([d, d, d, 1.0]);
-            }
-        }
-        let mut idx: Vec<u32> = Vec::new();
-        for k in 0..SEGS {
-            idx.extend([0, 1 + k as u32, 1 + ((k + 1) % SEGS) as u32]);
-        }
-        for r in 1..RINGS {
-            let (a0, b0) = (1 + (r - 1) * SEGS, 1 + r * SEGS);
-            for k in 0..SEGS {
-                let (k1, k2) = (k, (k + 1) % SEGS);
-                let (a, b, c, d) = (a0 + k1, a0 + k2, b0 + k1, b0 + k2);
-                idx.extend([a as u32, c as u32, b as u32, b as u32, c as u32, d as u32]);
-            }
-        }
-        let normals = vec![[0.0f32, 1.0, 0.0]; pos.len()];
-        let quad = meshes.add(
-            Mesh::new(
-                bevy::mesh::PrimitiveTopology::TriangleList,
-                bevy::asset::RenderAssetUsages::default(),
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
-            .with_inserted_indices(bevy::mesh::Indices::U32(idx)),
-        );
-        let material = materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            alpha_mode: AlphaMode::Multiply,
-            unlit: true,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        });
-        let shadow = commands
-            .spawn((Mesh3d(quad), MeshMaterial3d(material), Transform::from_xyz(cx, lo[1] - SHADOW_DROP, cz), BoardShadow))
-            .id();
-        commands.entity(shadow).insert(ChildOf(board));
-        commands.entity(board).insert(BoardShadow);
-    }
-}
-
-/// How dark the shadow is at its centre.
-// TUNED: gfx-ref/sebastian real-01, the dark soft patch under the rider.
-const SHADOW_ALPHA: f32 = 0.45;
-
-/// How far past the board's own outline the soft edge reaches.
-// TUNED: gfx-ref/sebastian real-01 and real-06 (patch a little longer and wider than the board).
-const SHADOW_GROW: f32 = 1.3;
-
-/// How far below the board's lowest point the shadow sits (negative: above).
-// TUNED: gfx-ref/sebastian real-01, lies on the water just clear of it.
-const SHADOW_DROP: f32 = -0.2;
 
 #[cfg(test)]
 mod tests {

@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 pub mod gamemesh;
 pub mod rider;
+pub mod shadow;
 pub mod sky;
 pub mod spray;
 pub mod water;
@@ -17,6 +18,7 @@ impl Plugin for LookPlugin {
             water::WaterLookPlugin,
             wavemesh::WaveMeshPlugin,
             rider::RiderLookPlugin,
+            shadow::ShadowLookPlugin,
             spray::SprayLookPlugin,
             sky::SkyLookPlugin,
         ));

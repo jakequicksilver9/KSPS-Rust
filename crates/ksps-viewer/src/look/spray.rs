@@ -13,8 +13,11 @@
 //! from the newest entry; consecutive entries are joined into quads. The
 //! strength is `clamp(5000 * w / dt, 2, 20)` with `w = 1 - dot` of the
 //! horizontal heading before and now (0 if the dot is not positive), only on
-//! the rail whose side the turn points to; it rises at most 2 a frame and
-//! falls 10 a second. Entries with `|vel|^2 <= 12` stay flat on the rail.
+//! the rail whose side the turn points to; it changes at most 2 a frame (the
+//! account says "rate-limits the strength by 2 per frame"; its 10 a second
+//! decay is of the trick boost, not of the strength). Entries with
+//! `|vel|^2 <= 12` (strength under 2.45) stay flat on the rail, a sheet of no
+//! width: that is what a straight ride draws.
 //!
 //! Not reproduced: the trick multipliers (they need the input channels
 //! 0xd1/0xce/0xd0, which the viewer's engine session does not expose to the
@@ -22,8 +25,17 @@
 //!
 //! The rail points are the board's own lateral axis at a half-width; the
 //! engine takes its rails from the board frame the same way. The heading is
-//! the engine rider's velocity (or the board's finite difference without an
-//! engine session).
+//! the board's own length axis, flattened. (The first version read the
+//! engine rider's velocity: that snakes up and down the face by 16 m/s even
+//! on a straight ride and sprayed at the cap throughout.)
+//!
+//! Not in VISUALS.md, so not invented here: which two vectors the engine's
+//! `w` is taken from (board axis or velocity), what `[esp+0x30]` is (the
+//! vector the side is tested against: here the heading's turn direction), the
+//! boost-decay rule, the strength the emitter holds when idle (here the
+//! floor), and any gate on rider state (here: standing on the water). The
+//! clamp [2, 20] saturates at a turn of 0.7 degrees a step (42 degrees a
+//! second): steadier carves than that all spray at the cap.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -53,11 +65,10 @@ const LIFE: f32 = 0.65;
 const STRENGTH_MIN: f32 = 2.0;
 const STRENGTH_MAX: f32 = 20.0;
 const STRENGTH_K: f32 = 5000.0;
-/// Rate limit per frame and decay per second of the strength.
+/// Rate limit of the strength per frame.
 const RISE_PER_FRAME: f32 = 2.0;
 /// The game's step.
 const STEP: f32 = 1.0 / 60.0;
-const FALL_PER_SECOND: f32 = 10.0;
 /// Entries at or under this squared speed stay flat on the rail.
 const FLAT_SPEED_SQ: f32 = 12.0;
 /// Half the board's width: where the rail points sit off the board's centre.
@@ -103,6 +114,7 @@ struct SprayState {
     rings: [VecDeque<Entry>; 2],
     strength: [f32; 2],
     heading: Option<Vec2>,
+    prev_head: Option<Vec2>,
     last_vel: Vec3,
     last_pos: Option<Vec3>,
     step_clock: f32,
@@ -190,6 +202,7 @@ fn load(
         rings: [VecDeque::new(), VecDeque::new()],
         strength: [STRENGTH_MIN; 2],
         heading: None,
+        prev_head: None,
         last_vel: Vec3::ZERO,
         last_pos: None,
         step_clock: 0.0,
@@ -251,7 +264,10 @@ fn drive(
             Some(e) => {
                 let r = e.session.rider();
                 // Standing on the board, on the water; not prone, not falling.
-                let up_on_water = surf::Rider { state: r.state as u8, frames: 0 }.can_turn();
+                // State 4 is the get-up after a wipe-out: the table calls it
+                // "riding", but the recordings show it prone (and the shadow
+                // pass skips it, VISUALS.md 6). No spray while climbing back on.
+                let up_on_water = surf::Rider { state: r.state as u8, frames: 0 }.can_turn() && r.state != 4;
                 (Vec3::from(r.velocity), r.airborne || !up_on_water)
             }
             None => {
@@ -263,7 +279,11 @@ fn drive(
         let speed_h = Vec2::new(vel.x, vel.z).length();
         riding = *vis != Visibility::Hidden && !airborne && speed_h > 1.0 && pos.y > -2.0;
         if riding {
-            let head = Vec2::new(vel.x, vel.z) / speed_h;
+            // The heading is the board's own, its length axis flattened. The
+            // engine's velocity snakes up and down the face even on a straight
+            // ride, and read as a heading it sprays at the cap all the time.
+            let fwd = rot * Vec3::X;
+            let head = Vec2::new(fwd.x, fwd.z).try_normalize().unwrap_or_else(|| Vec2::new(vel.x, vel.z) / speed_h);
             // The game steps at about 60 a second and `w`, a one-minus-cosine,
             // goes as the square of the step: measure the turn as it would be
             // over one 1/60 s step.
@@ -280,8 +300,13 @@ fn drive(
                 None => 0.0,
             };
             s.heading = Some(head);
-            let accel = (vel - s.last_vel) / dt;
-            let accel = Vec3::new(accel.x, 0.0, accel.z).normalize_or_zero();
+            // Which way the heading is turning, flat: the rail on the far side
+            // of that throws the water.
+            let accel = match s.prev_head {
+                Some(prev) => Vec3::new(head.x - prev.x, 0.0, head.y - prev.y).normalize_or_zero(),
+                None => Vec3::ZERO,
+            };
+            s.prev_head = Some(head);
             s.step_clock += dt;
             let mut steps = 0;
             while s.step_clock >= STEP && steps < 4 {
@@ -300,11 +325,8 @@ fn drive(
                         STRENGTH_MIN
                     };
                     let prev = s.strength[k];
-                    s.strength[k] = if target > prev {
-                        target.min(prev + RISE_PER_FRAME)
-                    } else {
-                        target.max(prev - FALL_PER_SECOND * STEP)
-                    };
+                    // FUN_005b4db0 limits the change to 2 a frame; read both ways.
+                    s.strength[k] = prev + (target - prev).clamp(-RISE_PER_FRAME, RISE_PER_FRAME);
                 }
                 for (k, sign) in [(0usize, -1.0f32), (1, 1.0)] {
                     let st = s.strength[k];
@@ -351,7 +373,11 @@ fn drive(
                 }
             }
         } else {
+            // Off the board (wiped out, prone, in the air) the emitter is idle:
+            // it must not resume at the last turn's strength on the next stand-up.
             s.heading = None;
+            s.prev_head = None;
+            s.strength = [STRENGTH_MIN; 2];
         }
         s.last_vel = vel;
     }
@@ -467,4 +493,19 @@ fn set(
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
         .with_inserted_indices(Indices::U32(idx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_floor_strength_draws_flat_and_throws_no_burst() {
+        // (side + up) * 2 has a squared length of 8, under the 12 the sheet
+        // and the bursts need: a straight ride shows nothing.
+        let v = (Vec3::X + Vec3::Y) * STRENGTH_MIN;
+        assert!(v.length_squared() <= FLAT_SPEED_SQ);
+        let v = (Vec3::X + Vec3::Y) * 2.5;
+        assert!(v.length_squared() > FLAT_SPEED_SQ);
+    }
 }
