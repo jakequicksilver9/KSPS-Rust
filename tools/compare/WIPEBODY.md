@@ -141,7 +141,7 @@ offset by `+0x6c` (the ANMX header's `+0xc`). The blend's hold does not count: p
 the 0.3 s blend, and `0x12e`'s 0.133 s run out before it ends. The last phase-3 frame, whose
 `tp.y` becomes the floor, has lift 0 for `0x12e` and `0.62 - 0.62 = 0` for `0x15a`.
 
-Two limits on this. The lift is added along `DAT_006e7030..38` (`0x4d89b4..`), taken here as
+Two limits on this. The lift is added along `DAT_006e7030..38` (`0x4d89ae..0x4d89d3`), taken here as
 the world up (0, 1, 0): *inference* (`.bss`, not read; the measured lift is all in y and x/z
 match, which is consistent with it). And the root-y term is only separable from "0" on the
 few `0x15a` records before its root reaches -0.62 (t < 0.033 s, about 4 records of the 76);
