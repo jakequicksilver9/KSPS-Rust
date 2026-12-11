@@ -7,6 +7,27 @@ Python 3 standard library plus ctypes on both sides. Nothing to install.
 Everything a run produces goes under `captures/compare/<run>/`, which is
 gitignored. Game imagery must never be committed, so don't move it anywhere else.
 
+## Index of accounts
+
+This folder also holds the accounts of the real game (read from `kspsOLD.exe`,
+checked by the scripts in `checks/`). Start with `PRIMER.md`: it says which
+heading of which account answers what, so nobody has to read them whole.
+
+| document | what it covers |
+| --- | --- |
+| `PRIMER.md` | frame order, the engine step API, label rules, which document holds what |
+| `SNAPSHOT.md`, `FIELD_MAP.md`, `SCHEMA.md`, `TELEMETRY.md` | the recording format and its regions (`wave`, `wave2`, `timers`); the rider's field names; the telemetry contract and the rebuild's side of it |
+| `REAL_TAP.md`, `PROBES.md`, `LIVE_NOTES.md` | the real-game tap and its evidence; the probe recordings; the runbook of the agent that drives the real game |
+| `SESSION_START.md` | how a free-surf session starts: seed, spawn, default controls |
+| `RIDER_STEP.md`, `LIMITS.md`, `TAKEOFF.md` | the rider update (standing, turning, coasting); bog, wipe-out, respawn, duck dive, tube; prone, paddling, stand-up, the jump |
+| `JTURN.md`, `FTURN.md`, `SETTLE.md`, `EXTRA.md` | the J-turn; the F-turn and rail grab; the settle state `0x23`; duck dive `0x07`, late take-off `0x56`, rail grab `0x2c` |
+| `AIR.md`, `FLIP.md`, `LANDING.md`, `TRICK.md`, `FACETRICK.md`, `LEFTOVER.md` | mode 6 in the air; the upside-down and landing arms; what makes a touchdown clean; the trick input and state 1; face and lip tricks; states `0x57` and `0xf` |
+| `CARRIED.md`, `AIRFIX.md` | items carried between plans and their fixes |
+| `WAVE_QUERY.md`, `WAVE_TIMELINE.md` | the wave surface query; the wave's clock, life, break stages and render columns |
+| `WAVEMESH.md` | the drawn wave: it is the gameplay section; column and row tables, the ring, vertex colour, translucency mask, foam weight, the two-pass shader |
+| `CAMERA.md` | the player's chase camera (BEACH_CAM: default, curl and prone branches, the spring), the wipe-out camera WIPEOUT_CAM_2, left-breaking waves, where TEAEVE's wave file comes from |
+| `VISUALS.md` | the board spray sheet, particles, wake, sky and distance, fog, the CubeEnv reflection, the board shadow, rider lighting by day and night |
+
 ## Run it
 
 From the repo root, in PowerShell:

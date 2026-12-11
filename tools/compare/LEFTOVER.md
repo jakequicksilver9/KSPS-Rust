@@ -18,7 +18,8 @@ Ids and names as AIR.md: `P` the player, `M = P+0x36c`, `h` the frame's
 step, "rows" the body's 3x3 orientation (row 1 up, row 2 forward), `node2`
 the board node's world rows. `X = (1,0,0)` (`0x6e6814`, initializer
 `0x4a9e10`), `up = (0,1,0)` (`0x6e7030`, initializer `0x4a9e40`),
-`Z = (0,0,1)` (`0x6e91e0`).
+`Z = (0,0,1)` (`0x6e91e0`, initializer `0x4a9e70`: CAMERA.md 3, whose
+camera reads the same `X`, `Z` and the axis `A` = `P+0xe00`).
 
 **Headline** (14 recordings, `check_leftover.py` default list, plan 7's
 `plan7_slide_ind_0xf`, `plan7_slide_tre_1`, `plan7_slide_seb_0xf` among them;

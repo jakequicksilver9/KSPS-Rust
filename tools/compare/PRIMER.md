@@ -1,6 +1,6 @@
 # Primer: read this, then only the headings your brief names
 
-Do not read the accounts whole (13 documents, about 420 KB) or `field_map.json` (344 KB).
+Do not read the accounts whole (30 documents here, about 900 KB; index in README.md) or `field_map.json` (344 KB).
 Grep by name: `"name": "x"` with `-A 8`; fragments for new fields go in `field_map.d/`.
 Recordings and the game folder exist only in the main checkout; `KSPS_CAPTURES`, `KSPS_GAME`
 (then the workspace, then the main checkout) find them, and `KSPS_REQUIRE_DATA=1` makes a
@@ -66,6 +66,10 @@ record N's.
 | worked examples and verification | section "Verification and worked examples" of each of the three |
 | how a session starts, seed, default controls | SESSION_START.md: 1, 3, 4 |
 | the wave query as a black box | WAVE_QUERY.md; WAVE_TIMELINE.md for the timeline |
+| render columns and rows (`0x951088`, `0x950e38`; 51 and 31 entries, wave2 holds 50 and 30) | WAVE_TIMELINE.md: 5 The render columns (5.2 The column table); WAVEMESH.md: 3 Columns, rows and the ring |
+| the drawn wave: vertices, colour, translucency mask, foam weight, shader, what the viewer needs | WAVEMESH.md: 0 The answer, 2, 4, 5, 8 |
+| the player's camera (default, curl, prone, wipe-out, lefts); TEAEVE's wave file | CAMERA.md: 1, 3 to 6, 8, 10; SNAPSHOT.md: The `wave2` region (`markers`, point of marker `k` at `wave2 + 0x4d7c + 32k`); `wipe_phase` (`P+0x18c8`): FIELD_MAP.md, LIMITS.md 3.4 |
+| spray sheet, particles, wake, sky and fog, CubeEnv, board shadow, rider lighting | VISUALS.md: 1 to 7 (7.2 for the port's shadow:lit target) |
 | the live game: stepping, writing, input path | REAL_TAP.md: Stepping and writing (`gamectl.py`), The input path; PROBES.md |
 | side-by-side capture, viewer options | README.md: Run it, Viewer options, Known failure modes |
 | rebuild status and known gaps | docs/ride-reference.md: Where the rebuild stands; docs/real-game-reference.md |

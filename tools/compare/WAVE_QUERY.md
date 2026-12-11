@@ -117,14 +117,14 @@ at beach load from `.WAVE`, `.BEACH` or `WAVEDATA.DAT`.
 | `0x949078[16]`, `0x92c654`, `0x951178..0x951277` | f32, u32 | marker-1 ride line: knots, count, coefficients (below) | `FUN_005bc3e0` | no |
 | `0x90e6a4` | f32 | `t_star`: row knot of the first marker-2 or marker-3 point in column-major order (9.0 at Sebastian) | `FUN_005bc3e0` | no |
 | `0x952268 + 32*i`, i < 58 | f32 | marker records: column parameter (static, `0x5b9a00..`), row parameter; `+8` / `+0x18` their grid x (`index_to_x(column)`, mirrored when `0x952a20`) | `FUN_005bcda0` | no |
-| `0x951088[50]`, count `0x6840c4` (= 50) | f32 | render column table, searched with the query x for record +0x14. It moves at run time. Measured: the x range recorded for each index overlaps its neighbours' across `fm_ride`, which a fixed table could not produce. Mirrored when `rw_flip` | built around `0x5bf69d` through `FUN_005bf930`; also touched by `FUN_005bffb0` | no |
-| `0x950e38[30]`, count `0x6840c8` (= 30) | f32 | render row table, searched with `t` for record +0x18. Measured: the `t` ranges per index are disjoint over all of `fm_ride` (wave 0), consistent with a table that stays fixed for each wave | built around `0x5bf867` through `FUN_005bf930` | no |
+| `0x951088[50]`, count `0x6840c4` (= 50) | f32 | render column table, searched with the query x for record +0x14. It moves at run time. Measured: the x range recorded for each index overlaps its neighbours' across `fm_ride`, which a fixed table could not produce. Mirrored when `rw_flip` | built around `0x5bf69d` through `FUN_005bf930`; also touched by `FUN_005bffb0`. Now read: `FUN_005bf230`, WAVE_TIMELINE.md 5.2. The table has 51 entries (50 parts; the 51st is `xhi`); these are the columns the wave is drawn on (WAVEMESH.md 3) | no (wave2 `render_cols`) |
+| `0x950e38[30]`, count `0x6840c8` (= 30) | f32 | render row table, searched with `t` for record +0x18. Measured: the `t` ranges per index are disjoint over all of `fm_ride` (wave 0), consistent with a table that stays fixed for each wave | built around `0x5bf867` through `FUN_005bf930`. Now read: the row half of `FUN_005bf230`, a static 30-part sample (31 entries) that does not move per frame, reproduced exactly on 9 recordings (WAVEMESH.md 3) | no (wave2 `render_rows`) |
 | `0x90e428 + 20*w`, `0x90e42c + 20*w` | u32 | per-wave index table, 5 dwords per wave `w = rw_wave`: `+0` the wave-slot index `i`, `+4` the WAVEDATA record `b` | beach load | no |
 | `0x948a58..0x948cab` | object | the ripple (wavemode.rs `Ripple`, vtable `0x63d1f0`): knots `0x948c18`, period `0x948c2c`, coefficients `0x948c48..`. Enable is `*(0x948a88)`, a pointer to `0x684200` (1 in the image; `FUN_005bd140` saves it, zeroes it during its probe pass, and restores it) | constructor `0x5ba470`, load | no |
 | `0x684310` | u32 | break-mode index (`breakfile.rs` `Mode`: 0 Rush .. 5 BigTongue) | break scheduling (`0x5bc7a4`, `0x5bca85`, `0x5bd5da`, `0x5bd8bb`, `0x5bee9c`) | yes (wave region word 11) |
 | `0x92c368` | ptr | installed break-mode object `= 0x684508[mode]` (see "The mode curve") | `FUN_005bd8d0`, `0x5ba450` | no |
 | `0x6841fc` | u32 | oscillator enable (1 in the image) | static | no |
-| `0x92c6e8 + 0x248*b` slots 2, 3, 6..13 | f32 | `WAVEDATA.DAT` record `b`: 2, 3 speed scales; 6 SpeedX, 7 SpeedZ, 8, 9 their eases; 10..13 offset amp, offset rate, scale amp, scale rate (Sebastian 12, 4; 5.5, -5.0; 0.5, 2.9; 0.2, 0.5, 0.07, 0.3); `b = 0x90e42c[5*rw_wave]` | parser, file; copied to `0x6842bc/c0/e4/e8`, `0x6841d8/dc` by `FUN_005bb870` | no |
+| `0x92c6e8 + 0x248*b` slots 2, 3, 6..13 | f32 | `WAVEDATA.DAT` record `b`: 2, 3 speed scales (they are the water texture's TileU and TileV, `0x6842e4/e8`: `0x92bcbc`, `0x92bcb8` are also the uv slopes of the drawn wave, WAVEMESH.md 2; slots 22..111 are particle emitter rows, VISUALS.md 1.1); 6 SpeedX, 7 SpeedZ, 8, 9 their eases; 10..13 offset amp, offset rate, scale amp, scale rate (Sebastian 12, 4; 5.5, -5.0; 0.5, 2.9; 0.2, 0.5, 0.07, 0.3); `b = 0x90e42c[5*rw_wave]` | parser, file; copied to `0x6842bc/c0/e4/e8`, `0x6841d8/dc` by `FUN_005bb870` | no |
 | `0x948cac` | f32 | across-wave water speed `c` (below) | `FUN_005beac0` | **no** |
 | `0x68455c` | u32 | Newton iteration cap: 25 in the image, set to 37 the first time any query falls back to bisection, never reset | `FUN_005c0cd0` | no |
 | `0x9490c8`, `0x90ccb0`, `0x948d84`, `0x94e6ac` | | lazily built constants: bisection step 0.56 (= 14*0.04), `ceil(log2(0.56) - log2(0.0002)) + 25 = 37` | `FUN_005c0cd0` | no |
@@ -157,9 +157,10 @@ region. Smallest covering ranges:
 - `0x68455c..0x68455f`: the iteration cap (25 or 37; history-dependent).
 - `0x951088..0x95114f` and `0x6840c4..0x6840c7`: the render column table and
   its count. Its builder has not been read, so `query_render_col` cannot be
-  reproduced without recording the table.
+  reproduced without recording the table. (Since read: WAVE_TIMELINE.md 5.2.
+  The table is recorded in wave2 as well.)
 - `0x950e38..0x950eaf` and `0x6840c8..0x6840cb`: the render row table and its
-  count (needed for `query_render_row`).
+  count (needed for `query_render_row`). (Since read: static, WAVEMESH.md 3.)
 - `0x90e428..0x90e463`: the per-wave index table (3 waves x 20 bytes).
 - `0x684200..0x684203`: the ripple enable that `0x948a88` points at.
 - `0x6840b4..0x6840c3`, `0x6840f4..0x6840f7`, the wave slot
@@ -714,6 +715,11 @@ Each item below was checked against the disassembly in this task.
   (code around `0x5bf69d`, `FUN_005bf930`, `FUN_005bffb0`). Until it is read,
   `query_render_col` needs the table recorded. The row table `0x950e38` looks
   fixed for each wave but its builder is not read either.
+  **Established since:** both halves are `FUN_005bf230`. The column half is
+  WAVE_TIMELINE.md 5 (5.2 the table, 5.3 the mode distributions); the row half
+  is WAVEMESH.md 3 (a static sample of the masses at `0x684178`, 0 difference
+  on 9 recordings). `FUN_005bffb0` gives each render column its breaking line
+  for the vertex generator `FUN_005c0030` (WAVEMESH.md 0, 2).
 - The Surge and Tongue slot-1 blends are read from the code only. `fm_ride`
   breaks in Rush mode only.
 - The stage-5 extra term in the along-wave speed

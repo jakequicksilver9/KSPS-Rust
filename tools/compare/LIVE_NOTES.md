@@ -341,8 +341,17 @@ and its clock-stall J taps then confirm it and walk the boat menus. Unpause
   FeedbackSteer ride, snapshot + `camera.csv` (eye/look from the view matrix 0x954030, rider,
   active camera) + `cams.bin` (active camera and BEACH_CAM objects raw) + window PNGs. Stops on
   PAUSED (never presses in a menu). Output: captures/live/camera/sebastian/ (README there).
-- Active camera pointer P+0x1a08; BEACH_CAM P+0x1a0c, FOLLOW_CLOSE_CAM P+0x1a3c, FPS_CAM
-  P+0x1a48 (toggle action 0xd6, latch P+0x204). BEACH_CAM held on all 5000 records, barrel and
-  wipe-outs included. BEACH_CAM+0x3c = the view eye.
+- P+0x1a08 is the chase camera to come back to, not the camera being drawn: FUN_004ccc00
+  writes it only for the chase cameras (P+0x1a0c, 0x1a3c, 0x1a38, 0x1a24, 0x1a18, 0x1a48).
+  The drawn camera is the manager's, `*(DAT_0071bff4 + 0xb4 + 4*player)` (CAMERA.md 1).
+  BEACH_CAM P+0x1a0c, WIPEOUT_CAM_2 P+0x1a34, FOLLOW_CLOSE_CAM P+0x1a3c, FPS_CAM P+0x1a48
+  (toggle action 0xd6, latch P+0x204).
+- Corrected (CAMERA.md 6): P+0x1a08 read BEACH_CAM on all 5000 records, but the wipe-outs
+  are drawn by WIPEOUT_CAM_2; BEACH_CAM is not updated on mode-3 records after the first.
+  So `camera.csv`'s "active camera" column and `cams.bin`'s "active camera" object are
+  BEACH_CAM throughout, and BEACH_CAM+0x3c is the view eye only outside wipe-outs (the
+  view matrix 0x954030 is right on every record). The view leaves the crash eye one record
+  after wipe_phase (P+0x18c8) becomes 4/5. A wipe-out capture needs the manager pointer,
+  WIPEOUT_CAM_2 +0x2e0..+0x300 and its matrix, and the pelvis bone (CAMERA.md 9, request 3).
 - The game was found paused on CONTINUE (2026-12-10); Escape resumed it.
 - test_lease prints "held by 'cli' ... lease released" from its temp lease: not the real one.
