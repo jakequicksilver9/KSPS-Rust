@@ -132,8 +132,9 @@ Branches of step 2 (`R` = rider, `W = DAT_006e91e0`, `height = DAT_006e2434`):
 | otherwise | `T = R - 5.8 W` | 0.8 | no |
 
 `V = P+0xe00` measured `(-0.99912, 0, 0.04187)` on every Sebastian record and `(0.99932, 0,
-0.03676)` on every Teahupoo record (field_map: `unk_player_0e00`, constant through a ride;
-its x flips with the hand). `W = DAT_006e91e0` (.bss, not in the
+0.03676)` on every Teahupoo record (field_map `wave_axis_x`/`wave_axis_z`, formerly
+`unk_player_0e00`: the flat unit of `M(0x1d) - M(0x17)`, set per beach at session start by
+`FUN_004ae080`, SESSION_START.md AXIS; constant through a ride, its x flips with the hand). `W = DAT_006e91e0` (.bss, not in the
 snapshot) is `(0, 0, 1)`, written by the static initializer at `0x4a9e70`; the 928 mode-4
 records agree to 1e-7 (a consistency check, not an independent test: they are the only
 records that read it here). The mode-4 eye rests at bearing -130.2 deg (camera.csv
@@ -187,11 +188,13 @@ initializer at `0x4a9e10`, its only writer (LEFTOVER.md and `takeoff.rs` read it
 (1, 0, 0)). On a right `W' = (-1, 0, 0)`, so `dot(E, W') = -E.x`, and the eye being on the
 -x side makes the test pass: `V'.z = -|V.z|`. It reproduces all 216 curl records of the
 camera ride and all 118 of the long ride. The rights alone cannot separate it from
-`-P+0xe00`; the left does (section 8): over the three recordings (216 + 118 + 225 curl
+`-P+0xe00`; the left separates them (section 8): over the three recordings (216 + 118 + 225 curl
 records) only `(1, 0, 0)` passes all; `-P+0xe00` misses 201 of the left's 225, `(-1, 0, 0)`
 misses 118 / 201 (long / left), `(0, 0, -1)` misses 178 / 56 on the rights, `(0, 0, 1)` 6 / 2
-/ 177 (`check_camera.py`, `check_cammodes.py`). The value is the binary's, and the left
-confirms both it and the hand rule.
+/ 177 (`check_camera.py`, `check_cammodes.py`). `W'` enters only through `dot(E, W') >= -0.5`,
+so the data bound a region, not a value: of these 5 candidates only `(1, 0, 0)` passes all.
+The value is the initializer's at `0x4a9e10`; the left confirms it and the hand rule
+(negated only on a right) as consistent.
 
 ### 4.2 The default branch (`C+0x2a0 == 0`, `C+0x318 == 0`, not the curl): the recording's 2633 riding records
 
@@ -230,8 +233,8 @@ durations at `[+4] + 4 stage`, starts at `+8 + 4 stage`), 1.0 when the duration 
 said before.) `DAT_006ecf44` (mode 0 when non-zero) has no writer: its only reference in the
 binary is the read at `0x4e1442`, so it is 0.
 
-So the camera mode follows the break stage: type 0/1 -> mode 4 through stages 1..3 and the
-start of 5; type 2/3 -> mode 3; type 4/5 -> modes 1 then 2. Stage 0 (no break running) is
+So the camera mode follows the break stage: type 0/1 -> mode 4 through stages 1..3 and all of
+stage 5 while `k < 1`; type 2/3 -> mode 3; type 4/5 -> modes 1 then 2. Stage 0 (no break running) is
 always mode 0, which is why the camera ride never left it (the wave restarts after each
 wipe-out).
 
@@ -386,7 +389,7 @@ respawn on its own state):
 | --- | --- | --- | --- | --- | --- |
 | default | `yaw = -35`, `w = (sin 35, 0, -cos 35)`, rest **-55 deg**, the x-mirror of the right's -125; clamp `[-55, 45]` | 1288 | 9.1e-06 | max 0.001 deg | -64.9 / -55.8 / -39.7 |
 | curl | `R.x < mid`; `W' = (1, 0, 0)` not negated (`0x4e2922`), so the z-flip test is `E.x >= -0.5`; eye to `6 V'` on the +x side | 225 | 8.0e-06 | max 0.000 deg | -34.3 / -11.0 / -1.8 |
-| prone | `2.7 V - 3.3 W`: `V.x` flips, so the target bearing is -49.9 (right: -130.2; arithmetic on the recorded `V`) | 293 | 9.2e-06 | max 0.078 deg | -48.2 / -46.4 / -46.2 |
+| prone | `2.7 V - 3.3 W`: `V.x` flips, so the target bearing is -49.9 (right: -130.2; arithmetic on the recorded `V`) | 293 one-step (+ 2 respawn); 295 chained | 9.2e-06 | max 0.078 deg | -48.2 / -46.4 / -46.2 |
 
 All three are mirrors of the right up to the beach's own `|V.z|`, scale and rate: the curl
 eye's target rests at bearing -2.4 (right: -177.6; on the left `6 V'.z` = -0.22 is
@@ -421,7 +424,8 @@ WIPEBODY probe):
 
 The two .bss vectors the snapshot lacks come from their static initializers:
 `DAT_006e6814 = (1, 0, 0)` (`0x4a9e10`) and `DAT_006e91e0 = (0, 0, 1)` (`0x4a9e70`). With
-the left recording `DAT_006e6814` is singled out by the data too (4.1). `DAT_006e91e0` is
+the left recording, of 5 candidates for `DAT_006e6814` only `(1, 0, 0)` passes all curl records
+(4.1); the data bound a region, the value is the initializer's. `DAT_006e91e0` is
 still only a consistency check (the prone targets on both hands agree with it to 9.2e-06).
 
 Not exercised by any recording: the break-script modes 1..3 (4.3), `C+0x318`, the air,
