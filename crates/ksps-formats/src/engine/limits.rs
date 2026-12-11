@@ -949,28 +949,9 @@ impl Sim<'_> {
             // FUN_004f4570(3, h, 0) on the score object (the score lane's).
             note("unported:0x48 score call FUN_004f4570");
         }
-        // The tube entry FUN_004da400: zone 9, the node at or behind marker
-        // 0x28, facing the break.
-        let x = self.node_rows[2][0];
-        let breaks = self.beach.breaks_right;
-        let facing = (x < 0.0 && breaks) || (x >= 0.0 && !breaks) || (x == 0.0 && breaks);
-        if self.zone() == 9 && self.node_t[2] <= self.marker(M_LIP28)[2] && facing {
-            // The level table's `+0x84` (BEACHDATA column 40).
-            let tube = self
-                .setup()
-                .beach_row
-                .as_ref()
-                .and_then(|r| r.float(40))
-                .map(|v| v != 0.0);
-            match tube {
-                Some(t) => {
-                    self.set_u(p::MODE, 7);
-                    self.set_u(p::STATE, if t { 0x4e } else { 0x4c });
-                }
-                None => note("unported:tube entry (no BEACHDATA column 40)"),
-            }
-            note("unported:tube (mode 7)");
-            self.done = true;
+        // The tube test `0x4d0d83..0x4d0e4d`, shared with `0x48`, and
+        // FUN_004da400 (tube.rs): done stays clear, the tube pass runs next.
+        if self.tube_entry() {
             return;
         }
         self.lean_set(0x10, q::SET10);

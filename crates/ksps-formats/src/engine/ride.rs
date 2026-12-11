@@ -814,6 +814,14 @@ impl Sim<'_> {
                 }
                 continue;
             }
+            if self.mode() == 7 {
+                // FUN_004d6f30 dispatches mode 7 to FUN_004da5f0 (tube.rs).
+                self.tube_pass();
+                if self.done {
+                    break;
+                }
+                continue;
+            }
             if self.prologue() {
                 break;
             }
@@ -1138,8 +1146,13 @@ impl Sim<'_> {
     /// The level table's `+0x84` (`0x6e9994 + 0x214 level`, BEACHDATA
     /// column 40, read with `%d`) nonzero; `None` without the column.
     pub(super) fn tube_table(&self) -> Option<bool> {
-        match self.world.setup?.beach_row.as_ref()?.fields.get(40)? {
-            crate::beachdata::Field::Int(v) => Some(*v != 0),
+        self.level_int(40).map(|v| v != 0)
+    }
+
+    /// The level table's column `col` when it is read with `%d`.
+    pub(super) fn level_int(&self, col: usize) -> Option<i32> {
+        match self.world.setup?.beach_row.as_ref()?.fields.get(col)? {
+            crate::beachdata::Field::Int(v) => Some(*v),
             _ => None,
         }
     }
@@ -1261,7 +1274,8 @@ impl Sim<'_> {
             return;
         }
         if self.mode() == 7 {
-            note("unported:mode-7 turn");
+            // `0x4aefd0..0x4af0a2` (tube.rs).
+            self.tube_turn(dir, amount, rate_k);
             return;
         }
         let h = self.h;
@@ -1557,9 +1571,12 @@ impl Sim<'_> {
             let mo = self.duck_momentum(local);
             wv(&mut self.bd, b::MOMENTUM, mo);
         } else if !self.airborne() && state == 0x4e {
-            note("unported:0x48/0x4e momentum");
+            // The `0x47` block, clamp 30 and `vz` 0.2 (tube.rs).
+            let mo = self.tube_ground_momentum(local);
+            wv(&mut self.bd, b::MOMENTUM, mo);
         } else if mode == 7 {
-            note("unported:mode-7 momentum");
+            // `0x4b3f98..0x4b4094` (tube.rs).
+            self.tube_momentum(c);
         } else if state != 7 {
             let mo = add(self.momentum(), mul(force, h));
             wv(&mut self.bd, b::MOMENTUM, mo);
@@ -2630,7 +2647,8 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x4e, 0x4c] {
+        for state in [0x48, 0x50] {
+            assert!(!crate::engine::step::ported(state), "{state:#x} is ported");
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);
