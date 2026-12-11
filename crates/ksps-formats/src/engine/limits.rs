@@ -13,8 +13,6 @@
 //!
 //! What the snapshot does not hold is read from record N+1 and marked
 //! `ORACLE-FED` (counted, [`ORACLE_READS`]):
-//! - `duck_ratio`: `FUN_004d9ad0`'s break-segment ratio for `0x47` (the
-//!   run-time table `0x90cd2c` is not recorded);
 //! - `clip_finished`: "the clip has ended" (`FUN_004cd070`) in recordings
 //!   without the `timers` region; with it, record N's controller decides;
 //! - `pelvis_bone`: the `BIP01 PELVIS` bone (animation, not recorded): the
@@ -32,29 +30,41 @@ use super::ride::{
     BTN_J, Sim, Source, V, W_FLIP, add, b, dot, mul, normalize, note, p, rb, read_record, rf, ru,
     rv, sub, wave_word, wb, wf, write_record, wu, wv,
 };
+use super::duck;
 use super::step::{Family, Handler};
 use super::surface::{self, Request, WarmStart};
 
 thread_local! {
-    static HELD_RATIO: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    /// The ratio the last `0x47` board update used (read back by
+    /// [`take_duck_ratio`]).
+    static LAST_RATIO: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    /// Record N's body x, set by the duck arm (before the body RK4) for the
+    /// board update's ratio: the render columns tick N+1 builds read it.
+    static DUCK_BODY_X: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    /// Play (no record N+1): the break-segment table as the last duck step's
+    /// draw left it, for ends past record N's count (DUCK.md 0, "in play").
+    static PLAY_TABLE: std::cell::Cell<Option<duck::BreakTable>> = const { std::cell::Cell::new(None) };
 }
 
-/// Sets the `0x47` ratio a step without record N+1 holds (`None`: no ratio
-/// yet). A session sets it before each step and reads it back with
-/// [`take_duck_ratio`], so the hold is per session.
+/// Before each step a session passes the ratio [`take_duck_ratio`] last
+/// gave it. Nothing is held any more (the ratio is computed from the
+/// break-segment table, [`duck`]); `None` (a session that has not ducked
+/// yet) drops the table a play step keeps, so it is per session.
 pub fn hold_duck_ratio(r: Option<f32>) {
-    HELD_RATIO.with(|c| c.set(r));
+    if r.is_none() {
+        PLAY_TABLE.with(|c| c.set(None));
+    }
 }
 
-/// The `0x47` ratio the last step on this thread used or held (`None` when
-/// none since [`hold_duck_ratio`]), then reset.
+/// The `0x47` ratio the last step on this thread computed (`None` when
+/// none since the last call), then reset.
 pub fn take_duck_ratio() -> Option<f32> {
-    HELD_RATIO.with(|c| c.take())
+    LAST_RATIO.with(|c| c.take())
 }
 
 /// The states this module adds to the step. `0x55` is ported but has no
 /// writer, so it is not listed (it is in [`FAMILY`]'s `chain_only`).
-pub const STATES: [u32; 4] = [0x53, 0x54, 0x24, 0x47];
+pub const STATES: [u32; 5] = [0x53, 0x54, 0x24, 0x47, 0x48];
 
 /// This module's row of the state-family table ([`super::step::FAMILIES`]).
 /// `0x54` is mode 3's: the wipe-out handler runs it.
@@ -72,7 +82,7 @@ fn chain(state: u32) -> Option<Handler> {
     let h: Handler = match state {
         0x53 => |s| s.bogged(),
         0x24 => |s| s.recovery(),
-        0x47 => |s| s.duck(),
+        0x47 | 0x48 => |s| s.duck(),
         0x55 => |s| s.respawned(),
         _ => return None,
     };
@@ -82,7 +92,6 @@ fn chain(state: u32) -> Option<Handler> {
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.
 pub const ORACLE_READS: &[&str] = &[
-    "duck_ratio",
     "clip_finished",
     "pelvis_bone",
     "anim_offset",
@@ -176,6 +185,12 @@ const LEAST_NORMAL: f32 = 0.3;
 const BOUNCE: f32 = 1.5;
 /// `0x633624`: the duck dive's stick threshold.
 const DUCK_STICK: f32 = 0.85;
+/// `P+0x1827`: a trick request is pending (FACETRICK.md 2).
+#[allow(dead_code)] // until the prologue calls `Sim::duck_tap` (ride.rs)
+const DUCK_TAP_PENDING: usize = 0x1827;
+/// `P+0x181c`: the trick request (`0x15`: down, down).
+#[allow(dead_code)] // until the prologue calls `Sim::duck_tap` (ride.rs)
+const DUCK_TAP_REQUEST: usize = 0x181c;
 const UP: V = [0.0, 1.0, 0.0];
 
 // ---------------------------------------------------------------------------
@@ -905,8 +920,39 @@ impl Sim<'_> {
         self.done = true;
     }
 
-    /// State `0x47` (`0x4d0d7c`): the duck dive (LIMITS.md 2.3).
+    /// `0x4cfb0a..0x4cfb3d`, the mode-2 prologue after `FUN_004cf440`: the
+    /// down, down tap (request `0x15`) turns a duck into `0x48` (DUCK.md
+    /// 2.3; asm-only, no recording has a `0x48` record). Not called yet:
+    /// the prologue (`ride.rs`, after `cf440`) owns the call site.
+    #[allow(dead_code)]
+    pub(super) fn duck_tap(&mut self) {
+        if rb(&self.pl, p::B15D8) == 0
+            && rb(&self.pl, DUCK_TAP_PENDING) != 0
+            && self.u(DUCK_TAP_REQUEST) == 0x15
+            && self.state() == 0x47
+        {
+            self.c8ec0(0x15);
+            wb(&mut self.pl, DUCK_TAP_PENDING, 0);
+            self.set_u(p::STATE, 0x48);
+        }
+    }
+
+    /// States `0x47` (`0x4d0d7c`): the duck dive (LIMITS.md 2.3, DUCK.md
+    /// 2.2), and `0x48` (`0x4d0d10`, DUCK.md 2.3, asm-only): its entry
+    /// clip, the score call, then the whole `0x47` arm.
     pub(super) fn duck(&mut self) {
+        // Record N's body x (the body RK4 has not run): the render columns
+        // the board update's ratio reads are built from it.
+        DUCK_BODY_X.with(|c| c.set(Some(self.pos()[0])));
+        if self.state() == 0x48 {
+            if self.u(p::BASE_STATE) != 0x48 {
+                // FUN_004ccc70(0xfd, 0.3, 1, 0, 0); the second channel's
+                // 0x57 and the sound 0x2e are not modelled.
+                self.play(0xfd, CLIP_BLEND, true);
+            }
+            // FUN_004f4570(3, h, 0) on the score object (the score lane's).
+            note("unported:0x48 score call FUN_004f4570");
+        }
         // The tube entry FUN_004da400: zone 9, the node at or behind marker
         // 0x28, facing the break.
         let x = self.node_rows[2][0];
@@ -1241,8 +1287,9 @@ impl Sim<'_> {
     // The board update's limits arms
     // -----------------------------------------------------------------------
 
-    /// `0x4b3cdc..0x4b3f93`: the `0x47` momentum, replacing the force
-    /// integration (LIMITS.md 2.3). `local` is this frame's placement point.
+    /// `0x4b3cdc..0x4b3f93`: the `0x47` (and `0x48`) momentum, replacing
+    /// the force integration (LIMITS.md 2.3). `local` is this frame's
+    /// placement point.
     pub(super) fn duck_momentum(&mut self, local: V) -> V {
         let h = self.h;
         let m = self.mass();
@@ -1254,9 +1301,17 @@ impl Sim<'_> {
         } else if zx < -0.25 {
             vx += 12.0 * h;
         }
-        vx = vx.clamp(-10.0, 10.0);
-        let (Some(a), Some(c)) = (self.wavedata(0x1d0), self.wavedata(0x1dc)) else {
-            note("unported:0x47 momentum without wave2");
+        let cap = if self.state() == 0x48 { 30.0 } else { 10.0 };
+        vx = vx.clamp(-cap, cap);
+        // WAVEDATA `+0x1d0`, `+0x1dc`: static, the shipped record's slots
+        // 0x74 and 0x77 (equal to `wave2 +0x68dc` in every record, DUCK.md 0).
+        let shipped = |slot: usize| self.setup().wavedata.as_ref().and_then(|w| w.float(slot));
+        let words = (
+            shipped(0x74).or_else(|| self.wavedata(0x1d0)),
+            shipped(0x77).or_else(|| self.wavedata(0x1dc)),
+        );
+        let (Some(a), Some(c)) = words else {
+            note("unported:0x47 momentum without WAVEDATA");
             return self.momentum();
         };
         let [xlo, xhi, _, _] = self.box_;
@@ -1266,7 +1321,7 @@ impl Sim<'_> {
         let m11 = self.marker(M_DUCK)[0];
         let flag = self.beach.breaks_right;
         let vz = if (x < m11 && flag) || (x > m11 && !flag) {
-            let r = self.duck_ratio(vx, v[1], dz, m);
+            let r = self.duck_ratio(x);
             3.0 * dz * (1.0 - r)
         } else {
             6.0 * dz
@@ -1274,34 +1329,42 @@ impl Sim<'_> {
         mul([vx, v[1], vz], m)
     }
 
-    /// `clamp(FUN_004d9ad0(0, 0, 1e6), 0, 0.8)`. The break-segment table
-    /// `0x90cd2c` is built at run time by the wave's breaking code
-    /// (`FUN_004f7300`, `FUN_004f89d0`, `FUN_004f9880`, `0x5b4460`; not
-    /// ported) and not recorded, so the ratio is solved from record N+1's
-    /// speed: the projection that follows keeps the speed, so
-    /// `vz^2 = |v(N+1)|^2 - vx^2 - vy^2`. With no record N+1 (play) the
-    /// previous ratio is held ([`hold_duck_ratio`]).
-    fn duck_ratio(&self, vx: f32, vy: f32, dz: f32, m: f32) -> f32 {
-        let Some(o) = self.oracle() else {
-            note("unported:0x47 ratio (no oracle; held)");
-            return HELD_RATIO.with(|c| {
-                // FITTED: with no ratio before, 0.8: the caller's clamp, the
-                // value far from every break segment.
-                let r = c.get().unwrap_or(0.8);
-                c.set(Some(r));
-                r
-            });
-        };
-        note("oracle:duck_ratio");
-        let ov = mul(o.momentum, 1.0 / m); // ORACLE-FED: duck_ratio
-        let r = if dz == 0.0 {
-            0.8
-        } else {
-            let vz2 = (dot(ov, ov) - vx * vx - vy * vy).max(0.0);
-            let vz = vz2.sqrt().copysign(dz);
-            (1.0 - vz / (3.0 * dz)).clamp(0.0, 0.8)
-        };
-        HELD_RATIO.with(|c| c.set(Some(r)));
+    /// `clamp(FUN_004d9ad0(0, 0, 1e6), 0, 0.8)` at the board x `x` (record
+    /// N's node), from the break-segment table (DUCK.md 0, [`duck`]): the
+    /// ends the draw after record N wrote, the counts tick N+1 computed
+    /// (this step's wave). No record N+1 read.
+    fn duck_ratio(&self, x: f32) -> f32 {
+        let setup = self.setup();
+        let prev = self.world.prev_wave.unwrap_or(self.world.wave);
+        if self.world.prev_wave.is_none() {
+            note("unported:0x47 table without record N's wave");
+        }
+        let body_x = DUCK_BODY_X.with(|c| c.take()).unwrap_or_else(|| {
+            note("unported:0x47 body x after the RK4");
+            self.pos()[0]
+        });
+        // Play keeps the table across frames; a recording rebuilds it from
+        // record N alone.
+        let play = self.oracle().is_none();
+        let carried = if play { PLAY_TABLE.with(|c| c.get()) } else { None };
+        let (t, late) = duck::step_table(setup, prev, self.world.wave, body_x, carried.as_ref());
+        if late {
+            // No `wave2` in record N: tick N+1's columns stand in for record
+            // N's (one tick late, DUCK.md 0).
+            note("duck:columns one tick late");
+        }
+        let (r, missing) = t.ratio(x, duck::ratio_span(setup));
+        if missing {
+            note("unported:0x47 break-segment end never drawn");
+        }
+        if t.lists.iter().any(|l| l.overflow) {
+            note("unported:break segments past two");
+        }
+        if play {
+            let d = duck::drawn_after(setup, &t, self.world.wave, body_x, prev);
+            PLAY_TABLE.with(|c| c.set(Some(d)));
+        }
+        LAST_RATIO.with(|c| c.set(Some(r)));
         r
     }
 
@@ -2460,6 +2523,128 @@ mod tests {
             }
         }
         assert!(n >= 20, "{n} entries");
+    }
+
+    /// DUCK.md 0 and 5: the `0x47` momentum with the ratio from the
+    /// break-segment table (ends from record N, counts from the step's own
+    /// wave), no record N+1 read, over the recordings with `wave2` and
+    /// grounded `0x47 -> 0x47` pairs. The account's 1220 pairs are all
+    /// within 1e-4; the step agrees in speed and the ratio is not the
+    /// clamp alone.
+    #[test]
+    fn duck_ratio_from_segment_table() {
+        let files = [
+            "query_sebastian_1.snap",
+            "query_trestles_1.snap",
+            "query_wavehouse_1.snap",
+            "query_wavehouse_2.snap",
+            "plan5_bog30_sebastian_1.snap",
+            "plan5_bog30_sebastian_2.snap",
+        ];
+        let (mut pairs, mut inner, mut errs) = (0usize, 0usize, Vec::new());
+        for name in files {
+            let Some((mut setups, v)) = load(name) else {
+                return;
+            };
+            for i in 1..v.len() {
+                let (a, b) = (&v[i - 1], &v[i]);
+                let grounded = |f: &Frame| rb(&f.rider.raw_player, p::AIRBORNE) == 0;
+                if a.rider.state != 0x47
+                    || b.rider.state != 0x47
+                    || !consecutive(a, b)
+                    || !grounded(a)
+                    || !grounded(b)
+                    || a.wave.extra.is_none()
+                    || b.wave.extra.is_none()
+                {
+                    continue;
+                }
+                let setup = setups.get(b).clone();
+                let _ = super::super::ride::take_counts();
+                let _ = take_duck_ratio();
+                let next = predict(&setup, a, b, false);
+                let notes = super::super::ride::take_counts();
+                assert!(
+                    !notes.keys().any(|k| k.starts_with("oracle:") || k.contains("0x47")),
+                    "{name} {}: {notes:?}",
+                    b.frame
+                );
+                let r = take_duck_ratio().expect("the ratio ran");
+                inner += usize::from(r > 0.0 && r < duck::RATIO_CLAMP);
+                let (sp, so) = (dot(next.momentum, next.momentum).sqrt(), dot(b.rider.momentum, b.rider.momentum).sqrt());
+                errs.push((sp - so).abs() / so.max(1e-6));
+                pairs += 1;
+            }
+        }
+        errs.sort_by(f32::total_cmp);
+        let p95 = errs[errs.len() * 95 / 100];
+        eprintln!("duck ratio: {pairs} pairs, {inner} with 0 < r < 0.8, speed p95 {p95:e}, max {:e}", errs[errs.len() - 1]);
+        assert!(pairs >= 1000, "{pairs} pairs");
+        assert!(inner >= 300, "{inner} of {pairs} pairs with 0 < r < 0.8");
+        assert!(p95 < 1e-3, "speed p95 {p95} over {pairs} pairs");
+    }
+
+    /// The duck dive in play (DUCK.md 0, "in play"): a `Session` started on
+    /// the first record of each recorded `0x47` run (with `wave2`), driven
+    /// by the recorded inputs, keeps the table across frames, never reads
+    /// record N+1 and never holds a ratio, stays in the duck while the
+    /// recording does and keeps the recorded speed.
+    #[test]
+    fn duck_free_run_from_recorded_start() {
+        let Some(game) = install() else {
+            crate::engine::testdata::skip("no game install");
+            return;
+        };
+        let files = [
+            "query_sebastian_1.snap",
+            "query_trestles_1.snap",
+            "query_wavehouse_1.snap",
+            "query_wavehouse_2.snap",
+        ];
+        let (mut runs, mut ticks, mut held) = (0usize, 0usize, 0usize);
+        let mut errs = Vec::new();
+        for name in files {
+            let Some((beach, v)) = frames(name) else {
+                crate::engine::testdata::skip(&format!("no {name}"));
+                return;
+            };
+            for i in 1..v.len() {
+                let s0 = &v[i];
+                if s0.rider.state != 0x47 || v[i - 1].rider.state == 0x47 || s0.wave.extra.is_none() {
+                    continue;
+                }
+                let mut s = crate::engine::Session::from_frame(&game, &beach, s0, s0.timers.clone(), 1).unwrap();
+                runs += 1;
+                for j in i + 1..v.len() {
+                    let (a, b) = (&v[j - 1], &v[j]);
+                    if b.rider.state != 0x47 || !consecutive(a, b) {
+                        break;
+                    }
+                    s.tick(b.inputs.clone());
+                    ticks += 1;
+                    let bad: Vec<_> = s
+                        .notes()
+                        .iter()
+                        .filter(|n| n.starts_with("oracle:") || n.contains("0x47"))
+                        .cloned()
+                        .collect();
+                    assert!(bad.is_empty(), "{name} {}: {bad:?}", b.frame);
+                    if s.rider().state != 0x47 {
+                        break;
+                    }
+                    held += 1;
+                    let (p, o) = (s.rider().momentum, b.rider.momentum);
+                    errs.push((dot(p, p).sqrt() - dot(o, o).sqrt()).abs() / dot(o, o).sqrt().max(1e-6));
+                }
+            }
+        }
+        errs.sort_by(f32::total_cmp);
+        let (p50, p95) = (errs[errs.len() / 2], errs[errs.len() * 95 / 100]);
+        eprintln!("duck free run: {runs} runs, {ticks} ticks, {held} in 0x47, speed p50 {p50:e} p95 {p95:e}");
+        assert!(runs >= 8, "{runs} runs");
+        assert!(held * 10 >= ticks * 9, "{held} of {ticks} ticks stayed in 0x47");
+        // The 0.8 hold's speed p95 was 1.8e-1 (DUCK.md 5).
+        assert!(p95 < 0.02, "free-run speed p95 {p95}");
     }
 
     #[test]
