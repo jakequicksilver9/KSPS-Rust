@@ -35,37 +35,41 @@ import sys
 import time
 import zlib
 
-X = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+try:
+    X = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+except OSError:
+    X = None                          # no X here (the offline tests, on Windows)
 try:
     XT = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
 except OSError:
     XT = None
 
 vp, ul, ci, cu = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
-X.XOpenDisplay.restype = vp
-X.XOpenDisplay.argtypes = [ctypes.c_char_p]
-X.XDefaultRootWindow.restype = ul
-X.XDefaultRootWindow.argtypes = [vp]
-X.XQueryTree.argtypes = [vp, ul, ctypes.POINTER(ul), ctypes.POINTER(ul),
-                         ctypes.POINTER(ctypes.POINTER(ul)), ctypes.POINTER(cu)]
-X.XFetchName.argtypes = [vp, ul, ctypes.POINTER(ctypes.c_char_p)]
-X.XGetImage.restype = vp
-X.XGetImage.argtypes = [vp, ul, ci, ci, cu, cu, ul, ci]
-X.XFree.argtypes = [vp]
-X.XGetGeometry.argtypes = [vp, ul, ctypes.POINTER(ul)] + [ctypes.POINTER(ci)] * 2 + \
-    [ctypes.POINTER(cu)] * 4
-X.XStringToKeysym.restype = ul
-X.XStringToKeysym.argtypes = [ctypes.c_char_p]
-X.XKeysymToKeycode.restype = ctypes.c_ubyte
-X.XKeysymToKeycode.argtypes = [vp, ul]
-X.XFlush.argtypes = [vp]
-X.XSync.argtypes = [vp, ci]
-X.XGetInputFocus.argtypes = [vp, ctypes.POINTER(ul), ctypes.POINTER(ci)]
-X.XSetInputFocus.argtypes = [vp, ul, ci, ul]
-X.XRaiseWindow.argtypes = [vp, ul]
-X.XSendEvent.argtypes = [vp, ul, ci, ctypes.c_long, vp]
-X.XTranslateCoordinates.argtypes = [vp, ul, ul, ci, ci, ctypes.POINTER(ci), ctypes.POINTER(ci),
-                                    ctypes.POINTER(ul)]
+if X is not None:
+    X.XOpenDisplay.restype = vp
+    X.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    X.XDefaultRootWindow.restype = ul
+    X.XDefaultRootWindow.argtypes = [vp]
+    X.XQueryTree.argtypes = [vp, ul, ctypes.POINTER(ul), ctypes.POINTER(ul),
+                             ctypes.POINTER(ctypes.POINTER(ul)), ctypes.POINTER(cu)]
+    X.XFetchName.argtypes = [vp, ul, ctypes.POINTER(ctypes.c_char_p)]
+    X.XGetImage.restype = vp
+    X.XGetImage.argtypes = [vp, ul, ci, ci, cu, cu, ul, ci]
+    X.XFree.argtypes = [vp]
+    X.XGetGeometry.argtypes = [vp, ul, ctypes.POINTER(ul)] + [ctypes.POINTER(ci)] * 2 + \
+        [ctypes.POINTER(cu)] * 4
+    X.XStringToKeysym.restype = ul
+    X.XStringToKeysym.argtypes = [ctypes.c_char_p]
+    X.XKeysymToKeycode.restype = ctypes.c_ubyte
+    X.XKeysymToKeycode.argtypes = [vp, ul]
+    X.XFlush.argtypes = [vp]
+    X.XSync.argtypes = [vp, ci]
+    X.XGetInputFocus.argtypes = [vp, ctypes.POINTER(ul), ctypes.POINTER(ci)]
+    X.XSetInputFocus.argtypes = [vp, ul, ci, ul]
+    X.XRaiseWindow.argtypes = [vp, ul]
+    X.XSendEvent.argtypes = [vp, ul, ci, ctypes.c_long, vp]
+    X.XTranslateCoordinates.argtypes = [vp, ul, ul, ci, ci, ctypes.POINTER(ci), ctypes.POINTER(ci),
+                                        ctypes.POINTER(ul)]
 if XT is not None:
     XT.XTestFakeKeyEvent.argtypes = [vp, cu, ci, ul]
     XT.XTestQueryExtension.argtypes = [vp] + [ctypes.POINTER(ci)] * 4
@@ -127,6 +131,8 @@ def read_bindings(path=REG):
 
 class Display:
     def __init__(self, name=None):
+        if X is None:
+            sys.exit("libX11 not found (run inside WSL)")
         name = name or os.environ.get("DISPLAY", ":0")
         self.d = X.XOpenDisplay(name.encode())
         if not self.d:
@@ -732,8 +738,10 @@ def to_freesurf(disp, a):
     free-surf (infinite time) session at the highlighted beach.
 
     Menu layout (seen on this install, new profile): Return leaves the title
-    for the boat, which opens on CAREER; the boat's menus cycle with Right as
-    CAREER, MULTIPLAYER, EXTRAS, OPTIONS, FREESURF, so FREESURF is one Left.
+    for the boat, which opens on CAREER (on FREESURF once a free-surf session
+    has been played); the boat's menus cycle with Right as CAREER, MULTIPLAYER,
+    EXTRAS, OPTIONS, FREESURF, so FREESURF is one Left from CAREER and no key
+    from FREESURF. `boat_menu` reads which of the two is on screen.
     Its first item, INFINITE TIME, is highlighted. Then J on surfer select,
     on the beach map (the cursor starts on the first unlocked beach), and on
     board select. Each step waits for the screen the next one draws (see
@@ -809,12 +817,26 @@ def to_freesurf(disp, a):
         else:
             return "never reached the boat menu"
         time.sleep(2.0)               # the camera is still flying in
-        say("boat menu (CAREER); Left to FREESURF")
-        inj.tap("Left", hold)
-        time.sleep(2.0)
+        # The boat opens on whichever menu it was left on (CAREER on a fresh
+        # start, FREESURF after a free-surf session), so Left is pressed only
+        # until the FREESURF panel is on screen, and J only once it is.
+        for _ in range(6):
+            which = None
+            for _ in range(4):        # a panel still sliding in reads as None
+                which = boat_menu(disp)
+                if which:
+                    break
+                time.sleep(0.5)
+            if which == "freesurf":
+                break
+            say("boat menu (%s); Left" % (which.upper() if which else "not CAREER or FREESURF"))
+            inj.tap("Left", hold)
+            time.sleep(2.0)
+        else:
+            return "FREESURF did not show on the boat after 6 Left (J not pressed)"
         say("FREESURF: J on INFINITE TIME")
         if not step("j", "surfer"):
-            return "surfer select did not appear (was the boat on CAREER?)"
+            return "surfer select did not appear (was FREESURF on INFINITE TIME?)"
         where = "surfer"
     if where == "surfer":
         say("surfer select: J")
@@ -893,41 +915,101 @@ def ring_spot(disp):
     return i if d <= 25 else None
 
 
-# Pause menu rows (640x480 frame, text centre y); the highlighted row is drawn yellow.
+# Pause menu rows (640x480 frame, text centre y). The highlighted row is drawn
+# yellow and pulses: seen from (195,162,0) to (249,247,94), so no fixed band of
+# red or green holds it. What stays is the hue (blue far below red and green)
+# and that the other rows are white.
 PAUSE_ROWS = ["CONTINUE", "RETRY", "OPTIONS", "TRICK BOOK", "BEACH SELECT", "RETURN TO BOAT"]
 PAUSE_ROW_Y = [168, 197, 225, 253, 281, 309]
 
 
-def pause_row(disp):
-    """Index into PAUSE_ROWS of the highlighted pause-menu row, or None."""
-    rgb, w, h = disp.grab_rgb(disp.find(DESKTOP))
-    if not rgb or w < 640 or h < 400:
-        return None
-    best, row = 0, None
-    for i, yc in enumerate(PAUSE_ROW_Y):
-        n = 0
+def _panel_blue(r, g, b):
+    """The dark blue body of the game's menu panels (pause menu, boat menus)."""
+    return r < 50 and 30 < g < 75 and 45 < b < 100 and b > r + 20 and b > g + 5
+
+
+def pause_row_counts(rgb, w, h):
+    """Per pause-menu row, (yellow, white) pixel counts on a 2-px grid."""
+    out = []
+    for yc in PAUSE_ROW_Y:
+        ny = nw = 0
         for y in range(yc - 6, yc + 7, 2):
             for x in range(200, 440, 2):
                 o = (y * w + x) * 3
                 r, g, b = rgb[o], rgb[o + 1], rgb[o + 2]
-                if r > 190 and 120 < g < 200 and b < 90:
-                    n += 1
-        if n > best:
-            best, row = n, i
-    return row if best >= 15 else None
+                if r > 170 and g > 170 and b > 170:
+                    nw += 1
+                elif r > 140 and g > 110 and b < min(r, g) - 60:
+                    ny += 1
+        out.append((ny, nw))
+    return out
+
+
+def pause_row_rgb(rgb, w, h):
+    """Index into PAUSE_ROWS of the highlighted row in a 640x480 frame, or None.
+
+    One row is yellow at any pulse brightness and holds no white; at least four
+    of the other five are white text with no yellow; and the panel's blue body
+    runs down both sides of the rows (x 112 and 528). The last two conditions
+    keep out ride frames (sand and sunset are yellow too) and the boat's
+    SAVE / LOAD list, whose rows fall on the same lines."""
+    if not rgb or w < 640 or h < 400:
+        return None
+    side = [_panel_blue(*rgb[(y * w + x) * 3:(y * w + x) * 3 + 3])
+            for x in (112, 528) for y in range(120, 361, 4)]
+    if sum(side) < 0.9 * len(side):
+        return None
+    counts = pause_row_counts(rgb, w, h)
+    order = sorted(range(len(counts)), key=lambda i: -counts[i][0])
+    row, second = order[0], order[1]
+    ny, nw = counts[row]
+    if ny < 15 or nw * 4 > ny or counts[second][0] * 3 > ny:
+        return None
+    plain = sum(1 for i, (y, wh) in enumerate(counts) if i != row and wh >= 30 and y <= 5)
+    return row if plain >= 4 else None
+
+
+def pause_row(disp):
+    """Index into PAUSE_ROWS of the highlighted pause-menu row, or None (one grab)."""
+    return pause_row_rgb(*disp.grab_rgb(disp.find(DESKTOP)))
+
+
+def pause_row_steady(read, tries=10, gap=0.15, sleep=time.sleep):
+    """The row two grabs in a row agree on, or None. `read` is one reading
+    (pause_row on the display). A grab that misses (a frame mid-change, or a
+    pulse phase not seen yet) is read again rather than believed."""
+    last = None
+    for i in range(tries):
+        row = read()
+        if row is not None and row == last:
+            return row
+        last = row
+        if i + 1 < tries:
+            sleep(gap)
+    return None
 
 
 def pause_to_beach_select(disp, inj, hold, say):
     """In a ride: Escape opens the pause menu; move the highlight to BEACH SELECT
     (checked on screen after every tap, so a dropped tap cannot land on RETURN
-    TO BOAT, which once hung the game) and J. Returns None, or an error string."""
+    TO BOAT, which once hung the game) and J. Returns None, or an error string.
+    If the highlight cannot be read once the menu is open, Escape closes the
+    menu again (play resumes) and nothing is confirmed."""
     target = PAUSE_ROWS.index("BEACH SELECT")
+
+    def read():
+        return pause_row_steady(lambda: pause_row(disp))
+
+    def give_up(why):
+        inj.tap("Escape", hold)
+        return why + "; Escape sent to close the pause menu (check the clock runs)"
+
     row = None
     for _ in range(4):
         inj.tap("Escape", hold)
         if wait_until(lambda: pause_row(disp) is not None, 4.0, poll=0.3):
             time.sleep(1.0)
-            row = pause_row(disp)
+            row = read()
             break
     if row is None:
         return "pause menu did not appear"
@@ -936,17 +1018,62 @@ def pause_to_beach_select(disp, inj, hold, say):
             break
         inj.tap("Down" if row < target else "Up", hold)
         time.sleep(1.0)
-        row = pause_row(disp)
+        row = read()
         if row is None:
-            return "pause menu highlight lost"
+            return give_up("pause menu highlight lost")
     else:
-        return "could not reach BEACH SELECT in the pause menu"
+        return give_up("could not reach BEACH SELECT in the pause menu")
+    if read() != target:              # read once more: J on a wrong row cannot be undone
+        return give_up("pause menu highlight moved off BEACH SELECT")
     say("pause menu: J on BEACH SELECT")
     inj.tap("j", hold)
     if not wait_until(lambda: screen(disp) == "beach", 15.0, poll=0.5):
         return "beach map did not appear after BEACH SELECT"
     time.sleep(1.5)
     return None
+
+
+# The boat's menu panels (640x480 frame): the dark-blue panel body as
+# (x0, y0, x1, y1). Only these two were captured; MULTIPLAYER, EXTRAS and
+# OPTIONS read as None.
+BOAT_PANELS = {"career": (87, 134, 282, 229), "freesurf": (198, 105, 392, 199)}
+
+
+def boat_menu_rgb(rgb, w, h):
+    """'career' or 'freesurf' for the boat menu panel in a 640x480 frame, else
+    None. A panel is there when its body is mostly panel blue (text takes the
+    rest) and the band 12..16 px outside it has none: a larger blue area (the
+    pause menu, a loading screen) fails the second test."""
+    if not rgb or w < 640 or h < 400:
+        return None
+
+    def blue(x, y):
+        o = (y * w + x) * 3
+        return _panel_blue(rgb[o], rgb[o + 1], rgb[o + 2])
+
+    found = []
+    for name, (x0, y0, x1, y1) in BOAT_PANELS.items():
+        n = t = 0
+        for y in range(y0, y1 + 1, 2):
+            for x in range(x0, x1 + 1, 2):
+                t += 1
+                n += blue(x, y)
+        if n < 0.55 * t:
+            continue
+        n = t = 0
+        for y in range(y0 - 16, y1 + 17, 2):
+            for x in range(x0 - 16, x1 + 17, 2):
+                if x0 - 12 <= x <= x1 + 12 and y0 - 12 <= y <= y1 + 12:
+                    continue
+                t += 1
+                n += blue(x, y)
+        if n <= 0.08 * t:
+            found.append(name)
+    return found[0] if len(found) == 1 else None
+
+
+def boat_menu(disp):
+    return boat_menu_rgb(*disp.grab_rgb(disp.find(DESKTOP)))
 
 
 def pick_beach(disp, inj, hold, name, say):

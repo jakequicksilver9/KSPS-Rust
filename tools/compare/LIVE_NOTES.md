@@ -43,16 +43,31 @@ Sebastian, Wave House, Trestles; gfx-ref/_unlock/map-after-restart.png). Re-type
 (the owner did; map-after-cheat2.png: 22 beaches). Loading career slot J (CAREER > SAVE/LOAD >
 LOAD > J > YES, "load done") was tried before the cheat was re-typed, but the map was not checked
 in between, so whether J restores the unlock is not known.
-Boat menu: `--to-freesurf` presses Left once after reaching the boat. That is only right when the
-boat opens on CAREER; from FREESURF it lands on OPTIONS. Check where the boat menu is first.
+Boat menu: the boat opens on the menu it was left on (CAREER after a fresh start, FREESURF after a
+free-surf session); one blind Left from FREESURF lands on OPTIONS. `--to-freesurf` now reads the
+panel (`boat_menu`: CAREER and FREESURF known from l0-unlock grabs, the other three read as
+"neither"), presses Left until FREESURF shows (at most 6) and presses J only then. NOT YET RUN
+LIVE: check on the next restart that it reports CAREER, then FREESURF after one Left, and from a
+boat left on FREESURF that it presses no Left. It does not check that INFINITE TIME is the
+highlighted FREESURF row.
 Session beach row = stash name: BEACH_ROWS[row] matches Data/BEACHES/<8-char>.ST2 (e.g.
 JEFFERSONBAY -> JEFFERSO, CORTESBANK -> CORTESBA). Map -> row (2026-12-09): Mundaka Cloudy
 MUNDAKA2, G-Land Cloudy GLAND2, Bells Night BELLSNIGHT, Kirra Dusk KIRRA, Kirra KIRRA2,
 Teahupoo B.C. TEANIGHT, Teahupoo Evening TEAEVE. The open SOUNDS/Streams/*_ambtrk.bik
 (/proc/PID/fd) names only the base beach (MUNDAKA2 plays mundaka_ambtrk).
-`pause_row` misses the pause highlight while it pulses bright yellow (g > 200): "pause menu
-highlight lost" with the game left paused on the menu. Allowing g > 120, b < 110 read rows 1-4
-correctly on grabs.
+Pause highlight: it pulses, median text colour (195,162,0) up to at least (241,239,91) on saved
+grabs; the old fixed band (g < 200) lost it in the bright half ("pause menu highlight lost", game
+left paused; `--beach TEAHUPOO` stopped on RETRY). `pause_row` now goes by hue (blue far below
+red and green, any brightness) and needs four other rows of white text, so a ride frame is not a
+menu; `pause_to_beach_select` takes each reading from two agreeing grabs, re-reads before J, and
+on a lost highlight sends Escape (menu closes, play resumes) before returning the error.
+Offline: `python -m unittest test_drive_real` (10 pause grabs incl. two bright ones, 6 boat grabs,
+recoloured pulse phases). NOT YET RUN LIVE: (1) hold the menu open and call `pause_row` ~40 times
+over 5 s on each of rows 0-5; every grab should read the row (row 5, RETURN TO BOAT, has no saved
+grab at all: Down x5 from CONTINUE, and never
+press J); (2) if the pulse peak is whiter than (255,255,165) the row reads None for those frames
+and `pause_row_steady` rides it out; a None streak over ~1.5 s means the hue test needs widening;
+(3) one `--to-freesurf --beach NAME` from a running session.
 Menu pitfalls: NEW CAREER then G clears the running career; SAVE needs a career
 with a surfer chosen; J types a letter on the save-name screen (Return confirms).
 
@@ -333,7 +348,7 @@ reads state 4 and holds Up, which moves the pause highlight to RETURN TO BOAT,
 and its clock-stall J taps then confirm it and walk the boat menus. Unpause
 (and check the clock is running) first; stop ride the moment the clock stalls.
 
-- 2026-12-09: `pause_row` lost the pulsing highlight again from a running session (`--beach TEAHUPOO` landed on RETRY). Escape closes the pause menu and resumes play; do that and stop rather than retry blind.
+- 2026-12-09: `pause_row` lost the pulsing highlight again from a running session (`--beach TEAHUPOO` landed on RETRY). Escape closes the pause menu and resumes play; do that and stop rather than retry blind. (2026-12-10: detector rewritten, see Switching beach; the driver now sends that Escape itself.)
 
 ## Camera (plan 8, graphics-match)
 
