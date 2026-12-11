@@ -1,0 +1,11 @@
+[package]
+name = "duck-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Detached from the repository workspace: a check, not a member.
+[workspace]
+
+[dependencies]
+ksps-formats = { path = "../../../../../crates/ksps-formats" }
