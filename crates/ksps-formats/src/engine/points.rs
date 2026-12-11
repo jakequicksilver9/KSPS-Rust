@@ -30,15 +30,16 @@
 //! (free surf; SCORE.md 7 "The total"): the repetition factor is 1 and a
 //! bank assigns the total rather than adding to it. The port takes mode 1.
 //!
-//! Not ported (SCORE.md 13 or outside this lane's files): the sequence
-//! patterns `0x66f930` (read only in outline), the mouth band (the board
-//! update's break segments `0x90ce2c` are a run-time table no family builds:
-//! `S+0x1e4` keeps the value the rider came with), the cash-in (action
-//! `0xc1` is not in `Inputs`), the bank's per-kind sub-totals
-//! `FUN_004f5100` and best-hold words, the voice lines, the callers in
-//! files this lane does not own (the carve family `FUN_004cd2a0`, the
-//! F-turn awards, the matcher's rows `0x5a`/`0x5d`, the tube, level
-//! objects, `FUN_004b2480`). The surface change of the face prologue
+//! The other families call in through the `Sim` helpers at the end of this
+//! file: the holds, the carve family `FUN_004cd2a0`, the tube's adds, the
+//! depth events `FUN_004d9790` and the mouth band.
+//!
+//! Not ported: the sequence patterns `0x66f930` (read only in outline), the
+//! cash-in (action `0xc1` is not in `Inputs`), the bank's per-kind
+//! sub-totals `FUN_004f5100` and best-hold words, the voice lines; the
+//! mode-2 prologue's events `0x4cfc5f`/`0x4cfc85` (no account reads their
+//! condition), the matcher's rows `0x5a`/`0x5d`, the level objects' events
+//! (OBJECTS.md 8 does not read their tests), `FUN_004b2480`'s `0x46 + k`. The surface change of the face prologue
 //! (`0x4cf5bd`) runs at the prologue's call of `face.rs`'s `cf440`
 //! (`0x4cfb05`); the crash `FUN_004b0520`'s meter reset and bail
 //! (`limits.rs`) run in [`frame_end`], at the frame's end.
