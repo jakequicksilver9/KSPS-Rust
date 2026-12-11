@@ -355,3 +355,30 @@ and its clock-stall J taps then confirm it and walk the boat menus. Unpause
   WIPEOUT_CAM_2 +0x2e0..+0x300 and its matrix, and the pelvis bone (CAMERA.md 9, request 3).
 - The game was found paused on CONTINUE (2026-12-10); Escape resumed it.
 - test_lease prints "held by 'cli' ... lease released" from its temp lease: not the real one.
+
+## Live batch (2026-12-10, graphics-match)
+
+- Menus: G backs out of an EXTRAS item to the boat level; on the boat level Right was dropped
+  twice during the camera fly-in and a third Right opened the attract demo's world map
+  (Pipeline demo loading, REPLAY_MODE 3 then 2). Return from the demo -> loading -> title;
+  then `--to-freesurf --beach NAME` works (boat opens on CAREER after the title).
+- Changing beach without the pause-menu BEACH SELECT: Escape, Up (wraps to RETURN TO BOAT), J,
+  Up (YES), J; ~20 s later the boat shows FREESURF with INFINITE TIME highlighted; J opens
+  surfer select, then `--to-freesurf --beach NAME` (it starts from the surfer screen). Used for
+  TEAHUPOO -> TEAHUPOO B.C. -> SEBASTIAN; check each step with `drive_real.py snap`.
+- The game left running between attaches reaches the idle pause (CONTINUE highlighted, Escape
+  resumes) and keeps riding unsteered: a run started then may begin inside a wipe-out.
+- Teahupoo geometry (FeedbackSteer): spawn x ~64.5, z ~-16.4; standing, the rider heads -x;
+  -x he reaches 26..32 m/s in zone 9, rides into the barrel and wipes out by x -20..-37;
+  +x he slows to ~1 m/s near x 92. `--x-min 20 --x-max 70` holds a ride; `--curl-xmin -200`
+  sends him into the curl. P+0xe00 = (0.99932, 0, 0.03676); break flag 0x952a20 = 0.
+- The rider model with the bone names is `*(WIPEOUT_CAM_2 + 0x1f8)`; BIP01 PELVIS is node 0 of
+  40 (names at model+0x200, 8-byte records, name object at +4, text at *obj).
+- `camera.py` new flags: `--wipe-extra` (pelvis, WIPEOUT_CAM_2 +0x2e0..+0x300, wipe.bin),
+  `--long` (BEACH_CAM +0x2a0..+0x2b4, 0x938748 and its target, 0x90e3d4; ends `--after-index`
+  records after 0x90e3d4 != 0 or after `--max-tries` wipe-outs), `--x-min/--x-max/--z-target`,
+  `--curl-xmin` (lefts), `--end-after-respawn N`, `--snap-split N` (parts `_pK.snap`; a
+  record is ~36.7 KB, 7500 records ~275 MB). Every run now writes e00, wipe_phase and the
+  manager camera (`mgr_ptr`, `mgr_name`).
+- `live/visuals.py`: `explore` (print the ride every K frames, nothing written), `fog`, `clock`,
+  `projector` (outputs in captures/live/visuals and captures/live/watersurf, READMEs there).
