@@ -670,6 +670,19 @@ The pelvis point's **water entry** (section 3.5) plays `wipe_clip_2` and
 sets phase 3. If `wipe_clip_2` is -1 (code `0xa`), it plays `wipe_clip_4`
 and sets phase 4.
 
+**The phase-1 capture** (`0x4d6bb0..0x4d6c8f`, `wipe_clip_0` ended in phase
+1; only code `0xb`, flags1 `0x20`, starts there), in order: `wipe_zone` :=
+the zone `P+0xdb4`; `wipe_water_velocity` := `P+0xd54`; `wipe_normal` :=
+`P+0xd60` (record N's main-query outputs: the handler runs before the
+board update); `pelvis_point` := the pelvis bone (as at the crash); then
+the launch `FUN_004b07c0` with the crash row (row `0xb`: flags2 `0x1`, `V0`
+= (0, 4, 0), `k2` 0, `wipe_clip_7` = 139, so it launches: steer_mode 8,
+airborne 1). `pelvis_velocity` is not rewritten: it is the crash's.
+Measured (single steps, `engine::step`): the 12 capture frames in
+takeoff_sebastian_1, death, fm_coast, nullrider and selftest went from
+2.5..6.8 off (capture not ported) to 0.31 at most; the rest is the root
+motion (section 3.5).
+
 **Measured phase lengths** (frames at `h = 1/60`; the 25 wipe-outs of both
 files):
 
@@ -727,7 +740,32 @@ is at `0x4d8af4`. Write `tv` = `pelvis_velocity`, `tp` = `pelvis_point`,
 - `tv.y -= 30 h`;
 - `tp += h tv`.
 
-**Phase 1:** `FUN_004c8f40`.
+**Phase 1:** `FUN_004c8f40` (`0x4d85dc`), and nothing else: `tv`, `tp`
+and the query are left alone. It is the function `FUN_004d7500` runs for
+the rider node in every frame that is not wiped, i.e. the riding node of
+RIDER_STEP.md, in order:
+1. if `P+0x15b0` is 0 and the byte `0x669f20` is set (1 in the image;
+   the mode-3 handler clears `0x15b0` every frame): `P+0x15e4` := 0;
+2. `y` = the world y of the node `*(P+0xe28)`; `P+0x15e4 += y - P+0x15e0`;
+   `P+0x15e0 := y`;
+3. `|P+0x15e4| < 0.01` (`0x62e2cc`): 0; else it moves `h/2` (`0x62e3b4`)
+   toward 0; then clamped to `±0.1` (`0x669f64`);
+4. the rider node's local matrix := `B · M`, with `B` the matrix
+   `0x6e6668` with translation `(0, FUN_004d7430(), 0)` and `M` the world
+   matrix of `*(P+0xe28)` (`FUN_00599f50`, `0x4c90be`); then its world
+   matrix (`FUN_004b0750`) and the node update.
+
+Measured (takeoff_sebastian_1, the one phase-1 run with a `timers`
+region, 34 single steps): with `M` the board node (`node2`), `B`'s rows
+`[-z, y, x]` (as `ride.rs` builds the riding node) and the lift of
+`FUN_004d7430` (`+0x6c` plus clip `0x161`'s root y), the rider node is
+recorded to 2e-6 once the root motion below is added; `P+0x15e0` and
+`P+0x15e4` to 2.4e-7. `ride.rs`'s FITTED `RIDER_NODE_UP` (0.61922) is the
+riding clips' `+0x6c`: with it instead of the lift the node drifts 0.0155
+per frame (0.53 after 34 frames), because `0x161`'s root moves. Without a
+`timers` region the lift is not known in phase 1 (the oracle read of
+`anim_offset` is the pelvis point's height over the solved point, which
+phase 1 does not touch).
 
 **Phase 3**, with record N's `n` and `w`:
 1. `tv += h (2.5 (w - tv) - 60 (ŷ - n.y n))`.
@@ -739,16 +777,64 @@ is at `0x4d8af4`. Write `tv` = `pelvis_velocity`, `tp` = `pelvis_point`,
 1. `w.y := 0`.
 2. `tv += 7.5 h (w - tv)`.
 3. `tp += h tv`.
-4. `tp.y` := the solved `y` (+ up · `FUN_004d7430()`, not read).
+4. `tp.y` := the solved `y` (+ up · `FUN_004d7430()`, WIPEBODY.md 3.2).
 5. `tp.y := min(tp.y, pelvis_floor)` (`P+0x18d0`). The floor follows the
    point down.
 
-**Water entry.** It needs `pelvis_in_air` set and `tv.y < 0`. It makes the
-flight's bounce and entry tests with the pelvis height and marker `0x30`.
-On entry:
-- play `wipe_clip_2` (phase 3), or `wipe_clip_4` (phase 4) if clip 2 is -1;
-- the splash `FUN_005b4220`;
-- `pelvis_in_air` := 0.
+**The query** (`0x4d8287..0x4d8633`): `FUN_005c25d0` at `tp` with the
+record `P+0x15f4`, the normal, zone and water-velocity outputs into
+`wipe_normal`, `wipe_zone`, `wipe_water_velocity`; warm from `P+0x1810`
+(`d1 = d2 = |tp - last| + 1`, the last point the function-static
+`0x6ecc60..68`), not on the water, verify in phases 1/3/4/5. **The row
+window** (args 5..7 = 1, `0x31`, `0x32`) when `wipe_zone` (before the
+call) is 9 or 1 and the phase is 0 or 2: the solver's interval
+`[t_lo, t_hi]` is then the row parameters of marker records `0x31` and
+`0x32` (`0x95226c + 32 i`, `0x5c0d9b..0x5c0dbb`) instead of the first and
+last row knot. Recorded `[1, 5.5]` (Sebastian, Trestles, the Wave House).
+Measured, single steps with the ported solve on every `wave2` recording:
+606 windowed queries; 601 give record N+1's record point with the whole
+interval (to 2.1e-4), 3 do not (query_trestles_1 records 4048 and 6380,
+query_wavehouse_1 record 3999: the unwindowed solve stops at t 5.51..5.54,
+past the window, where the recorded t is 3.59..3.94, inside it). Off the
+grid box the query writes no record and returns `(x, 0, z)`
+(`surface::solve`'s gate); record N+1's copy of the record is then stale.
+
+**Water entry and bounce** (`0x4d8661..0x4d8946`). `hgt = bone.y - solved.y`
+(2 in zones 1 and 8, and 7 for code `0xd`; the warm byte is cleared
+there), `dd = bone.y - marker[0x30].y`. The test needs `pelvis_in_air`
+set and `tv.y < 0`, then (`hgt < 0`, `n.y > 0`, `n · tv < 0`, zone not 1)
+or `dd < 0`. When it holds:
+- **bounce** if `dd > 0`, zone 7 and `|tv|² > 0.5`: `tv -= 1.5 (n · tv) n`,
+  `tp :=` the solved point (all three components); `pelvis_in_air` stays
+  set; the sound `FUN_005b41b0`;
+- else **entry**: `wipe_clip_2 == -1`: floor := `tp.y`, play `wipe_clip_4`,
+  phase 4; else play `wipe_clip_2`, phase 3; the splash `FUN_005b4220`;
+  `pelvis_in_air` := 0; `FUN_004d7ca0` (sounds; for codes `0xd..0x12` it
+  steps the rider generator `*(0x6ed9b8)` once, `x * 0x41c64e6d +
+  0x3039`, to pick a sound; ported on the word a session holds,
+  `tube::hold_generator`); and the solved y := marker `0x30`'s y when
+  `hgt > 0`.
+
+Measured: the bounce is recorded once (query_wavehouse_2 record 751, code
+`0xc`, zone 7, `tv.y` -3.16 -> +9.36); the flight's bounce (section 3.2)
+never. With the bone unknown (a blend whose fading clip a single step does
+not have) record N+1 decides the branch (ORACLE-FED `pelvis_bone`: the
+entry clears `pelvis_in_air`, the bounce keeps it and changes `tv`) and,
+with a controller, which side of the water the bone was on (record N+1's
+`tp.y` less this step's lift is marker `0x30`'s y or the solved y). The
+rider node does not stand in for the bone: on the 4 entries of clip `0x158`
+in plan8_camera_seb the node is above the water and the diving pelvis below
+it, and the node's side put the point on marker `0x30`, 0.48..0.73 low.
+
+**Without `wave2`** (the query read from record N+1, `pelvis_query`): off
+the grid box the solved point is the gate's `(x, 0, z)`, computed, not
+record N+1's stale record copy. coverage_sebastian_2's trials put the
+pelvis point there: 2971 of its 6000 `0x54` pairs were off by more than 1
+(p95 332) because the step read the stale record; now 6 are off by more
+than 0.02: 5 entries at 0.050, where marker `0x30` rebuilt from the setup
+(no `wave2`) sits 0.05 below the game's, and record 19635 at 2.72, a
+point 0.1 inside the grid's `z` edge whose recorded `z` jumps 2.7 in one
+step (not explained).
 
 **J skips** (phases 4 and 5): a J press (edge of `0xcd`) calls
 `FUN_004b04f0` early.
@@ -791,7 +877,30 @@ section 1); the engine's ORACLE-FED `flight_orientation` is no longer needed
 for it.
 
 At the end, `FUN_004b4d60` sets **the rider node's translation** to `tp`.
-Measured: the node translation equals `pelvis_point` exactly while wiped.
+Measured: the node translation equals `pelvis_point` exactly while wiped,
+except while a clip whose root node translates plays.
+
+**The root motion.** The recorded rider node carries, on top of what the
+player update set, `R (root(t1) - root(t0))`: the channel-0 clip's root
+node position at the pose time after the world update's advance (`t1`)
+less that before it (`t0`, 0 for a clip set this frame), turned by the
+node's rows `R`; the blend does not scale it. The next frame's player
+update overwrites the node again, so it lasts one record. Measured: clip
+`0x15a` (water entry of codes `0xd`/`0xe`): `-0.31 r1` on the first two
+phase-3 records of each of the 4 entries in plan8_camera_seb (to 1e-4;
+`root(1/60) = -0.31`, `root(2/60) = -0.62` after), and on every `0x15a`
+entry of the other recordings (0.310 off without it); clip `0x161` (phase
+1) and `0x162` (phase 2) of code `0xb` in takeoff_sebastian_1, 0.0155 a
+frame. Where the world update applies it is not read (*inference*: the
+controller's advance `0x40bd20`). Without a `timers` region the second
+frame's controller is not known and the 0.31 stays on it.
+
+Chained (play, no record N+1) from the code-`0xb` crash of
+takeoff_sebastian_1: the capture comes on the recorded frame and the
+respawn within 5; the phase-1 node follows the session's own board, which
+drifts from the recorded body (0.38 after 34 frames, from 7e-4 on the
+first chained step; single steps are exact): the wiped ride's general
+path, not the wipe arms (not chased here).
 
 Measured, against record N+1, single steps over every pair of each phase in
 query_sebastian_1:
@@ -1011,7 +1120,7 @@ These are in addition to RIDER_STEP.md section 4.
 | level table `+0x84`, `+0x88` | `0x6e9994` | `0x4e` vs `0x4c`, tube normal thresholds | per level |
 | session clock / limit / flag | `0x71c07c`, `0x71c080`, `0x71c084` | wave restart, crash penalty | not in the snapshot |
 | wave index / count | `0x952a2c`, `0x952a28` | wave restart | `rw_wave` in the snapshot; count not |
-| `FUN_004d7430` | | pelvis `y` offset in phases 4/5 | not read |
+| `FUN_004d7430` | | pelvis `y` offset in phases 3/4/5, the phase-1 node's lift | read (WIPEBODY.md 3.2); without a `timers` region record N+1's pelvis height over this step's solved height (ORACLE-FED `anim_offset`) |
 | `FUN_004d5bc0` | | orientation settle | ported for the rider node (section 3.5); the flight's body settle is the oracle |
 | two-player offsets | `FUN_004db4b0`, marker `0x34` | respawn | single player only here |
 
@@ -1443,7 +1552,15 @@ over two frames, single step.
 - **The crash test's code `0xe` without a launch** at query_wavehouse_1
   k = 2164: momentum off by 6.3e-2 in the crash frame. The prologue's
   crashes without a launch are exact.
-- **The bounce** in the flight: its normal `Vn` is not recorded.
+- **The bounce** in the flight: ported with the ported query's normal;
+  never recorded (no frame of any recording takes it). Without `wave2`
+  its normal `Vn` is not recorded and the bounce is noted unported.
+- **The row window** of the pelvis query: read and measured (section 3.5),
+  not ported: `surface::Request` has no interval. 3 of 606 recorded
+  windowed queries need it.
+- **The root motion** (section 3.5) and the phase-1 node are computed
+  (`limits::take_rider_node`) but the step's `RiderState::pos` does not
+  take them yet (`ride.rs` `finish`).
 - **The J skip** (phases 4/5) is not modelled. No respawn in the takeoff
   files came before its clip finished.
 - **The momentum in the respawn record.** It is one mode-4 step after the

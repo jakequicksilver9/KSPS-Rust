@@ -35,6 +35,9 @@ use super::step::{Family, Handler};
 use super::surface::{self, Request, WarmStart};
 
 thread_local! {
+    /// The rider node the wipe-out arms computed in the last step on this
+    /// thread (read back by [`take_rider_node`]).
+    static LAST_RIDER_NODE: std::cell::Cell<Option<(V, [V; 3])>> = const { std::cell::Cell::new(None) };
     /// The ratio the last `0x47` board update used (read back by
     /// [`take_duck_ratio`]).
     static LAST_RATIO: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
@@ -54,6 +57,18 @@ pub fn hold_duck_ratio(r: Option<f32>) {
     if r.is_none() {
         PLAY_TABLE.with(|c| c.set(None));
     }
+}
+
+/// The rider node (translation, rows) the last step on this thread set
+/// while wiped, as the snapshot records it: the pelvis point plus the
+/// root motion ([`Sim::root_motion`]), or in phase 1 `FUN_004c8f40`'s node.
+/// `None` when no wiped step ran since the last call (or phase 1 had no
+/// controller), then reset.
+///
+/// The step's own `RiderState::pos` does not carry it yet: `ride.rs`
+/// `finish` takes the pelvis point (and in phase 1 record N's node).
+pub fn take_rider_node() -> Option<(V, [V; 3])> {
+    LAST_RIDER_NODE.with(|c| c.take())
 }
 
 /// The `0x47` ratio the last step on this thread computed (`None` when
@@ -124,6 +139,10 @@ pub(super) mod q {
     pub const OK3: usize = 0xcfa;
     /// Byte `P+0x15b0`.
     pub const P15B0: usize = 0x15b0;
+    /// `P+0x15e0`: the board node's world y as `FUN_004c8f40` last read it.
+    pub const P15E0: usize = 0x15e0;
+    /// `P+0x15e4`: its accumulated change, decaying (`FUN_004c8f40`).
+    pub const P15E4: usize = 0x15e4;
     /// The pelvis query's record (a copy of `M+0x338` made at the crash).
     pub const RECORD_COPY: usize = 0x15f4;
     pub const RECORD_LEN: usize = 0x21c;
@@ -183,6 +202,9 @@ const PELVIS_DRAG: f32 = 2.5;
 const LEAST_NORMAL: f32 = 0.3;
 /// `0x62f8b0`: the bounce.
 const BOUNCE: f32 = 1.5;
+/// The byte `0x669f20` (1 in the image; .data, not recorded): with
+/// `P+0x15b0` clear, `FUN_004c8f40` clears `P+0x15e4` first.
+const WIPE_15E4_CLEAR: bool = true;
 /// `0x633624`: the duck dive's stick threshold.
 const DUCK_STICK: f32 = 0.85;
 /// `P+0x1827`: a trick request is pending (FACETRICK.md 2).
@@ -771,6 +793,13 @@ impl Sim<'_> {
         self.world.setup.expect("ride_step needs a setup")
     }
 
+    /// `surface::solve`'s gate: the point is strictly inside the grid box.
+    fn on_grid(&self, at: V) -> bool {
+        let s = self.setup();
+        let inside = |v: f32, lo: f32, hi: f32| v < hi && v > lo;
+        inside(at[0], s.xlo, s.xhi) && inside(at[2], s.zlo, s.zhi)
+    }
+
     fn flip(&self) -> bool {
         wave_word(&self.world.wave.raw, W_FLIP) & 0xff != 0
     }
@@ -1125,14 +1154,22 @@ impl Sim<'_> {
         let w = rv(&self.pl, p::WATER_VELOCITY);
         wv(&mut self.pl, q::WIPE_WATER, w);
         // The pelvis point: the bone (`0x4d6c55`).
-        let tp = match (self.pelvis_bone(), self.oracle()) {
+        let tp = self.bone_point();
+        wv(&mut self.pl, q::PELVIS_POINT, tp);
+    }
+
+    /// The pelvis bone's world position for the crash (`0x4d6c55`) and the
+    /// phase-1 capture (`0x4d6bd2`): posed, else record N+1's pelvis point.
+    fn bone_point(&mut self) -> V {
+        match (self.pelvis_bone(), self.oracle()) {
             (Some(bone), _) => bone,
             (None, Some(o)) => {
                 note("oracle:pelvis_bone");
                 // A crash in the board update does not run the pelvis this
                 // frame, so record N+1 holds the bone position itself; after
-                // a prologue crash it holds it moved by one step.
-                // `pelvis` takes the step back off when it runs.
+                // a prologue crash (or the phase-1 capture, in the mode-3
+                // handler) it holds it moved by one step. `pelvis` takes the
+                // step back off when it runs.
                 let otp = rv(&o.raw_player, q::PELVIS_POINT); // ORACLE-FED: pelvis_bone
                 self.bone_oracle = true;
                 otp
@@ -1141,8 +1178,7 @@ impl Sim<'_> {
                 note("unported:pelvis bone (no pose; the rider node stands in)");
                 self.now_node
             }
-        };
-        wv(&mut self.pl, q::PELVIS_POINT, tp);
+        }
     }
 
     /// `FUN_004b07c0`: the launch (LIMITS.md 3.1). False, with nothing
@@ -1220,8 +1256,26 @@ impl Sim<'_> {
         let tp_y = self.f(q::PELVIS_POINT + 4);
         if clip == self.wipe_clip(0) {
             if phase == 1 {
-                // The phase-1 capture (code 0xb only) and its launch.
-                note("unported:wipe phase-1 capture");
+                // The phase-1 capture (`0x4d6bb0..0x4d6c8f`, code 0xb
+                // only): the wipe zone, water velocity and normal from the
+                // main query's outputs, the pelvis point from the bone,
+                // then the launch FUN_004b07c0. The pelvis velocity is the
+                // crash's (FUN_004d8db0).
+                let zone = self.zone();
+                wu(&mut self.pl, q::WIPE_ZONE, zone);
+                let w = rv(&self.pl, p::WATER_VELOCITY);
+                wv(&mut self.pl, q::WIPE_WATER, w);
+                let n = rv(&self.pl, p::NORMAL);
+                wv(&mut self.pl, q::WIPE_NORMAL, n);
+                let tp = self.bone_point();
+                wv(&mut self.pl, q::PELVIS_POINT, tp);
+                let code = self.u(q::WIPE_CODE);
+                match self.crash_row(code) {
+                    Some(row) => {
+                        self.launch(&row);
+                    }
+                    None => note("unported:crash table (no executable in the install)"),
+                }
             }
             let c = self.wipe_clip(1);
             self.play(c, CLIP_BLEND, true);
@@ -1416,6 +1470,7 @@ impl Sim<'_> {
                 let bounce = dd > 0.0 && zone == 7 && dot(mo, mo) > 0.5;
                 match (bounce, vn) {
                     (true, Some(n)) => {
+                        note("check:flight bounce");
                         mo = sub(mo, mul(n, BOUNCE * dot(n, mo)));
                         new_pos = solved;
                     }
@@ -1631,8 +1686,10 @@ impl Sim<'_> {
     /// left; a blend's hold does not count) and has a positive `+0x6c`:
     /// `+0x6c` plus the clip's root node y at the controller's time
     /// (`FUN_0040c910`, `0x4d74e7`; WIPEBODY.md 3.2), else 0. Only channel 0
-    /// is recorded.
-    fn anim_offset(&self) -> f32 {
+    /// is recorded. Without a controller it is read from record N+1 as its
+    /// pelvis height over `solved_y`, this step's solved height (`None`:
+    /// 0).
+    fn anim_offset(&self, solved_y: Option<f32>) -> f32 {
         // The controller this step carries: record N's, or the one a clip
         // set in this step built.
         if let Some(t) = self.track {
@@ -1645,8 +1702,13 @@ impl Sim<'_> {
         if let Some(o) = self.oracle() {
             note("oracle:anim_offset");
             let op = &o.raw_player;
+            // The solved height, not record N+1's copy of the query
+            // record: off the grid the query leaves the record alone.
+            let Some(y) = solved_y else {
+                return 0.0;
+            };
             // ORACLE-FED: anim_offset (no `timers` region)
-            return rf(op, q::PELVIS_POINT + 4) - record_point(op, q::RECORD_COPY)[1];
+            return rf(op, q::PELVIS_POINT + 4) - y;
         }
         0.0
     }
@@ -1656,6 +1718,76 @@ impl Sim<'_> {
     fn clip_root_y(&self, id: u16, t: f32) -> f32 {
         let s = self.world.setup.and_then(|s| s.clip_pelvis.as_ref());
         s.and_then(|m| m.get(&id)?.root_y_at(t)).unwrap_or(0.0)
+    }
+
+    /// `FUN_004c8f40` (wipe phase 1, `0x4d85dc`; also the riding frames'
+    /// `FUN_004d7500`): the rider node from the board node. The board node's
+    /// world y goes to `P+0x15e0`; its change accumulates in `P+0x15e4`,
+    /// which decays by `h/2` (`0x62e3b4`), drops to 0 under 0.01
+    /// (`0x62e2cc`) and is clamped to 0.1 (`0x669f64`); it is cleared first
+    /// when `P+0x15b0` is 0 and the byte `0x669f20` is set (1 in the image;
+    /// the mode-3 handler clears `0x15b0` every frame). Then the rider node
+    /// := the matrix `0x6e6668` with translation `(0, FUN_004d7430(), 0)`,
+    /// times the board node's world matrix (`FUN_00599f50`, `0x4c90be`):
+    /// rows `[-z, y, x]` of the board and translation `board + lift * y`.
+    /// That is the riding node of `ride.rs` (its FITTED `RIDER_NODE_UP` is
+    /// the riding clips' `+0x6c`), with the lift computed.
+    ///
+    /// Returns the node as the snapshot records it (with
+    /// [`Sim::root_motion`]), or `None` without a controller (no `timers`
+    /// region and no clip set in this step: the lift is not known).
+    pub(super) fn board_to_rider_node(&mut self) -> Option<(V, [V; 3])> {
+        let h = self.h;
+        if rb(&self.pl, q::P15B0) == 0 && WIPE_15E4_CLEAR {
+            self.set_f(q::P15E4, 0.0);
+        }
+        self.node_from_body();
+        let y = self.node_t[1];
+        let mut e = y - self.f(q::P15E0) + self.f(q::P15E4);
+        self.set_f(q::P15E0, y);
+        if e.abs() < 0.01 {
+            e = 0.0;
+        } else if e > 0.0 {
+            e -= h * 0.5;
+        } else {
+            e += h * 0.5;
+        }
+        self.set_f(q::P15E4, e.clamp(-0.1, 0.1));
+        self.track?;
+        let lift = self.anim_offset(None);
+        let r = self.node_rows;
+        let rows = [mul(r[2], -1.0), r[1], r[0]];
+        let t = add(self.node_t, mul(r[1], lift));
+        Some((add(t, self.root_motion(rows)), rows))
+    }
+
+    /// The root motion the recorded rider node carries: for a clip whose
+    /// root node translates, the node holds `R (root(t1) - root(t0))`
+    /// beyond what the player update set, with `t0`, `t1` the channel-0
+    /// pose times before and after the world update's advance and `R` the
+    /// node's rows. Measured: clip `0x15a`'s water entry (plan8_camera_seb,
+    /// 4 wipe-outs, 2 frames each: `-0.31 r1` to 1e-4) and clip `0x161` in
+    /// wipe phase 1 (takeoff_sebastian_1). The pose blend does not scale
+    /// it. Zero for a root at the identity, or without a controller.
+    pub(super) fn root_motion(&self, rows: [V; 3]) -> V {
+        let Some(t0) = self.track else {
+            return [0.0; 3];
+        };
+        let mut t1 = t0;
+        t1.advance(self.h);
+        let id = self.clip() as u16;
+        let s = self.world.setup.and_then(|s| s.clip_pelvis.as_ref());
+        let Some(pose) = s.and_then(|m| m.get(&id)) else {
+            return [0.0; 3];
+        };
+        let at = |t: &Track| pose.root_y_at(pose_time(t.time, t.end, t.flags & 4 != 0));
+        let (Some(a), Some(b)) = (at(&t0), at(&t1)) else {
+            return [0.0; 3];
+        };
+        // The root's y only: `ClipPose` exposes no other component (x and
+        // z are taken as still). Measured enough: the node to 2e-6 on the
+        // recorded root-moving clips (LIMITS.md 3.5).
+        mul(rows[1], b - a)
     }
 
     /// `FUN_004d7f70`: the pelvis point, the rider node's translation while
@@ -1676,7 +1808,10 @@ impl Sim<'_> {
                 tp = add(tp, mul(tv, h));
             }
             1 => {
-                note("unported:wipe phase 1 (FUN_004c8f40)");
+                let node = self.board_to_rider_node();
+                LAST_RIDER_NODE.with(|c| c.set(node));
+                // The step's output keeps record N's node until `finish`
+                // can take this one (see `take_rider_node`).
                 self.node_kept = true;
                 return;
             }
@@ -1741,6 +1876,19 @@ impl Sim<'_> {
                 }
                 (s.point, s.hit.normal, s.hit.zone, s.hit.water_velocity)
             }
+            Source::Oracle(o) if !self.on_grid(tp) => {
+                // The solve's gate (`surface::solve`): off the grid the
+                // query writes no record, so record N+1's copy is stale;
+                // the point is `(x, 0, z)`. Only the solved point is taken
+                // from the gate: the normal, zone and water velocity the
+                // query writes into the player are still record N+1's.
+                note("oracle:pelvis_query");
+                let op = &o.raw_player;
+                let n = rv(op, q::WIPE_NORMAL); // ORACLE-FED: pelvis_query
+                let z = ru(op, q::WIPE_ZONE); // ORACLE-FED: pelvis_query
+                let w = rv(op, q::WIPE_WATER); // ORACLE-FED: pelvis_query
+                ([tp[0], 0.0, tp[2]], n, z, w)
+            }
             Source::Oracle(o) => {
                 note("oracle:pelvis_query");
                 let op = &o.raw_player;
@@ -1774,6 +1922,13 @@ impl Sim<'_> {
         if rb(&self.pl, q::PELVIS_IN_AIR) != 0 && tv[1] < 0.0 {
             let n = normal;
             let computed = (hgt < 0.0 && n[1] > 0.0 && dot(n, tv) < 0.0 && zone != 1) || dd < 0.0;
+            let bounce_test = dd > 0.0 && zone == 7 && dot(tv, tv) > 0.5;
+            // With the bone unknown, record N+1 shows which branch the test
+            // took: the entry clears `pelvis_in_air`; the bounce (zone 7,
+            // the bone above marker 0x30) keeps it and reflects the
+            // velocity, which otherwise comes out of this step unchanged
+            // (to 9e-7).
+            let mut bounce = bounce_test;
             let enter = match (bone, self.oracle()) {
                 (Some(_), o) => {
                     // Scored against record N+1 (not read by the step).
@@ -1790,7 +1945,11 @@ impl Sim<'_> {
                 }
                 (None, Some(o)) => {
                     note("oracle:pelvis_bone");
-                    rb(&o.raw_player, q::PELVIS_IN_AIR) == 0 // ORACLE-FED: pelvis_bone
+                    let in_air = rb(&o.raw_player, q::PELVIS_IN_AIR) != 0; // ORACLE-FED: pelvis_bone
+                    let otv = rv(&o.raw_player, q::PELVIS_VELOCITY); // ORACLE-FED: pelvis_bone
+                    let d = sub(otv, tv);
+                    bounce = in_air && dot(d, d) > 1e-6;
+                    !in_air || bounce
                 }
                 (None, None) => {
                     note("unported:pelvis bone (no pose; the rider node stands in)");
@@ -1798,8 +1957,9 @@ impl Sim<'_> {
                 }
             };
             if enter {
-                if dd > 0.0 && zone == 7 && dot(tv, tv) > 0.5 {
+                if bounce {
                     // The bounce.
+                    note("check:pelvis bounce");
                     tv = sub(tv, mul(n, BOUNCE * dot(n, tv)));
                     tp = block;
                     wv(&mut self.pl, q::PELVIS_VELOCITY, tv);
@@ -1815,7 +1975,37 @@ impl Sim<'_> {
                         self.set_u(q::WIPE_PHASE, 3);
                     }
                     wb(&mut self.pl, q::PELVIS_IN_AIR, 0);
-                    if hgt > 0.0 {
+                    // FUN_004d7ca0 (`0x4d891a`): the entry's sounds. For
+                    // codes 0xd..0x12 it draws once from the rider
+                    // generator `*(0x6ed9b8)` (`0x4d7dc7`) to pick one; the
+                    // draw moves the word the tube's balance kick reads.
+                    if (0xd..=0x12).contains(&self.u(q::WIPE_CODE)) {
+                        if let Some(x) = super::tube::take_generator() {
+                            let x = x.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
+                            super::tube::hold_generator(Some(x));
+                        }
+                    }
+                    // `0x4d8925`: above the water, the point goes to marker
+                    // 0x30's height. `hgt` is the bone's height over the
+                    // solved point; with the bone unknown the rider node
+                    // stood in for it, which is not the bone's side of the
+                    // water (plan8_camera_seb: the node is above, the
+                    // diving pelvis below, on all 4 entries of clip 0x158).
+                    let above = match (bone, self.oracle()) {
+                        (None, Some(o)) if self.track.is_some() => {
+                            // The side record N+1's point shows, less the
+                            // lift this step computes for the new clip.
+                            let lift = self.anim_offset(None);
+                            let oy = rf(&o.raw_player, q::PELVIS_POINT + 4) - lift; // ORACLE-FED: pelvis_bone
+                            (oy - m30[1]).abs() < (oy - block[1]).abs()
+                        }
+                        // Without a controller the lift is read from record
+                        // N+1 against the solved point (`anim_offset`),
+                        // which takes in the marker's height too.
+                        (None, Some(_)) => false,
+                        _ => hgt > 0.0,
+                    };
+                    if above {
                         block[1] = m30[1];
                     }
                 }
@@ -1829,7 +2019,7 @@ impl Sim<'_> {
             tp[1] = block[1];
         }
         if phase == 3 || ph45 {
-            tp[1] += self.anim_offset();
+            tp[1] += self.anim_offset(Some(block[1]));
         }
         // `0x4d8a28`: the rider node's rows settle, toward the world up in
         // phases 4 and 5 (or with `P+0x462` set), else toward the normal.
@@ -1851,6 +2041,10 @@ impl Sim<'_> {
             }
         }
         wv(&mut self.pl, q::PELVIS_POINT, tp);
+        // `FUN_004b4d60` (`0x4d8ad1`): the rider node at the point; the
+        // world update then adds the clip's root motion.
+        let node = (add(tp, self.root_motion(rows)), rows);
+        LAST_RIDER_NODE.with(|c| c.set(Some(node)));
     }
 }
 
@@ -2147,6 +2341,195 @@ mod tests {
             .unwrap();
         let setup = setups.get(&w[1]);
         assert_eq!(score_step(&w[0], &w[1], Some(setup), step).state, 0x54);
+    }
+
+    fn phase(f: &Frame) -> u32 {
+        ru(&f.rider.raw_player, q::WIPE_PHASE)
+    }
+
+    /// LIMITS.md 3.5 phase 1 and 3.4 the capture (takeoff_sebastian_1, the
+    /// one code-0xb wipe-out recorded with a `timers` region), one step from
+    /// record N: `FUN_004c8f40`'s rider node with the root motion
+    /// ([`take_rider_node`]) and `P+0x15e0`/`0x15e4`; the capture frame's
+    /// pelvis point and launch.
+    #[test]
+    fn wipe_phase1_node_and_capture() {
+        let Some((mut setups, v)) = load("takeoff_sebastian_1.snap") else {
+            return;
+        };
+        let (mut n1, mut caps) = (0, 0);
+        for i in 1..v.len() {
+            let (a, b) = (&v[i - 1], &v[i]);
+            if a.rider.state != 0x54 || phase(a) != 1 || !consecutive(a, b) {
+                continue;
+            }
+            let setup = setups.get(b).clone();
+            let _ = take_rider_node();
+            let pred = predict(&setup, a, b, true);
+            let node = take_rider_node().expect("a wiped step sets the node");
+            assert!(dist(node.0, b.rider.pos) < 1e-4, "record {i}: {node:?} vs {:?}", b.rider.pos);
+            for r in 0..3 {
+                assert!(dist(node.1[r], b.rider.rot[r]) < 1e-4, "record {i} row {r}");
+            }
+            if phase(b) == 1 {
+                n1 += 1;
+                for o in [q::P15E0, q::P15E4] {
+                    let (x, y) = (rf(&pred.raw_player, o), rf(&b.rider.raw_player, o));
+                    assert!((x - y).abs() < 1e-5, "record {i} {o:#x}: {x} vs {y}");
+                }
+            } else {
+                // The capture: phase 2, the launch.
+                caps += 1;
+                assert_eq!(phase(b), 2);
+                let pp = rv(&pred.raw_player, q::PELVIS_POINT);
+                assert!(dist(pp, rv(&b.rider.raw_player, q::PELVIS_POINT)) < 1e-4, "record {i}");
+                assert_eq!(ru(&pred.raw_player, p::STEER_MODE), 8);
+                assert!(close(pred.momentum, b.rider.momentum, 1e-3), "record {i}");
+            }
+        }
+        assert!(n1 >= 30 && caps == 1, "{n1} phase-1 steps, {caps} captures");
+    }
+
+    /// LIMITS.md 3.5, the root motion and the water entry with the bone
+    /// unknown (takeoff_trestles_1: entries of clip 0x15a, the crash blend
+    /// over a riding clip a single step does not have): every `0x54` step
+    /// gives the recorded rider node to 1e-3. (plan8_camera_seb, outside
+    /// `snap/`, gives the same on its 1223 steps, 8 with root motion.)
+    #[test]
+    fn wipe_node_with_root_motion() {
+        let Some((mut setups, v)) = load("takeoff_trestles_1.snap") else {
+            return;
+        };
+        let (mut n, mut moved) = (0, 0);
+        for i in 1..v.len() {
+            let (a, b) = (&v[i - 1], &v[i]);
+            if a.rider.state != 0x54 || b.rider.state != 0x54 || !consecutive(a, b) {
+                continue;
+            }
+            let setup = setups.get(b).clone();
+            let _ = take_rider_node();
+            let pred = predict(&setup, a, b, true);
+            let node = take_rider_node().map_or(pred.pos, |n| n.0);
+            assert!(dist(node, b.rider.pos) < 1e-3, "record {i}: {node:?} vs {:?}", b.rider.pos);
+            n += 1;
+            if dist(b.rider.pos, rv(&b.rider.raw_player, q::PELVIS_POINT)) > 0.1 {
+                moved += 1;
+            }
+        }
+        assert!(n > 500 && moved >= 2, "{n} steps, {moved} with root motion");
+    }
+
+    /// LIMITS.md 3.5, the query off the grid and the bounce, with record
+    /// N+1 standing in for the query (no `wave2`) or the bone: the pelvis
+    /// point of every `0x54` step of coverage_sebastian_2 (its trials leave
+    /// the point outside the grid box) but one, and the one recorded
+    /// bounce (query_wavehouse_2 record 751).
+    #[test]
+    fn wipe_off_grid_and_bounce() {
+        let Some((mut setups, v)) = load("coverage_sebastian_2.snap") else {
+            return;
+        };
+        let (mut n, mut off) = (0, 0);
+        for i in 1..v.len() {
+            let (a, b) = (&v[i - 1], &v[i]);
+            if a.rider.state != 0x54 || b.rider.state != 0x54 || !consecutive(a, b) {
+                continue;
+            }
+            let setup = setups.get(b).clone();
+            let pred = predict(&setup, a, b, true);
+            n += 1;
+            if dist(pred.pos, b.rider.pos) > 0.02 {
+                off += 1;
+            }
+        }
+        // The 5 entries at 0.05 read marker 0x30 rebuilt from the setup (no
+        // `wave2`), 0.05 below the game's; one point at the grid's edge
+        // is not explained (LIMITS.md 3.5).
+        assert!(n > 5000 && off <= 6, "{off} of {n} off");
+        let Some((mut setups, v)) = load("query_wavehouse_2.snap") else {
+            return;
+        };
+        let (a, b) = (&v[750], &v[751]);
+        assert_eq!((a.rider.state, phase(a), rb(&b.rider.raw_player, q::PELVIS_IN_AIR)), (0x54, 0, 1));
+        let setup = setups.get(b).clone();
+        let pred = predict(&setup, a, b, true);
+        let (tv, real) = (rv(&pred.raw_player, q::PELVIS_VELOCITY), rv(&b.rider.raw_player, q::PELVIS_VELOCITY));
+        assert!(real[1] > 0.0 && dist(tv, real) < 1e-4, "{tv:?} vs {real:?}");
+        assert!(dist(pred.pos, b.rider.pos) < 1e-4);
+    }
+
+    /// Play (no record N+1) from the code-0xb crash of takeoff_sebastian_1:
+    /// phase 1 runs `FUN_004c8f40` on the session's own controller, the
+    /// capture launches on the recorded frame, and the node follows the
+    /// session's own board.
+    #[test]
+    fn wipe_phase1_free_run() {
+        let Some((mut setups, v)) = load("takeoff_sebastian_1.snap") else {
+            return;
+        };
+        let i = (1..v.len())
+            .find(|&i| v[i].rider.state == 0x54 && v[i - 1].rider.state != 0x54 && phase(&v[i]) == 1)
+            .expect("the code-0xb wipe-out");
+        let setup = setups.get(&v[i]).clone();
+        let mut timers = v[i].timers.clone();
+        let mut pred = v[i].rider.clone();
+        let (mut cap, mut real_cap, mut out, mut real_out) = (None, None, None, None);
+        let mut worst = 0.0f32;
+        for j in i + 1..v.len().min(i + 600) {
+            let (a, b) = (&v[j - 1], &v[j]);
+            if !(consecutive(a, b) || respawn_pair(a, b)) {
+                break;
+            }
+            let w = World {
+                setup: Some(&setup),
+                wave: &b.wave,
+                oracle: None,
+                prev_buttons: a.inputs.buttons,
+                prev_wave: Some(&a.wave),
+                timers: timers.as_deref(),
+            };
+            let h = if b.h > 0.0 { b.h } else { a.h };
+            let was1 = phase_of(&pred) == 1;
+            let (next, t) = crate::engine::step::step_with_timers(&pred, &b.inputs, h, &w);
+            let node = take_rider_node();
+            if was1 && phase(b) == 1 {
+                // The node follows the session's own board: the chained
+                // wiped ride drifts from the recorded body (0.38 after 34
+                // frames; single steps are exact), the node with it.
+                let node = node.expect("phase 1 with a controller");
+                let off = dist(node.0, b.rider.pos) - dist(next.body_pos, b.rider.body_pos);
+                worst = worst.max(off.abs());
+            }
+            pred = next;
+            timers = t;
+            if cap.is_none() && was1 && phase_of(&pred) == 2 {
+                cap = Some(j);
+            }
+            if real_cap.is_none() && phase(a) == 1 && phase(b) == 2 {
+                real_cap = Some(j);
+            }
+            if out.is_none() && pred.state == 4 {
+                out = Some(j as i64);
+            }
+            if real_out.is_none() && b.rider.state == 4 {
+                real_out = Some(j as i64);
+            }
+            if out.is_some() && real_out.is_some() {
+                break;
+            }
+        }
+        assert!(cap.is_some() && cap == real_cap, "{cap:?} vs {real_cap:?}");
+        assert!(worst < 0.005, "phase-1 node {worst}");
+        // The file keeps only the last 30 records of each wipe-out past a
+        // gap, so the run ends before the respawn; when both are reached
+        // they agree within 5 frames.
+        if let (Some(m), Some(r)) = (out, real_out) {
+            assert!((0..=5).contains(&(m - r)), "{m} vs {r}");
+        }
+    }
+
+    fn phase_of(r: &RiderState) -> u32 {
+        ru(&r.raw_player, q::WIPE_PHASE)
     }
 
     /// With the `timers` region and no record N+1 at all, the step leaves
@@ -2652,3 +3035,4 @@ mod tests {
         assert!(ORACLE_READS.iter().all(|r| all.contains(r)));
     }
 }
+
