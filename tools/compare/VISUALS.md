@@ -549,9 +549,9 @@ the formula. This account does not judge the viewer's current constants.
   - the ambient is lower and bluer;
   - TEANIGHT's key light is strong and orange (red saturates at ndl 0.42);
   - BELLSNIG's key light is blue-white.
-- **[I]** BELLSNIG's light matrix third column has y > 0. Either the light shines
-  from below or that SCN's matrix convention differs. The light-direction source
-  in the SCN loader was not traced.
+- BELLSNIG's light matrix third column has y > 0. That column is not the light
+  direction; 7.5 traces the real source, and BELLSNIG's light comes from 31°
+  above the horizon.
 
 ### 7.4 Game mode: the sun is scaled by the player's ambient
 
@@ -606,11 +606,80 @@ Net for the rider in game mode (`E = E_p = 1`, `A = A_p` at the same position):
   - The rider in the measurement is assumed to be Kelly Slater. NATHANFL fits
     equally well; TOMCARRO and BRUCEIRO fit worse.
 
+### 7.5 Where the directional light comes from
+
+The direction is the light matrix's second basis vector (its local Y axis), and
+the light shines from that side. The steps, all **[C]**:
+
+- **Parse.** The SCN `po` record's 12 floats `f[0..11]` fill a D3D row-vector
+  matrix column by column: `M[r][c] = f[4c+r]`. The loop is at
+  `0x51d6aa..0x51d708` in `FUN_0051cda0`. Rows 0..2 are then the images of the
+  local X, Y and Z axes, `row r = (f[r], f[4+r], f[8+r])`. The translation is
+  row 3, `(f[3], f[7], f[11])`. The viewer's `transform_of` (level.rs) builds
+  the same matrix, so the viewer's world axes are the game's axes and no
+  conversion is needed. The left-handed mirror is applied only to the finished
+  picture (mirror.rs).
+- **World matrix.** `FUN_00524370` copies that matrix into the light entity's
+  local matrix `+0x0c` at `0x5243c7`. `FUN_00406490` copies local to world
+  (`+0x4c`), or multiplies it by the parent's world when the entity has a
+  parent (`+0x64`). No SCN on the 25 beach stashes gives a light `lookat`
+  (`lightdir.py` reads all of them). **[I]** The SCN root has no rotation, so
+  world = `po`. The same matrix's row 3 is what a point light uses as its
+  position (`FUN_00526c90`, `+0x30..+0x38`).
+- **Queue.** `FUN_00526c90` at `0x527496..0x5274d9` loads world row 1
+  (`+0x10, +0x14, +0x18`), negates all three (`FCHS` ×3) and passes
+  `D = -row1` to `FUN_005fd980`, which stores it with w = 0. Only the lights
+  of the first light group (`[ebp+0xec]`) are queued as directional.
+- **Upload.** In `FUN_005f8cd0` at `0x5f8d50..0x5f8dc4`, D is transformed as a
+  row vector (`D3DX` slot 2, default `0x5c7ecd`: `out_j = Σ_i v_i·M[i][j]`) by
+  the draw's matrix block `+0x40`. `FUN_005fd490` fills that slot at `0x5fd6c7`
+  with the inverse of the block's `+0x00` world matrix (slot 18, called as
+  `(out, NULL, m)`). D is then normalised and uploaded with no clamp. The
+  fixed-function fallback puts the untransformed world D in
+  `D3DLIGHT8.Direction`.
+- **No special case.** Nothing tests the sign of any component. A light whose
+  Y axis points down simply lights from below.
+
+So, in the shader (`dp3 c[Ldir], -n̂`) and in world space:
+
+    T   = (f[1], f[5], f[9])                  unit vector toward the light
+    D   = -T                                  direction the light travels
+    ndl = max(n_world · T, 0)
+
+- **[I]** This assumes the skinned normal is in the same object space that
+  `W⁻¹` maps into. Every light matrix has |row 1| = 1.00, so the normalise
+  changes nothing.
+- In the viewer's `RiderLight` terms ("the direction it travels"):
+  `l = -(transform[1], transform[5], transform[9])`.
+- The earlier guess `(-c.x, c.y, -c.z)` with `c = (f[2], f[6], f[10])` is
+  wrong in general. It points toward `(c.x, -c.y, c.z)`, which is within 16°
+  of T only at SEBASTIA (10.0°), PIPELINE, MAVERICK/MAVBIG, TRESTLES and TEAEVE.
+  Elsewhere it is 27°–150° off; BELLSNIG is 150° off and TEANIGHT 132° off.
+  That is why it fit Sebastian and failed at night.
+
+Measured with `lightdir.py` (static, all 25 stashes):
+
+| beach | elevation of T | elevation of the guess |
+| --- | --- | --- |
+| SEBASTIA | 50.0° | 40.0° |
+| BELLSNIG | 30.9° | −57.7° |
+| TEANIGHT | **−21.1°** | 68.9° |
+
+- **TEANIGHT is the only beach whose T is below the horizon.** Its key light
+  is the strong orange one, so the rider's downward- and −z-facing surfaces
+  are the lit ones. This is a prediction from the code and has not been
+  checked against a recording.
+- Bells Night target (`ridertint.py BELLSNIG KELLYSLA 132 99 72`, 7.4 model):
+  the real skin needs a mean ndl of 0.60/0.55/0.47 per channel. At the
+  FITTED common 0.540 the model gives (124, 98, 78). That is a lit-from-above
+  value, the same order as Sebastian's 0.647. With the guess the light came
+  from below, which explains the viewer's dark (87, 65, 40).
+
 ---
 
 ## Headline figures: provenance
 
-All figures are static except the 7.4 check, which takes one recording-derived
+All figures are static except the 7.4 and 7.5 ridertint checks, each taking one recording-derived
 mean (skin RGB, frame N only). No input comes from N+1.
 
 | figure | inputs from N | inputs from N+1 | reproduced by |
@@ -626,6 +695,8 @@ mean (skin RGB, frame N only). No input comes from N+1.
 | Rider lighting `min(tex·min(A+S·ndl, 2), 1)`; ×0.5 VS output and mul_x2 PS | none (binary) | none | shader text `0x69d3d4..0x69de90`, `0x69c7ac`; `disx.py 0x600ce0 120 --noret` |
 | Per-beach A 0.41–1.00, S 0.38–4.45, shadow:lit 0.21–0.66 | none (stash) | none | `lighting.py` |
 | Game-mode sun ×(E_p⊙A_p) (7.4); SEBASTIA per-channel mean ndl 0.63/0.66/0.65 vs 7.1's 0.29/0.41/0.48 | binary, stash, skin mean (175,126,78) from a real recording | none | `disx.py 0x5271ab 200 --noret`; `ridertint.py SEBASTIA KELLYSLA 175 126 78` |
+| Light direction T = row 1 of the `po` matrix, D = −T, no special case (7.5); guess off by 10.0° at SEBASTIA, 150.1° at BELLSNIG | none (binary, stash) | none | `disx.py 0x527496 20`, `disx.py 0x5f8d50 40`, `lightdir.py` |
+| BELLSNIG mean ndl 0.60/0.55/0.47 (7.5) | stash, skin mean (132,99,72) from a real recording | none | `ridertint.py BELLSNIG KELLYSLA 132 99 72` |
 
-The common ndl 0.647 in 7.4 is FITTED (one scalar). Otherwise no constant in this
+The common ndl 0.647 in 7.4 and 0.540 in 7.5 are FITTED (one scalar each). Otherwise no constant in this
 account is FITTED, and no check is ORACLE-FED.
