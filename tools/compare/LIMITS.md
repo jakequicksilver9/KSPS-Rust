@@ -795,7 +795,8 @@ Measured, single steps with the ported solve on every `wave2` recording:
 606 windowed queries; 601 give record N+1's record point with the whole
 interval (to 2.1e-4), 3 do not (query_trestles_1 records 4048 and 6380,
 query_wavehouse_1 record 3999: the unwindowed solve stops at t 5.51..5.54,
-past the window, where the recorded t is 3.59..3.94, inside it). Off the
+past the window, where the recorded t is 3.59..3.94, inside it); with the
+window (ported, `surface::solve_in`) all three match. Off the
 grid box the query writes no record and returns `(x, 0, z)`
 (`surface::solve`'s gate); record N+1's copy of the record is then stale.
 
@@ -1555,12 +1556,14 @@ over two frames, single step.
 - **The bounce** in the flight: ported with the ported query's normal;
   never recorded (no frame of any recording takes it). Without `wave2`
   its normal `Vn` is not recorded and the bounce is noted unported.
-- **The row window** of the pelvis query: read and measured (section 3.5),
-  not ported: `surface::Request` has no interval. 3 of 606 recorded
-  windowed queries need it.
-- **The root motion** (section 3.5) and the phase-1 node are computed
-  (`limits::take_rider_node`) but the step's `RiderState::pos` does not
-  take them yet (`ride.rs` `finish`).
+- **The row window** of the pelvis query: ported (`surface::solve_in`,
+  the marker rows as the static `[1, 5.5]`); every windowed query of
+  query_trestles_1 and query_wavehouse_1 gives record N+1's record point,
+  the 3 the whole interval missed included.
+- **The root motion** (section 3.5) and the phase-1 node are the step's
+  rider node (`Sim::rider_node`, taken first by `ride.rs` `finish`). Only
+  the root's y is carried (the clip pose gives no x/z root); every recorded
+  root motion is along the root's y (`r1`).
 - **The J skip** (phases 4/5) is not modelled. No respawn in the takeoff
   files came before its clip finished.
 - **The momentum in the respawn record.** It is one mode-4 step after the

@@ -531,6 +531,9 @@ pub(super) struct Sim<'a> {
     /// The board update returned before the node mirror (a crash with a
     /// launch): the rider node keeps record N's transform.
     pub(super) node_kept: bool,
+    /// The rider node (translation, rows) a family computed itself (the
+    /// wipe-out's `FUN_004c8f40` and pelvis node with the root motion).
+    pub(super) rider_node: Option<(V, [V; 3])>,
     /// The pelvis point ran (`FUN_004d7f70`) and set the rider node.
     pub(super) pelvis_ran: bool,
     /// A clip was started this frame on channel 0 (its controller is fresh).
@@ -645,6 +648,7 @@ impl<'a> Sim<'a> {
                 .get(0x210..0x212)
                 .map_or(u16::MAX, |s| u16::from_le_bytes([s[0], s[1]])),
             node_kept: false,
+            rider_node: None,
             pelvis_ran: false,
             clip_set: false,
             crashed_now: false,
@@ -2269,6 +2273,8 @@ impl Sim<'_> {
             // The board update returned before the node mirror (a launch),
             // or the pelvis point left the node alone (phase 1).
             (now.pos, now.rot)
+        } else if let Some(n) = self.rider_node {
+            n
         } else if self.pelvis_ran {
             // The pelvis point is the rider node's translation; its rows
             // come from the orientation settle FUN_004d5bc0.

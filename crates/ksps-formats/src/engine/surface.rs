@@ -1094,6 +1094,13 @@ const TOL_STEP: f32 = 0.000_2;
 /// The full query (`FUN_005c25d0` with the record, normal, velocity and zone
 /// pointers set), then `FUN_005c22b0`.
 pub fn solve(setup: &WaveSetup, g: &Globals, req: &Request) -> Solved {
+    solve_in(setup, g, req, None)
+}
+
+/// [`solve`] with the row window (argument 5, flag `0x100`): the interval
+/// `[t_lo, t_hi]` is `window` (two marker records' row parameters,
+/// `0x5c0d9b..0x5c0dbb`) in place of the first and last row knot.
+pub fn solve_in(setup: &WaveSetup, g: &Globals, req: &Request, window: Option<(f32, f32)>) -> Solved {
     let p = req.point;
     let mut cap = req.iter_cap;
     // The gate.
@@ -1129,8 +1136,7 @@ pub fn solve(setup: &WaveSetup, g: &Globals, req: &Request) -> Solved {
     let x = p[0];
     let line = breaking_line(setup, g, x);
     let buf = cross_section(setup, g, x, line);
-    let t_lo = knots[0];
-    let t_hi = knots[n - 1];
+    let (t_lo, t_hi) = window.unwrap_or((knots[0], knots[n - 1]));
     let tol2 = if on_water {
         if verify { req.d1 * req.d1 } else { 0.0 }
     } else {

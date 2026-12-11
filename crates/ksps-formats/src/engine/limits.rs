@@ -35,9 +35,6 @@ use super::step::{Family, Handler};
 use super::surface::{self, Request, WarmStart};
 
 thread_local! {
-    /// The rider node the wipe-out arms computed in the last step on this
-    /// thread (read back by [`take_rider_node`]).
-    static LAST_RIDER_NODE: std::cell::Cell<Option<(V, [V; 3])>> = const { std::cell::Cell::new(None) };
     /// The ratio the last `0x47` board update used (read back by
     /// [`take_duck_ratio`]).
     static LAST_RATIO: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
@@ -57,18 +54,6 @@ pub fn hold_duck_ratio(r: Option<f32>) {
     if r.is_none() {
         PLAY_TABLE.with(|c| c.set(None));
     }
-}
-
-/// The rider node (translation, rows) the last step on this thread set
-/// while wiped, as the snapshot records it: the pelvis point plus the
-/// root motion ([`Sim::root_motion`]), or in phase 1 `FUN_004c8f40`'s node.
-/// `None` when no wiped step ran since the last call (or phase 1 had no
-/// controller), then reset.
-///
-/// The step's own `RiderState::pos` does not carry it yet: `ride.rs`
-/// `finish` takes the pelvis point (and in phase 1 record N's node).
-pub fn take_rider_node() -> Option<(V, [V; 3])> {
-    LAST_RIDER_NODE.with(|c| c.take())
 }
 
 /// The `0x47` ratio the last step on this thread computed (`None` when
@@ -180,6 +165,10 @@ const M_DUCK: (usize, f32, f32) = (0x11, 6.0, 9.0);
 const M_LIP28: (usize, f32, f32) = (0x28, 4.6, 9.0);
 const M_FLOOR: (usize, f32, f32) = (0x30, 7.0, 2.2);
 const M_RESPAWN: (usize, f32, f32) = (0x33, 9.2, 4.0);
+/// The row parameters of marker records `0x31` and `0x32` (`0x95226c + 32 i`):
+/// the pelvis query's row window. Static (initialiser `0x5b9a00..`); `wave2`
+/// records `[1, 5.5]` on every beach that has it.
+const ROW_WINDOW: (f32, f32) = (1.0, 5.5);
 
 /// The marker records these arms read (index, column, row).
 pub const LIMIT_MARKERS: [(usize, f32, f32); 4] = [M_DUCK, M_LIP28, M_FLOOR, M_RESPAWN];
@@ -1808,11 +1797,9 @@ impl Sim<'_> {
                 tp = add(tp, mul(tv, h));
             }
             1 => {
-                let node = self.board_to_rider_node();
-                LAST_RIDER_NODE.with(|c| c.set(node));
-                // The step's output keeps record N's node until `finish`
-                // can take this one (see `take_rider_node`).
-                self.node_kept = true;
+                // Without a controller the lift is unknown: record N's node.
+                self.rider_node = self.board_to_rider_node();
+                self.node_kept = self.rider_node.is_none();
                 return;
             }
             3 => {
@@ -1851,10 +1838,8 @@ impl Sim<'_> {
             (1.0, 0.0)
         };
         let wzone = self.u(q::WIPE_ZONE);
-        if ph02 && matches!(wzone, 9 | 1) {
-            // Arg 5: the row window between markers 0x31 and 0x32.
-            note("unported:pelvis query row window");
-        }
+        // Arg 5: the row window between markers 0x31 and 0x32.
+        let window = (ph02 && matches!(wzone, 9 | 1)).then_some(ROW_WINDOW);
         let (solved, normal, zone, water) = match self.src {
             Source::Port(setup, g) => {
                 let req = Request {
@@ -1870,7 +1855,7 @@ impl Sim<'_> {
                     )),
                     iter_cap: self.iter_cap(),
                 };
-                let s = surface::solve(setup, &g, &req);
+                let s = surface::solve_in(setup, &g, &req, window);
                 if s.on_grid {
                     write_record(&mut self.pl, q::RECORD_COPY, &s);
                 }
@@ -2043,8 +2028,7 @@ impl Sim<'_> {
         wv(&mut self.pl, q::PELVIS_POINT, tp);
         // `FUN_004b4d60` (`0x4d8ad1`): the rider node at the point; the
         // world update then adds the clip's root motion.
-        let node = (add(tp, self.root_motion(rows)), rows);
-        LAST_RIDER_NODE.with(|c| c.set(Some(node)));
+        self.rider_node = Some((add(tp, self.root_motion(rows)), rows));
     }
 }
 
@@ -2349,8 +2333,7 @@ mod tests {
 
     /// LIMITS.md 3.5 phase 1 and 3.4 the capture (takeoff_sebastian_1, the
     /// one code-0xb wipe-out recorded with a `timers` region), one step from
-    /// record N: `FUN_004c8f40`'s rider node with the root motion
-    /// ([`take_rider_node`]) and `P+0x15e0`/`0x15e4`; the capture frame's
+    /// record N: `FUN_004c8f40`'s rider node with the root motion and `P+0x15e0`/`0x15e4`; the capture frame's
     /// pelvis point and launch.
     #[test]
     fn wipe_phase1_node_and_capture() {
@@ -2364,9 +2347,8 @@ mod tests {
                 continue;
             }
             let setup = setups.get(b).clone();
-            let _ = take_rider_node();
             let pred = predict(&setup, a, b, true);
-            let node = take_rider_node().expect("a wiped step sets the node");
+            let node = (pred.pos, pred.rot);
             assert!(dist(node.0, b.rider.pos) < 1e-4, "record {i}: {node:?} vs {:?}", b.rider.pos);
             for r in 0..3 {
                 assert!(dist(node.1[r], b.rider.rot[r]) < 1e-4, "record {i} row {r}");
@@ -2407,9 +2389,8 @@ mod tests {
                 continue;
             }
             let setup = setups.get(b).clone();
-            let _ = take_rider_node();
             let pred = predict(&setup, a, b, true);
-            let node = take_rider_node().map_or(pred.pos, |n| n.0);
+            let node = pred.pos;
             assert!(dist(node, b.rider.pos) < 1e-3, "record {i}: {node:?} vs {:?}", b.rider.pos);
             n += 1;
             if dist(b.rider.pos, rv(&b.rider.raw_player, q::PELVIS_POINT)) > 0.1 {
@@ -2458,6 +2439,47 @@ mod tests {
         assert!(dist(pred.pos, b.rider.pos) < 1e-4);
     }
 
+    /// LIMITS.md 3.5, the row window: every windowed pelvis query (zone 9
+    /// or 1 before the call, phase 0 or 2) of query_trestles_1 and
+    /// query_wavehouse_1 gives record N+1's record point, including the 3
+    /// (records 4048, 6380; 3999) the whole interval misses.
+    #[test]
+    fn wipe_query_row_window() {
+        for (file, need) in [("query_trestles_1.snap", [4048usize, 6380]), ("query_wavehouse_1.snap", [3999, 3999])] {
+            let Some((mut setups, v)) = load(file) else {
+                return;
+            };
+            let (mut n, mut all) = (0, 0);
+            for i in 1..v.len() {
+                let (a, b) = (&v[i - 1], &v[i]);
+                let zone = ru(&a.rider.raw_player, q::WIPE_ZONE);
+                if a.rider.state != 0x54
+                    || b.rider.state != 0x54
+                    || !matches!(phase(a), 0 | 2)
+                    || !matches!(zone, 9 | 1)
+                    || b.wave.extra.is_none()
+                    || !consecutive(a, b)
+                {
+                    continue;
+                }
+                let setup = setups.get(b).clone();
+                let pred = predict(&setup, a, b, true);
+                let (x, y) = (
+                    record_point(&pred.raw_player, q::RECORD_COPY),
+                    record_point(&b.rider.raw_player, q::RECORD_COPY),
+                );
+                if need.contains(&i) {
+                    assert!(dist(x, y) < 3e-4, "{file} record {i}: {x:?} vs {y:?}");
+                }
+                all += 1;
+                if dist(x, y) < 3e-4 {
+                    n += 1;
+                }
+            }
+            assert!(n == all && n > 50, "{file}: {n} of {all} windowed queries match");
+        }
+    }
+
     /// Play (no record N+1) from the code-0xb crash of takeoff_sebastian_1:
     /// phase 1 runs `FUN_004c8f40` on the session's own controller, the
     /// capture launches on the recorded frame, and the node follows the
@@ -2491,13 +2513,11 @@ mod tests {
             let h = if b.h > 0.0 { b.h } else { a.h };
             let was1 = phase_of(&pred) == 1;
             let (next, t) = crate::engine::step::step_with_timers(&pred, &b.inputs, h, &w);
-            let node = take_rider_node();
             if was1 && phase(b) == 1 {
                 // The node follows the session's own board: the chained
                 // wiped ride drifts from the recorded body (0.38 after 34
                 // frames; single steps are exact), the node with it.
-                let node = node.expect("phase 1 with a controller");
-                let off = dist(node.0, b.rider.pos) - dist(next.body_pos, b.rider.body_pos);
+                let off = dist(next.pos, b.rider.pos) - dist(next.body_pos, b.rider.body_pos);
                 worst = worst.max(off.abs());
             }
             pred = next;
