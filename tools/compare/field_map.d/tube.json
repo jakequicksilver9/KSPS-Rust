@@ -1,0 +1,227 @@
+[
+ {
+  "region": "player",
+  "offset": 16,
+  "type": "f32",
+  "name": "tube_bal_value",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 3: the balance object at P+0x10 (FUN_004db640 this = P+0x10, LEA ECX,[ESI+0x10] at 0x4da96e). [0] the balance; copied to tube_balance P+0x197c by the mode-7 handler (0x4da976). Predicted exactly: measured (check_tube.py on query_sebastian_1, query_trestles_1, query_wavehouse_1, coverage_* tube runs)"
+ },
+ {
+  "region": "player",
+  "offset": 20,
+  "type": "f32",
+  "name": "tube_bal_rate",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 3: balance object [1], the balance's rate (FUN_004db640). measured (check_tube.py on query_sebastian_1, query_trestles_1, query_wavehouse_1, coverage_* tube runs)"
+ },
+ {
+  "region": "player",
+  "offset": 24,
+  "type": "f32",
+  "name": "tube_bal_clock",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 3: balance object [2], += h per pass; period/2 at a fresh entry (FUN_004db5d0). measured (check_tube.py on query_sebastian_1, query_trestles_1, query_wavehouse_1, coverage_* tube runs)"
+ },
+ {
+  "region": "player",
+  "offset": 28,
+  "type": "f32",
+  "name": "tube_bal_period",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 3: balance object [3] = 2*3*stat3 + 3 (FUN_004db5d0, 0x66a070, 0x66a024); doubled/halved when tube_period_doubled flips (0x4db2de). 6.0 in every recorded run (stat3 0.5). measured (check_tube.py on query_sebastian_1, query_trestles_1, query_wavehouse_1, coverage_* tube runs)"
+ },
+ {
+  "region": "player",
+  "offset": 32,
+  "type": "u8",
+  "name": "tube_bal_channel",
+  "role": "param",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 3: balance object +0x10 (byte): the second argument of FUN_004db5d0 (0 from FUN_004da400), passed to the sound calls FUN_00459b90/FUN_00459bd0 with the value."
+ },
+ {
+  "region": "player",
+  "offset": 36,
+  "type": "u32",
+  "name": "tube_bal_player",
+  "role": "param",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 3: balance object [5] := P+0x1594 (FUN_004db5d0 first argument); the sound calls' player index."
+ },
+ {
+  "region": "player",
+  "offset": 6516,
+  "type": "i32",
+  "name": "tube_trick_request",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 5: FUN_004da580 stores the requested tube trick id (from FUN_004f14a0 when the trick's flags have bit 2, zone 9, state != 0x4f); the 0x4c arm starts it next pass (0x4db297) and sets -1; -1 otherwise."
+ },
+ {
+  "region": "player",
+  "offset": 6520,
+  "type": "i32",
+  "name": "tube_trick_clip",
+  "role": "param",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 5: FUN_004da580 arg 2, the trick's clip base; added to the pose index when the trick's flags have bit 6 (0x4dacb4)."
+ },
+ {
+  "region": "player",
+  "offset": 6528,
+  "type": "i32",
+  "name": "tube_pose",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 6: trunc(4 * tube_balance) at the start of the pass (0x4da7fa, 0x66a050), negated for stance; the clip offset of 0x4c/0x4e. Clip ids predicted on 100% of scored frames."
+ },
+ {
+  "region": "player",
+  "offset": 6532,
+  "type": "u8",
+  "name": "tube_period_doubled",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 3.3: last pass's local_25; a change doubles (set) or halves (clear) tube_bal_period (0x4db2de). Cleared by FUN_004da400."
+ },
+ {
+  "region": "player",
+  "offset": 6536,
+  "type": "i32",
+  "name": "tube_push_dir",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 4: the push block's direction (1 forward push, -1 back push or too deep, 0 none) stored at 0x4db2f7; the 0x4c arm replays its clip when it changes. -1 at entry."
+ },
+ {
+  "region": "player",
+  "offset": 6540,
+  "type": "i32",
+  "name": "tube_trick_clip2",
+  "role": "param",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 5: FUN_004da580 arg 3; the second clip FUN_004ccdf0 plays at a tube trick's start."
+ },
+ {
+  "region": "player",
+  "offset": 6544,
+  "type": "i32",
+  "name": "tube_trick",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 5: the running tube trick (copied from tube_trick_request at the 0x4f start, 0x4db28b); -1 when none (FUN_004da400, the 0x4f exit)."
+ },
+ {
+  "region": "player",
+  "offset": 6548,
+  "type": "f32",
+  "name": "tube_trick_time",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 5: zeroed at a tube trick's start; += h each 0x4f pass (0x4dad4c)."
+ },
+ {
+  "region": "player",
+  "offset": 6552,
+  "type": "f32",
+  "name": "tube_time",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 2: += h each mode-7 pass (0x4da7df); 0 at entry."
+ },
+ {
+  "region": "player",
+  "offset": 6556,
+  "type": "u32",
+  "name": "tube_started",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 2: 0 at entry (FUN_004da400); the first mode-7 pass sets 1 and base_state 0 (0x4da608)."
+ },
+ {
+  "region": "player",
+  "offset": 6560,
+  "type": "u8",
+  "name": "tube_trick_held",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 3, 5: set at a tube trick's start (0x4dac6e); cleared when stick x and y are both 0 (0x4da8d9); with F held it zeroes the balance push and blocks the J push."
+ },
+ {
+  "region": "player",
+  "offset": 6561,
+  "type": "u8",
+  "name": "tube_wobble_side",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 6: the 0x4c arm's alternating rotation side (FUN_004da280(-+0.1, 60), 0x4db058..0x4db0a4)."
+ },
+ {
+  "region": "player",
+  "offset": 6562,
+  "type": "u8",
+  "name": "tube_depth_bonus_1",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 4: set when the tube depth d passes WAVEDATA slot 121 on a level with BEACHDATA column 40 = 0 (FUN_004f4300(2 level), 0x4da84a); also used by FUN_004d9790 (JTURN.md 2)."
+ },
+ {
+  "region": "player",
+  "offset": 6563,
+  "type": "u8",
+  "name": "tube_depth_bonus_2",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 4: as tube_depth_bonus_1 at WAVEDATA slot 122 (FUN_004f4300(2 level + 1))."
+ },
+ {
+  "region": "player",
+  "offset": 6576,
+  "type": "f32",
+  "name": "tube_out_clock",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 2: 0 while zone 9 and FUN_004da5c0 hold, else += h; > 0.5 leaves the tube (0x4da71e). Predicted exactly on every query_* pair."
+ },
+ {
+  "region": "player",
+  "offset": 6584,
+  "type": "f32",
+  "name": "tube_filter_y",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 4: FUN_004df590 state [0] (last output), the tube sound filter on d / T3. With tube_filter_dx: d = T3 (dx(N+1) + y(N))."
+ },
+ {
+  "region": "player",
+  "offset": 6588,
+  "type": "f32",
+  "name": "tube_filter_y1",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 4: FUN_004df590 state [1], the output before."
+ },
+ {
+  "region": "player",
+  "offset": 6592,
+  "type": "f32",
+  "name": "tube_filter_dx",
+  "role": "state",
+  "confidence": "measured",
+  "evidence": "TUBE.md 4: FUN_004df590 state [2] := input - previous output. Recovers the tube depth d exactly (ORACLE-FED in the checker)."
+ },
+ {
+  "region": "player",
+  "offset": 6596,
+  "type": "f32",
+  "name": "tube_filter_dx1",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TUBE.md 4: FUN_004df590 state [3], the previous [2]."
+ }
+]
