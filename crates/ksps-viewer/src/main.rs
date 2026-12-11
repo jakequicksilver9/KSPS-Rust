@@ -2206,7 +2206,7 @@ fn load_mesh(
                 let mut recorded_surfer: Option<usize> = None;
                 if let Some(region) = &loaded.skipped_region {
                     info!(
-                        "not drawing the region mesh {region}: horizon backdrop with engine-generated texture coordinates"
+                        "drawing the region mesh {region}: the fogged far-sea plane (look::sky)"
                     );
                 }
                 if let Some(script) = loaded.wave.as_mut().and_then(|w| w.script.take()) {

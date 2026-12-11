@@ -91,6 +91,7 @@ fn planes(setup: &WaveSetup) -> Planes {
     let g = &setup.grid;
     let (nx, nz) = (g.x_samples, g.z_samples);
     let mode = foam_mode(setup);
+    let ([c_lo, r_lo], [c_hi, r_hi]) = setup.foam_box();
     let (mut tint, mut mask, mut foam) = (Vec::new(), Vec::new(), Vec::new());
     for ix in 0..nx {
         for iz in 0..nz {
@@ -102,10 +103,10 @@ fn planes(setup: &WaveSetup) -> Planes {
             let front = iz >= 1 && iz <= 2 && ix >= 1 && ix + 1 < nx;
             mask.push(if front { 0.0 } else { 1.0 });
             let region = p.map_or(0, |p| p.region);
-            // Mode 1: the marker 41..42 box, (3,3)..(7,8) in every recording.
+            // Mode 1: the marker 41..42 box (WaveSetup::foam_box).
             let f = mode == 1
-                && (3..=7).contains(&ix)
-                && (3..=8).contains(&iz)
+                && (c_lo..=c_hi).contains(&ix)
+                && (r_lo..=r_hi).contains(&iz)
                 && (region == 1 || region == 9);
             foam.push(if f { 1.0 } else { 0.0 });
         }

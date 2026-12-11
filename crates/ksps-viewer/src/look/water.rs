@@ -82,8 +82,8 @@ const PALETTES: &[(&str, [f32; 3], f32)] = &[
     ("PIPELINE", [1.187, 1.657, 2.495], 0.060),
     // TUNED: SEBASTIA real-game frames (gfx-ref/sebastian, 14 frames): lower-centre water mean sRGB (39, 86, 102), HSV (0.54, 0.61, 0.40); ours (38, 85, 100)
     ("SEBASTIA", [2.207, 0.390, 0.472], 0.060),
-    // TUNED: TEAEVE real-game frames (gfx-ref/teahupoo-evening): lower-centre water mean sRGB (57, 64, 120); ESTIMATED from Teahupoo's tuned palette scaled by the two beaches' real colour ratio, because the viewer cannot draw TEAEVE's wave (TEAEVE.BEACH names TEAEVE.WAVE, not in its stash) so there is nothing to measure
-    ("TEAEVE", [0.649, 0.230, 0.589], 0.060),
+    // TUNED: TEAEVE real-game frames (gfx-ref/teahupoo-evening, 6 frames): lower-centre water mean sRGB (57, 64, 120); the viewer now draws TEAEVE's wave (TEA EVE.WAVE by the level-name fallback), so this is measured on it; ours (63, 61, 119) on the same region of two flat-water frames (the earlier estimate gave (64, 51, 111))
+    ("TEAEVE", [0.565, 0.450, 0.750], 0.060),
     // TUNED: TEAHUPOO real-game frames (gfx-ref/teahupoo, 5 frames): lower-centre water mean sRGB (65, 102, 141), HSV (0.58, 0.54, 0.55); ours (65, 101, 139)
     ("TEAHUPOO", [0.858, 0.615, 0.838], 0.060),
     // TUNED: TEANIGHT real-game frames (gfx-ref/teahupoo-bc, 5 frames): lower-centre water mean sRGB (25, 23, 29), HSV (0.71, 0.19, 0.12); ours (26, 24, 29)

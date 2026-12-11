@@ -33,7 +33,7 @@ pub struct Loaded {
     /// Where the play area is, and how big, taken from the scene itself.
     pub play_centre: Vec3,
     pub play_radius: f32,
-    /// The terrain region mesh, named but not drawn. See the note in `load`.
+    /// The terrain region mesh `<BEACH>R`, drawn by `spawn_region`.
     pub skipped_region: Option<String>,
     /// The wave this beach gives you, if the stash names one we can resolve.
     pub wave: Option<crate::wave::WaveInfo>,
@@ -254,6 +254,149 @@ fn material_for(
     })
 }
 
+/// The beach's lighting for characters (VISUALS.md section 7.1): the TER
+/// ambient plus BEACHDATA col 84 / 256 (clamped), and every SCN type-2 light
+/// as colour times col 86 with the direction it travels, which is the third
+/// column of its matrix. `None` for a scene without a directional light.
+fn rider_light(scene: &scene::Scene, terrain: &scene::Terrain, stem: &str) -> Option<crate::look::rider::RiderLight> {
+    let row = crate::find_beachdata(&crate::data_root()).and_then(|t| {
+        t.into_iter().find(|b| b.stash().eq_ignore_ascii_case(&stem.replace(' ', "")))
+    });
+    let c84 = row.as_ref().and_then(|b| b.float(84)).unwrap_or(10.0);
+    let c86 = row.as_ref().and_then(|b| b.float(86)).unwrap_or(0.75);
+    let amb = terrain.regions.first()?.ambient;
+    let ambient = [0, 1, 2].map(|k| (amb[k] + c84 / 256.0).clamp(0.0, 1.0));
+    let suns: Vec<([f32; 3], Vec3)> = scene
+        .lights()
+        .filter_map(|p| {
+            let l = p.light.as_ref().filter(|l| l.kind == 2)?;
+            let dir = Vec3::new(p.transform[2], p.transform[6], p.transform[10]).normalize_or_zero();
+            Some(([l.color[0] * c86, l.color[1] * c86, l.color[2] * c86], dir))
+        })
+        .collect();
+    (!suns.is_empty()).then_some(crate::look::rider::RiderLight { ambient, suns })
+}
+
+/// What a sky piece's material said, for `look::sky`: the texture, the flag
+/// word, the first slot's blend op and the uv scroll rate.
+fn section_info(texture: &str, parsed: Option<&xbmesh::Material>) -> crate::look::sky::SectionInfo {
+    crate::look::sky::SectionInfo {
+        texture: texture.to_string(),
+        flags: parsed.map_or(0, |m| m.flags),
+        blend_op: parsed
+            .and_then(|m| m.used().next().map(|t| t.blend_op))
+            .unwrap_or(0),
+        uv_scroll: parsed.map_or([0.0; 2], |m| m.uv_scroll),
+    }
+}
+
+/// Draw one mesh by name at `world`, outside the level's framing bounds (the
+/// region plane is 8760 across; a spawned backdrop is thousands out).
+#[allow(clippy::too_many_arguments)]
+fn spawn_extra_mesh(
+    stash: &st2::Stash,
+    by_mesh_name: &HashMap<String, String>,
+    name: &str,
+    world: Mat4,
+    label: &str,
+    cache: &mut HashMap<String, Handle<StandardMaterial>>,
+    index: &mut TextureIndex,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let Some(asset) = by_mesh_name.get(&name.to_ascii_uppercase()) else { return };
+    let Some(entry) = stash.find(asset) else { return };
+    let Ok(payload) = stash.payload(entry) else { return };
+    let Ok(file) = xbmesh::MeshFile::parse(payload) else { return };
+    let Some(mesh) = file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(name)) else { return };
+    for section in &mesh.sections {
+        let Some(converted) = crate::section_mesh(&file, mesh, section) else { continue };
+        let parsed = file.material(section).ok();
+        let texture = parsed
+            .as_ref()
+            .and_then(|m| m.used().next().map(|t| t.name.clone()))
+            .unwrap_or_default();
+        let info = section_info(&texture, parsed.as_ref());
+        let soft = has_vertex_alpha(&file, mesh, section);
+        let material = cache
+            .entry(format!("{texture}/{:08x}/{}/{soft}", info.flags, info.blend_op))
+            .or_insert_with(|| {
+                material_for(&texture, info.flags, info.blend_op, soft, index, images, materials)
+            })
+            .clone();
+        commands.spawn((
+            Mesh3d(meshes.add(converted)),
+            MeshMaterial3d(material),
+            Transform::from_matrix(world),
+            crate::Piece(format!("{label} ({name})")),
+            info,
+        ));
+    }
+}
+
+/// The `spawn static_entity` entities of the `.BEACH` file that are drawn:
+/// a `dont_move` backdrop whose look was checked against the real frames.
+/// The rest (the Sebastian pier, the OPEN SEA boat and dolphins) are not read
+/// as spawn commands yet.
+// TUNED: COSMOS's galaxy is the sky's spiral galaxy in the real frames
+// (gfx-ref/cosmos); nothing else spawned has been compared.
+const DRAWN_STATICS: &[&str] = &["galaxy"];
+
+/// Draw the `.BEACH` file's spawned static backdrops (`DRAWN_STATICS`): its
+/// entity file is the last path part of the first argument, placed at
+/// `position x y z`, with each node's own `po` inside it.
+#[allow(clippy::too_many_arguments)]
+fn spawn_beach_statics(
+    stash: &st2::Stash,
+    stem: String,
+    by_mesh_name: &HashMap<String, String>,
+    cache: &mut HashMap<String, Handle<StandardMaterial>>,
+    index: &mut TextureIndex,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let wanted = format!("{stem}.BEACH");
+    let Some(entry) = stash
+        .entries
+        .iter()
+        .find(|e| e.name().is_ok_and(|n| n.eq_ignore_ascii_case(&wanted)))
+        .or_else(|| stash.entries.iter().find(|e| e.name().is_ok_and(|n| n.to_ascii_uppercase().ends_with(".BEACH"))))
+    else {
+        return;
+    };
+    let Ok(text) = stash.payload(entry) else { return };
+    for line in String::from_utf8_lossy(text).lines() {
+        let line = line.split("//").next().unwrap_or("");
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.len() < 4 || w[0] != "spawn" || w[1] != "static_entity" {
+            continue;
+        }
+        let file = w[2].rsplit(['\\', '/']).next().unwrap_or(w[2]);
+        if !DRAWN_STATICS.iter().any(|d| d.eq_ignore_ascii_case(file)) {
+            continue;
+        }
+        let Some(at) = w.iter().position(|t| *t == "position") else { continue };
+        let pos: Vec<f32> = w.iter().skip(at + 1).take(3).filter_map(|t| t.parse().ok()).collect();
+        let [x, y, z] = pos[..] else { continue };
+        let Some(ent) = stash.find(&format!("{}.ENT", file.to_ascii_uppercase())) else { continue };
+        let Ok(bytes) = stash.payload(ent) else { continue };
+        let Ok(parsed) = chunk::parse_entity(&String::from_utf8_lossy(bytes)) else { continue };
+        for node in chunk::nodes(&parsed) {
+            let Some(mesh_name) = node.meshfile else { continue };
+            let local = node.transform.as_ref().map_or(Mat4::IDENTITY, transform_of);
+            let world = Mat4::from_translation(Vec3::new(x, y, z)) * local;
+            spawn_extra_mesh(
+                stash, by_mesh_name, &mesh_name, world, &file.to_ascii_uppercase(), cache, index, commands,
+                meshes, materials, images,
+            );
+        }
+    }
+}
+
 /// Load every placed entity of a scene into the world.
 #[allow(clippy::too_many_arguments)]
 /// Build a level's scenery and its wave.
@@ -302,29 +445,11 @@ pub fn load(
         .map(|p| Vec3::new(p.transform[3], p.transform[7], p.transform[11]));
     let mut pieces: Vec<Piece> = Vec::new();
 
-    // The terrain region mesh is deliberately **not** drawn, and that is a
-    // statement about not knowing enough rather than a cosmetic choice.
-    //
-    // It is the same construct in all 26 beaches: 76 vertices, y = -624.6,
-    // halfspan 8757, textured `sky`, flags 0x49010 -- authored once and reused.
-    // The water line is y = 0, so this sits 624 units below it and is a horizon
-    // backdrop, not a surface.
-    //
-    // Its texture coordinates run u = -5.5..5.5 and v = -9.5..5.5, tiling
-    // eleven times over, and the engine has a texture-transform path for
-    // exactly this kind of geometry (FUN_005f9470 sets TEXTURETRANSFORMFLAGS
-    // and uploads a matrix). Almost certainly that matrix scales the authored
-    // coordinates so one sky image covers the whole plane, which is what a
-    // horizon backdrop wants. Without decoding it there are only bad options:
-    // tiling it as authored puts a grid of suns under the ocean, and painting
-    // it a flat colour invents a false horizon four degrees below the mountain
-    // bases -- both of which were tried and both of which looked wrong.
-    //
-    // Omitting it is the one choice that does not misrepresent the data. The
-    // sky dome still provides the distance.
-    if let Some(name) = terrain.regions.iter().find_map(|r| r.meshfile.as_ref()) {
-        out.skipped_region = Some(name.clone());
-    }
+    // The terrain region mesh `<BEACH>R` (VISUALS.md section 4.1): a flat plane
+    // at y = -625 textured with the sky and the only mesh with the fog flag.
+    // It is the far "sea" past the end of the water, drawn after the scene
+    // loop below by `spawn_region`.
+    out.skipped_region = terrain.region_mesh().map(str::to_string);
 
     for placement in scene.geometry() {
         // The entity file names the mesh; without it there is nothing to draw.
@@ -406,10 +531,22 @@ pub fn load(
                     MeshMaterial3d(material),
                     Transform::from_matrix(world),
                     crate::Piece(format!("{} ({})", placement.kind, mesh_name)),
+                    section_info(&texture, parsed.as_ref()),
                 ));
             }
         }
     }
+    if let Some(name) = out.skipped_region.clone() {
+        spawn_extra_mesh(
+            stash, &by_mesh_name, &name, Mat4::IDENTITY, "REGION", &mut cache, index, commands, meshes,
+            materials, images,
+        );
+    }
+    if let Some(light) = rider_light(scene, terrain, &terrain_stem(scene)) {
+        info!("rider light: ambient {:?}, {} sun(s) {:?}", light.ambient, light.suns.len(), light.suns);
+        commands.insert_resource(light);
+    }
+    spawn_beach_statics(stash, terrain_stem(scene), &by_mesh_name, &mut cache, index, commands, meshes, materials, images);
     // The wave itself. A beach does not place it like scenery -- there is no
     // entity for it in the .SCN -- because it is not part of the set: the
     // .BEACH table lists two or three waves the game can hand you off one
@@ -500,15 +637,38 @@ fn load_wave(
         })?;
     let beach_name = beach_entry.name().ok()?;
     let rows = wave::parse_beach(stash.payload(beach_entry).ok()?).ok()?;
+    // A beach with no `wave` line (OPENSEA) takes the engine's default grid
+    // name, scale 1 and no break script (`FUN_005bb0f0`).
+    let default_row = wave::BeachWave {
+        score: "A".to_string(),
+        wave: wave::DEFAULT_WAVE.to_string(),
+        brk: String::new(),
+        wavedata: stem.to_string(),
+        scale: 1.0,
+        duration: 0.0,
+        life: 0.0,
+        rest: Vec::new(),
+    };
     let row = rows
         .iter()
-        .min_by(|a, b| (a.scale - 1.0).abs().total_cmp(&(b.scale - 1.0).abs()))?;
+        .min_by(|a, b| (a.scale - 1.0).abs().total_cmp(&(b.scale - 1.0).abs()))
+        .unwrap_or(&default_row);
 
-    let wanted = format!("{}.WAVE", row.wave.to_ascii_uppercase());
-    let Some(entry) = stash.find(&wanted) else {
-        warn!("{beach_name} names {wanted}, which is not in this stash");
+    // `<wave>.WAVE`, else `<level name>.WAVE` (TEAEVE names a grid that no
+    // stash holds and loads `TEA EVE.WAVE`).
+    let level_name = crate::find_beachdata(&crate::data_root())
+        .and_then(|t| {
+            t.iter()
+                .find(|b| b.stash().eq_ignore_ascii_case(&stem.replace(' ', "")))
+                .map(|b| b.level_name().to_string())
+        })
+        .unwrap_or_default();
+    let found = wave::resolve_wave_file(&row.wave, &level_name, |n| stash.find(n).is_some());
+    let Some(wanted) = found else {
+        warn!("{beach_name} names {}.WAVE, which is not in this stash", row.wave);
         return None;
     };
+    let Some(entry) = stash.find(&wanted) else { return None };
     let grid = match wave::Wave::parse(stash.payload(entry).ok()?) {
         Ok(g) => g,
         Err(err) => {
@@ -530,7 +690,13 @@ fn load_wave(
             }
         });
 
-    let label = format!("{wanted} {}", row.score);
+    // The palette and the look key on the label's leading letters, so a
+    // fallback grid ("TEA EVE.WAVE") is labelled with the scene's own name.
+    let label = if wanted.eq_ignore_ascii_case(&format!("{}.WAVE", row.wave)) {
+        format!("{wanted} {}", row.score)
+    } else {
+        format!("{}.WAVE {}", stem.replace(' ', ""), row.score)
+    };
     let (triangles, min, max) =
         crate::wave::spawn(&grid, row.scale, &label, commands, meshes, materials);
 
