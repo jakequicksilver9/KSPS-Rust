@@ -84,6 +84,9 @@ pub struct Session {
     /// The `0x47` ratio held from the last duck-dive frame
     /// (`limits::hold_duck_ratio`).
     duck_ratio: Option<f32>,
+    /// The rider generator's word `*(0x6ed9b8)` (`tube::hold_generator`),
+    /// seeded with the session's seed.
+    generator: Option<u32>,
     reseed: Reseed,
     seeds: Vec<u32>,
     /// The rider step's tables row when it differs from the timeline's
@@ -371,6 +374,7 @@ impl Session {
             carry_notes: true,
             unported: 0,
             duck_ratio: None,
+            generator: Some(seed),
             reseed,
             seeds: vec![seed],
             table_row: None,
@@ -422,6 +426,7 @@ impl Session {
             carry_notes: false,
             unported: 0,
             duck_ratio: None,
+            generator: Some(seed),
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
             table_row: None,
@@ -635,8 +640,10 @@ impl Session {
             prev_wave: Some(prev_wave),
             timers: self.timers.as_deref(),
         };
+        super::tube::hold_generator(self.generator);
         let out = step_with_timers(now, inputs, DT, &world);
         self.objects.uninstall();
+        self.generator = super::tube::take_generator().or(self.generator);
         if let Some(r) = limits::take_duck_ratio() {
             self.duck_ratio = Some(r);
         }

@@ -683,8 +683,8 @@ impl Sim<'_> {
             return;
         }
         if r.flags & 4 != 0 && w.zone == 9 && w.state != 0x4f {
-            // FUN_004da580(id, clip, clip2): the tube trick, not traced.
-            note("unported:tube trick FUN_004da580");
+            // FUN_004da580(id, clip, clip2): the tube trick (tube.rs).
+            self.da580(r.id, r.clip, r.clip2);
             wf(&mut self.pl, o::HOLD_TIME, t);
             wb(&mut self.pl, o::HOLD_KEY, key);
             return;

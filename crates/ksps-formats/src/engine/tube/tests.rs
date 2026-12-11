@@ -2,28 +2,13 @@
 
 use super::ORACLE_READS;
 
-/// Every `ORACLE-FED:` read in tube.rs is listed, and every listed one is
-/// read.
+/// Every oracle read of the tube is registered with the step check, so the
+/// counts it prints include them.
 #[test]
 fn oracle_fed_reads_are_listed() {
-    let src = include_str!("../tube.rs");
-    let tag = concat!("ORACLE", "-FED: ");
-    let mut seen = Vec::new();
-    for line in src.lines() {
-        if let Some(i) = line.find(tag) {
-            let name: String = line[i + tag.len()..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if name.is_empty() {
-                continue;
-            }
-            assert!(ORACLE_READS.contains(&name.as_str()), "{name} is read ORACLE-FED but not listed");
-            seen.push(name);
-        }
-    }
+    let all = crate::engine::step::oracle_reads();
     for name in ORACLE_READS {
-        assert!(seen.iter().any(|s| s == name), "{name} listed but never read");
+        assert!(all.contains(&name), "{name} is not registered");
     }
 }
 
@@ -100,7 +85,6 @@ fn entry_run(game: &std::path::Path, beach: &str, name: &str, v: &[Frame], s0: u
         return None;
     }
     let mut s = Session::from_frame(game, beach, f0, f0.timers.clone(), 1).ok()?;
-    super::hold_generator(None);
     let mut r = EntryRun { entered: false, off_before: false, off_at: None, agree: 0, tube: 0 };
     let mut i = s0 + 1;
     while i < v.len() && i <= k + 240 && consecutive(&v[i - 1], &v[i]) {

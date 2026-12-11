@@ -172,7 +172,7 @@ t := t + h;  q := t / T
 if b == 0:  b := ±(q * 0.7 * k * h)           sign from the rider's generator (*0x6ed9b8):
                                               x := x*0x41c64e6d + 0x3039,
                                               minus when ((x >> 16) & 0x7fff) * 6.103702e-05 - 1 <= 0
-r := q * 0.7 * h * 0.5 * u * k + r
+r := (h * 0.5 * u * k) * (q * 0.7) + r        0x4db6ee..0x4db70a, in this order
 a := |b| * 10 * m * h
 r := r - a  if r <= 0  else  r + a           (pushes r away from 0 in its own direction)
 b := col87 * r * 60 * h + b                   col87 = BEACHDATA column 87, 0x66a074 = 60
@@ -231,10 +231,14 @@ never fired in the recordings: asm-only.
 
 `FUN_004d9ad0(&in_segment, 0, 1e6)` (LIMITS.md 2.3 reads it for the duck dive) at
 `0x4da68a`: inside a break segment `[a, b]` along x it returns `-f` (col7 set) or `f - 1`
-(clear), `f = (x - a.x)/(b.x - a.x)`, and sets `in_segment`; outside, a positive distance.
-The handler takes `d := -return`, and `d := 0` when `in_segment` is 0
-(`0x4da68f..0x4da69d`). So inside a segment `d` is the fraction of the segment behind the
-rider, from the end the wave breaks from, in [0, 1]; outside it is 0 or negative.
+(clear), `f = (x - a.x)/(b.x - a.x)`; outside every segment, the distance
+`min(1, |a - x|/S, |x - b|/S)` (DUCK.md 1). The handler takes `d := -return`, and `d := 0`
+when `in_segment` is 0 (`0x4da68f..0x4da69d`). So inside a segment `d` is the fraction of the
+segment behind the rider, from the end the wave breaks from, in [0, 1]; outside it is
+negative. Measured (the port, `tube.rs` `tube_table_depth` on DUCK.md's table): `in_segment`
+is set whenever the list has a segment, inside or not (negative `d` is recorded); it is clear,
+and `d = 0`, only with no segment. The routine on the table gives the recorded `d` on all 222
+tube pairs of the three `wave2` files.
 
 The thresholds are WAVEDATA slots 121, 122, 123 of the level's wave (`0x92c8cc/d0/d4 +
 0x248 b`, `b = FUN_005c2550()` = `[0x90e42c + 20 rw_wave]`; SNAPSHOT.md `wavedata`): call them
@@ -390,8 +394,9 @@ Verified (row `clip`): `P+0x210` at N+1 on 2864 of 2864 pairs that stay in `0x4c
 ### 6.2 `FUN_004da280(a, w)` (`0x4da280..0x4da3f0`)
 
 Builds a direction from the wave's axis and the side vector `0x6e91e0` through the node
-matrix, offset by `a - 0.2` (`0x66a028`), passes it with `w` (5 at entry, 60 in `0x4c`) to
-`FUN_00406ba0`, and starts the rotation driver (`P+0x184c`, AIR.md 6.2) as type 5, the
+matrix, offset by `a - 0.2` (`0x66a028`), copies it with `FUN_00406ba0`, and passes it with
+`w` (5 at entry, 60 in `0x4c`) as the level-out's `k` to `FUN_004c8070` (pushed at
+`0x4da3c2`; duration `|theta| K w`, LEFTOVER.md 5), which starts the rotation driver (`P+0x184c`, AIR.md 6.2) as type 5, the
 level-out the `0x57` arm uses. In `0x4c` it is restarted with the other sign whenever the
 driver is idle (`0x4db058..0x4db0a4`, side in `P+0x19a1`): the board rocks. Asm-only; the orientation is rebuilt by the board update
 afterwards (RIDER_STEP.md 3.4), so its visible share is not measured here.
@@ -426,7 +431,7 @@ correctly (`Field::Int`).
 
 | read | replay (from N+1) | play |
 | --- | --- | --- |
-| the depth `d` | `T3 * (P+0x19c0(N+1) + P+0x19b8(N))` | `FUN_004d9ad0` on the break-segment table once lane E has it; until then `d := 0` (no depth push, no `0x4c -> 0x4e` by depth) |
+| the depth `d` | `T3 * (P+0x19c0(N+1) + P+0x19b8(N))` | `FUN_004d9ad0` on the break-segment table (DUCK.md, `duck::step_table`), ported in `tube.rs` |
 | the balance's first sign | the sign of `P+0x10(N+1)` | the rider generator: `x := x*0x41c64e6d + 0x3039`, minus when `((x>>16)&0x7fff)*6.103702e-05 - 1 <= 0` |
 | `fresh` (`FUN_004f53c0(0x13) == 0`) | not needed (all recorded entries fresh) | lane B's score object; until then true |
 | `[[0x71bff4]+0xa0]` | 1 (free surf) | 1 in free surf |

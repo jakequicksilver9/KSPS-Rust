@@ -20,21 +20,19 @@
 //! - `tube_depth`: the depth `d` along the break segment (`FUN_004d9ad0`
 //!   on the run-time table `0x90cd2c`, not recorded), recovered from record
 //!   N+1's sound filter, `d = T3 * (P+0x19c0(N+1) + P+0x19b8(N))` (the entry
-//!   pass sees the filter just reset, so `P+0x19b8` is 0 there). Play: `d =
-//!   0` until the break-segment table is ported (no depth push, no `0x4c ->
-//!   0x4e` by depth).
+//!   pass sees the filter just reset, so `P+0x19b8` is 0 there). Play: the
+//!   routine on the break-segment table the duck dive builds
+//!   (`duck::step_table`; [`Sim::tube_table_depth`]), which gives the
+//!   recorded `d` on all 222 tube pairs of the three `wave2` files (within
+//!   1e-3; on files without `wave2` the rebuilt columns are off by ~1e-3).
+//!   Replay counts `tube:table depth agrees/differs` against the oracle.
 //! - `tube_balance_sign`: the sign of the balance's first kick, drawn from
 //!   the rider generator `*(0x6ed9b8)` (not recorded): record N+1's
 //!   `P+0x10` sign. Play: the generator itself, `x := x*0x41c64e6d +
-//!   0x3039`, on the word a session holds ([`hold_generator`]); a session
-//!   that holds none (none does yet: `session.rs` is not this lane's) gets
-//!   a positive kick.
-//! - `tube_ratio`: the `0x4e` ground block's segment ratio
-//!   `clamp(FUN_004d9ad0, 0, 0.8)` where `d <= 0` (outside a segment, the
-//!   distance is not recorded): solved from record N+1's speed, as the
-//!   duck dive's. Where `d > 0` the ratio is 0 (inside a segment the
-//!   routine returns `<= 0`). Play: 0.8 (FITTED: the clamp's top, the value
-//!   far from every segment, as the duck dive's default).
+//!   0x3039`, on the word a session holds ([`hold_generator`], seeded
+//!   with the session's seed); with none held, a positive kick.
+//! The `0x4e` ground block's ratio follows from `d` (the routine at the
+//! same x on the same table), so it adds no read.
 //!
 //! Left out (score, sound, hints; lane B's score object): `FUN_004f4300`,
 //! `FUN_004f4570`, `FUN_004f3fc0`, `FUN_00459c10/9d00/9bd0/9b90`,
@@ -77,7 +75,7 @@ fn chain(_state: u32) -> Option<Handler> {
 
 /// Every field read from record N+1 instead of computed in this module.
 /// Each read is marked with an `ORACLE-FED:` comment naming one of these.
-pub const ORACLE_READS: &[&str] = &["tube_depth", "tube_balance_sign", "tube_ratio"];
+pub const ORACLE_READS: &[&str] = &["tube_depth", "tube_balance_sign"];
 
 thread_local! {
     /// The rider generator's word `*(0x6ed9b8)` for play (no recording),
@@ -394,18 +392,59 @@ impl Sim<'_> {
 
     /// The tube depth `d` this pass reads (TUBE.md 4.1).
     fn tube_depth(&self, t3: f32) -> f32 {
+        let table = self.tube_table_depth();
         match self.world.oracle {
             Some(o) if o.raw_player.len() >= w::FILTER + 12 => {
                 note("oracle:tube_depth");
                 let s2 = rf(&o.raw_player, w::FILTER + 8); // ORACLE-FED: tube_depth
-                (s2 + self.tube_f(w::FILTER)) * t3
+                let d = (s2 + self.tube_f(w::FILTER)) * t3;
+                // The play-time rule checked against the recording.
+                match table {
+                    Some(t) if (t - d).abs() < 1e-3 => note("tube:table depth agrees"),
+                    Some(_) => note("tube:table depth differs"),
+                    None => note("tube:table depth missing"),
+                }
+                d
             }
-            _ => {
-                // Play: the break-segment table is not ported.
+            _ => table.unwrap_or_else(|| {
                 note("unported:tube depth (no break-segment table; d = 0)");
                 0.0
-            }
+            }),
         }
+    }
+
+    /// Play: `d := -FUN_004d9ad0(&in, 0, 1e6)`, 0 outside a segment
+    /// (`0x4da68a..0x4da69d`), on the break-segment table this step reads
+    /// (`duck::step_table`, as the duck dive builds it) at the board node's
+    /// x: inside `[a, b]` the routine returns `-f` (column 7 set) or
+    /// `f - 1`, `f = (x - a) / (b - a)` (TUBE.md 4.1). `None` without
+    /// record N's wave.
+    fn tube_table_depth(&self) -> Option<f32> {
+        let setup = self.world.setup?;
+        let prev = self.world.prev_wave?;
+        let (t, _) = super::duck::step_table(setup, prev, self.world.wave, self.pos()[0], None);
+        let l = &t.lists[if t.lists[2].n != 0 { 2 } else { 1 }];
+        if l.n == 0 {
+            // `in_segment` clear: d := 0.
+            return Some(0.0);
+        }
+        let x = self.node_t[0];
+        let inv = 1.0f32 / super::duck::ratio_span(setup);
+        let mut r = 1.0f32;
+        for i in 0..l.n.min(super::duck::MAX_SEGMENTS) {
+            let (Some(a), Some(b)) = (l.a[i], l.b[i]) else {
+                continue;
+            };
+            if a <= x && x <= b {
+                let f = (x - a) / (b - a);
+                let ret = if self.beach.breaks_right { -f } else { f - 1.0 };
+                return Some(-ret);
+            }
+            r = r.min((a - x).abs() * inv).min((x - b).abs() * inv);
+        }
+        // Outside every segment: the distance, and `in_segment` set (the
+        // recordings' negative depths; TUBE.md 4.1 reads it as clear).
+        Some(-r)
     }
 
     /// `FUN_004db640(u, h)`: one balance update (TUBE.md 3.2). Returns `b`.
@@ -725,15 +764,21 @@ impl Sim<'_> {
             note("unported:tube trick row outside the tube path");
             return;
         }
-        // FUN_004da580(id, clip, clip2).
-        self.set_u(w::REQ_ID, r.id as u32);
-        self.set_u(w::REQ_CLIP2, r.clip2 as u32);
-        self.set_u(w::REQ_CLIP, r.clip as u32);
+        self.da580(r.id, r.clip, r.clip2);
+        self.set_f(tr::HOLD_TIME, 0.0);
+        wb(&mut self.pl, tr::HOLD_KEY, 0);
+    }
+
+    /// `FUN_004da580(id, clip, clip2)`: the tube trick request, from the
+    /// trick queue's tube path (`FUN_004f14a0`, `trick.rs`) and the `0x4c`
+    /// arm's N and M.
+    pub(super) fn da580(&mut self, id: i32, clip: i32, clip2: i32) {
+        self.set_u(w::REQ_ID, id as u32);
+        self.set_u(w::REQ_CLIP2, clip2 as u32);
+        self.set_u(w::REQ_CLIP, clip as u32);
         self.set_u(w::TRICK, u32::MAX);
         wb(&mut self.pl, w::TUBE_TRICK_HELD, 0);
         self.set_f(w::TUBE_TRICK_CLOCK, 0.0);
-        self.set_f(tr::HOLD_TIME, 0.0);
-        wb(&mut self.pl, tr::HOLD_KEY, 0);
     }
 
     /// The tube trick's start in the `0x4c` arm (`0x4db18a..0x4db2b0`).
@@ -912,7 +957,7 @@ impl Sim<'_> {
         let m11 = self.marker(M11)[0];
         let flag = self.beach.breaks_right;
         let mut vz = if (x < m11 && flag) || (x > m11 && !flag) {
-            let r = self.tube_ratio(vx, vy, dz, m);
+            let r = self.tube_ratio();
             dz * 3.0 * (1.0 - r)
         } else {
             dz * 6.0
@@ -921,27 +966,21 @@ impl Sim<'_> {
         [vx * m, vy * m, vz * m]
     }
 
-    /// `clamp(FUN_004d9ad0(), 0, 0.8)` for the `0x4e` block.
-    fn tube_ratio(&self, vx: f32, vy: f32, dz: f32, m: f32) -> f32 {
-        // The pass's depth (`P+0x19c0`, written this frame) is `d / T3`
-        // less the filter's old state; inside a segment the routine
-        // returns <= 0, so the ratio is 0.
-        let x_now = self.tube_f(w::FILTER + 8) + self.tube_f(w::FILTER + 4);
-        if x_now > 0.0 {
-            return 0.0;
+    /// `clamp(FUN_004d9ad0(), 0, 0.8)` for the `0x4e` block. The board
+    /// update reads the routine at the same node x and on the same table as
+    /// this frame's tube pass, which stored `d / T3` in the filter
+    /// (`P+0x19c0 + P+0x19bc`): inside a segment (`d > 0`) the routine
+    /// returns `<= 0`, so `r = 0`; outside (`d < 0`) it returns `-d`; with
+    /// no segment (`d = 0`) it returns 1, clamped to 0.8.
+    fn tube_ratio(&self) -> f32 {
+        let x = self.tube_f(w::FILTER + 8) + self.tube_f(w::FILTER + 4);
+        let d = x * self.tube_wave_slot(SLOT_T1 + 2).unwrap_or(1.0);
+        if d > 0.0 {
+            0.0
+        } else if d < 0.0 {
+            (-d).clamp(0.0, 0.8)
+        } else {
+            0.8
         }
-        let Some(o) = self.world.oracle else {
-            // FITTED: play's ratio outside a segment, the clamp's top.
-            return 0.8;
-        };
-        note("oracle:tube_ratio");
-        let ov = mul(o.momentum, 1.0 / m); // ORACLE-FED: tube_ratio
-        if dz == 0.0 {
-            return 0.8;
-        }
-        let k = 3.0 * VZ_4E * dz;
-        let vz2 = (ov[0] * ov[0] + ov[1] * ov[1] + ov[2] * ov[2] - vx * vx - vy * vy).max(0.0);
-        let vz = vz2.sqrt().copysign(dz);
-        (1.0 - vz / k).clamp(0.0, 0.8)
     }
 }
