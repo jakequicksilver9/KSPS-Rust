@@ -397,3 +397,38 @@ and its clock-stall J taps then confirm it and walk the boat menus. Unpause
   manager camera (`mgr_ptr`, `mgr_name`).
 - `live/visuals.py`: `explore` (print the ride every K frames, nothing written), `fog`, `clock`,
   `projector` (outputs in captures/live/visuals and captures/live/watersurf, READMEs there).
+
+## Live batch 2 (2026-12-10, graphics-match)
+
+- Pause highlight, measured (`live/pausecheck.py`, captures/live/pausecheck/bellsnight3): menu
+  held open at BELLS NIGHT, 40 single grabs per row (1.8..3.6 s per row), rows 0..5 read
+  right 240/240, no None, no wrong row; the steady read agreed on every row. The menu drops
+  taps: one Down of five and one closing Escape were lost; Escape is also dropped in a
+  wipe-out (the menu did not open). Re-read after every tap.
+- The pause menu's BEACH SELECT map scrolls to the cursor: from BELLS NIGHT land fills the
+  right-hand side, so `screen()`'s ocean test read "menu" and `--beach` gave "beach map did
+  not appear". `screen()` now also says "beach" when the green ring sits on a MAP_SPOTS spot
+  (test_drive_real ScreenTest, Windows Python: wincap needs Windows).
+- **J on TEAHUPOO in the pause-menu map hung the game** (from BELLS NIGHT, 2026-12-10 ~22:40):
+  map frozen on screen, G_FRAME 0xb7cf88 stuck, main thread 100 % CPU in FUN_00603380 /
+  FUN_00604fc0, keys ignored for > 10 min; only a restart helped. Whether one J or the
+  driver's repeated J (tries=2) caused it is not known. Until settled, change beach by
+  RETURN TO BOAT or a restart, not by BEACH SELECT.
+- After that restart (no cheat): `--to-freesurf` read the boat panel live for the first time:
+  CAREER, one Left, FREESURF, J (as designed).
+- Surfer select (FREESURF): Left/Right switch; from KELLY SLATER, Right -> LISA ANDERSEN ->
+  TOM CARROLL. `--to-freesurf --stop-at-surfer` stops there; `--surfer-keys "Right Right"`
+  taps before J. The surfer table (0x66a4c4 + 0x28c i, name at +0, stance byte +0x94, read
+  live) has stance 1 for KalaniRobb (2), NathanFletcher (5), RobMachado (6), TomCarrol (7),
+  Pastrana (10), TonyHawk (12), SURFREAK (13). Tom Carroll ridden: P+0x1598 = 7, P+0x1dc = 1.
+- Break type P+0x478 (byte) read 0 at BELLS NIGHT and SEBASTIAN.
+  It is only meaningful while a break runs (0x90e3d4 != 0); the keyframe table (0x10c-byte
+  entries from 0x90d85c, u32 type at +0) gives the types at once: SEBASTIAN 0,0,0; TRESTLES
+  4,0,0; INDOOR empty (captures/live/breaktype/README.md).
+- `live/rtb.py`: pause menu -> RETURN TO BOAT -> YES with every row read; 4/4 ran clean
+  (boat on FREESURF ~10 s later). With `--to-freesurf --beach NAME` after it, this is the
+  way to change beach now. Surfer select opens on KELLY SLATER again after a boat return
+  (`--surfer-keys "Left Left"` from there gave ROB MACHADO, index 6).
+- Goofy wipe-outs: captures/live/wipe-goofy/sebastian (Tom Carroll, 6000 records, 7 wipe-outs).
+- Running `pausecheck.py`/`rtb.py`: Python from /mnt/c starts slowly (~1 min for the first
+  import after a while); allow for it in timeouts.

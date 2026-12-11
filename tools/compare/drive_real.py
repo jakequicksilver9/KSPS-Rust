@@ -368,6 +368,11 @@ def main():
     ap.add_argument("--beach", default="",
                     help="--to-freesurf: tap Right on the beach map until NAME is highlighted "
                          "(map names, see MAP_SPOTS; e.g. Sebastian, Bells, Trestles, 'Wave House')")
+    ap.add_argument("--surfer-keys", default="",
+                    help="--to-freesurf: keys to tap on surfer select before J (Left/Right "
+                         "switch surfer; the session's P+0x1598 says which was ridden)")
+    ap.add_argument("--stop-at-surfer", action="store_true",
+                    help="--to-freesurf: stop on surfer select (run again to go on from there)")
     ap.add_argument("--snapdir", default=None, help="save a frame after each step")
     ap.add_argument("--seconds", type=float, default=60, help="ride: how long")
     ap.add_argument("--seed", type=int, default=1, help="ride: steering schedule seed")
@@ -694,6 +699,11 @@ def wait_until(pred, timeout, poll=0.25):
 
 
 def screen(disp):
+    """screen_rgb on one grab."""
+    return screen_rgb(*disp.grab_rgb(disp.find(DESKTOP)))
+
+
+def screen_rgb(rgb, w, h):
     """Classify the front-end screen from one grab: 'surfer', 'beach',
     'menu' (a boat menu or board select: same hint bar, no map), or None
     (title, demo, loading, the ride itself).
@@ -702,8 +712,9 @@ def screen(disp):
     front-end screen on the way to a ride draws and the title, demos,
     loading screens and the ride do not. Surfer select draws it at x ~328,
     the others at ~202. The beach map is told apart by the ocean blue of the
-    map's right-hand side (x 560..620, y 40..360)."""
-    rgb, w, h = disp.grab_rgb(disp.find(DESKTOP))
+    map's right-hand side (x 560..620, y 40..360), or, when that side is land
+    (the pause menu's BEACH SELECT map scrolls to the cursor: on BELLS NIGHT
+    Australia fills it, 2026-12-10), by the green highlight ring on a beach spot."""
     if not rgb or w < 640 or h < 440:
         return None
     xs = []
@@ -730,7 +741,9 @@ def screen(disp):
                 tot[c] += rgb[o + c]
             n += 1
     r, g, b = (v / n for v in tot)
-    return "beach" if (b > r + 30 and r < 70) else "menu"
+    if b > r + 30 and r < 70:
+        return "beach"
+    return "beach" if ring_spot_rgb(rgb, w, h) is not None else "menu"
 
 
 def to_freesurf(disp, a):
@@ -838,7 +851,14 @@ def to_freesurf(disp, a):
         if not step("j", "surfer"):
             return "surfer select did not appear (was FREESURF on INFINITE TIME?)"
         where = "surfer"
+    if where == "surfer" and getattr(a, "stop_at_surfer", False):
+        say("surfer select: stopping here (--stop-at-surfer)")
+        return None
     if where == "surfer":
+        for k in getattr(a, "surfer_keys", "").split():
+            say("surfer select: %s" % k)
+            inj.tap(k, hold)
+            time.sleep(1.5)
         say("surfer select: J")
         if not step("j", "beach"):
             return "beach select did not appear"
@@ -894,7 +914,11 @@ MAP_SPOTS = [
 
 def ring_spot(disp):
     """Index into MAP_SPOTS of the highlight ring on the beach map, or None."""
-    rgb, w, h = disp.grab_rgb(disp.find(DESKTOP))
+    return ring_spot_rgb(*disp.grab_rgb(disp.find(DESKTOP)))
+
+
+def ring_spot_rgb(rgb, w, h):
+    """ring_spot on a 640x480 frame."""
     if not rgb or w < 640 or h < 400:
         return None
     sx = sy = n = 0

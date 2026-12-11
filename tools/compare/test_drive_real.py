@@ -159,3 +159,27 @@ class BoatMenuTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Beach maps: the boat's, and the pause menu's BEACH SELECT map (it scrolls to the
+# cursor; on BELLS NIGHT land fills the right-hand side the ocean test reads).
+MAPS = [
+    "compare/live/l0-unlock/54_bs.png",
+    "live/pausecheck/after_bs.png",
+]
+
+
+class ScreenTest(unittest.TestCase):
+    def test_beach_maps(self):
+        for rel in MAPS:
+            self.assertEqual(drive_real.screen_rgb(*load(rel)), "beach", rel)
+
+    def test_boat_menus_are_not_maps(self):
+        for rel in BOAT:
+            self.assertEqual(drive_real.screen_rgb(*load(rel)), "menu", rel)
+
+    def test_pause_menus_and_rides_are_not_maps(self):
+        for rel in list(PAUSE) + OTHER:
+            if rel in MAPS:
+                continue
+            self.assertNotEqual(drive_real.screen_rgb(*load(rel)), "beach", rel)
