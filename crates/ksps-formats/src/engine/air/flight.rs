@@ -605,11 +605,14 @@ impl Sim<'_> {
         let b461 = rb(&self.pl, t::B461) != 0;
         let mut generic = true;
         match self.state() {
-            0x58 => {
-                // Lane B's branch (FLIP.md).
-                note("unported:launch from 0x58");
+            0x58 if !b461 => {
+                // `0x4af9e2`: as air/flip.rs `launch58` (FLIP.md 3.1).
+                use super::flip::{LAUNCH_X, LAUNCH_Y, LAUNCH_Z};
                 generic = false;
+                mo = [mo[0] * LAUNCH_X, LAUNCH_Y.0 * LAUNCH_Y.1, LAUNCH_Z.0 * LAUNCH_Z.1];
             }
+            // `0x58` with 0x461 set: `LAB_004afece`, the general path.
+            0x58 => {}
             0x12 => {
                 let n = rv(&self.pl, p::NORMAL);
                 let tube = n[1] > 0.93 && self.in_tube_window();

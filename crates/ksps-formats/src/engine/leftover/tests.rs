@@ -6,7 +6,7 @@ use crate::engine::Session;
 use crate::engine::limits::acos_table;
 use crate::engine::ride::take_counts;
 use crate::engine::score::consecutive;
-use crate::engine::state::{Frame, RiderState};
+use crate::engine::state::{Frame, Inputs, RiderState};
 use crate::engine::step::{World, step};
 use crate::engine::surface::WaveSetup;
 use std::collections::BTreeMap;
@@ -36,8 +36,11 @@ const PLAN7: [&str; 3] = [
 const CORPUS: [&str; 2] = ["takeoff_sebastian_1.snap", "coverage_sebastian_1.snap"];
 
 fn load(name: &str) -> Option<(String, Vec<Frame>)> {
-    let snap = if name.starts_with("plan7_") {
-        crate::engine::testdata::captures().join("compare").join(name)
+    // The live recordings of plans 5..7 are in `captures/compare/`; the
+    // corpus in `snap/`.
+    let in_compare = crate::engine::testdata::captures().join("compare").join(name);
+    let snap = if in_compare.exists() {
+        in_compare
     } else {
         crate::engine::testdata::snap_dir().join(name)
     };
@@ -307,4 +310,419 @@ fn leftover_runs_without_oracle() {
         runs >= 20 && whole >= 10 && backs >= 10 && kicks_out >= 5,
         "{runs} runs ({whole} whole), {backs} 0x57 exits, {kicks_out} 0xf clip ends; upstream {upstream:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Plan 9 F1/F2 (small ports): the picks' clip calls (`0x2d`, `0x33`, `0x26`,
+// `0x27`; ride.rs), the `0x11` zone-7 keel (ride.rs), the jump's range list
+// (takeoff.rs), mode 5's exit to `0x57` (jturn.rs) and the `0x58` launch
+// with `0x461` set (air/flip.rs). They live here for this file's loader.
+// ---------------------------------------------------------------------------
+
+/// One step from `a` to `b` as `stepcheck` scores it.
+fn predict_pair(setups: &mut BTreeMap<u32, WaveSetup>, dir: &std::path::Path, beach: &str, a: &Frame, b: &Frame) -> RiderState {
+    let rw = u32_at(&b.wave.raw, 32);
+    let setup = setups.entry(rw).or_insert_with(|| WaveSetup::load(dir, beach, rw).unwrap());
+    let w = World {
+        setup: Some(setup),
+        wave: &b.wave,
+        oracle: Some(&b.rider),
+        prev_buttons: a.inputs.buttons,
+        prev_wave: Some(&a.wave),
+        timers: a.timers.as_deref(),
+    };
+    step(&a.rider, &b.inputs, b.h, &w)
+}
+
+/// FUN_004cf580 `0x4d101f`/`0x4d18cf`/`0x4d1954`/`0x4d1ad3`: every pair
+/// whose step chains a pick into `0x1c`/`0x3d` sets the recorded clip and
+/// clip2 of record N+1 (inputs: lean step, `0x190c`, zone and the clip
+/// bases from record N; no read of N+1 for the clip).
+#[test]
+fn pick_clips_match_recording() {
+    let Some(game) = crate::engine::testdata::game() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let mut per: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for name in [
+        "takeoff_sebastian_1.snap",
+        "takeoff_trestles_1.snap",
+        "takeoff_wavehouse_1.snap",
+        "query_sebastian_1.snap",
+        "query_trestles_1.snap",
+        "query_wavehouse_1.snap",
+        "plan6_carve_seb_a_carve.snap",
+        "plan6_carve_tre_a_carve.snap",
+        "plan6_air_ind_1.snap",
+        "plan7_face_seb_up2.snap",
+    ] {
+        let Some((beach, v)) = load(name) else {
+            return;
+        };
+        let mut setups = BTreeMap::new();
+        for w in v.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let turn = |s: u32| matches!(s, 0x1c | 0x3d);
+            if !consecutive(a, b) || turn(a.rider.state) || !turn(b.rider.state) {
+                continue;
+            }
+            let next = predict_pair(&mut setups, &game, &beach, a, b);
+            if next.state != b.rider.state {
+                continue;
+            }
+            let man = u32_at(&b.rider.raw_player, 0xdd4);
+            let e = per.entry(man).or_default();
+            e.0 += 1;
+            let (g, r) = (&next.raw_player, &b.rider.raw_player);
+            if u16_at(g, 0x210) == u16_at(r, 0x210) && u16_at(g, 0x216) == u16_at(r, 0x216) {
+                e.1 += 1;
+            } else {
+                eprintln!(
+                    "{name} frame {}: maneuver {man:#x} zone {} clip {:#x} recorded {:#x}",
+                    b.frame,
+                    u32_at(r, 0xdb4),
+                    u16_at(g, 0x210),
+                    u16_at(r, 0x210)
+                );
+            }
+        }
+    }
+    eprintln!("picks by maneuver (pairs, clip and clip2 as recorded): {per:x?}");
+    let total: usize = per.values().map(|x| x.0).sum();
+    let ok: usize = per.values().map(|x| x.1).sum();
+    assert!(total >= 100, "{total} picks");
+    assert!(per.get(&0xf).map_or(0, |x| x.0) >= 20, "{per:x?}");
+    assert_eq!(ok, total, "{per:x?}");
+}
+
+/// Play: random input from a fresh session (no recording) on the three
+/// recorded beaches reaches the turns through the picks, and each pick's clip is one
+/// of the surfer's turn clips (from the bases `0x170`/`0x194`
+/// FUN_004cba60 writes), never the `-1` an unwritten base would give.
+#[test]
+fn pick_clips_in_play() {
+    let Some(root) = crate::engine::testdata::game() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let data = root.join("Game/Data");
+    let mut seen = BTreeMap::<u32, usize>::new();
+    for name in ["query_sebastian_1.snap", "query_trestles_1.snap", "query_wavehouse_1.snap"] {
+        let Some((beach, _)) = load(name) else {
+            return;
+        };
+        let mut s = Session::with_seed(&data, &beach, 7).unwrap();
+        let mut x = 12345u32;
+        let mut cur = Inputs { stick_x: 0.0, stick_y: 0.0, buttons: 0 };
+        let mut prev = s.rider().state;
+        for t in 0..6000u32 {
+            if t % 40 == 0 {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                let pick = |v: u32| [-1.0, 0.0, 1.0][(v % 3) as usize];
+                cur = Inputs { stick_x: pick(x >> 8), stick_y: pick(x >> 12), buttons: (x >> 16) & 0x3f };
+            }
+            s.tick(cur.clone());
+            for note in s.notes() {
+                assert!(!note.contains("clip -1"), "{beach} tick {t}: {note}");
+            }
+            let r = s.rider();
+            if matches!(r.state, 0x1c | 0x3d) && !matches!(prev, 0x1c | 0x3d) {
+                let c = u16_at(&r.raw_player, 0x210);
+                let man = u32_at(&r.raw_player, 0xdd4);
+                if man != 0 {
+                    assert!((0x170..0x1b0).contains(&c) || (0x8f..0xa8).contains(&c), "{beach} tick {t}: maneuver {man:#x} clip {c:#x}");
+                    *seen.entry(man).or_default() += 1;
+                }
+            }
+            prev = r.state;
+        }
+    }
+    eprintln!("picks in play by maneuver: {seen:x?}");
+    assert!(seen.values().sum::<usize>() >= 10, "{seen:x?}");
+}
+
+/// LEFTOVER.md 6.3 (`0x4b366b`): every recorded `0x11` pair in zone 7
+/// (`plan6_air_tre_1`, 12) steps to record N+1's body position and
+/// momentum.
+#[test]
+fn keel_0x11_zone7_matches_recording() {
+    let Some(game) = crate::engine::testdata::game() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let Some((beach, v)) = load("plan6_air_tre_1.snap") else {
+        return;
+    };
+    let mut setups = BTreeMap::new();
+    let (mut n, mut worst_p, mut worst_m) = (0, 0f32, 0f32);
+    for w in v.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        if !consecutive(a, b) || a.rider.state != 0x11 || u32_at(&a.rider.raw_player, 0xdb4) != 7 {
+            continue;
+        }
+        let _ = crate::engine::ride::take_counts();
+        let next = predict_pair(&mut setups, &game, &beach, a, b);
+        let counts = crate::engine::ride::take_counts();
+        assert!(!format!("{counts:?}").contains("zone-7 keel"), "{counts:?}");
+        n += 1;
+        let d = |x: [f32; 3], y: [f32; 3]| ((x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2) + (x[2] - y[2]).powi(2)).sqrt();
+        let (ep, em) = (d(next.body_pos, b.rider.body_pos), d(next.momentum, b.rider.momentum));
+        eprintln!("frame {}: state {:#x} -> {:#x}, pos {ep:e}, momentum {em:e}", b.frame, next.state, b.rider.state);
+        worst_p = worst_p.max(ep);
+        worst_m = worst_m.max(em);
+    }
+    eprintln!("{n} pairs, worst position {worst_p:e}, momentum {worst_m:e}");
+    assert_eq!(n, 12);
+    assert!(worst_p < 1e-4 && worst_m < 1e-3, "{worst_p} {worst_m}");
+}
+
+/// TAKEOFF.md 5.4, the range list (`0x4b525c..0x4b52fb`): on every recorded
+/// `0xe` pair the step's range test agrees with the recording, where record
+/// N+1's `M+0x990` (`P+0xcfc`) equals its surface point `P+0xdf4` exactly
+/// when the surface point replaced the query point.
+#[test]
+fn jump_range_list_matches_recording() {
+    let Some(game) = crate::engine::testdata::game() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let (mut n, mut hits, mut same) = (0usize, 0usize, 0usize);
+    let mut bad = Vec::new();
+    for name in [
+        "takeoff_sebastian_1.snap",
+        "takeoff_sebastian_2.snap",
+        "takeoff_trestles_1.snap",
+        "takeoff_wavehouse_1.snap",
+        "plan7_slide_ind_0xf.snap",
+        "plan7_slide_tre_1.snap",
+        "plan7_slide_seb_0xf.snap",
+    ] {
+        let Some((beach, v)) = load(name) else {
+            return;
+        };
+        let mut setups = BTreeMap::new();
+        for w in v.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if !consecutive(a, b) || a.rider.state != 0xe || a.timers.is_none() {
+                continue;
+            }
+            let _ = crate::engine::ride::take_counts();
+            let _ = predict_pair(&mut setups, &game, &beach, a, b);
+            let c = crate::engine::ride::take_counts();
+            assert!(!c.contains_key("unported:jump range list (no level index)"), "{c:?}");
+            let hit = c.contains_key("jump:surface point (range list)");
+            let r = &b.rider.raw_player;
+            let rec = (0..12).all(|k| r[0xcfc + k] == r[0xdf4 + k]);
+            n += 1;
+            hits += usize::from(hit);
+            same += usize::from(rec);
+            if hit != rec {
+                bad.push(format!("{name} frame {}: step {hit}, recorded {rec}", b.frame));
+            }
+        }
+    }
+    eprintln!("{n} 0xe pairs, {hits} range hits, {same} recorded with the surface point; {} disagree", bad.len());
+    for x in bad.iter().take(10) {
+        eprintln!("{x}");
+    }
+    assert!(n >= 400, "{n}");
+    assert!(bad.is_empty());
+}
+
+/// JTURN.md 2 item 6: mode 5's `FUN_004cdc80` exit to `0x57` calls
+/// FUN_004c8f00 (`0x4cdce7`, the routine mode 2 calls too). The exit is
+/// never recorded, so recorded grounded mode-5 frames are stepped with
+/// record N's zone set to 7 (the prologue reads record N's zone) and
+/// `0x1814`/`0x1818` set to 0: each
+/// leaves mode 5 for `0x57` with `0x1814` and `0x1818` at -1. (Mode 2's
+/// prologue, which runs next in the frame, calls FUN_004cdc80 again in zone
+/// 7, so the frame's end does not tell the two calls apart.)
+#[test]
+fn mode5_exit_clears_trick_words() {
+    let Some(game) = crate::engine::testdata::game() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let Some((beach, v)) = load("plan5_jturn_1.snap") else {
+        return;
+    };
+    let mut setups = BTreeMap::new();
+    let mut n = 0;
+    for w in v.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        let p = &a.rider.raw_player;
+        if !consecutive(a, b) || u32_at(p, 0x34) != 5 || p[0x454] != 0 {
+            continue;
+        }
+        let mut a2 = a.clone();
+        a2.rider.raw_player[0xdb4..0xdb8].copy_from_slice(&7u32.to_le_bytes());
+        a2.rider.raw_player[0x1814..0x181c].fill(0);
+        let next = predict_pair(&mut setups, &game, &beach, &a2, b);
+        assert_eq!(next.state, 0x57, "frame {}", b.frame);
+        for o in [0x1814, 0x1818] {
+            assert_eq!(u32_at(&next.raw_player, o), u32::MAX, "frame {}: {o:#x}", b.frame);
+        }
+        n += 1;
+        if n == 50 {
+            break;
+        }
+    }
+    eprintln!("{n} mode-5 frames sent to 0x57");
+    assert!(n >= 10, "{n}");
+}
+
+/// FLIP.md 3.1, `0x4af9e2`: a `0x58` launch with `0x461` set takes the
+/// launch's general path (`LAB_004afece`, air/flip.rs `launch58`). Every
+/// recorded `0x58` entry comes from mode 2, whose prologue clears `0x461`
+/// before the upside-down test (`0x4cf6b1`): each recorded entry stepped
+/// again with `0x461` set in record N still gives the recorded momentum, so
+/// the branch needs an entry the recordings do not have.
+#[test]
+fn launch58_entries_clear_461_first() {
+    let Some(game) = crate::engine::testdata::game() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let Some((beach, v)) = load("plan6_hunt58_tre_2.snap") else {
+        return;
+    };
+    let mut setups = BTreeMap::new();
+    let mut n = 0;
+    for w in v.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        if !consecutive(a, b) || a.rider.state == 0x58 || b.rider.state != 0x58 {
+            continue;
+        }
+        assert_eq!(u32_at(&a.rider.raw_player, 0x34), 2, "frame {}: entry not from mode 2", b.frame);
+        let mut a2 = a.clone();
+        a2.rider.raw_player[0x461] = 1;
+        let _ = crate::engine::ride::take_counts();
+        let next = predict_pair(&mut setups, &game, &beach, &a2, b);
+        let c = crate::engine::ride::take_counts();
+        assert!(!c.keys().any(|k| k.contains("0x58")), "{c:?}");
+        assert_eq!(next.state, 0x58);
+        let (m, r) = (next.momentum, b.rider.momentum);
+        let e = (0..3).map(|k| (m[k] - r[k]).abs()).fold(0f32, f32::max);
+        assert!(e < 1e-4, "frame {}: {m:?} vs {r:?}", b.frame);
+        n += 1;
+    }
+    eprintln!("{n} 0x58 entries");
+    assert!(n >= 5, "{n}");
+}
+
+/// score.rs `placed_node`: the `0x57`/`0x59` pairs the scorer drops as a
+/// recording artefact are the placed coverage trials' 696 on the wave house
+/// corpus (`mask57.py`: every `0x57` pair there over 0.02 in position) and
+/// none of the live recordings', where the rider node always sits on the
+/// board node's up axis.
+#[test]
+fn placed_node_mask_only_in_placed_trials() {
+    for (name, want) in [
+        ("coverage_wavehouse_1.snap", Some(696)),
+        ("coverage_wavehouse_1_lib.snap", Some(0)),
+        ("query_trestles_1.snap", Some(0)),
+        ("plan6_hunt58_tre_2.snap", Some(0)),
+        ("plan7_slide_seb_0xf.snap", Some(0)),
+    ] {
+        let Some((_, v)) = load(name) else {
+            return;
+        };
+        let (mut pairs, mut masked) = (0usize, 0usize);
+        for w in v.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if matches!(a.rider.state, 0x57 | 0x59) && b.frame == a.frame + 1 {
+                pairs += 1;
+                masked += usize::from(crate::engine::score::placed_node(a, b));
+            }
+        }
+        eprintln!("{name}: {pairs} 0x57/0x59 pairs, {masked} masked");
+        if let Some(n) = want {
+            assert_eq!(masked, n, "{name}");
+        }
+    }
+}
+
+/// Play for the `0x11` zone-7 keel: a session seeded on the record before
+/// `plan6_air_tre_1`'s first `0x11` zone-7 record, ticked with the recorded
+/// inputs only, stays on the recorded body position and momentum through
+/// the zone-7 flight (no record N+1 read; the keel's momentum projection
+/// is what keeps it there).
+#[test]
+fn keel_0x11_zone7_free_run() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let Some((beach, v)) = load("plan6_air_tre_1.snap") else {
+        return;
+    };
+    let z7 = |f: &Frame| f.rider.state == 0x11 && u32_at(&f.rider.raw_player, 0xdb4) == 7;
+    let k = v.iter().position(z7).expect("a 0x11 zone-7 record");
+    let s0 = k - 1;
+    let mut s = Session::from_frame(&game, &beach, &v[s0], v[s0].timers.clone(), 1).unwrap();
+    let mut n = 0;
+    for i in s0 + 1..v.len() {
+        if !consecutive(&v[i - 1], &v[i]) {
+            break;
+        }
+        s.tick(v[i].inputs.clone());
+        for note in s.notes() {
+            assert!(!note.starts_with("oracle:") && !note.contains("zone-7 keel"), "record {i}: {note}");
+        }
+        let r = s.rider();
+        let (dp, dm) = (dist(r.body_pos, v[i].rider.body_pos), dist(r.momentum, v[i].rider.momentum));
+        assert!(dp < 0.02 && dm < 0.02, "frame {}: position {dp}, momentum {dm}", v[i].frame);
+        n += 1;
+        if !z7(&v[i]) && i > k {
+            break;
+        }
+    }
+    eprintln!("{n} free-run ticks through the zone-7 flight");
+    assert!(n >= 12, "{n}");
+}
+
+/// Play for the jump's range list: sessions seeded on each recorded `0xe`
+/// entry of the take-off and plan 7 slide recordings, ticked with the recorded inputs while
+/// the recording stays in `0xe`, leave the surface point in `P+0xcfc` on
+/// exactly the records where the recording does (record N+1's `P+0xcfc` equals its
+/// `P+0xdf4`), with the session's own query and break-segment table.
+#[test]
+fn jump_range_list_free_run() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let (mut ticks, mut hits, mut runs) = (0usize, 0usize, 0usize);
+    for name in ["takeoff_sebastian_1.snap", "takeoff_trestles_1.snap", "takeoff_wavehouse_1.snap"]
+        .into_iter()
+        .chain(PLAN7)
+    {
+        let Some((beach, v)) = load(name) else {
+            return;
+        };
+        for k in 1..v.len() {
+            // A run's first 0xe record (plan 7's trials start on a written one).
+            if v[k].rider.state != 0xe || (v[k - 1].rider.state == 0xe && consecutive(&v[k - 1], &v[k])) {
+                continue;
+            }
+            runs += 1;
+            let mut s = Session::from_frame(&game, &beach, &v[k], v[k].timers.clone(), 1).unwrap();
+            for i in k + 1..v.len() {
+                if !consecutive(&v[i - 1], &v[i]) || v[i - 1].rider.state != 0xe || s.rider().state != 0xe {
+                    break;
+                }
+                s.tick(v[i].inputs.clone());
+                let g = &s.rider().raw_player;
+                let hit = (0..12).all(|j| g[0xcfc + j] == g[0xdf4 + j]);
+                let r = &v[i].rider.raw_player;
+                let rec = (0..12).all(|j| r[0xcfc + j] == r[0xdf4 + j]);
+                assert_eq!(hit, rec, "{name} frame {}", v[i].frame);
+                ticks += 1;
+                hits += usize::from(hit);
+            }
+        }
+    }
+    eprintln!("{runs} 0xe runs, {ticks} ticks, {hits} with the surface point");
+    assert!(runs >= 5 && hits >= 1, "{runs} {hits}");
 }

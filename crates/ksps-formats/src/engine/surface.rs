@@ -323,6 +323,9 @@ pub struct WaveSetup {
     /// found it: the rider's per-beach constants (`FUN_004add10`) and the
     /// break direction. `None` from [`WaveSetup::build`].
     pub beach_row: Option<crate::beachdata::Beach>,
+    /// The beach's row index in the beach table, the session's level word
+    /// `[*0x71bff4 + 0x268]`. `None` from [`WaveSetup::build`].
+    pub level: Option<u32>,
     /// The crash table `0x66fa38` (codes 0..`0x14`, 19 dwords each) read from
     /// the install's executable by [`WaveSetup::load`] (LIMITS.md section
     /// 3.1). `None` from [`WaveSetup::build`] or when no executable of the
@@ -437,9 +440,12 @@ impl WaveSetup {
                 .find(|(b, _)| *b == n)
                 .map(|(_, p)| p.as_slice())
         };
-        let beach_row = beachdata_text
-            .and_then(|t| crate::beachdata::parse(&t).ok())
-            .and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
+        let beach_table = beachdata_text.and_then(|t| crate::beachdata::parse(&t).ok());
+        let level = beach_table
+            .as_ref()
+            .and_then(|rows| rows.iter().position(|b| b.id().eq_ignore_ascii_case(&want)))
+            .map(|i| i as u32);
+        let beach_row = beach_table.and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
         // FUN_005bb1e0: the row's grid, else the level name's (BEACHDATA
         // column 1), else no wave.
         let level_name = beach_row.as_ref().map_or("", |b| b.level_name());
@@ -460,6 +466,7 @@ impl WaveSetup {
         let speeds = [f(6), f(7), f(8), f(9)];
         let mut setup = WaveSetup::build(want, wave_slot, row, grid, breaks, osc, speeds);
         setup.beach_row = beach_row;
+        setup.level = level;
         setup.wave_file = wave_file;
         setup.wavedata = Some(rec.clone());
         setup.beach_rows = rows.len() as u32;
@@ -582,6 +589,7 @@ impl WaveSetup {
             osc,
             speeds,
             beach_row: None,
+            level: None,
             crash_table: None,
             clip_lengths: None,
             clip_roots: None,

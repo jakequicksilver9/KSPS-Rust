@@ -78,10 +78,10 @@ mod o {
 
 /// `0x6682e4`, `0x6682e8` (1.0 each) times `0x633630` / `0x62f98c`
 /// (-3.5 / 3.5): the `0x58` launch's momentum z and y (FLIP.md 3.1, 12).
-const LAUNCH_Z: (f32, f32) = (1.0, -3.5);
-const LAUNCH_Y: (f32, f32) = (1.0, 3.5);
+pub(super) const LAUNCH_Z: (f32, f32) = (1.0, -3.5);
+pub(super) const LAUNCH_Y: (f32, f32) = (1.0, 3.5);
 /// `0x62e3b4`: the launch's momentum x factor.
-const LAUNCH_X: f32 = 0.5;
+pub(super) const LAUNCH_X: f32 = 0.5;
 /// `0x66829c` and `0x633680`: `FUN_004b5e80`'s air gravity, 20 * -0.72.
 const AIR_G: f32 = 20.0;
 const AIR_K: f32 = -0.72;
@@ -171,9 +171,13 @@ impl Sim<'_> {
             self.set_flag(off, false);
         }
         if self.flag(o::P461) {
-            // `0x4afece`: not taken from mode 2, whose prologue clears
-            // 0x461 on every pass (FLIP.md 3.1).
-            note("unported:0x58 launch with 0x461 set");
+            // `0x4af9e8`: with 0x461 set the 0x58 branch falls through to
+            // the launch's general path `LAB_004afece` (its slide test, then
+            // the 0x461 arm) and the same tail: the whole launch
+            // (air/flight.rs). Mode 2's prologue clears 0x461 on every pass
+            // (FLIP.md 3.1), so this needs a 0x58 entry from mode 6.
+            self.air_launch();
+            return;
         } else {
             let m = self.momentum();
             let mo = [m[0] * LAUNCH_X, LAUNCH_Y.0 * LAUNCH_Y.1, LAUNCH_Z.0 * LAUNCH_Z.1];

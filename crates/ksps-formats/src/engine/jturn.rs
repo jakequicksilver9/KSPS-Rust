@@ -169,6 +169,8 @@ impl Sim<'_> {
                 self.set_u(p::STATE, 0x57);
                 wb(&mut self.pl, p::B15D8, 0);
                 wb(&mut self.pl, t::B1827, 0);
+                // FUN_004c8f00 (`0x4cdce7`), as in mode 2's call.
+                self.c8f00();
                 self.set_u(p::MODE, 2);
                 return true;
             }

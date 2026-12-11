@@ -1222,6 +1222,31 @@ impl Sim<'_> {
         self.set_u(p::STEER_MODE, 0);
     }
 
+    /// The jump's range test (`0x4b525c..0x4b52b0`) at the query's `x`, on
+    /// the break-segment table this step reads (`duck::step_table`, as the
+    /// duck dive and the tube build it). Without the level index or record
+    /// N's wave: false (the query point, as before).
+    fn jump_range_hit(&self, x: f32) -> bool {
+        let (Some(setup), Some(prev)) = (self.world.setup, self.world.prev_wave) else {
+            return false;
+        };
+        let Some(level) = setup.level else {
+            note("unported:jump range list (no level index)");
+            return false;
+        };
+        let (t, _) = super::duck::step_table(setup, prev, self.world.wave, self.pos()[0], None);
+        let l = &t.lists[if level == 6 { 0 } else { 2 }];
+        let mut hit = level == 6;
+        for i in 0..l.n.min(super::duck::MAX_SEGMENTS) {
+            if let (Some(a), Some(b)) = (l.a[i], l.b[i]) {
+                if x > a && x < b {
+                    hit = level != 6;
+                }
+            }
+        }
+        hit
+    }
+
     /// `FUN_0040f010` on the body's momentum: `+= (k (0,0,1)) mass`.
     fn impulse(&mut self, k: f32) {
         let m = self.mass();
@@ -1293,12 +1318,21 @@ impl Sim<'_> {
             // Record N+1's outputs (ORACLE-FED, as the main query reads them).
             Source::Oracle(_) => self.main_query(pos, warm, d1, d2, pos),
         };
-        // The range list `0x90cd38 + 0x80 k` (a run-time table, not
-        // recorded): with the level word not 6 the surface point replaces
-        // the query point only for an `x` inside one of its ranges. Taken
-        // as empty: `p` is the query point (*inference*; it reproduces
-        // every recorded 0xe frame, see TAKEOFF.md 5.4).
-        let at = qp;
+        // The range list (`0x4b525c..0x4b52fb`): the segments of list `k`
+        // of the break-segment table (DUCK.md 3; `0x90cd38 + 0x80 k` is
+        // segment 0's `b`, `-0xc` its `a`, the count at `+0x24`), `k` = 0
+        // when the level word `[*0x71bff4 + 0x268]` is 6, else 2. The flag
+        // starts as `k == 0` and becomes `level != 6` for a query x strictly
+        // inside a segment; when set, the surface point FUN_005c22b0 gives
+        // (`M+0xa88`) replaces `p` and `M+0x990..0x998`.
+        let at = if self.jump_range_hit(qp[0]) {
+            note("jump:surface point (range list)");
+            let sp = rv(&self.pl, p::SURFACE_POINT);
+            wv(&mut self.pl, p::QUERY_POINT, sp);
+            sp
+        } else {
+            qp
+        };
         let rec: Vec<u8> = self.pl[p::RECORD..p::RECORD + 0x21c].to_vec();
         self.pl[p::RECORD2..p::RECORD2 + 0x21c].copy_from_slice(&rec);
         let ok = rb(&self.pl, p::OK);
@@ -1314,7 +1348,9 @@ impl Sim<'_> {
         let mut mo = [a[0] * speed * m, a[1] * speed * m, a[2] * speed * m];
         // 6. The pull towards the surface point: `e = M+0xa88 - p` less its
         // part along the axis, times `2 * 3` (`0x66834c`), `h` and 30
-        // (`0x62f8c8`), plus the .bss vector `0x6e9768` (taken as 0); its
+        // (`0x62f8c8`), plus the .bss vector `0x6e9768`, the zero vector
+        // (measured: AIRFIX.md, its one writer is the static initialiser
+        // storing 0; RIDER_STEP.md 4's fixed vectors), so nothing; its
         // part *across* the normal `M+0x9f4` is added to the momentum.
         let e = sub(rv(&self.pl, p::SURFACE_POINT), at);
         let d = (e[0] * a[0] + e[2] * a[2]) + e[1] * a[1];

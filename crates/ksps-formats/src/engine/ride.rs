@@ -387,6 +387,27 @@ impl Markers {
 
 pub(super) type V = [f32; 3];
 
+/// How far a recorded rider's node (`RiderState::pos`) is from where the
+/// node mirror puts it in live play: the board node from the body
+/// ([`Sim::node_from_body`]: rows turned by the lean, offset `(0, 0.1, 0.2)`)
+/// plus [`RIDER_NODE_UP`] along its up row. 0 on every live 0x57/0x59
+/// record; the recorder's placed trials break it (score.rs).
+pub fn rider_node_deviation(r: &RiderState) -> f32 {
+    let (bd, pl) = (&r.raw_body, &r.raw_player);
+    if bd.len() < b::ORIENTATION + 48 || pl.len() < p::LEAN + 4 {
+        return 0.0;
+    }
+    let o = b::ORIENTATION;
+    let rows = [rv(bd, o), rv(bd, o + 16), rv(bd, o + 32)];
+    let l = rf(pl, p::LEAN);
+    let (sn, cs) = (l.sin(), l.cos());
+    let up = add(mul(rows[0], sn), mul(rows[1], cs));
+    let t = add(add(rv(bd, b::POSITION), mul(rows[1], NODE_UP)), mul(rows[2], NODE_FORWARD));
+    let n = add(t, mul(up, RIDER_NODE_UP));
+    let d = sub(r.pos, n);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
 pub(super) fn rf(b: &[u8], o: usize) -> f32 {
     b.get(o..o + 4)
         .map_or(0.0, |s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
@@ -2829,7 +2850,3 @@ mod tests {
         assert_eq!(&all[..ORACLE_READS.len()], ORACLE_READS);
     }
 }
-
-#[cfg(test)]
-#[path = "small_tests.rs"]
-mod small_tests;
