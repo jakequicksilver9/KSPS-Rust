@@ -27,9 +27,9 @@ exercised by any recording). Figures without a mark are inference and say so.
   1.0, and the full flag (`P+0x1574`, `stat_bonus_on`) clears when the value
   drops below 0.5. **[verified]** bit-exact on every pair with no fill.
 - **Nearly every constant is tuned at start-up from an install file** (the
-  scoring table in `SYSTEM.ST2`, section 3). The image's defaults differ (the
-  wave letters are reversed, the drain is 5x lower). The port must read the
-  file; the image values alone are wrong. **[verified]** (the image drain
+  scoring table in `SYSTEM.ST2`, section 3). The image's defaults differ
+  from the tuned values (the wave letters and the drain among them). The port
+  must read the file; the image values alone are wrong. **[verified]** (the image drain
   fails every pair; the tuned one passes).
 - **Flag-0x80 rows and state `0x5f` need the meter full** (and the unlock test).
   The meter is full in a few plan-6/7 recordings (section 8 lists them), but
@@ -178,19 +178,21 @@ edges 1/3 (`0x62f0fc`) and 2/3 (`0x63751c`), row 3's flat meter share 0.5
 
 The image defaults (before the file): wave letters A 1.2, B 1.0, C 0.8; drain
 0.01; the face divisor 3500 and the other 7500; knee 7; cap 4. **The tuned
-values differ** (the letters run the other way and the drain is higher);
-the checker fails with the image values and passes with the file's
+values differ** (the port reads them from the install, never from this
+list); the checker fails with the image values and passes with the file's
 **[verified]**.
 
 ## 4. Values
 
 All **[asm-only]** as formulas, **[verified]** through the meter fills and
 the banks' points (section 11) for every row and event kind the recordings
-hold. **Every operation rounds to float32**: the x87 runs at 24-bit precision
-(WAVE_QUERY.md), so each multiply, add and divide below is an f32 operation
-in the order given. **[verified]**: a hold of 42 frames gives `1200 x hold`
-= 839.99998 in f64 (`ftol` 839) and 840.0 in f32; the recorded fills step by
-exactly 20 points a frame, which only the f32 chain reproduces.
+hold. **Every operation rounds to float32**: each multiply, add and divide
+below is an f32 operation in the order given. **[verified]**: on long holds
+the f64 product lands just below an integer and `ftol` drops a point, while
+the f32 product lands on the integer; the recorded fills step by a whole
+number of points a frame, which only the f32 chain reproduces. *Inference*
+(WAVE_QUERY.md's): the cause is the x87 control word the game sets (24-bit
+precision).
 
 ### 4.1 Entry points `FUN_004f59c0` (`0x4f59c0..0x4f5be1`)
 
@@ -331,8 +333,8 @@ When it runs:
 
 | cause | where | recordings |
 |---|---|---|
-| the window has run out on the face, the meter is not full, and the combo is not empty | `FUN_004f3ca0` (`0x4f3cc0..0x4f3cf4`, `0x4f3d5d`) | **[verified]** cause of 369 banks; points 172 of 179 outside write-loop artifacts (section 14) |
-| a surface change (event 3) with the meter not full | S's listener `0x4f3f9c` | **[verified]** cause of 1367 banks; points 433 of 443 checked |
+| the window has run out on the face, the meter is not full, and the combo is not empty | `FUN_004f3ca0` (`0x4f3cc0..0x4f3cf4`, `0x4f3d5d`) | **[verified]** cause of 369 banks; points 176 of 176 outside write-loop artifacts (section 14) |
+| a surface change (event 3) with the meter not full | S's listener `0x4f3f9c` | **[verified]** cause of 1367 banks; points 134 of 135 with a combo, 325 empty combos bank 0 (section 14) |
 | cash-in: action `0xc1` reads 1.0, not in `P+0x1828`, `P+0x15d8`, the air, and the meter full: meter - 1, bank | `FUN_004f3ca0` `0x4f3cf6..0x4f3d5d` | **[asm-only]**: action `0xc1` is control 9 on device 1 (`0x5138b7..0x5138c2`), the Start.exe slot "Cash In Combo" (SESSION_START.md 4), which the recordings' `buttons` do not carry |
 | a wipe-out (event 1): bail | `0x4f3e97` | **[verified]**: the total := 0 at every crash entry, and each trick of the combo comes off its session count |
 | the session clock out (`FUN_004cc1d0`, not while airborne, full or in a face trick) | `0x4cc3bb` | not reached |
@@ -371,8 +373,10 @@ Class 2 with a non-empty combo: meter - `meter_penalty_sloppy`; class 3:
 meter - `meter_penalty_junk`. With LANDING.md's bands: under 12 degrees
 (grade 1) perfect; 12..30 (0) regular; 30..60 (2) sloppy; past 120 degrees
 the grade has bit `0x10` (fakie) and class perfect (`0x11`), regular
-(`0x10`) or sloppy (`0x12`). No recorded grade has bit 4, so junk is never
-given by a landing.
+(`0x10`) or sloppy (`0x12`). The recordings hold perfect, sloppy and fakie
+landings on a chain with points (12 perfect, 11 sloppy, 22 with the fakie
+bit; section 14); no recorded grade has bit 4, so junk is never given by a
+landing.
 
 ## 8. The gate: flag-0x80 rows, the unlock test, state `0x5f`
 
@@ -475,6 +479,12 @@ lip band, a lip write that lowers the points) are invisible to the meter:
 the checker keeps every combo the fills allow (with the fewest hold and
 half-turn ops), and a bank's points pick among them.
 
+After a write, a bank that misses is counted apart ("stale after a write")
+until a bank matches the tracked combo or a crash empties it. An earlier
+version ended that state at the first bank after the write, matched or not,
+so the 15 misses in `plan7_slide_ind_0xf` (each right after a stale bank)
+were counted as plain misses; they are now tagged stale.
+
 | row | inputs from N | from the step | from N+1 | label |
 |---|---|---|---|---|
 | identity fc / busy / `S+0x1dc` | - | - | surface, mode, state, running trick | - |
@@ -492,7 +502,7 @@ The figures are in section 14.
 
 ## 12. For the port (B2)
 
-- `engine/score.rs`: S (chains, entries), M, the listener codes as calls,
+- `engine/points.rs`: S (chains, entries), M, the listener codes as calls,
   section 4's values, the tuning file read from the install (a `formats`
   reader of `key value` text; never embed its values), the event table and
   the image-only constants of section 3. Retire `scoring.rs`'s buffer
@@ -527,8 +537,7 @@ The figures are in section 14.
   outline.
 - The event ids of each call site's `k` (zone, beach, section index): the
   checker infers the points, not the id.
-- The cash-in, the landing classes 0/2/3 and fakie, chain linking with a
-  full meter (the chain count `P+0x11cc` is 1 on every record), the unlock
+- The cash-in, landing class 3 (junk), chain linking with a full meter (the chain count `P+0x11cc` is 1 on every record), the unlock
   test, the flag-0x80 drain and the perfect-landing grace: no recording.
 - Mode words other than 1 (`[*0x71bff4 + 0xa0]` 0, 8, 9) are not recorded.
 - The lip band of an entry: a write that lowers the meter value adds
@@ -543,14 +552,22 @@ The figures are in section 14.
   banks the session's old last combo plus the new air chain (old + 200), in
   others the landing leaves `S+0x1ec` at the old value. *Inference*: the
   restored head leads to the heap list of the session the snapshot came
-  from. The checker counts these banks apart ("stale after a write"); L2's
-  combo walk (section 10) settles it. One loop
+  from. The checker counts the misses apart ("stale after a write") until a
+  bank matches; L2's combo walk (section 10) settles it. One loop
   (`plan7_slide_ind_0xf`) also banks a combo of 160 the checker tracked as
-  empty, after its writes.
+  empty, after its writes; its 15 later misses each follow a stale bank and
+  are tagged stale too.
 - Open single cases: one event fill while full (`takeoff_sebastian_1`, the
-  value rises by less than any event), one bail lowering a count the tracked
-  combo lacks (four, after writes), one surface bank of 0 where the tracked
-  combo held an event.
+  value rises by less than any event); one surface bank of 0 where the
+  tracked combo held an event (`plan6_jturn_tre_1`, the only untagged bank
+  miss); four bails whose lowered counts differ from the tracked combo, all
+  after writes: three in `plan7_land_seb_12scan` lower counts the tracked
+  (empty) combo lacks, and one in `plan7_face_tre_away` (record 5535) lowers
+  fewer than the tracked combo holds (the combo has an extra trick).
+- `plan7_face_tre_away` record 5526: a surface bank 18 records after a write
+  scores a value between the tracked candidates (2 combos give 240 and 252,
+  the record has 244). It is tagged stale; the bail at 5535 above follows it.
+  Neither the lip band nor a write explains 244 yet.
 
 ## 14. Headline figures: what comes from where
 
@@ -567,13 +584,14 @@ snaps, no demos, plus `plan5..7_*`), 481354 live pairs, tuning keys 40/40.
 | drain while full (6.2 step 4) | value, clock, perfect count | surface, trick | 5530 / 5530 |
 | fill: trick row added | value, mouth band, counts, combo | which row (ORACLE-FED) | 350 / 350 |
 | fill: hold / half-turn / F-turn | value, combo | which op (ORACLE-FED) | 1607 / 1607 |
-| fill: landing class | value, combo | grade | 1030 / 1030 |
-| fill: event(s) | value, combo | event count (ORACLE-FED) | 446 / 447 |
+| fill: landing class | value, combo | grade | 1030 / 1030; only 23 of them change the class on a chain with points (12 perfect, 11 sloppy), 22 carry the fakie bit; the rest test class 1 |
+| fill: event(s) | value, combo | event count (ORACLE-FED) | 446 / 447; a fill passes on any `k x` table value (`k <= 3`), so the event id is never predicted |
 | landing penalty (sloppy) | value, combo | grade | 11 / 11 |
 | bank: total == last combo | - | `S+4`, `S+0x1ec` | 2078 / 2078 |
-| bank points, window expiry | combo, wave letter | the bank (ORACLE-FED) | 172 / 179 (7 in `plan7_slide_ind_0xf`) |
-| bank points, surface change | combo, wave letter | the bank (ORACLE-FED) | 433 / 443 (8 in `plan7_slide_ind_0xf`) |
-| bank points after a write, before the first bank | combo | the bank | 31 / 125 (section 13) |
+| bank points, window expiry | combo, wave letter | the bank (ORACLE-FED) | 176 / 176; 130 of them picked the recorded value from 2-4 candidate combos, 46 had one candidate |
+| bank points, surface change, combo not empty | combo, wave letter | the bank (ORACLE-FED) | 134 / 135 |
+| bank points, surface change, empty combo | combo | the bank (ORACLE-FED) | 325 / 325, each banks 0 (a weak test) |
+| bank misses after a write, until a bank matches | combo | the bank | 103 surface and 7 window misses, tagged and not scored (section 13) |
 | bail: total := 0 | - | crash, total | 342 / 342 |
 | bail: counts lowered by the combo's tricks | combo, counts | counts | 33 / 37 (4 after writes) |
 | full records | - | full byte | 5739, in `plan6_air_tre_1`, `plan6_lip_seb_2`, `plan6_spin_tre_1`, `plan7_land_seb_sm2`, `plan7_slide_ind_1`, `plan7_slide_seb_1`, `plan7_slide_seb_curlj`, `plan7_slide_tre_1`, `takeoff_sebastian_1` |

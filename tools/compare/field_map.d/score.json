@@ -104,8 +104,8 @@
   "type": "f32",
   "name": "meter_full_clock",
   "role": "state",
-  "confidence": "inferred",
-  "evidence": "SCORE.md 6.2: M+0x10, seconds of drain while full (FUN_004f6ae0, 0x4f6b97); zeroed when the value drops below 0.5. 0 on every recording (the meter never filled)."
+  "confidence": "measured",
+  "evidence": "SCORE.md 6.2: M+0x10, seconds of drain while full (FUN_004f6ae0, 0x4f6b97); zeroed when the value drops below 0.5. Bit-exact on every live pair (check_score.py row clocks/flags, 481142/481142, including 5739 full records)."
  },
  {
   "region": "player",
@@ -149,8 +149,8 @@
   "type": "f32",
   "name": "meter_time_full",
   "role": "state",
-  "confidence": "inferred",
-  "evidence": "SCORE.md 6.2: M+0x24, grows by h while full, else 0 (0x4f6b16); zeroed by FUN_004f6c40. 0 on every recording."
+  "confidence": "measured",
+  "evidence": "SCORE.md 6.2: M+0x24, grows by h while full, else 0 (0x4f6b16); zeroed by FUN_004f6c40. Bit-exact on every live pair (check_score.py row clocks/flags, 481142/481142, including 5739 full records)."
  },
  {
   "region": "player",
@@ -159,6 +159,6 @@
   "name": "meter_perfect_count",
   "role": "state",
   "confidence": "inferred",
-  "evidence": "SCORE.md 6.3: M+0x28, consecutive landings whose grade has bit 1 (event 0, 0x4f6ceb); event 0 without it or event 7 zero it. Each one gives the full meter a tuned grace before its drain grows (0x4f6ba5). 0 on every recording."
+  "evidence": "SCORE.md 6.3: M+0x28, consecutive landings whose grade has bit 1 (event 0, 0x4f6ceb); event 0 without it or event 7 zero it. Each one gives the full meter a tuned grace before its drain grows (0x4f6ba5). The checker reads it from record N+1 (ORACLE-FED), so its update is not checked."
  }
 ]

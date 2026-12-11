@@ -266,8 +266,9 @@ def run(name, d, T, det, rows):
     cands = None
     # After a write (a WRITTEN record) the game's combo is not the one the
     # record shows (the write restores the chain list head and count, not the
-    # heap): the first bank after it scores an older combo (open question,
-    # report). Bank checks until S+0x1ec first changes are counted apart.
+    # heap): banks after it score an older combo (open question, report).
+    # A bank miss is counted apart ("stale") while no bank since the last
+    # write has matched the tracked combo (a bail also ends the state).
     stale = False
     for N in range(len(P) - 1):
         a, b = N, N + 1
@@ -499,19 +500,25 @@ def run(name, d, T, det, rows):
                 cands = None if any(cb is None for _, cb in found) else [cb for _, cb in found][:64]
             else:
                 cands = None
+        bank_ok = None              # a bank this pair checked: did its points match?
         if surf_old is not None:
             # a bank that scores what the last one did changes neither word
-            T.ok("bank points (surface change)" + (" [stale after a write]" if was_stale else ""),
-                 last[b] in surf_pts or -1 in surf_pts,
+            empty = all(not any(c_.entries for c_ in cb) for cb in surf_old) and surf_pts == {0}
+            bank_ok = last[b] in surf_pts or -1 in surf_pts
+            T.ok("bank points (surface change)" + (" [stale after a write]" if was_stale and not bank_ok else
+                                                   " [empty combo, 0]" if empty else ""),
+                 bank_ok,
                  "%s pred %s rec %d banked %d combo %s" % (where, sorted(surf_pts), last[b], banked,
                                                            show(surf_old[0])))
         if landing and cands is not None:
             q, fk = grade_class(int(grade[b]))
+            live = all(cb[-1].entries for cb in cands)     # the landing chain holds points
+            T.c["landings, chain not empty, class perfect"] += int(live and q == 0)
+            T.c["landings, chain not empty, class sloppy"] += int(live and q == 2)
+            T.c["landings, chain not empty, fakie bit"] += int(live and bool(fk))
             for cb in cands:
                 if cb[-1].land == 1 and q != 1:
                     cb[-1].land = q
-        if banked:
-            stale = False
         # the end-of-frame bank (FUN_004f3ca0): window out on the face, not full
         nonempty = cands is not None and all(any(c_.entries for c_ in cb) for cb in cands)
         if banked:
@@ -525,7 +532,9 @@ def run(name, d, T, det, rows):
                 cause = "window expired (FUN_004f3ca0)"
                 if cands is not None:
                     pts = {sm.combo_points(cb, rows, wave) for cb in cands}
-                    T.ok("bank points (window)" + (" [stale after a write]" if was_stale else ""), last[b] in pts,
+                    bank_ok = last[b] in pts
+                    T.ok("bank points (window)" + (" [stale after a write]" if was_stale and not bank_ok else ""),
+                         bank_ok,
                          "%s pred %s rec %d combo %s" % (where, sorted(pts), last[b], show(cands[0])))
                     T.c["bank points told the combo apart"] += int(len(pts) > 1 and last[b] in pts)
             else:
@@ -534,10 +543,16 @@ def run(name, d, T, det, rows):
             T.c["bank cause: " + cause] += 1
             if not cause.startswith(("surface change", "bail")):    # those came before the adds
                 cands = [[sm.Chain()]]
+            # The stale state ends at a bail (a fresh chain list) or at a bank
+            # whose points the tracked combo predicted; a stale bank that
+            # missed leaves the following banks tagged too.
+            if crash or bank_ok:
+                stale = False
         elif nonempty and fc[b] == 0 and m1.w <= f32(0.01) and not m1.full:
             # a bank that scores what the last one did changes neither word
             pts = {sm.combo_points(cb, rows, wave) for cb in cands}
-            T.ok("bank predicted (window out, combo not empty)" + (" [stale after a write]" if was_stale else ""),
+            T.ok("bank predicted (window out, combo not empty)" + (
+                " [stale after a write]" if was_stale and last[b] not in pts else ""),
                  last[b] in pts,
                  "%s no change of S+4 (pred %s, combo %s)" % (where, sorted(pts), show(cands[0])))
             cands = [[sm.Chain()]]
@@ -590,7 +605,8 @@ def main(argv):
         okn, badn = T.c[g + " ok"], T.c[g + " bad"]
         print("  %-62s %7d / %7d" % (g, okn, okn + badn))
     # counters: the gate and cause rows on screen, the rest in the detail file
-    shown = ("full records", "flag-0x80 requests", "state 0x5f records", "bank cause:")
+    shown = ("full records", "flag-0x80 requests", "state 0x5f records", "bank cause:",
+             "bank points told", "landings")
     with open(detail, "a") as det:
         det.write("== counters\n")
         for k in sorted(T.c):
