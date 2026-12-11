@@ -20,7 +20,9 @@ the code at the address given), or *inference*.
   (board sphere against the object's sphere), then a mesh test
   `FUN_0052afb0(board, object, 0, 0)` between the two models' *collide* meshes
   (the `.ENT`'s `collide` sub-chunk names a text mesh). **read**; the inside of
-  the mesh test (`FUN_00552510`) is not read.
+  the mesh test is not read: all of `FUN_0052afb0` (3112 bytes, its own
+  `vtbl+0xd8` loops over both models' collide data, and its core
+  `FUN_00552510`) is unread, so any port of it is **FITTED** (7.1 item 4).
 - **The objects move.** A spawned static entity drifts every frame by
   `(-rate, 0, -c) * dt` (`FUN_004b99d0`, `0x4b9a1d`): rate `0x948cc8` and the
   across-wave speed `c` `0x948cac`, about (5.5, 0, 5.0) per second on
@@ -33,8 +35,9 @@ the code at the address given), or *inference*.
   crash code to `0xc` (section 4). A trigger (`smashable`) only records the
   object (`mgr+0x2a8`) and does not crash. **read**
 - **On the recordings.** 58 pairs enter the wipe-out with code `0xc`; 55 are
-  explained by the other four raises of `0xc`; **3 are left to the object
-  test**, all on Sebastian (`plan7_slide_seb_0xf` 6798 and 7056,
+  are attributed to the other raises of `0xc` (37 of them only by the
+  engine's agreement, not by this census); **at least 3 are left to the
+  object test**, all on Sebastian (`plan7_slide_seb_0xf` 6798 and 7056,
   `query_sebastian_long_1` 6424). **measured** (`crash0c.py`). For each of the
   three, a drifting pier piece can be under the board for some time since
   spawn (10.6 to 15.7 s); but **no single spawn explains both plan-7
@@ -63,7 +66,7 @@ read was taken while the pier was not spawned (errata).
 | `FUN_004ab480` | break change (`FUN_005bdd80`): despawn, recompute the break gate |
 | `FUN_004b8900` / `FUN_004b8b00` | static entity spawn / despawn |
 | `FUN_004b99d0`, `FUN_004b8810` | static entity per-frame update (drift) and fade |
-| `FUN_004ab790` | **the collision test** (callers `FUN_004b0dd0` `0x4b1137`, `FUN_004b50e0` `0x4b5878`) |
+| `FUN_004ab790` | **the collision test** (callers `FUN_004b0dd0`, the call at `0x4b114b`, `FUN_004b50e0` `0x4b5878`) |
 | `FUN_0052afb0` | the mesh test (also used by `FUN_004ae2d0`, the rail search) |
 | `FUN_004ae810` | the rail grind (board update, `M+0xa10`); not a crash (section 8) |
 | `FUN_004abc10` | a scoring check against the pier on one level (section 8) |
@@ -170,7 +173,7 @@ The session clock `0x71c07c` advances by the step except in mode 3 and state
 
 ## 4. The test `FUN_004ab790(P, skip)`
 
-`ECX = mgr`, `P = M+0x9c0`, `skip = M+0xa0c`. **read** at `0x4ab790..0x4abc0c`.
+`ECX = mgr`, `P = *(M+0x9c0)`, `skip = M+0xa0c`. **read** at `0x4ab790..0x4abc0c`.
 
 1. The board sphere: `FUN_0056f750` finds the `BOARD` node of the rider's
    model `*(P+0xe1c)`; centre = its world matrix translation (`node+0x4c`,
@@ -224,12 +227,17 @@ N not, and N+1's code `0xc`.
 
 | explained by | pairs |
 | --- | --- |
-| marker test, not testable (no `wave2`; the engine's setup marker matches them, see below) | 37 |
+| **not tested** by the census (no `wave2`, so no marker side: 21 Sebastian, 14 Wave House, 2 Trestles). The engine's crash test with the setup's marker `0x2f` makes all 37 (the three-file stepcheck and PROBES.md's chain table miss none of them), but that is agreement, not an explanation by this script | 37 |
 | state `0x56` | 8 |
 | marker `0x2f` (N or N+1) | 6 |
 | zone 0 (zone from N+1) | 2 |
 | mode 6 | 2 |
 | **left to the object test** | **3** |
+
+So "3 left" is a **lower bound**: any of the 37 untested pairs could also be
+an object hit that the marker test happens to match (*inference* that they
+are the marker test: they sit at the static marker's x, about 52 on
+Sebastian, 87 Trestles, 91 Wave House, in zones 9 and `0xa`).
 
 None of the 58 is airborne (AIRFIX's 0 airborne `0xc` still holds). The three
 left are the three the engine misses (PROBES.md plan-7 chains;
@@ -242,8 +250,14 @@ with N's, the two Trestles `0x2 -> 0x54` pairs look unexplained.
 For a crash record, `sweep.py` reads the beach script's static entities and
 their collide meshes from the game data, takes each mesh's axis-aligned box,
 and solves for the time since spawn `tau` at which the box, drifting at
-N+1's `(-rate, 0, -c)`, contains the body position (grown by 0.5 for the
-unrecorded board radius). **measured**:
+N+1's `(-rate, 0, -c)`, contains the body position grown by 0.5 on every
+side for the unrecorded board radius (the 0.5 is **FITTED**: a guess, not
+read). The box is taken in the entity's local frame and placed at the
+scripted position with no rotation or scale (*inference*: the recorded
+beaches' static lines carry no `rotate_*`/`scale`, and the spawn copies the
+identity rotation rows `+0x254..` set by `FUN_004b8570`; the parent node's
+transform is taken as identity, not read). **measured** under those
+assumptions:
 
 | crash | piece | tau (s) |
 | --- | --- | --- |
@@ -286,9 +300,10 @@ recorded.
    spawn, drift, fade as in 3; reset on a ride start (mode 1 start) and at
    session start; despawn on a break change.
 4. In the crash test and at the end of `0xe`'s board update: the sphere test,
-   then the mesh test. Until `FUN_00552510` is read, test the board point
-   (sphere centre, radius) against the collide mesh's triangles or box
-   (**FITTED** if a margin is chosen; label it).
+   then the mesh test. `FUN_0052afb0` is unread as a whole (its setup,
+   its loops over both collide meshes, and `FUN_00552510`), so whatever
+   replaces it (board sphere against the collide mesh's triangles or box)
+   is **FITTED** and must carry `// FITTED:` with the margin used.
 5. On a hit: the direction code, `momentum *= -1`, then code `0xc` through the
    existing wipe-out entry; a trigger sets `+0x19` and no crash.
 6. Surfing entities (Trestles' windsurfers) are triggers; their motion is a
@@ -303,11 +318,35 @@ place them. Options, in order:
 1. **Recorded** (preferred): LIVE_REQUEST 1 adds a `levelobj` region; the
    step reads object state from record N and predicts the hit.
 2. **ORACLE-FED** (fallback, counted): hit iff N+1's code is `0xc`, N+1 is in
-   mode 3, and none of the four other raises (section 5) fires on N's
-   inputs. Inputs from N: state, mode, zone of the step, marker side, wave
-   life; from N+1: mode and code. Play-time rule: 7.1. With this rule the
+   mode 3, and none of the other raises (section 5) fires. The inputs are
+   split as `crash0c.py` splits them: from N the state, mode and airborne
+   flag and axis A; from N+1 the zone (the step's own query writes it), the
+   wave life (the wave ticks before the rider), the mode and the code; the
+   marker side from N or N+1 (either negative counts). With this rule the
    gate `plan7_slide_seb_0xf_collides` passes, but as a fed read, not a
    prediction.
+
+   Each fed read and its play-time behaviour:
+
+   | fed read (from N+1) | play-time behaviour |
+   | --- | --- |
+   | "an object was hit" (N+1 code `0xc`, no other raise) | 7.1: the list, spawn on the session clock, drift, fade, reset; sphere then the FITTED mesh stand-in |
+   | the object's position at the hit | 7.1 item 3 (spawn position + integrated drift) |
+   | the direction code 0..3 (overwritten by `0xc` the same frame) | 4 item 3 from the board's rows `R0`, `R2` and `d` |
+   | the momentum flip | 4 item 3: `momentum *= -1` on the hit frame |
+
+   Pinned by a synthetic session test (spec for D2,
+   `objects_pier_hit_synthetic`): build a `Session` on Sebastian's setup
+   with a one-entry list holding a box-shaped static entity (test data built
+   in the test, not read from the game) placed ahead of the board along the
+   drift so that it reaches the board within 2 s; set the session clock past
+   its spawn time; tick with no input. Expect, on the first tick where the
+   board sphere meets the box: mode 3, state `0x54`, code `0xc`; the
+   direction code passed to the first wipe-out call equals 4 item 3's rule
+   for that `d` and the board rows; the body momentum after the hit equals
+   minus the momentum before it. And the negative cases: the same with
+   `smashable` set gives no crash and `+0x19` set; with the session clock
+   below the spawn time, no hit; with `dont_move`, the box does not move.
 3. The 39522 + 1253 frames now noted `unported:FUN_004ab790` /
    `unported:0xe collision test FUN_004ab790` keep their outcome under rule 2
    (every one of them except the three has no `0xc`), so no row can get
@@ -375,8 +414,9 @@ Headline figures:
   about 0.09 units).
 - The effect of the first `FUN_004b0520(dir)` call before the `0xc` one (two
   wipe-out entries in one frame: clip, `0x15f4` copy, session clock +10
-  twice?). *Inference* that the second overwrites the first; the +10 may be
-  applied twice.
+  twice?). *Inference* that the second overwrites the first. The +10 may be
+  applied twice, but that is not proven: **the port must apply it once**
+  until a live read (LIVE_REQUEST 1 carries `0x71c07c`) shows two.
 
 ### LIVE_REQUEST 1
 

@@ -7,15 +7,18 @@ every frame by (-rate, 0, -c) * dt (FUN_004b99d0 0x4b99f8..0x4b9a3a, through
 FUN_005c1d80: rate = 0x948cc8, the wave region's word 5; c = 0x948cac,
 wave2 word 0), unless it was given 'dont_move'. Its collision shape is the
 'collide' mesh named in its .ENT; this script uses that mesh's axis-aligned
-box (the entities on the recorded beaches carry no rotate/scale; any that
-do are reported and skipped).
+box in the entity's local frame placed at the scripted position (an
+inference: the entities on the recorded beaches carry no rotate/scale, any
+that do are reported and skipped, and the parent transform is taken as
+identity).
 
 What is unknown from the records: tau, the time since the object spawned
 (the spawn reads the session clock 0x71c07c, which is not recorded, and a
 ride start resets the list). So for each crash record N+1 this script
 solves, per object, for the tau interval in which the board point (the
 body position at N+1, grown by MARGIN on every side for the board's
-bounding sphere, whose radius is not recorded) lies inside the object's
+bounding sphere, whose radius is not recorded; MARGIN 0.5 is FITTED, a
+guess) lies inside the object's
 box, taking rate and c from record N+1 as constant over tau. For two
 crashes in one recording it then asks whether one spawn explains both:
 the drift between them is integrated record by record from the recorded

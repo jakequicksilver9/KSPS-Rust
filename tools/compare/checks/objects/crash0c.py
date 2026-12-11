@@ -11,7 +11,7 @@ not need the level objects, from the records:
            taken from N+1: the board update's own query writes it before
            the crash test runs (it is recorded on the record the step lands
            on).
-  marker   FUN_004b0dd0 0x4b110f: mode at N is 2 or 5 and
+  marker   FUN_004b0dd0 0x4b10a9: mode at N is 2 or 5 and
            (pos - marker 0x2f) . A < 0, pos the body position (body+0x20),
            marker 0x2f's point (wave2 + 0x4d7c + 32*0x2f), A = P+0xe00.
            Tested twice: all three from N, and pos + marker from N+1 with A
@@ -28,7 +28,8 @@ not need the level objects, from the records:
            test (0x4b0e05), so only the object test can raise 0xc there.
 
 A pair none of these explains is left to the object test FUN_004ab790
-(the 'objects' row). Inputs come from records N and N+1 as listed; no
+(the 'objects' row). 'nowave2' pairs are not tested at all, so the
+'objects' count is a lower bound. Inputs come from records N and N+1 as listed; no
 step is run, nothing is predicted: this is a census.
 
     python tools/compare/checks/objects/crash0c.py [SNAP ...]
