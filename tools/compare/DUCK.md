@@ -72,6 +72,9 @@ section 3. Which record feeds which input is section 4. In one line:
   - Scan record N's lines at those columns and take the ends there.
   - This is one tick late against the binary. Measured speed p95 error
     7.1e-4 (relative), against 1.8e-1 for the 0.8 hold (section 6).
+    Caveat: the check stands record N+1's recorded columns in for
+    `render_cols`; that the two are equal is from WAVE_TIMELINE.md and was
+    not measured again here (section 6).
   - The WAVEDATA words the momentum reads are static: `setup.wavedata`
     slots `0x74` (`+0x1d0`) and `0x77` (`+0x1dc`). They equal the recorded
     `wave2 +0x68dc` words in every record of the six files (probe, section 6).
@@ -83,6 +86,10 @@ section 3. Which record feeds which input is section 4. In one line:
   - After the step (the "draw"): rewrite the ends of the indices
     `< n[c]` from the current columns.
   - Ends past the current count keep their old values.
+
+Ownership: the tube-entry z test fix (section 2.2, Errata in the lane
+report) belongs to lane A (the tube port), not E2. E2 puts the
+break-segment table where the tube port can reuse it.
 
 With this the 0.8 FITTED hold (`limits.rs` `duck_ratio`, `HELD_RATIO`) and
 the ORACLE-FED solve go away: the ratio is a prediction from record N and the
@@ -98,14 +105,15 @@ draw. A record is taken between the simulation and the draw.
 |---|---|---|
 | wave load (`FUN_005bb870`, also from the wave start `FUN_005bdd10`) | `FUN_005bcb20` | each list's type, mask, x span `lo..hi`, row span, row segments |
 | wave load | `FUN_005bcac0` | zeroes the two header points of lists 0 and 1 |
-| wave tick, step 9 (after step 3 the render columns, step 7 the lines) | `FUN_005bcfe0` | each list's segment column pairs and count |
+| wave tick, step 9 (after step 3 the render columns, step 7 the lines); also called from `FUN_005bb650` and `FUN_005baea0` | `FUN_005bcfe0` | each list's segment column pairs and count |
 | draw (`FUN_004db7c0 -> FUN_005b6b30 -> FUN_005bb6f0 -> FUN_005c0030`) | `FUN_005c07b0` | each segment's end points `a`, `b` (and two header points) |
 | rider (board update `FUN_004b2480`, `0x4b3dd0`) | `FUN_004d9ad0` | reads count (this tick), ends (last draw) |
 
 So the step from record N to N+1 reads the counts that tick N+1 computed, and
 the ends that the draw after record N wrote from record N's columns and
-segments (**verified**, section 6: reading the ends from N+1 fails 423 of
-1220 pairs).
+segments (**verified**, section 6: keeping record N's segment indices but
+reading the ends at record N+1's columns, hypothesis P, fails 366 of 1220
+pairs).
 
 The old guess that `FUN_004f7300`, `FUN_004f89d0`, `FUN_004f9880` and
 `FUN_005b4460` write the table is wrong. They only read it: no store to
@@ -171,8 +179,9 @@ EBX = h, EBP = zone as the prologue read it (record N's `P+0xdb4`).
 6. Else, if `stick_x != 0` (`FUN_004c8c80(0xcb)`):
    - `FUN_004cd8a0` (the steer cache);
    - lean set 0: `M+0xa68 = 0`, `M+0xdc/e0 = M+0x34/38`;
-   - the turn `FUN_004aefb0(4 or [P+0x15cc], h, 4.5)`; which of the two
-     depends on `[P+0x15c8]` against `[0x62e400]`.
+   - the turn `FUN_004aefb0(k, [P+0x15cc], h, 4.5)` with `k = 4` when
+     `[P+0x15c8] > [0x62e400]` (double 0.0), else `k = 5`
+     (`0x4d0f48..0x4d0f86`, the `k = 5` call at `0x4d4078`).
 7. `P+0x1844 := 1` on every path (the frame-done flag).
 
 **No clip-end exit and no timer.** Nothing in `0x4d0d10..0x4d0f86` reads the
