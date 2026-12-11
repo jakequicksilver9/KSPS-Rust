@@ -15,10 +15,8 @@
 //! path takes its port's own prediction where it has one, else holds the
 //! value it had; every firing is a note ([`Session::notes`]):
 //!
-//! - `duck_ratio` (`0x47`): the previous ratio held (the break-segment
-//!   table it comes from is built by the wave's breaking code, not ported),
-//!   0.8 before the first (FITTED: the clamp, far from every segment);
-//!   `unported:0x47 ratio (no oracle; held)`.
+//! - `duck_ratio` (`0x47`): no longer read from record N+1; computed from
+//!   the break-segment table (`duck.rs`), kept across frames in play.
 //! - `pelvis_bone`: the posed bone (`clip_pelvis`) when it can be posed,
 //!   else the rider node; the water entry from the computed test;
 //!   `unported:pelvis bone (...)`.

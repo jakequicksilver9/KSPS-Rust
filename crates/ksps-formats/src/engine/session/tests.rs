@@ -250,10 +250,9 @@ fn ten_minute_session_stays_finite() {
         held.1
     );
     assert!(starts > 2, "only {starts} wave starts");
-    // The duck dive ran with no record N+1: its ratio is the held one, 0.8
-    // before any ratio was known.
-    if states.contains(&0x47) {
-        assert_eq!(s.duck_ratio, Some(0.8));
+    // The duck dive's ratio is computed from the break-segment table.
+    if let Some(r) = s.duck_ratio {
+        assert!((0.0..=0.8).contains(&r), "duck ratio {r}");
     }
     // No stuck stage: the stage machine advances as soon as a stage's
     // progress reaches 1, so it never stays at or past 1 after a tick. (The

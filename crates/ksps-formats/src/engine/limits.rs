@@ -186,10 +186,8 @@ const BOUNCE: f32 = 1.5;
 /// `0x633624`: the duck dive's stick threshold.
 const DUCK_STICK: f32 = 0.85;
 /// `P+0x1827`: a trick request is pending (FACETRICK.md 2).
-#[allow(dead_code)] // until the prologue calls `Sim::duck_tap` (ride.rs)
 const DUCK_TAP_PENDING: usize = 0x1827;
 /// `P+0x181c`: the trick request (`0x15`: down, down).
-#[allow(dead_code)] // until the prologue calls `Sim::duck_tap` (ride.rs)
 const DUCK_TAP_REQUEST: usize = 0x181c;
 const UP: V = [0.0, 1.0, 0.0];
 
@@ -922,9 +920,7 @@ impl Sim<'_> {
 
     /// `0x4cfb0a..0x4cfb3d`, the mode-2 prologue after `FUN_004cf440`: the
     /// down, down tap (request `0x15`) turns a duck into `0x48` (DUCK.md
-    /// 2.3; asm-only, no recording has a `0x48` record). Not called yet:
-    /// the prologue (`ride.rs`, after `cf440`) owns the call site.
-    #[allow(dead_code)]
+    /// 2.3; asm-only, no recording has a `0x48` record).
     pub(super) fn duck_tap(&mut self) {
         if rb(&self.pl, p::B15D8) == 0
             && rb(&self.pl, DUCK_TAP_PENDING) != 0

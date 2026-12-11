@@ -857,6 +857,7 @@ impl Sim<'_> {
         // `0x5f` runs in the switch below. The `0x47`/request-`0x15` rule
         // that follows (`0x4cfb0a`, state `0x48`) is deferred.
         self.cf440();
+        self.duck_tap();
         // FUN_004cdc80: a grounded rider in zones 7, 0x10, 8, 2, 0xf.
         let zone = self.zone();
         if !self.airborne() && matches!(zone, 7 | 0x10 | 8 | 2 | 0xf) {
@@ -1552,10 +1553,10 @@ impl Sim<'_> {
         // Integrate.
         let state = self.state();
         let mode = self.mode();
-        if !self.airborne() && state == 0x47 {
+        if !self.airborne() && matches!(state, 0x47 | 0x48) {
             let mo = self.duck_momentum(local);
             wv(&mut self.bd, b::MOMENTUM, mo);
-        } else if !self.airborne() && matches!(state, 0x48 | 0x4e) {
+        } else if !self.airborne() && state == 0x4e {
             note("unported:0x48/0x4e momentum");
         } else if mode == 7 {
             note("unported:mode-7 momentum");
