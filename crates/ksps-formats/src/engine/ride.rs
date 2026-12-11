@@ -2647,7 +2647,7 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x48, 0x50] {
+        for state in [0x49, 0x50] {
             assert!(!crate::engine::step::ported(state), "{state:#x} is ported");
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
