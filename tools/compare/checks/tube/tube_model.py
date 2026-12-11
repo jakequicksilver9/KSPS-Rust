@@ -148,7 +148,8 @@ def balance_obj(rec, k):
 
 def depth(rec, k, T3):
     """ORACLE-FED: the tube depth d of frame k -> k+1, from the sound filter
-    FUN_004df590 on P+0x19b8: S2' = x - S0, x = d / T3."""
+    FUN_004df590 on P+0x19b8: S2' = x - S0, x = d / T3. On the entry pass
+    FUN_004da400 has just reset the filter (S0 = 0): use T3 * S2(N+1) there."""
     return (pf(rec, k + 1, 0x19c0) + pf(rec, k, 0x19b8)) * T3
 
 

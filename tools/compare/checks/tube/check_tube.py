@@ -222,6 +222,8 @@ def check_file(name, rec, sc, det, mk_n1):
             if st == 0x47 and has_wave2(rec, k):
                 pred, why = tm.entry_test(rec, k, mkk)
                 sc.ok("entry", pred == (md1 == 7))
+                if not pred:
+                    sc.c["entry refused by " + why] += 1
                 if pred != (md1 == 7):
                     det.append("%s %d entry pred %s (%s) rec %#x/%d" % (name, k, pred, why, st1, md1))
                 if pred:
@@ -229,7 +231,8 @@ def check_file(name, rec, sc, det, mk_n1):
             if md1 == 7:
                 sc.c["entry:natural from %#x" % st] += 1
                 first = 0x4e if beach["col40"] else 0x4c
-                d = tm.depth(rec, k, T[2]); sc.c["oracle:d"] += 1
+                # FUN_004da400 resets the filter, so the entry pass sees S0 = 0.
+                d = tm.pf(rec, k + 1, 0x19c0) * T[2]; sc.c["oracle:d"] += 1
                 period = c_period(rec, k)
                 B0 = [0.0, 0.0, period / 2, period]
                 out = tube_pass(rec, k, beach, T, d, sc, det, init=dict(state=first, B=B0))

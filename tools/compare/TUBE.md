@@ -29,7 +29,8 @@ Pipeline), a goofy rider, or a tube exit that is not a crash (section 11).
 
 ## 1. Answers
 
-1. **Entry.** Only one way in: the duck-dive arm (`0x47`, mode 2, `0x4d0d83..0x4d0e4d`) calls
+1. **Entry.** Two arms share one test: the duck-dive arm `0x47` and the `0x48` arm (mode 2;
+   `0x48` falls into it at `0x4d0d7a`; the test is `0x4d0d83..0x4d0e4d`), which call
    `FUN_004da400` when the zone is 9, the board node's z is **beyond** marker `0x28`'s z
    (strictly greater), and the board faces the break. The state is `0x4e` when BEACHDATA
    column 40 is set, else `0x4c`. The driver then runs the mode-7 handler in the same frame.
@@ -57,9 +58,15 @@ Pipeline), a goofy rider, or a tube exit that is not a crash (section 11).
 
 ## 2. Entry and leaving
 
-### 2.1 The test in the `0x47` arm (`0x4d0d83..0x4d0e4d`)
+### 2.1 The test in the `0x47` and `0x48` arms (`0x4d0d83..0x4d0e4d`)
 
-The arm's first test, before any duck-dive work, with `zone` = `P+0xdb4` (record N's),
+`caseD_48` (`0x4d0d10`) plays its clips on its first pass (`0x4d0d13 JZ 0x4d0d63` skips
+them after), calls `FUN_004f4570(3, ...)` and jumps to `0x4d0d83` (`0x4d0d7a`), the first
+instruction of `caseD_47` after its prologue: both states run the same tube test and reach
+`FUN_004da400` at `0x4d0e4d`. `0x48` (reached from `0x47` with trick `0x15`, RIDER_STEP.md 2) has
+no recorded pair: its entry is asm-only.
+
+The test, before any duck-dive work, with `zone` = `P+0xdb4` (record N's),
 `node` = the board node's world translation (`*(P+0xe18)+0x4c`, `+0x30..0x38`; record N's
 `node2`), and `m28` = marker `0x28`'s point (`FUN_005c2470(0x28)`, `0x4cfb7b..0x4cfba9`):
 
@@ -74,9 +81,10 @@ The arm's first test, before any duck-dive work, with `zone` = `P+0xdb4` (record
 Verified (`check_tube.py`, row `entry`): 790 of 790 `0x47` pairs in `query_*` predicted, with
 marker `0x28` from record N+1 (record N's gives the same). With the z test reversed
 (`--ablate entry_le`, what `engine/limits.rs` does today) both recorded entries are missed
-(788 of 790); the refusals are refused by the zone or the facing either way, so the
-direction rests on those 2 entries, the asm, and the stay test (2.3) that holds on all 219
-in-tube pairs with wave2.
+(788 of 790). All 788 refusals are refused by the zone (the checker counts the reason): the
+z and facing tests never decide a refusal, so the row rests on the 2 recorded entries. The
+z direction also has the asm and the stay test (2.3), which holds on all 219 in-tube pairs
+with wave2; the facing test is asm-only.
 
 Entries from other states go through `0x47` in the same frame: `0x32 -> 0x4c` and
 `0x32 -> 0x4e` are recorded (`query_trestles_1` k 4852, `coverage_wavehouse_1` k 13051): the
@@ -245,7 +253,9 @@ much (section 4.2).
 **The break-segment table is not recorded** (LIMITS.md 2.3), so `d` is not computable from
 a record. The filter gives it back exactly from the next record: its state word
 `P+0x19c0 := x - P+0x19b8(old)`, so `d = T3 * (P+0x19c0(N+1) + P+0x19b8(N))`. The checker
-uses that: **`d` is ORACLE-FED** (from N+1) on every mode-7 pair (3881 reads).
+uses that: **`d` is ORACLE-FED** (from N+1) on every mode-7 pair. On an entry pair
+`FUN_004da400` has just reset the filter, so there `d = T3 * P+0x19c0(N+1)` (record N's
+`P+0x19b8` is stale).
 
 ### 4.2 The push block (`0x4daad2..0x4dac17`)
 
@@ -405,8 +415,9 @@ correctly (`Field::Int`).
 ## 8. What the port needs
 
 - One family module (`engine/tube.rs`) with `STATES = [0x4c, 0x4e, 0x4f]`, the handler of
-  sections 2.3-5, the balance object, and the entry of 2.1 (in `limits.rs`'s `duck`) fixed
-  in two places: the column-40 read (use `tube_table()`), and the z test (enter when
+  sections 2.3-5, the balance object, and the entry of 2.1. The entry test must be shared by
+  the `0x47` and `0x48` arms (today it lives only in `limits.rs`'s `duck`), and fixed in two
+  places: the column-40 read (use `tube_table()`), and the z test (enter when
   `node.z > m28.z`).
 - The driver loop matters three times: the entry frame runs one tube pass; a crash runs the
   mode-3 handler in the same frame; the clean exit runs the mode-2 handler in the same frame.
@@ -472,6 +483,9 @@ Headline figures, each with its inputs:
 
 ## 10. Errata (for other documents)
 
+- LIMITS.md 2.3 (line 222, the `0x47` handler's tube entry): "node2's world `z` <= marker
+  `0x28`'s `z`" is reversed; the arm enters when `node.z > m28.z` (`0x4d0d98..0x4d0da3`).
+  The same section misses that `0x48` shares the test (`0x4d0d7a`).
 - LIMITS.md 2.6, "Crashes: `tube_balance` >= 1 ... depending on `P+0x1dc`; <= -1: the other":
   the tests are strict (`b > 1`, `b < -1`; `FCOMP [0x62e2a8]` = 1.0 at `0x4da982`,
   crash when not `<=`), and the code is `0x12 - stance` for `b > 1`, `0x11 + stance` for
