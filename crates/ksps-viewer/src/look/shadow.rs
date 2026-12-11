@@ -14,16 +14,21 @@
 //! - the pass is skipped while the player's `+0x2c` state is 4, 7 or 10
 //!   (`FUN_005c35a0`).
 //!
-//! Not pinned down: the light camera's eye offset (`0x930d88/8c/90`, bss, no
-//! writer found), so the projection direction here is the sun's own
-//! direction (VISUALS.md 7.5), and the object state `+0x34 == 3` that also
-//! skips the pass.
+//! The light camera is orthographic, 3 x 3 units, its eye 1000 straight below
+//! the board: the shadow drops **straight down** at true size into a square
+//! centred under the board, whatever the sun does, and the sloped water
+//! stretches it by 1/cos(slope). It is skipped in mode 3 (the whole
+//! wipe-out) and in states 4, 7 and 10.
 //!
-//! The viewer does the same by rasterising the projected triangles of the
-//! board and of the CPU-skinned rider into a small mask along the sun's
-//! direction onto the local water plane (the engine's surface height at the
-//! board, tilted by its slope), then drawing that mask as one darkening
-//! quad. A mask, not the triangles, so overlapping parts darken once.
+//! Not traced: the darkening's `0.25 * cos` term. The cap of 25 percent and
+//! the sun's `cos` are kept from the measured pixels (about 0.75 of the
+//! water); `// TUNED`.
+//!
+//! The viewer rasterises the board's and the CPU-skinned rider's triangles,
+//! by their x and z, into a mask over the 3 x 3 square and draws the mask on
+//! the local water plane (the engine's height at the board, tilted by its
+//! slope) as one darkening quad. A mask, not the triangles, so overlapping
+//! parts darken once.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -49,8 +54,8 @@ const SIZE: usize = 128;
 const DARKEST: f32 = 0.25;
 /// The shadow lies this far off the water along its normal, against z-fighting.
 const LIFT: f32 = 0.03;
-/// Farthest the shadow reaches from the board, metres.
-const REACH: f32 = 12.0;
+/// Half the light camera's box, world units (3 x 3, `0x6846c0`).
+const HALF: f32 = 1.5;
 /// Below this `-L . N` the shadow is under 4 percent and is not drawn.
 const MIN_COS: f32 = 0.15;
 /// Where the slope of the water is sampled, metres.
@@ -64,19 +69,21 @@ pub fn water_factor(light: Vec3, normal: Vec3) -> f32 {
     1.0 - DARKEST * (-light.dot(normal)).max(0.0)
 }
 
-/// Where the ray from `v` along `d` meets the plane through `o` with normal
-/// `n`; `None` when it runs parallel or away.
-pub fn project(v: Vec3, o: Vec3, n: Vec3, d: Vec3) -> Option<Vec3> {
-    let denom = n.dot(d);
-    if denom > -1e-3 {
-        return None;
-    }
-    Some(v + d * (n.dot(o - v) / denom))
+/// Where a point lands in the shadow's square: straight down, so its x and z
+/// from the board's.
+pub fn footprint(v: Vec3, board: Vec3) -> Vec2 {
+    Vec2::new(v.x - board.x, v.z - board.z)
 }
 
-/// Whether the player's state lets the pass run.
-pub fn state_draws(state: u32) -> bool {
-    !SKIPPED_STATES.contains(&state)
+/// Whether the pass runs: not in mode 3 (`P+0x34`, wiped out: the whole
+/// wipe-out) nor in states 4, 7, 10 (`FUN_005c35a0`).
+pub fn pass_runs(state: u32, mode: u32) -> bool {
+    mode != 3 && !SKIPPED_STATES.contains(&state)
+}
+
+/// `P+0x34` of the raw player block.
+fn mode_of(player: &[u8]) -> u32 {
+    player.get(0x34..0x38).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 struct Assets3 {
@@ -158,7 +165,7 @@ fn shadow(
         return hide(&mut vis);
     }
     if let Some(e) = engine.as_ref()
-        && !state_draws(e.session.rider().state)
+        && !pass_runs(e.session.rider().state, mode_of(&e.session.rider().raw_player))
     {
         return hide(&mut vis);
     }
@@ -260,38 +267,22 @@ fn shadow(
     // Without an engine the surface is flat, at the board's lowest point.
     let o = if engine.is_some() { o } else { Vec3::new(at.x, board_low, at.z) };
 
-    // The plane's basis.
-    let e1 = (Vec3::X - n * n.x).normalize_or(Vec3::X);
-    let e2 = n.cross(e1);
-    let to2 = |p: Vec3| Vec2::new((p - o).dot(e1), (p - o).dot(e2));
+    // The light camera is orthographic, 3 x 3 units, 1000 below the board and
+    // looking straight up: the silhouette drops straight down at true size
+    // into a square centred under the board (VISUALS.md 6). The sloped water
+    // stretches it by 1/cos(slope) when the square is laid on the plane.
     let mut flat: Vec<[Vec2; 3]> = Vec::with_capacity(tris.len());
     for t in &tris {
         // A triangle wholly under the water casts nothing.
         if t.iter().all(|v| n.dot(*v - o) < -0.05) {
             continue;
         }
-        let (Some(a), Some(b), Some(c)) = (project(t[0], o, n, d), project(t[1], o, n, d), project(t[2], o, n, d)) else {
-            continue;
-        };
-        flat.push([to2(a), to2(b), to2(c)]);
+        flat.push([footprint(t[0], at), footprint(t[1], at), footprint(t[2], at)]);
     }
     if flat.is_empty() {
         return hide(&mut vis);
     }
-    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-    for t in &flat {
-        for p in t {
-            lo = lo.min(*p);
-            hi = hi.max(*p);
-        }
-    }
-    lo = lo.max(Vec2::splat(-REACH));
-    hi = hi.min(Vec2::splat(REACH));
-    if lo.x >= hi.x || lo.y >= hi.y {
-        return hide(&mut vis);
-    }
-    let pad = (hi - lo) * 0.06 + Vec2::splat(0.05);
-    let (lo, hi) = (lo - pad, hi + pad);
+    let (lo, hi) = (Vec2::splat(-HALF), Vec2::splat(HALF));
     let step = (hi - lo) / SIZE as f32;
 
     // Rasterise the silhouette.
@@ -348,7 +339,11 @@ fn shadow(
         img.data = Some(data);
     }
     // The quad, in world space, a little off the water.
-    let corner = |u: f32, v: f32| (o + e1 * (lo.x + (hi.x - lo.x) * u) + e2 * (lo.y + (hi.y - lo.y) * v) + n * LIFT).to_array();
+    let corner = |u: f32, v: f32| {
+        let (dx, dz) = (lo.x + (hi.x - lo.x) * u, lo.y + (hi.y - lo.y) * v);
+        let y = o.y - (n.x * dx + n.z * dz) / n.y + LIFT;
+        Vec3::new(at.x + dx, y, at.z + dz).to_array()
+    };
     if let Some(mut m) = meshes.get_mut(&made.mesh) {
         m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)]);
         m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
@@ -376,34 +371,20 @@ mod tests {
     }
 
     #[test]
-    fn a_ray_falls_along_the_light_onto_the_plane() {
-        let d = Vec3::new(1.0, -1.0, 0.0).normalize();
-        // A point 2 m above the water lands 2 m along the light's horizontal.
-        let p = project(Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO, Vec3::Y, d).unwrap();
-        assert!((p - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-5, "{p:?}");
-        // On the plane it stays; a ray running level never meets it.
-        assert_eq!(project(Vec3::new(3.0, 0.0, 1.0), Vec3::ZERO, Vec3::Y, d).unwrap(), Vec3::new(3.0, 0.0, 1.0));
-        assert!(project(Vec3::ONE, Vec3::ZERO, Vec3::Y, Vec3::X).is_none());
+    fn the_shadow_drops_straight_down() {
+        let board = Vec3::new(10.0, 1.0, 5.0);
+        // High above the board or level with it: the same place.
+        assert_eq!(footprint(Vec3::new(10.5, 4.0, 5.2), board), footprint(Vec3::new(10.5, 1.0, 5.2), board));
     }
 
     #[test]
-    fn the_shadow_does_not_fade_with_height() {
-        // The account bypasses the height fade: the same silhouette at any
-        // height has the same darkness; only its place moves.
-        let d = Vec3::new(0.3, -1.0, 0.1).normalize();
-        let a = project(Vec3::new(0.0, 0.5, 0.0), Vec3::ZERO, Vec3::Y, d).unwrap();
-        let b = project(Vec3::new(0.0, 3.0, 0.0), Vec3::ZERO, Vec3::Y, d).unwrap();
-        assert!(a.distance(b) > 0.5);
-        assert_eq!(water_factor(d, Vec3::Y), water_factor(d, Vec3::Y));
-    }
-
-    #[test]
-    fn the_pass_is_skipped_in_the_gate_states() {
-        for s in [4, 7, 10] {
-            assert!(!state_draws(s));
+    fn the_pass_is_skipped_in_the_gate_states_and_the_wipe_out() {
+        for st in [4, 7, 10] {
+            assert!(!pass_runs(st, 2));
         }
-        for s in [0x02, 0x25, 0x32, 0x4a, 0x54] {
-            assert!(state_draws(s));
+        assert!(!pass_runs(0x54, 3));
+        for st in [0x02, 0x25, 0x32, 0x4a, 0x54] {
+            assert!(pass_runs(st, 2));
         }
     }
 }
