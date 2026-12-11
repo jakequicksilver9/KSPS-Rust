@@ -13,7 +13,8 @@
 //! from the newest entry; consecutive entries are joined into quads. The
 //! strength is `clamp(5000 * w / dt, 2, 20)` with `w = 1 - dot` of the
 //! horizontal heading before and now (0 if the dot is not positive), only on
-//! the rail whose side the turn points to; it changes at most 2 a frame (the
+//! the rail whose flattened side points along `H`, last update's water-relative
+//! velocity (VISUALS 2.2: `side . Hn > 0`; the other rail idles at 2; it changes at most 2 a frame (the
 //! account says "rate-limits the strength by 2 per frame"; its 10 a second
 //! decay is of the trick boost, not of the strength). Entries with
 //! `|vel|^2 <= 12` (strength under 2.45) stay flat on the rail, a sheet of no
@@ -114,7 +115,7 @@ struct SprayState {
     rings: [VecDeque<Entry>; 2],
     strength: [f32; 2],
     heading: Option<Vec2>,
-    prev_head: Option<Vec2>,
+    prev_rel: Vec3,
     last_vel: Vec3,
     last_pos: Option<Vec3>,
     step_clock: f32,
@@ -202,7 +203,7 @@ fn load(
         rings: [VecDeque::new(), VecDeque::new()],
         strength: [STRENGTH_MIN; 2],
         heading: None,
-        prev_head: None,
+        prev_rel: Vec3::ZERO,
         last_vel: Vec3::ZERO,
         last_pos: None,
         step_clock: 0.0,
@@ -260,7 +261,7 @@ fn drive(
         // board frame is the same turned a quarter.
         let lateral = (rot * Vec3::Z).normalize_or_zero();
         let up = (rot * Vec3::Y).normalize_or(Vec3::Y);
-        let (vel, airborne) = match engine.as_ref() {
+        let (vel, airborne, rel) = match engine.as_ref() {
             Some(e) => {
                 let r = e.session.rider();
                 // Standing on the board, on the water; not prone, not falling.
@@ -268,11 +269,20 @@ fn drive(
                 // "riding", but the recordings show it prone (and the shadow
                 // pass skips it, VISUALS.md 6). No spray while climbing back on.
                 let up_on_water = surf::Rider { state: r.state as u8, frames: 0 }.can_turn() && r.state != 4;
-                (Vec3::from(r.velocity), r.airborne || !up_on_water)
+                // `A` of VISUALS 2.2: the body momentum (mass 1) less the water
+                // velocity `P+0xd54`.
+                let water = r.raw_player.get(0xd54..0xd60).map_or(Vec3::ZERO, |b| {
+                    let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                    Vec3::new(f(0), f(4), f(8))
+                });
+                (Vec3::from(r.velocity), r.airborne || !up_on_water, Vec3::from(r.momentum) - water)
             }
             None => {
                 let v = s.last_pos.map_or(Vec3::ZERO, |p| (pos - p) / dt);
-                (if v.length_squared() > 1e-6 { v } else { s.last_vel }, false)
+                {
+                    let v = if v.length_squared() > 1e-6 { v } else { s.last_vel };
+                    (v, false, v)
+                }
             }
         };
         s.last_pos = Some(pos);
@@ -300,13 +310,9 @@ fn drive(
                 None => 0.0,
             };
             s.heading = Some(head);
-            // Which way the heading is turning, flat: the rail on the far side
-            // of that throws the water.
-            let accel = match s.prev_head {
-                Some(prev) => Vec3::new(head.x - prev.x, 0.0, head.y - prev.y).normalize_or_zero(),
-                None => Vec3::ZERO,
-            };
-            s.prev_head = Some(head);
+            // `H`: last update's `A`, unit (3-D). The rail whose side points
+            // along it is the one that throws water (VISUALS 2.2).
+            let hn = s.prev_rel.normalize_or_zero();
             s.step_clock += dt;
             let mut steps = 0;
             while s.step_clock >= STEP && steps < 4 {
@@ -319,7 +325,9 @@ fn drive(
                     let side = lateral * sign;
                     // The rail on the outside of the turn throws the water: the
                     // board's push on the water is away from the turn's centre.
-                    let target = if side.dot(accel) < 0.0 {
+                    // The board's lateral axis flattened into its plane.
+                    let flat_side = (side - up * side.dot(up)).normalize_or_zero();
+                    let target = if flat_side.dot(hn) > 0.0 {
                         (STRENGTH_K * w / STEP).clamp(STRENGTH_MIN, STRENGTH_MAX)
                     } else {
                         STRENGTH_MIN
@@ -376,8 +384,10 @@ fn drive(
             // Off the board (wiped out, prone, in the air) the emitter is idle:
             // it must not resume at the last turn's strength on the next stand-up.
             s.heading = None;
-            s.prev_head = None;
             s.strength = [STRENGTH_MIN; 2];
+        }
+        if riding {
+            s.prev_rel = rel;
         }
         s.last_vel = vel;
     }
