@@ -16,7 +16,7 @@
 //! level loader) the rider and board are lit as the game's generated vertex
 //! and pixel shaders light them (VISUALS.md section 7.1):
 //!
-//!     pixel = min(tex * min(A + sum_k S_k * max(N . -L_k, 0), 2), 1)
+//!     pixel = min(tex * min(A * (1 + sum_k S_k * max(N . -L_k, 0)), 2), 1)
 //!
 //! per channel, with `A` the TER ambient plus BEACHDATA col 84 / 256 (clamped
 //! to [0, 1]) times the vertex colour, and `S_k` a SCN directional light's
@@ -29,7 +29,7 @@
 //! ceiling at 2 does not bite after the framebuffer clamp (a texel above 0.5
 //! saturates anyway), but is kept.
 //!
-//! This is behind `KSPS_RIDER_EXACT=1`; the default is the emissive floor.
+//! This is the default; `KSPS_RIDER_FLOOR=1` selects the emissive floor.
 //! Without a `RiderLight` (INDOOR and other beaches with no SCN lights) the
 //! emissive floor below is used.
 //!
@@ -55,12 +55,13 @@ impl Plugin for RiderLookPlugin {
     }
 }
 
-/// The exact lighting is opt-in (`KSPS_RIDER_EXACT=1`). Ridden at Sebastian
-/// it read very blue: the shaded side gets the TER ambient alone, (0.46, 0.61,
-/// 0.73) there, and the cause was not found, so the signed-off floor look is
-/// the default.
+/// The exact lighting is the default (with the sun term premultiplied by the
+/// ambient, VISUALS 7.4); `KSPS_RIDER_FLOOR=1` brings back the emissive floor.
+/// Skin means at Sebastian, Bells Night and TEANIGHT: real (171,123,76),
+/// (132,99,72), (167,105,59); floor (115,87,60), (105,81,57), (134,96,63);
+/// exact (119,89,62), (105,82,58), (136,98,64).
 fn exact_on() -> bool {
-    std::env::var_os("KSPS_RIDER_EXACT").is_some()
+    std::env::var_os("KSPS_RIDER_FLOOR").is_none()
 }
 
 /// A beach's lighting for characters and objects.
@@ -81,7 +82,8 @@ impl RiderLight {
         for (c, l) in &self.suns {
             let ndl = n.dot(-*l).max(0.0);
             for k in 0..3 {
-                out[k] += c[k] * ndl;
+                // VISUALS 7.4: the sun colour is premultiplied by the ambient.
+                out[k] += c[k] * self.ambient[k] * ndl;
             }
         }
         out
@@ -373,7 +375,10 @@ mod tests {
     #[test]
     fn a_face_towards_the_sun_gets_ambient_plus_sun() {
         // The light travels down, so an upward normal faces it: N . -L = 1.
-        assert_eq!(light().lit(Vec3::Y, [1.0; 3]), [2.5, 1.4, 0.8]);
+        let l = light().lit(Vec3::Y, [1.0; 3]);
+        for (a, b) in l.iter().zip([1.5, 0.8, 0.45]) {
+            assert!((a - b).abs() < 1e-6, "{l:?}");
+        }
     }
 
     #[test]
@@ -385,7 +390,9 @@ mod tests {
     #[test]
     fn the_vertex_colour_scales_the_ambient_term_alone() {
         let lit = light().lit(Vec3::Y, [0.5, 0.5, 0.5]);
-        assert_eq!(lit, [0.25 + 2.0, 0.2 + 1.0, 0.15 + 0.5]);
+        for (a, b) in lit.iter().zip([1.25, 0.6, 0.3]) {
+            assert!((a - b).abs() < 1e-6, "{lit:?}");
+        }
     }
 
     #[test]
