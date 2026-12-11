@@ -223,6 +223,10 @@ and later against the surf repo (to prove the copy is clean). A checklist in
 viewer shell, strip annotations, replace the original data set with original
 values of the surf game's own, rename crates, run the audit to zero findings.
 
+Exists as of 2026-12-10: `python tools/clean_audit.py --report | --check | --update-baseline`
+(usage at the top of the script; `--check` fails if any count under `engine/` or
+`look/` exceeds `tools/clean_audit_baseline.json`).
+
 ### Per-system modularity
 
 Each rider-state family (takeoff, face, air, jturn, fturn, trick, leftover,
