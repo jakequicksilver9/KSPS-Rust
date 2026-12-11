@@ -75,26 +75,26 @@
    "kind": "other",
    "test": {
     "address": 16,
-    "asset_name": 89,
-    "beach_name": 79,
+    "asset_name": 93,
+    "beach_name": 96,
     "exe_name": 1,
-    "format_name": 193,
+    "format_name": 200,
     "fun_dat": 26,
     "include": 0,
     "io_read": 79,
-    "project_name": 58,
+    "project_name": 61,
     "re_tag": 0,
     "trademark": 9
    }
   },
   "crates/ksps-formats/src/engine": {
    "code": {
-    "address": 1830,
-    "asset_name": 101,
+    "address": 1834,
+    "asset_name": 100,
     "beach_name": 127,
     "exe_name": 21,
-    "format_name": 209,
-    "fun_dat": 2528,
+    "format_name": 206,
+    "fun_dat": 2536,
     "include": 1,
     "io_read": 18,
     "project_name": 12,
@@ -149,7 +149,7 @@
    "code": {
     "address": 4,
     "asset_name": 17,
-    "beach_name": 100,
+    "beach_name": 101,
     "exe_name": 0,
     "format_name": 11,
     "fun_dat": 5,
@@ -205,17 +205,17 @@
   },
   "tools": {
    "code": {
-    "address": 5261,
+    "address": 5289,
     "asset_name": 250,
-    "beach_name": 683,
+    "beach_name": 708,
     "exe_name": 116,
-    "format_name": 376,
-    "fun_dat": 4851,
+    "format_name": 383,
+    "fun_dat": 4870,
     "include": 2,
     "io_read": 21,
     "project_name": 318,
-    "re_tag": 241,
-    "trademark": 75
+    "re_tag": 246,
+    "trademark": 76
    },
    "kind": "other",
    "test": {
