@@ -1,0 +1,238 @@
+{
+ "groups": {
+  ".": {
+   "code": {
+    "address": 0,
+    "asset_name": 0,
+    "beach_name": 0,
+    "exe_name": 0,
+    "format_name": 0,
+    "fun_dat": 0,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 2,
+    "re_tag": 0,
+    "trademark": 0
+   },
+   "kind": "other",
+   "test": {
+    "address": 0,
+    "asset_name": 0,
+    "beach_name": 0,
+    "exe_name": 0,
+    "format_name": 0,
+    "fun_dat": 0,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 0,
+    "re_tag": 0,
+    "trademark": 0
+   }
+  },
+  ".claude": {
+   "code": {
+    "address": 0,
+    "asset_name": 0,
+    "beach_name": 0,
+    "exe_name": 2,
+    "format_name": 0,
+    "fun_dat": 0,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 94,
+    "re_tag": 6,
+    "trademark": 8
+   },
+   "kind": "other",
+   "test": {
+    "address": 0,
+    "asset_name": 0,
+    "beach_name": 0,
+    "exe_name": 0,
+    "format_name": 0,
+    "fun_dat": 0,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 0,
+    "re_tag": 0,
+    "trademark": 0
+   }
+  },
+  "crates/ksps-formats": {
+   "code": {
+    "address": 223,
+    "asset_name": 123,
+    "beach_name": 55,
+    "exe_name": 0,
+    "format_name": 380,
+    "fun_dat": 224,
+    "include": 0,
+    "io_read": 95,
+    "project_name": 100,
+    "re_tag": 7,
+    "trademark": 40
+   },
+   "kind": "other",
+   "test": {
+    "address": 16,
+    "asset_name": 89,
+    "beach_name": 79,
+    "exe_name": 1,
+    "format_name": 193,
+    "fun_dat": 26,
+    "include": 0,
+    "io_read": 79,
+    "project_name": 58,
+    "re_tag": 0,
+    "trademark": 9
+   }
+  },
+  "crates/ksps-formats/src/engine": {
+   "code": {
+    "address": 1824,
+    "asset_name": 104,
+    "beach_name": 127,
+    "exe_name": 21,
+    "format_name": 209,
+    "fun_dat": 2524,
+    "include": 1,
+    "io_read": 18,
+    "project_name": 12,
+    "re_tag": 54,
+    "trademark": 2
+   },
+   "kind": "engine",
+   "test": {
+    "address": 41,
+    "asset_name": 9,
+    "beach_name": 47,
+    "exe_name": 2,
+    "format_name": 28,
+    "fun_dat": 27,
+    "include": 3,
+    "io_read": 4,
+    "project_name": 2,
+    "re_tag": 11,
+    "trademark": 0
+   }
+  },
+  "crates/ksps-viewer": {
+   "code": {
+    "address": 61,
+    "asset_name": 66,
+    "beach_name": 42,
+    "exe_name": 0,
+    "format_name": 210,
+    "fun_dat": 215,
+    "include": 0,
+    "io_read": 13,
+    "project_name": 149,
+    "re_tag": 0,
+    "trademark": 10
+   },
+   "kind": "other",
+   "test": {
+    "address": 9,
+    "asset_name": 24,
+    "beach_name": 33,
+    "exe_name": 0,
+    "format_name": 65,
+    "fun_dat": 23,
+    "include": 0,
+    "io_read": 9,
+    "project_name": 47,
+    "re_tag": 0,
+    "trademark": 2
+   }
+  },
+  "crates/ksps-viewer/src/look": {
+   "code": {
+    "address": 3,
+    "asset_name": 14,
+    "beach_name": 100,
+    "exe_name": 0,
+    "format_name": 9,
+    "fun_dat": 3,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 11,
+    "re_tag": 0,
+    "trademark": 0
+   },
+   "kind": "look",
+   "test": {
+    "address": 0,
+    "asset_name": 2,
+    "beach_name": 31,
+    "exe_name": 0,
+    "format_name": 0,
+    "fun_dat": 0,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 0,
+    "re_tag": 0,
+    "trademark": 0
+   }
+  },
+  "docs": {
+   "code": {
+    "address": 360,
+    "asset_name": 126,
+    "beach_name": 117,
+    "exe_name": 28,
+    "format_name": 221,
+    "fun_dat": 390,
+    "include": 7,
+    "io_read": 2,
+    "project_name": 228,
+    "re_tag": 37,
+    "trademark": 56
+   },
+   "kind": "other",
+   "test": {
+    "address": 0,
+    "asset_name": 0,
+    "beach_name": 0,
+    "exe_name": 0,
+    "format_name": 0,
+    "fun_dat": 0,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 0,
+    "re_tag": 0,
+    "trademark": 0
+   }
+  },
+  "tools": {
+   "code": {
+    "address": 4988,
+    "asset_name": 198,
+    "beach_name": 606,
+    "exe_name": 110,
+    "format_name": 338,
+    "fun_dat": 4717,
+    "include": 0,
+    "io_read": 8,
+    "project_name": 293,
+    "re_tag": 233,
+    "trademark": 70
+   },
+   "kind": "other",
+   "test": {
+    "address": 15,
+    "asset_name": 0,
+    "beach_name": 3,
+    "exe_name": 0,
+    "format_name": 0,
+    "fun_dat": 0,
+    "include": 0,
+    "io_read": 0,
+    "project_name": 25,
+    "re_tag": 3,
+    "trademark": 0
+   }
+  }
+ },
+ "note": "Written by tools/clean_audit.py --update-baseline. --check compares the engine and look totals against it.",
+ "version": 1
+}
