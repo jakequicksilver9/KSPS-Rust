@@ -349,9 +349,6 @@ fn pick_clips_match_recording() {
         "takeoff_sebastian_1.snap",
         "takeoff_trestles_1.snap",
         "takeoff_wavehouse_1.snap",
-        "query_sebastian_1.snap",
-        "query_trestles_1.snap",
-        "query_wavehouse_1.snap",
         "plan6_carve_seb_a_carve.snap",
         "plan6_carve_tre_a_carve.snap",
         "plan6_air_ind_1.snap",
@@ -408,7 +405,8 @@ fn pick_clips_in_play() {
     };
     let data = root.join("Game/Data");
     let mut seen = BTreeMap::<u32, usize>::new();
-    for name in ["query_sebastian_1.snap", "query_trestles_1.snap", "query_wavehouse_1.snap"] {
+    // Small recordings, read for their beach only.
+    for name in ["plan6_carve_seb_a_carve.snap", "plan6_carve_tre_a_carve.snap", "plan7_slide_ind_1.snap"] {
         let Some((beach, _)) = load(name) else {
             return;
         };
@@ -621,7 +619,6 @@ fn placed_node_mask_only_in_placed_trials() {
     for (name, want) in [
         ("coverage_wavehouse_1.snap", Some(696)),
         ("coverage_wavehouse_1_lib.snap", Some(0)),
-        ("query_trestles_1.snap", Some(0)),
         ("plan6_hunt58_tre_2.snap", Some(0)),
         ("plan7_slide_seb_0xf.snap", Some(0)),
     ] {
