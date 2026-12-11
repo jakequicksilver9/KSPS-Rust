@@ -20,6 +20,8 @@ Scripts, all under `tools/compare/checks/visuals/`, all read-only:
 | `beachcols.py COL..` | BEACHDATA.DAT columns for all beaches. |
 | `stashcat.py BEACH NAME..` | One stash asset: text, a DDS header, or a mesh summary. |
 | `disx.py VA [n]` | Capstone disassembly, annotated with the f32/i32 value of each absolute address it uses. |
+| `xscan.py PAT.. [--out F]` | Linear sweep of `.text`: every instruction whose operands match a regex (writers of an address or displacement). |
+| `spray.py [SNAP..]` | Spray and shadow-projector constants checked against this account, then the spray strength series computed from recordings (2.2). |
 
 Per-beach values are game data. They are not copied here: run the scripts.
 
@@ -138,44 +140,75 @@ drawn by `FUN_005af3d0`.
 
 ### 2.2 Spray strength
 
-`FUN_005afc40(side, _, dt, k)` is called once per rail by `FUN_005ad4e0`.
+`FUN_005afc40(side, _, dt, k)` is called once per rail by `FUN_005ad4e0`. Below,
+`P` is the player, `M = P+0x36c`, the body is `*(P+0x374)` (mass 1) and `trail` is
+the spray block `*(this+0xcd7c)` of the effects object `*(P+0x28)`.
 
-- **[C]** `dt` is the frame time: `FUN_005b4d70` passes `DAT_0071c078` through
-  `FUN_005ad260` into `FUN_005ad4e0`.
-- **[C]** `k = DAT_00948f68 = 200000`, written in `FUN_005b0640`.
-- **[C]** The formula is
+- **[C]** `dt` is `G_DT` (`DAT_0071c078`), passed by `FUN_005b4d70` through
+  `FUN_005ad260`. It is not the rider's step `h`.
+- **[C]** `k = DAT_00948f68 = 200000`, stored at `0x5b2034`.
+- **[C] The two vectors.**
+  - `A` = body momentum (`body+0x6c`) minus the water velocity (`P+0xd54`), built at
+    `0x5afcd5..0x5afd04`. With mass 1 this is the board's velocity relative to the
+    water under it.
+  - `H` = `trail+0xcb0`. `FUN_005ad4e0` stores the same difference there as its last
+    act (`0x5ae03d` onward, decompiled tail of `FUN_005ad4e0`). So `H` is `A` from the
+    previous ground update. The store is skipped while airborne (`FUN_005ad260` runs
+    `FUN_005ae090` instead and returns), so after a jump `H` is the velocity from the
+    last frame before take-off.
+- **[C] The stack slots** (offsets after the two pushes):
+  - `[esp+0x0c]`: `A`, normalised, then `y := 0` (`0x5afe25`) and normalised again.
+  - `[esp+0x18]`: `H`, normalised (3-D). Kept.
+  - `[esp+0x24]`: first `A` raw, then overwritten with `(Hn.x, 0, Hn.z)` (`0x5afe09..0x5afe1d`)
+    and normalised.
+  - **`[esp+0x30]`: the caller's `side` vector**, copied from the first argument
+    (`0x5afc9b..0x5afcbd`). The gate at `0x5afeda..0x5afefe` is `side · Hn > 0`
+    with `Hn` the 3-D unit of `H`. (The old text read `[esp+0x30]` as a second vector;
+    it is `side`, and the other factor is `Hn`.)
+- **[C] The turn term.** `dot = hz(A) · hz(H)` (x and z only, both unit).
+  `w = 1 − dot` when `dot > 0`, else 0 (`0x5afe9f..0x5afed4`). So `w = 1 − cos Δψ`,
+  where `Δψ` is the change in the horizontal heading of the water-relative velocity
+  over one update. A reversal of more than 90° gives 0.
+- **[C] The formula** (`0x5aff11..0x5aff3e`):
 
-      strength = (1/dt) · w · (0.025 + decel·(1/dt)·0) · k  =  5000·w/dt
+      raw = (1/dt) · w · (0.025 + decel · (1/dt) · 0) · k  =  5000 · w / dt
 
-  - 0.025 is `0x683f10`.
-  - The deceleration term is multiplied by `0x683f14` = 0, so it is disabled.
-- **[C]** `w` comes from a dot product of two normalised vectors whose y components
-  are zeroed first (`0x5afe1d`, `0x5afe25`), so the dot uses x and z only:
-  - `w = 1 − dot` when `dot > 0` (`0x5afebb`..`0x5afeca`);
-  - `w = 0` otherwise.
-  - The first vector starts from `trail+0xcb0`. Inference: it is the previous
-    horizontal heading.
-- **[C]** The whole term is used only when the 3-D dot of `side` with the
-  vector at `[esp+0x30]` is > 0 (`0x5afefe`). Otherwise strength = 0 before
-  clamping.
-- **[C]** The result is clamped to `[DAT_948f60, DAT_948f64]` = [2, 20].
-- **[C]** Trick multipliers. Each one needs **both** a rider state (`+0xdd4`) and
-  a non-zero input channel read through `FUN_004c8c80` → `FUN_00597340`:
+  0.025 is `0x683f10`; `0x683f14` = 0 switches the deceleration term off
+  (`decel = max(|H| − |A|, 0)`, `0x5afd97..0x5afe05`).
+- **[C] Order inside `FUN_005afc40`:**
+  1. `M+0xa08` (wiped, `P+0xd74`) set: return **0, unclamped** (`0x5afc83..0x5afc98`).
+  2. `raw := 0` unless `side · Hn > 0`.
+  3. Trick multipliers, before the clamp. Each needs **both** the maneuver
+     (`P+0xdd4`) and a non-zero input channel (`FUN_004c8c80` → `FUN_00597340`):
 
-  | state | input channel | multiplier | constant |
-  | --- | --- | --- | --- |
-  | 15 | `0xd1` | ×5 | `0x683fa8` |
-  | 4 or 5 | `0xce` | ×5 | `0x683fac` |
-  | 7 | `0xd0` | ×25 | `0x683fb0` |
+     | maneuver | input channel | multiplier | constant |
+     | --- | --- | --- | --- |
+     | 15 | `0xd1` | ×5 | `0x683fa8` |
+     | 4 or 5 | `0xce` | ×5 | `0x683fac` |
+     | 7 | `0xd0` | ×25 | `0x683fb0` |
 
-- **[C]** After the call:
-  - `FUN_005b4db0` rate-limits the strength by 2 per frame (`DAT_948f5c` = 2).
-  - When both rails exceed 2, only the stronger rail sprays.
-  - A boost decays at 10/s (`0x683efc`).
-  - Spray velocity is `(side + (0,1,0))·strength`.
-- Worked figure (arithmetic, not measured): a turn of 1° per frame at 60 fps gives
-  `w = 1.52e-4` and `5000·w·60 = 45.7`, which clamps to 20. Any steady carve sprays
-  at the cap.
+  4. Clamp to `[DAT_948f60, DAT_948f64]` = **[2, 20]** (stores at `0x5b2020`, `0x5b202a`).
+- **[C] Idle strength is 2.** A straight run (`w = 0`), the far rail (gate false) and
+  every multiplier-free case below the threshold return 2. Only the wiped return is 0.
+- **What `w` means in turn rate** (arithmetic from the formula). With `Δψ = ω·h` and
+  `h = dt`: `raw ≈ 2500·ω²·dt` (ω in rad/s). At 60 updates/s:
+  - `raw = 2` at ω = 0.219 rad/s = **12.5°/s**;
+  - the sheet becomes visible (2.4: `raw > √6 ≈ 2.45`) at **13.9°/s**;
+  - `raw = 20` at ω = 0.693 rad/s = **39.7°/s** (`1 − cos Δψ = 20·dt/5000`).
+
+  Above 39.7°/s nothing grows: the cap **is** the design, not a gap in the account.
+  The scale depends on the update rate (`raw ∝ ω²·dt`): at 30 updates/s the cap is
+  reached at 28°/s.
+- **Measured on recordings** (`spray.py`, fm_ride.snap, takeoff_sebastian_1.snap,
+  coverage_trestles_1.snap; inputs from records N−1 and N only). `ω` of the
+  water-relative velocity is large even when the board holds its heading. The water
+  velocity `P+0xd54` changes along the face, and the board climbs and drops. Median
+  51–72°/s on ground riding records. With the stick centred and the board turning
+  < 5°/s, the computed strength has mean 10–13 and the sheet is visible on 75–92% of
+  those records. With the stick held: mean 12–15, at the cap on 33–50%.
+  Correlation of this rate with the board's own heading rate (body row 2) is
+  0.23–0.58. So in the original the sheet shows on most ground frames. **The code does
+  not give "no spray on a straight ride"**; mode 4 (prone) does give no spray (below).
 
 ### 2.3 Sheet geometry
 
@@ -199,6 +232,71 @@ as three bands, `b` = 0..2, along an arc that starts at the rail.
 - Vertex colour is 0xDEDEDE.
 - Alpha is `255·(1 − 0.25·min(age/0.65, 1))`.
 - Texture coordinates: u = band/3, v = arc length·0.1.
+
+### 2.4 From strength to the sheet: gates, emission, what the strength scales
+
+**[C]** `FUN_005ad4e0`, after the hand splashes:
+
+1. **Gate** (`0x5ada1e..0x5ada3d`). If mode (`P+0x34`) is 4 (prone) or 1, or state
+   (`P+0x2c`) is 2: both rails' stored strengths (`trail+0xc88`, `+0xc8c`) and both
+   boosts (`+0xca8`, `+0xcac`) := 0, and nothing is emitted. After a wipe-out every
+   crash code leads to state 4, mode 4 (LIMITS.md 3.1). So paddling back and climbing
+   back on gives no spray. Airborne (`P+0x454`) skips `FUN_005ad4e0` entirely
+   (`FUN_005ad260`): the stored values are held and nothing is emitted.
+2. **Side vectors** (`0x5ada6d..0x5adcc7`). `R` is the body orientation
+   (`body+0x2c`, rows), `n` the surface normal `P+0xd60`.
+   - `sL = normalise(n × (−row0)) × n`: unit, in the surface plane.
+   - `sR = (n × row0) × n`: the same direction, not normalised (length
+     `√(1 − (row0·n)²)`).
+   - The two are swapped when a value from `FUN_005aebc0` is negative (`bVar6`;
+     not traced which).
+3. **Per rail**: `s_i = FUN_005b4db0(FUN_005afc40(side_i, …), stored_i, 2)`. Each update
+   the value moves toward the new one by at most 2 (`DAT_948f5c`). From idle it takes
+   9 updates to reach 20, and a wipe-out (0) takes 10 to fall from 20.
+4. **One rail** (`0x5add4c..0x5add8a`): if both `s_i > 2`, the smaller is set to 0
+   (on a tie, the first). This is stored back as `stored_i`.
+5. **Boost** (`0x5addb4..0x5ade38`): `e_i = s_i + boost_i`. Then
+   `boost_i −= 10·dt` (`0x683efc`), floored at 0. A boost is set to 10 (`0x683f00`):
+   - on one rail by `FUN_005aeaa0` on the first frame of the face-trick arms that
+     set `0x1828` (FACETRICK.md 4: rail `+0xca8` for dir 5, `+0xcac` for dir 4);
+   - on both by `FUN_005aea70` at a landing when `P+0x45c` is set (`0x4b2f01`;
+     LANDING.md step 4).
+
+   So the 10/s decay belongs to **the boost, not to the strength**. The emitted
+   value can reach 20 + 10.
+6. **Emission** (`0x5ade42..0x5adf72`). If `e_i ≠ 0`, `FUN_005aedf0` pushes a history
+   entry, with velocity `e_i · (side_i + (0, 1, 0))` (`0x683f18` = 1). It pushes only
+   when the wake's current record differs from the head entry's (`param_1[7]`
+   against entry `+0x1c`). A new wake record starts every 1/30 s (section 3), so
+   **one entry per rail per 1/30 s**. The entry's base point is
+   `edge + 0.7·(point − edge)` (`FUN_005aeec0`, `DAT_948f54` = 0.7).
+7. `trail+0xcb0 := A` (next update's `H`). This runs even in the step-1 gate case.
+
+**What the strength changes, and what it does not** (**[C]**, 2.3 and `FUN_005af3d0`):
+
+- **Sheet shape.** The velocity is `e·(side + up)`. The arc of band `t` is
+  `(1−m)·e·(side+up)·t − 30·(1−m)·t²`, so its peak height
+  `(1−m)·(e·(1+side.y))²/120` and its reach both grow as `e²`. At `e = 20` and
+  `side.y = 0` the peak is 3.3·(1−m); at `e = 3` it is 0.075·(1−m).
+- **Visibility.** Entries with `|vel|² ≤ 12` are drawn flat (zero area). With
+  `side.y ≈ 0`, `|side + up|² ≈ 2`, so the sheet shows only when `e > √6 ≈ 2.45`. Idle
+  (2) is invisible.
+- **Particles.** One type-4 emitter per adjacent pair of valid entries, every draw
+  (`FUN_005b2f80(type, rec, 1.0, 1.0)`: scale and alpha 1). Count (15), size
+  (0.1→0.2) and life (0.5 s) are the type row's and **do not depend on strength**.
+  Only the random velocity term `−0.3·vel` (`DAT_948f70`) scales with it.
+- **No other mapping exists.** Strength reaches the picture only through the entry
+  velocity.
+
+Port, in viewer terms (inference where marked):
+
+    v      = board velocity − water velocity at the board      (per update)
+    c      = dot(unit(v.x,0,v.z), unit(vp.x,0,vp.z));  w = c > 0 ? 1 − c : 0
+    raw_i  = wiped ? 0 : clamp((side_i·unit(vp) > 0 ? 5000·w/dt : 0) · trick_i, 2, 20)
+    s_i    = s_i + clamp(raw_i − s_i, −2, 2);  if s_L > 2 and s_R > 2: zero the smaller
+    e_i    = s_i + boost_i;  boost_i = max(boost_i − 10·dt, 0)
+    every 1/30 s, if e_i ≠ 0: push entry(vel = e_i·(side_i + (0,1,0)))
+    vp     = v   (not while airborne);  prone (mode 4), mode 1, state 2: s, boost := 0, no push
 
 ## 3. Wake
 
@@ -390,26 +488,70 @@ gated by the "Shadows" / "Player Shadows" options; the toggle `0x6846b8` = 1.
 - **[C]** With `0x6846bc` = 1 (initial), the light camera (`FUN_005c3780`) is set
   up from the gate `FUN_005c35a0`, not from `FUN_005c3c00`.
   - The gate skips the pass when the current player's object
-    (`*(0x6ee5d0 + 0x140 + 4·player)`) has `+0x34` == 3 or `+0x2c` ∈ {4, 7, 10}.
-    It also skips it in some two-player cases (`0x71bff4 + 0xe4/0xe0`).
-- **[C]** The light camera's projection is `FUN_005c6810(fov 0x6846c0 = 3.0, aspect,
-  near 0x952b88, far 0x6846c4 = 100000)`.
-- **[C]** The light eye is the board position plus the offset at
-  `0x930d88/8c/90`. This is bss, and no writer was found in the exported code
-  (LIVE_REQUEST). The look-at point lies between the board and the rider.
-- **[C]** The `vsf_projector_dir` shader projects the target onto the wave:
-  - oT0 is the projective texture coordinate;
-  - `oD0.a = max(dot(L, −N), k)·k2`.
-- **[C]** The wave gets the target through `FUN_005c3270` → `FUN_00425dd0` in
-  `FUN_005b5cd0`, when render flag `0x40000` is set.
-  - **NOT TRACED:** how the wave's pixel stage combines it.
+    (`*(0x6ee5d0 + 0x140 + 4·player)`, the player `P`) has mode `P+0x34` == 3
+    (**wiped out**) or state `P+0x2c` ∈ {4 (prone), 7 (duck dive), 10}. It also skips
+    it in some two-player cases (`0x71bff4 + 0xe4/0xe0`). So there is no projected
+    shadow for the whole wipe-out, nor while prone (including after a respawn) or
+    duck diving.
+- **[C] The light camera is orthographic, 3 × 3 world units.** `FUN_005c6810` →
+  `FUN_005facc0(w = 0x6846c0 = 3.0, h = *0x92c050, near 0x952b88, far 0x6846c4 = 100000)`
+  calls `FUN_005c906c(m, −w/2, w/2, −h/2, h/2, near, far)`. Its matrix
+  (`0x5c906c..0x5c910d`) has `m00 = 2/(r−l)`, `m11 = 2/(t−b)`, `m22 = 1/(f−n)`, `m33 = 1`,
+  and no `w` from `z`: an orthographic off-centre box, not a perspective. `0x92c050`
+  holds the pointer `0x6846c0` (static initializer `0x5c3550`), so `h` = 3.0 too. The
+  old reading "fov 3.0 rad (very wide)" was wrong.
+- **[C] The eye is 1000 units straight below the board.** `0x930d88/8c/90` =
+  (0, −1000, 0), stored by the static initializer `0x5c3730`. It is listed in the CRT
+  initializer table at `0x6590a0` (jump stub `0x5c3720`), and a full operand sweep of
+  `.text` (`xscan.py`) finds no other writer. The up vector `0x92bc74` = (0, 0, −1)
+  (initializer `0x5c3760`). In `FUN_005c3780` the eye is the "BOARD" node's world
+  position (child of `*(P+0xe1c)`, `FUN_0056f750`) plus the offset. Two views are built
+  with `FUN_005435b0(view, eye, target, up)`:
+  - `0x92bf48`, target = (board + rider node `*(P+8)`)/2, used to draw the rider into
+    the map (`FUN_005c3c00`, `0x6846b5`);
+  - `0x92c5d8`, target = the board, used to draw the board. It is copied to `0x90e6a8`,
+    with its translation row set to the eye (`0x5c3b55..0x5c3b89`).
+- **[C] The projector.** `FUN_005c3670` (after the gate) registers `0x90e6a8` with
+  `FUN_005fe100(0x80000000, &0x90e6a8, &(s, s, s, 1), 2, 0, target)`, where
+  `s = DAT_948a40` = 3.0 (copied from `0x6846c0` by the initializer `0x5c3570`).
+  `FUN_005fe100` builds `translate(−eye) · Rᵀ · scale(1/s) · translate(0.5, 0.5, 0)`.
+  So a wave point `p` reads the map at `0.5 + (p − eye)·X/3`, `0.5 + (p − eye)·Y/3`,
+  with `X`, `Y` the light camera's horizontal axes. The shader `vsf_projector_dir`
+  agrees: `oT0.xy = (dp4 v0, c_a ; dp4 v0, c_b) · c.xx`, with no divide by `w`.
+- **What that means** (from the two items above):
+  - The shadow falls **straight down** (along −y). The sun plays no part in where it
+    lands.
+  - It has the silhouette's **true size**, with no change with height (orthographic).
+    It is cut to a 3 × 3 square centred under the board.
+  - It lands on **every** wave surface in that vertical column, as far as the
+    projection is concerned (there is no depth test in a projector). A sloped face
+    stretches it by `1/cos(slope)`: ×2 on a 60° face.
+  - In the air the rider is high above the face, and the column below meets the face
+    far down the slope. Seen from the chase camera, the shadow is then long and far
+    below the rider. This matches the real game's air frames.
+  - The rider's silhouette is drawn about the eye→(board+rider)/2 axis, but projected
+    with the board's view. *Inference*: the rider's shadow is shifted by half the
+    horizontal board-to-rider offset (under 0.5 units while standing).
+- **[C]** The `vsf_projector_dir` term is `oD0.a = max(dot(L, −N), k1)·k2`. `L`, `k1`
+  and `k2` are run-time shader constants (format strings filled at `0x600930..0x6009a6`
+  from `0xa6c99c`, `0xa58558`). **NOT TRACED:** their values, and how the wave's pixel
+  stage combines the map (`FUN_005c3270` → `FUN_00425dd0` in `FUN_005b5cd0`, render
+  flag `0x40000`). *Inference*: `L` comes from the projector, which points along
+  ±y, so the term varies with the wave normal's vertical component, not with the sun.
 - **[C]** Each surfer also ships `SHADOW.XBMESH` (untextured, material 0x149800),
   loaded by `FUN_00520bf0` and `FUN_0041c070("shadow")`. **[I]** It is the fallback
   blob shadow used when projected shadows are off.
 
-Bevy approximation **[I]**: a dark, soft-edged quad or decal under the board, aligned
-to the sun direction. How the wave pass combines the map is not traced. That is close to the projected
-silhouette at the default fov of 3.0 rad (very wide) from a distant light.
+Viewer, against the above:
+
+- Projecting along the sun onto the water plane is **wrong**. Project straight down
+  (along −y) onto the wave mesh itself, not onto a flat plane. Use a 3 × 3 unit square
+  centred on the board's x, z, at the silhouette's true size. On a sloped face this
+  stretches the shadow, and in the air it carries it far down the face.
+- No height fade is **right**.
+- The darkening "up to 0.25·cos": the amount is not traced (above). The cosine should
+  be against the vertical projector axis, not the sun (*inference*).
+- Hide the shadow in mode 3 (wiped) and in states 4, 7, 10.
 
 ## 7. Rider and object lighting, day and night
 
@@ -680,18 +822,23 @@ Measured with `lightdir.py` (static, all 25 stashes):
 ## Headline figures: provenance
 
 All figures are static except the 7.4 and 7.5 ridertint checks, each taking one recording-derived
-mean (skin RGB, frame N only). No input comes from N+1.
+mean (skin RGB, frame N only), and the 2.2 strength series (records N-1 and N). No input
+comes from N+1.
 
 | figure | inputs from N | inputs from N+1 | reproduced by |
 | --- | --- | --- | --- |
 | Particle types 4..13 (sizes, colours, life, count, blend) | none (binary) | none | `particles.py [--out F]` |
 | WAVEDATA slots 22..111 → particle types 0..2 | none (binary) | none | `disx.py 0x5b20f0` |
 | Board spray: 0.65 s life, −30·(1−m)t² drop, (1−m) on all velocity, strength 5000·w/dt clamped 2..20, ×5/×5/×25 with input channels | none (binary) | none | `disx.py 0x5af3d0`, `disx.py 0x5afc40 320 --noret` |
+| Spray `A` = momentum − water velocity, `H` = previous `A` (trail+0xcb0, not stored airborne), `[esp+0x30]` = side; idle 2, wiped 0; boost 10 decaying 10/s; gates mode 4/1, state 2, airborne; one entry per rail per wake record | none (binary) | none | `disx.py 0x5afc40 330 --noret`, `disx.py 0x5ad4e0 1000 --noret`, `xscan.py '\+ 0xca8\]'`; constants by `spray.py` |
+| Spray threshold 12.5°/s, visible 13.9°/s, cap 39.7°/s at 60 updates/s | none (arithmetic on the binary's constants) | none | `spray.py` (docstring formula) |
+| Straight ground riding: computed strength mean 10–13, sheet visible 75–92%; stick held: at cap 33–50%; prone 0 | records N−1 and N (momentum, water velocity, body rows, normal, mode, state, wiped, airborne, G_DT, h) | none | `spray.py fm_ride.snap takeoff_sebastian_1.snap coverage_trestles_1.snap` |
+| Shadow: orthographic 3 × 3 light camera, eye = board + (0, −1000, 0), up (0, 0, −1), projector scale 3.0: straight-down projection | none (binary) | none | `spray.py` (static part), `disx.py 0x5c3780 400 --noret`, `disx.py 0x5c906c 40`, `xscan.py 0x930d8` |
 | Wake: 30 records, 1/30 s, 1.0 s life, ×1.75 ageing | none (binary) | none | `disx.py 0x5ac880`, `disx.py 0x5ad260` |
 | Sky dome, cloud dome, region plane, backdrop geometry and materials | none (stash) | none | `skytable.py [--out F] [BEACH..]` |
 | Water skirt 50 and ±39999; projection 0.2..65536 | none (binary) | none | `disx.py 0x5b78b0`, `disx.py 0x5b8d20`, `disx.py 0x4a2a30` |
 | CUBEENV format; reflection weight = 1 − BumpFalloff | none (binary, stash) | none | `stashcat.py TEAHUPOO CUBEENV.DDS`; shader text at `0x667549` |
-| Shadow target 256², border cleared (0,0,0,0), inner (0.5,0.5,0.5,1) only when `0x684628`=0 (file value 1), fov 3.0, far 100000 | none (binary) | none | `disx.py 0x5c3c00 500 --noret`; `pe.py` reads of `0x684620..0x684730` |
+| Shadow target 256², border cleared (0,0,0,0), inner (0.5,0.5,0.5,1) only when `0x684628`=0 (file value 1), ortho width 3.0, far 100000 | none (binary) | none | `disx.py 0x5c3c00 500 --noret`; `pe.py` reads of `0x684620..0x684730` |
 | Rider lighting `min(tex·min(A+S·ndl, 2), 1)`; ×0.5 VS output and mul_x2 PS | none (binary) | none | shader text `0x69d3d4..0x69de90`, `0x69c7ac`; `disx.py 0x600ce0 120 --noret` |
 | Per-beach A 0.41–1.00, S 0.38–4.45, shadow:lit 0.21–0.66 | none (stash) | none | `lighting.py` |
 | Game-mode sun ×(E_p⊙A_p) (7.4); SEBASTIA per-channel mean ndl 0.63/0.66/0.65 vs 7.1's 0.29/0.41/0.48 | binary, stash, skin mean (175,126,78) from a real recording | none | `disx.py 0x5271ab 200 --noret`; `ridertint.py SEBASTIA KELLYSLA 175 126 78` |
