@@ -2600,7 +2600,15 @@ fn spawn_viewpoint(
         // every camera install -- 0.62 in split-screen and on OPENSEA, 0.6 in
         // the front end -- and **no writer of it depends on speed**, so the
         // view does not open up as a rider goes faster.
-        fov: CAM_FOV_SHARE * std::f32::consts::FRAC_PI_2,
+        //
+        // That 72 degrees is the **horizontal** angle; Bevy's is vertical.
+        // The recorded projection is `m00 = 1.3764`, `m11 = 1.8352`
+        // (CAMERA.md 11.4), a 4:3 window: horizontal 71.9, vertical 57.2
+        // degrees. So the vertical angle is that of 72 horizontal at 4:3,
+        // and it stays so at other window shapes (the recording does not
+        // say how the game widens its view; this keeps the height of the
+        // picture).
+        fov: 2.0 * ((CAM_FOV_SHARE * std::f32::consts::FRAC_PI_4).tan() * 0.75).atan(),
         ..default()
     });
     commands.spawn((

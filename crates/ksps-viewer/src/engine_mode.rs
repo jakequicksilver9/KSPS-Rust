@@ -563,6 +563,23 @@ pub fn rider_cam_inputs(
             m(chase_cam::M_LIP),
         )
     });
+    // The tube branch's inputs (CAMERA.md 11.2): the grid's x bounds, WAVEDATA
+    // slots 115..120 and the node's row 0 x.
+    let tube = wave.and_then(|(setup, _)| {
+        let rec = setup.wavedata.as_ref()?;
+        Some(chase_cam::TubeInputs {
+            xlo: setup.xlo,
+            xhi: setup.xhi,
+            s115: rec.float(115)?,
+            s116: rec.float(116)?,
+            s118: rec.float(118)?,
+            s119: rec.float(119)?,
+            s120: rec.float(120)?,
+            row0_x: r.rot[0][0],
+        })
+    });
+    // `level != 6` is not applied: the viewer has no level index here.
+    let duck_dive = matches!(r.state, 0x47 | 0x48) && f32_at(pl, 0x1848) > chase_cam::DUCK_MIN;
     chase_cam::CamInputs {
         rider: node,
         mode: u32_at(pl, 0x34),
@@ -572,6 +589,8 @@ pub fn rider_cam_inputs(
         curl,
         wipe_phase: u32_at(pl, 0x18c8),
         pelvis: node,
+        tube,
+        duck_dive,
     }
 }
 

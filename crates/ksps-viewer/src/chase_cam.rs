@@ -73,6 +73,18 @@ const PRONE_RATE: f32 = 0.8;
 
 /// `DAT_006e6814`, written once by the static initializer at `0x4a9e10`.
 const WAVE_X: Vec3 = Vec3::X;
+
+// The tube branch (CAMERA.md 11): the ease `4.5 h` (the double at `0x635280`),
+// the flip threshold (`DAT_006322bc`), the look offset's share of the eye's
+// height and depth (`DAT_0066a134`) and its spring rate (`0x4e2697`), the
+// duck dive's `P+0x1848` threshold (`DAT_0062e408`) and its depth cap.
+const TUBE_EASE: f32 = 4.5;
+const TUBE_FLIP: f32 = -0.5;
+const LOOK_SHARE: f32 = 0.3;
+const LOOK_RATE: f32 = 0.7;
+/// `P+0x1848` above this, in the duck-dive states, runs the tube branch.
+pub const DUCK_MIN: f32 = 0.75;
+const DUCK_ZMAX: f32 = -0.25;
 /// `DAT_006e91e0`, written once by the static initializer at `0x4a9e70`.
 const WAVE_Z: Vec3 = Vec3::Z;
 
@@ -174,6 +186,53 @@ pub struct CamInputs {
     /// What WIPEOUT_CAM_2 looks at. The game reads the `BIP01_PELVIS` bone;
     /// the viewer passes the rider node (*inference*: close to it).
     pub pelvis: Vec3,
+    /// What the tube branch reads of the wave; `None` without a wave (the
+    /// branch is then off).
+    pub tube: Option<TubeInputs>,
+    /// State `0x47`/`0x48` with `P+0x1848 > 0.75`: the duck dive, which runs
+    /// the tube branch (CAMERA.md 11.5).
+    pub duck_dive: bool,
+}
+
+/// The wave's side of `FUN_004e08f0` (CAMERA.md 11.2): the grid's x bounds
+/// and WAVEDATA slots 115, 116, 118, 119 and 120, and the rider node's row 0
+/// x, which says which way along x the barrel is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TubeInputs {
+    pub xlo: f32,
+    pub xhi: f32,
+    pub s115: f32,
+    pub s116: f32,
+    pub s118: f32,
+    pub s119: f32,
+    /// Slot 120: how far ahead of the rider the aim point is, and the eye's
+    /// distance at rest.
+    pub s120: f32,
+    /// `(N + row0).x - N.x` of the rider node.
+    pub row0_x: f32,
+}
+
+impl TubeInputs {
+    /// The point of the barrel's axis the camera aims at (`FUN_004e08f0`).
+    pub fn point(&self, rider_x: f32, right: bool) -> Vec3 {
+        let lerp = |a: f32, b: f32, t: f32| (1.0 - t) * a + t * b;
+        // `FUN_0059a160` of (1, 0, 0): row 0's x is not behind the node's.
+        let ahead = rider_x <= rider_x + self.row0_x;
+        let x = if ahead { rider_x + self.s120 } else { rider_x - self.s120 };
+        if right {
+            if x <= self.xlo {
+                return Vec3::new(self.xlo, self.s115, self.s116);
+            }
+            let t = ((x - self.xlo) / (self.xhi - self.xlo)).min(1.0);
+            Vec3::new(x, lerp(self.s115, self.s118, t), lerp(self.s116, self.s119, t))
+        } else {
+            if x >= self.xhi {
+                return Vec3::new(self.xhi, self.s118, self.s119);
+            }
+            let t = ((self.xhi - x) / (self.xhi - self.xlo)).min(1.0);
+            Vec3::new(x, lerp(self.s118, self.s115, t), lerp(self.s119, self.s116, t))
+        }
+    }
 }
 
 impl CamInputs {
@@ -188,6 +247,8 @@ impl CamInputs {
             curl: None,
             wipe_phase: 0,
             pelvis: rider,
+            tube: None,
+            duck_dive: false,
         }
     }
 }
@@ -207,6 +268,8 @@ pub enum Branch {
     Prone,
     Default,
     Curl,
+    /// The tube, or the duck dive that aims at the same point.
+    Tube,
 }
 
 /// BEACH_CAM's state (`FUN_004e1620`, CAMERA.md sections 3 and 4).
@@ -224,6 +287,8 @@ pub struct BeachCam {
     snap: bool,
     /// The branch the last update took.
     branch: Branch,
+    /// `C+0x2e8`: the look offset's spring (CAMERA.md 11.4).
+    look: Spring,
     /// `C+0x2a0`, the break-script camera mode. Always 0 here:
     /// `FUN_004e1440`'s inputs (`*DAT_00938748`) are not traced and modes
     /// 1..4 are not ported (CAMERA.md 4.3).
@@ -239,6 +304,11 @@ impl Default for BeachCam {
             e: Vec3::ZERO,
             snap: true,
             branch: Branch::Default,
+            look: {
+                let mut k = Spring::default();
+                k.reset(Vec3::ZERO);
+                k
+            },
             cam_mode: 0,
         }
     }
@@ -248,6 +318,32 @@ impl BeachCam {
     /// The eye as it stands.
     pub fn eye(&self) -> Vec3 {
         self.spring.at()
+    }
+
+    /// Where the camera looks, from the rider: zero outside the tube, 30
+    /// percent of the way toward the eye's height and depth inside it.
+    pub fn look_offset(&self) -> Vec3 {
+        self.look.at()
+    }
+
+    /// The tube branch's offset (`0x4e1c47..0x4e1f9a`, CAMERA.md 11.3): the
+    /// unit toward the aim point, flipped toward -z, eased against last
+    /// frame's unit, scaled by slot 120.
+    fn tube_offset(&self, inp: &CamInputs, t: &TubeInputs, h: f32, right: bool) -> Vec3 {
+        let d = inp.rider - t.point(inp.rider.x, right);
+        let c = if d.length_squared() > 1e-10 { d.normalize() } else { d };
+        let mut v = -c;
+        let w = if right { -WAVE_X } else { WAVE_X };
+        if self.e.dot(w) >= TUBE_FLIP {
+            v.z = -v.z.abs();
+        }
+        let k = TUBE_EASE * h;
+        let blended = if self.snap { v } else { v * k + self.u * (1.0 - k) };
+        let mut off = blended * t.s120;
+        if inp.duck_dive && inp.mode != 7 && off.z > DUCK_ZMAX {
+            off.z = DUCK_ZMAX;
+        }
+        off
     }
 
     /// The branch the last update took.
@@ -312,12 +408,20 @@ impl BeachCam {
         b: &CamBeach,
         adjust: impl Fn(Vec3) -> Vec3,
     ) -> (Vec3, Branch) {
+        let tube = inp.tube.filter(|_| inp.mode == 7 || inp.duck_dive);
         let (rate, branch) = if inp.mode == 4 {
             let mut off = inp.e00 * PRONE_V - WAVE_Z * PRONE_W;
             off.y = CAM_HEIGHT;
             self.l = off.length();
             self.u = off / self.l;
             (PRONE_RATE, Branch::Prone)
+        } else if let Some(t) = tube {
+            let off = self.tube_offset(inp, &t, h, b.right);
+            let len = off.length();
+            self.u = if len > 1e-5 { off / len } else { off };
+            // Blended with the eye's own last distance (`C+0x344`), not `L`.
+            self.l = if self.snap { len } else { len * h * TUBE_EASE + (1.0 - h * TUBE_EASE) * self.e.length() };
+            (0.0, Branch::Tube)
         } else {
             let (off, branch) = self.want_offset(inp, h, b);
             let len = off.length();
@@ -330,13 +434,24 @@ impl BeachCam {
             (if self.cam_mode == 0 { b.rate } else { 1.0 }, branch)
         };
         let target = adjust(inp.rider + self.u * self.l);
-        let eye = if self.snap {
+        let eye = if self.snap || branch == Branch::Tube {
+            // The tube pins the eye: `FUN_004df3a0` every frame, no lag.
             self.spring.reset(target);
             target
         } else {
             self.spring.step(target, h, rate)
         };
         self.e = eye - inp.rider;
+        let k = if branch == Branch::Tube {
+            Vec3::new(0.0, LOOK_SHARE * self.e.y, LOOK_SHARE * self.e.z)
+        } else {
+            Vec3::ZERO
+        };
+        if self.snap {
+            self.look.reset(k);
+        } else {
+            self.look.step(k, h, LOOK_RATE);
+        }
         self.snap = false;
         self.branch = branch;
         (eye, branch)
@@ -452,7 +567,7 @@ impl ChaseCam {
             self.beach.reset(inp, b, &adjust);
         }
         let (eye, _) = self.beach.update(inp, h, b, &adjust);
-        (eye, inp.rider)
+        (eye, inp.rider + self.beach.look_offset())
     }
 }
 
@@ -798,5 +913,105 @@ mod tests {
         assert!(curl.len() > 150, "curl branch taken {} times", curl.len());
         assert!(max(&all) < 1.0, "bearing error max {}", max(&all));
         assert!(wipe_hold < 0.1, "crash eye not held: {wipe_hold}");
+    }
+
+    /// The recorded eye of a snapshot record: `-t R^T` of the view matrix
+    /// (the region's rows at `+0x40`), and the look direction, its column 2.
+    fn view_eye_look(view: &[u8]) -> (Vec3, Vec3) {
+        let m = |i: usize, j: usize| f32_at(view, 0x40 + 4 * (4 * i + j));
+        let t = [m(3, 0), m(3, 1), m(3, 2)];
+        let eye = Vec3::new(
+            -(t[0] * m(0, 0) + t[1] * m(0, 1) + t[2] * m(0, 2)),
+            -(t[0] * m(1, 0) + t[1] * m(1, 1) + t[2] * m(1, 2)),
+            -(t[0] * m(2, 0) + t[1] * m(2, 1) + t[2] * m(2, 2)),
+        );
+        (eye, Vec3::new(m(0, 2), m(1, 2), m(2, 2)))
+    }
+
+    /// CAMERA.md 11: the tube. The Sebastian free-surf snapshot is replayed
+    /// through `ChaseCam::frame`, the code the live camera runs, with the
+    /// inputs `engine_mode::rider_cam_inputs` builds from the record's rider
+    /// and the session's wave. Scored on the tube records (`P+0x34 == 7`):
+    /// the eye against the recorded view's eye and the look against its
+    /// column 2. The tube inputs the session builds are checked against the
+    /// record's own `wave2` first.
+    #[test]
+    fn replay_matches_the_recorded_tube_camera() {
+        use ksps_formats::engine::{state, testdata};
+        let require = testdata::require_data();
+        let path = testdata::snap_dir().join("query_sebastian_1.snap");
+        let Ok((header, records)) = ksps_formats::snapshot::open(&path) else {
+            testdata::skip_with(require, "no query_sebastian_1 snapshot");
+            return;
+        };
+        let Some((scale, rate)) = sebastian_columns() else {
+            testdata::skip_with(require, "no BEACHDATA");
+            return;
+        };
+        let root = testdata::game().unwrap_or_default().join("Game/Data");
+        let Ok(session) = ksps_formats::engine::session::Session::with_seed(&root, "SEBASTIAN", 1)
+        else {
+            testdata::skip_with(require, "no game install");
+            return;
+        };
+        let setup = session.setup();
+        let flip = session.timeline().flip & 0xff != 0;
+        let beach = CamBeach { right: true, scale, rate };
+        let mut cam = ChaseCam::default();
+        let (mut eye_err, mut look_err, mut input_err) = (Vec::new(), Vec::new(), 0.0f32);
+        for rec in records {
+            let frame = state::frame_from(&header, &rec).expect("rider record");
+            let inp = crate::engine_mode::rider_cam_inputs(&frame.rider, Some((setup, flip)));
+            let wave = frame.wave.clone();
+            let (eye, look) = cam.frame(
+                &inp,
+                rec.dt,
+                &beach,
+                |p| crate::engine_mode::surface_height(setup, &wave, p),
+                |t| t,
+            );
+            if inp.mode != 7 {
+                continue;
+            }
+            let (Some(w2), Some(view)) = (rec.region(&header, "wave2"), rec.region(&header, "view")) else {
+                continue;
+            };
+            let t = inp.tube.expect("a wave with WAVEDATA gives the tube inputs");
+            for (ours, o) in [
+                (t.xlo, 0x190),
+                (t.xhi, 0x194),
+                (t.s115, 0x68dc + 4 * 115),
+                (t.s116, 0x68dc + 4 * 116),
+                (t.s118, 0x68dc + 4 * 118),
+                (t.s119, 0x68dc + 4 * 119),
+                (t.s120, 0x68dc + 4 * 120),
+            ] {
+                input_err = input_err.max((ours - f32_at(w2, o)).abs());
+            }
+            let (rec_eye, rec_look) = view_eye_look(view);
+            eye_err.push(eye.distance(rec_eye));
+            let want = (inp.rider + cam.beach.look_offset() - eye).normalize();
+            let _ = look;
+            look_err.push(want.angle_between(rec_look).to_degrees());
+        }
+        let pct = |v: &[f32], q: f32| {
+            let mut v = v.to_vec();
+            v.sort_by(|a, b| a.total_cmp(b));
+            v[((v.len() - 1) as f32 * q) as usize]
+        };
+        assert!(eye_err.len() > 20, "only {} tube records", eye_err.len());
+        eprintln!(
+            "tube replay: {} records, eye error p50 {:.4} p90 {:.4} max {:.4}; look vs recorded column 2 p50 {:.3} max {:.3} deg; tube inputs vs wave2 {:.2e}",
+            eye_err.len(),
+            pct(&eye_err, 0.5),
+            pct(&eye_err, 0.9),
+            pct(&eye_err, 1.0),
+            pct(&look_err, 0.5),
+            pct(&look_err, 1.0),
+            input_err
+        );
+        assert!(input_err < 1e-6, "tube inputs differ from the record's wave2: {input_err}");
+        assert!(pct(&eye_err, 1.0) < 1e-3, "eye max {}", pct(&eye_err, 1.0));
+        assert!(pct(&look_err, 1.0) < 0.1, "look max {}", pct(&look_err, 1.0));
     }
 }

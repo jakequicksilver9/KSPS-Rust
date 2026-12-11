@@ -297,7 +297,7 @@ fn shadow(
     // Rasterise the silhouette.
     let mut mask = vec![0.0f32; SIZE * SIZE];
     for t in &flat {
-        let g = |p: Vec2| ((p - lo) / step);
+        let g = |p: Vec2| (p - lo) / step;
         let (a, b, c) = (g(t[0]), g(t[1]), g(t[2]));
         let x0 = a.x.min(b.x).min(c.x).floor().max(0.0) as usize;
         let x1 = (a.x.max(b.x).max(c.x).ceil().max(0.0) as usize).min(SIZE - 1);
