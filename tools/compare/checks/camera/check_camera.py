@@ -124,9 +124,16 @@ def V3(bc, off):
 
 def load_snap(path):
     _, it = snapshot.read(path)
-    out = {k: [] for k in ('e00', 'mode', 'zone', 'n2z', 'm', 'phase', 'dt')}
+    out = {k: [] for k in ('e00', 'mode', 'zone', 'n2z', 'm', 'phase', 'dt',
+                           'bact', 'btype', 'bstage', 'bk')}
     for r in it:
         p, w2, n2 = r.regions['player'], r.regions['wave2'], r.regions['node2']
+        # The board update's copy of the break-script state (FUN_005c23e0 at
+        # 0x4b253a into P+0x474..0x484; field_map break_active .. break_stage_k).
+        out['bact'].append(p[0x474])
+        out['btype'].append(struct.unpack_from('<i', p, 0x478)[0])
+        out['bstage'].append(struct.unpack_from('<i', p, 0x480)[0])
+        out['bk'].append(struct.unpack_from('<f', p, 0x484)[0])
         out['e00'].append(struct.unpack_from('<3f', p, 0xe00))
         out['mode'].append(struct.unpack_from('<I', p, 0x34)[0])
         out['zone'].append(struct.unpack_from('<I', p, 0xdb4)[0])
@@ -134,7 +141,7 @@ def load_snap(path):
         out['n2z'].append(struct.unpack_from('<f', n2, 0x38)[0])
         out['m'].append([struct.unpack_from('<3f', w2, 0x4d74 + 8 + 32 * k) for k in range(58)])
         out['dt'].append(r.dt)
-    return {k: np.array(v, dtype=np.float64 if k in ('e00', 'n2z', 'm', 'dt') else np.int64)
+    return {k: np.array(v, dtype=np.float64 if k in ('e00', 'n2z', 'm', 'dt', 'bk') else np.int64)
             for k, v in out.items()}
 
 
@@ -186,15 +193,19 @@ def spring(c, x, h, rate, viewer=False):
     return out
 
 
-def want_offset(c, inp, h, right, scale, w6814, tube_on=True):
-    """FUN_004e2770 for camera mode +0x2a0 = 0 and +0x318 = 0 (the recording)."""
+def want_offset(c, inp, h, right, scale, w6814, tube_on=True, cmode=0):
+    """FUN_004e2770 for camera mode +0x2a0 = 0 or 4 and +0x318 = 0 (the recordings).
+    Mode 4 differs from 0 only in the curl test (0x4e28fb: mode 4 and tubeish takes
+    the curl without the `past` test); modes 1..3 (0x4e2bc7) are not modelled."""
+    if cmode in (1, 2, 3):
+        raise NotImplementedError('camera modes 1..3 (0x4e2bc7) are not in any recording')
     hand = -1.0 if right else 1.0
     m = inp['m']
     mid = (m[M_MID_A][0] + m[M_MID_B][0]) * 0.5
     x = inp['rider'][0]
     past = x > mid if right else x < mid
     behind = inp['n2z'] > m[M_TUBE_Z][2]          # FUN_004da5c0
-    tube = tube_on and inp['zone'] == 9 and behind and past
+    tube = tube_on and inp['zone'] == 9 and behind and (past or cmode == 4)
     if tube:
         v = inp['e00'].copy()
         w = np.array(w6814, dtype=np.float64)
@@ -238,9 +249,13 @@ def viewer_offset(c, h, right, scale):
     return np.array([c.vdir[0] * BACK * scale, HEIGHT * scale, c.vdir[2] * BACK * scale])
 
 
-def update(c, inp, h, right, scale, rate, w6814, viewer=False, tube=True, ease2d=False):
-    """FUN_004e1620 for the branches the recording reaches (modes 2 and 4).
-    Returns (target, eye, branch)."""
+def update(c, inp, h, right, scale, rate, w6814, viewer=False, tube=True, ease2d=False, cmode=0,
+           curl_mode=None):
+    """FUN_004e1620 for the branches the recordings reach (P+0x34 modes 2 and 4).
+    cmode = BEACH_CAM +0x2a0 (FUN_004e1440, run at the top of the update): in the
+    riding branch a non-zero mode sets the rate to 1.0 (0x4e2641) instead of the
+    beach's col17 rate. curl_mode (default cmode) feeds only the curl test, for the
+    controls that separate the two effects. Returns (target, eye, branch)."""
     rider = inp['rider']
     if ease2d and inp['mode'] != 4:
         off = viewer_offset(c, h, right, scale)
@@ -255,11 +270,12 @@ def update(c, inp, h, right, scale, rate, w6814, viewer=False, tube=True, ease2d
         c.L = L
         r, branch = PRONE_RATE, 'prone'
     else:
-        off, branch = want_offset(c, inp, h, right, scale, w6814, tube_on=tube)
+        off, branch = want_offset(c, inp, h, right, scale, w6814, tube_on=tube,
+                                  cmode=cmode if curl_mode is None else curl_mode)
         L = float(np.linalg.norm(off))
         c.u = off / L if L > 1e-5 else off
         c.L = L if c.snap else L * h * DIR_RATE + (1.0 - h * DIR_RATE) * c.L
-        r = rate
+        r = rate if cmode == 0 else 1.0
     target = rider + c.L * c.u
     if c.snap:
         c.y1 = target.copy()
@@ -274,10 +290,51 @@ def update(c, inp, h, right, scale, rate, w6814, viewer=False, tube=True, ease2d
     return target, eye, branch
 
 
-def reset(c, inp, right, scale, rate, w6814):
-    """FUN_004e0f60: height := 1, mode := 0, snap := 1, update(0)."""
+def reset(c, inp, right, scale, rate, w6814, cmode=0):
+    """FUN_004e0f60: height := 1, mode := 0, snap := 1, update(0). The update sets the
+    mode again at its top (FUN_004e1440), so the mode := 0 does not survive it."""
     c.snap = True
-    update(c, inp, 0.0, right, scale, rate, w6814)
+    update(c, inp, 0.0, right, scale, rate, w6814, cmode=cmode)
+
+
+def cam_mode(active, btype, stage, k):
+    """FUN_004e1440 (BEACH_CAM +0x2a0) from the break-script state FUN_005c23e0 copies:
+    +0x2a4 active (rw_stage != 0), +0x2a8 type (*(*0x938748)), +0x2b0 stage, +0x2b4
+    progress k. DAT_006ecf44 (mode 0 when non-zero) has no writer (its only reference
+    is the read at 0x4e1442), so it is 0. Constants f32: 0x62e2b0 0, 0x62e2a8 1,
+    0x62fc18 0.3, 0x62e3b4 0.5, 0x62e47c 0.2."""
+    if not active:
+        return 0
+    k = f32(k)
+    if btype in (4, 5):
+        if stage == 1:
+            return 1 if k > 0.5 else 0
+        if stage == 2:
+            return 1
+        if stage == 3:
+            return 1 if k <= 0.5 else 2           # 0x4e1563: C0|C3 -> 1 (k = 0.5 -> 1)
+        if stage == 4:
+            return 2
+        if stage == 5:
+            return 2 if k < f32(0.2) else 0
+        return 0
+    if btype in (2, 3):
+        if stage == 1:
+            return 3 if k > f32(0.3) else 0
+        if stage in (2, 3):
+            return 3
+        if stage == 5:
+            return 3 if k < 0.5 else 0
+        return 0
+    if btype in (0, 1):
+        if stage == 1:
+            return 4 if k > 0.0 else 0
+        if stage in (2, 3):
+            return 4
+        if stage == 5:
+            return 4 if k < 1.0 else 0
+        return 0
+    return 0
 
 
 # --------------------------------------------------------------------------
