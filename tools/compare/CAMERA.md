@@ -8,8 +8,9 @@ Everything here is read from `kspsOLD.exe` or measured on three free-surf record
 | camera | `captures/live/camera/sebastian/`, `plan8_camera_seb.snap` | a right, 5000 records, mode 0 only, 5 wipe-outs | `check_camera.py` |
 | long | `captures/live/camera-long/sebastian/`, `camera_long_seb_p1.snap` | a right, 4392 records, one ride long enough for `rw_stage` to run 0 -> 5: camera mode 4 | `check_cammodes.py` |
 | left | `captures/live/camera-left/teahupoo/run2/`, `camera_left_tea_2.snap` | a **left**, 2130 records, 225 curl records, one wipe-out with the pelvis and WIPEOUT_CAM_2 recorded | `check_cammodes.py` |
+| tube | `captures/compare/snap/`: `query_sebastian_1`, `query_trestles_1`, `query_wavehouse_1`, `coverage_sebastian_1_lib`, `coverage_sebastian_3_lib` | rights, 314 mode-7 records drawn by BEACH_CAM; the `view` region holds the drawn view matrix (section 11) | `check_tubecam.py` |
 
-Both checkers are under `tools/compare/checks/camera/`. Anything else is marked *inference*.
+The checkers are under `tools/compare/checks/camera/`. Anything else is marked *inference*.
 
 The decompilations of `FUN_004e1620`, `FUN_004e2770`, `FUN_004e0f60`, `FUN_004e35d0`,
 `FUN_004e0f40` and `FUN_004ca6e0` are not in `captures/re/` (auto-analysis did not make the
@@ -111,7 +112,8 @@ Order of one update:
 2. Choose the eye target `T` and the spring rate by the rider's mode `P+0x34` (branches
    below).
 3. Eye spring: `eye = FUN_004df3e0(T, h, rate * DAT_0066a150 (1.0), 1e6)` on `C+0x2b8`
-   (snap: reset to `T`).
+   (snap: reset to `T`). In mode 7 and the duck-dive branch the spring is instead reset to
+   `T` every frame (`FUN_004df3a0` at `0x4e1f9a`), so `eye = T` (section 11).
 4. `E = eye - R`; `C+0x338 = E/|E|`, `C+0x344 = |E|`.
 5. Look offset `K`: 0, or `(0, E.y*0.3, E.z*0.3)` (`DAT_0066a134`) in mode 7 and the
    duck-dive branch; `K = FUN_004df3e0(K, h, 0.7, 1e6)` on `C+0x2e8`.
@@ -124,8 +126,8 @@ Branches of step 2 (`R` = rider, `W = DAT_006e91e0`, `height = DAT_006e2434`):
 | condition (in order) | target | rate | seen in the recording |
 | --- | --- | --- | --- |
 | `P+0x34 == 4` (prone, paddling, respawn) | `off = 2.7 V - 3.3 W` with `V = P+0xe00`, then `off.y := height`; `u = off/|off|`, `L = |off|` (no ease); `T = R + L u` | 0.8 | yes, 928 records, exact |
-| state `P+0x2c` is `0x47`/`0x48` (duck dive) with `P+0x1848 > 0.75`, level != 6 | as mode 7 below with the eye kept below: `off.z := -0.25` if above | 0.8 | no |
-| `P+0x34 == 7` (the tube) | from `FUN_004e08f0` (the tube's own vector from the wave) and the wave vector `DAT_006e6814`, blended `4.5h` with the stored offset, its length blended `4.5h` with `C+0x344` (read, not worked through) | 0.8 | no |
+| state `P+0x2c` is `0x47`/`0x48` (duck dive) with `P+0x1848 > 0.75`, level != 6 | as mode 7 below, then `off.z := -0.25` if above (`0x4e1b80`); the eye is pinned to the target as in mode 7 | none: 0.8 is stored but no spring runs | 4 records, as the state before a tube entry (section 11) |
+| `P+0x34 == 7` (the tube) | section 11: the eye `S = ` WAVEDATA slot 120 from the rider toward a point of the barrel's axis, eased `4.5h`; **no spring**: the eye spring is reset to the target every frame (`0x4e1f9a`) | none (`C+0x348` not written) | 314 records, exact (section 11) |
 | `FUN_004e15d0`: airborne off the lip (`P+0x45c`, `air_clock/air_time_est < 0.98`) | `T = R - W * d`, `d` = 5 (4 if `P+0x462`, 3 if `DAT_006ecf48 != 0`) | 0.88 | no (`P+0x45c` = 0 on every record) |
 | `steer_mode P+0xd14 == 1` | from `P+0x1934`, `DAT_006e7030 * 0.625`, `W * 3.5`, `-1.25`: not worked through | 0.8 | no (`d14` is 0, 4, 5, 8 only) |
 | `P+0x460 == 0` (**riding**) | `off = FUN_004e2770(h)` (section 4); `u = off/|off|`; `L = 4h |off| + (1-4h) L` (snap: `|off|`); `T = R + L u` | `col17 * 0.667 * 1.0 * 1.1` if `C+0x2a0 == 0`, else **1.0** (`0x4e2641`) | yes: camera 2849, long 3999 (1199 in mode 4, stored `C+0x348` = 1.0 on all of them), left 1513; exact |
@@ -429,7 +431,7 @@ the left recording, of 5 candidates for `DAT_006e6814` only `(1, 0, 0)` passes a
 still only a consistency check (the prone targets on both hands agree with it to 9.2e-06).
 
 Not exercised by any recording: the break-script modes 1..3 (4.3), `C+0x318`, the air,
-tube (mode 7), duck-dive, steer_mode-1 and `P+0x460` branches, FOLLOW_CLOSE / FPS /
+the duck-dive branch beyond the 4 records before tube entries (section 11), the tube on a left, steer_mode-1 and `P+0x460` branches, FOLLOW_CLOSE / FPS /
 LOOK_BACK.
 
 LIVE_REQUEST (for the controller):
@@ -470,3 +472,183 @@ this lane's scratch scan).
 
 Port rule: look up `<wave column>.WAVE`; if absent, `<BEACHDATA column 1>.WAVE`; if absent,
 no wave.
+
+## 11. The tube camera (mode 7)
+
+Gameplay, free surf, the default camera. Read in the assembly of `FUN_004e1620`
+(`0x4e16bf..0x4e16cb`, `0x4e1c47..0x4e1f9a`, `0x4e1fcd..0x4e20cd`, `0x4e268b..0x4e270a`),
+`FUN_004e08f0` (`0x4e08f0..0x4e0bbf`), `FUN_004df250`, `FUN_0059a160`, `FUN_004df3a0`;
+measured by `check_tubecam.py` on the 314 tube records of five free-surf snapshots (the
+`tube` row of the table at the top), whose `view` region is the drawn view matrix (eye
+`-t R^T`, look = column 2; SNAPSHOT.md). No demo or replay frame is used.
+
+### 11.1 Which camera
+
+BEACH_CAM stays the drawn camera: nothing switches cameras at a tube entry, and on every
+used tube record `P+0x1a08` is BEACH_CAM and the view follows the branch below to 2.2e-05.
+The tube is a branch of BEACH_CAM's update, chosen by `P+0x34 == 7` (`sete` at `0x4e16cb`,
+tested at `0x4e1c47`) after the prone branch (mode 4) and the duck-dive state test, before
+the air, steer-mode and riding branches. So in the tube neither the curl branch (4.1) nor
+the default (4.2) runs, `FUN_004e2770` is not called, and the break-script camera mode
+`C+0x2a0` (4.3) has no effect.
+
+### 11.2 The tube point, `FUN_004e08f0(P, &c, node, S)`
+
+`node` is the followed rider node `C+0x1f8` (translation `N`, row 0 of its matrix); `S` is
+WAVEDATA slot 120 (`0x92c8c8 + 0x248 b`, `b = FUN_005c2550()`). The function also reads
+slots 115, 116, 118, 119 (`0x92c8b4`, `0x92c8b8`, `0x92c8c0`, `0x92c8c4`), the grid's
+x bounds `xlo = 0x6840b4`, `xhi = 0x6840b8` (wave2 `grid_box`; the static bytes there, -2 and
+2, are overwritten when a wave loads) and the hand (BEACHDATA column 7, `0x4e09bf`).
+
+```
+ahead = N.x <= (N + row0).x               (FUN_0059a160 of (1, 0, 0): row0.x >= 0)
+x     = ahead ? N.x + S : N.x - S
+right (col7 != 0):
+  x <= xlo:  P = (xlo, s115, s116)
+  else:      t = min((x - xlo) / (xhi - xlo), 1);  P = (x, lerp(s115, s118, t), lerp(s116, s119, t))
+left (col7 == 0):
+  x >= xhi:  P = (xhi, s118, s119)
+  else:      t = min((xhi - x) / (xhi - xlo), 1);  P = (x, lerp(s118, s115, t), lerp(s119, s116, t))
+lerp(a, b, t) = (1 - t) a + t b            (FUN_004df250)
+c = unit(N - P)                            (unnormalised if |N - P|^2 <= 1e-10)
+```
+
+So `P` is a point of the barrel's axis: `S` ahead of the rider in x (on the side row 0 of
+the rider node points to), at a height and depth that slide linearly along the grid's x
+from (slot 115, slot 116) to (slot 118, slot 119). The function's return value, from
+`FUN_004d9940` (the depth routine, clamped to [0, 1]), is discarded by the camera
+(`fstp st(0)` at `0x4e1c96`): **the camera does not read the tube depth `d`.** Recorded
+values (wave2): `S` = 2.0 at Sebastian, Trestles and Indoor; slots 115/116 -> 118/119 are
+(1.0, 6.0) -> (1.0, 4.0), (0.5, 2.3) -> (0.5, 2.3), (0.0, 5.0) -> (-0.5, 6.0). Slot 117 is not
+read.
+
+### 11.3 The eye (`0x4e1c53..0x4e1f9a`)
+
+```
+v   = -c                                        (toward P; 0x4e1ca3..0x4e1cbc)
+W'  = right ? -DAT_006e6814 : DAT_006e6814       ((-1,0,0) on a right, (1,0,0) on a left)
+if dot(E, W') >= -0.5:  v.z = -|v.z|            (DAT_006322bc; E = C+0x338 * C+0x344, last frame's eye - rider)
+off = S * (snap ? v : 4.5h v + (1 - 4.5h) u)    (u = C+0x328; 4.5h: double at 0x635280; 1 - 4.5h: DAT_00633620)
+C+0x328 = off / |off|
+L   = snap ? |off| : 4.5h |off| + (1 - 4.5h) |E|   (blended with C+0x344, not with C+0x334) -> C+0x334
+T   = R + L C+0x328
+eye = T                                          (FUN_004df3a0(T) on the eye spring, 0x4e1f9a, every frame)
+```
+
+There is no beach scale (`col16`), no z cap (the curl branch and the duck branch have one)
+and **no spring**: `FUN_004df3a0` sets the spring's `y1 = y2 = T` and its difference terms
+to 0 every frame, and `C+0x348` (the rate) is not written. The only smoothing is the
+`4.5h` ease of the direction and the length (time constant about 0.22 s at 60 Hz).
+
+### 11.4 The look (`0x4e1fcd..0x4e270a`)
+
+`E = eye - R`; the look offset's target is `K = (0, 0.3 E.y, 0.3 E.z)` (`DAT_0066a134`),
+through its own spring `C+0x2e8` (`FUN_004df3e0(K, h, 0.7, 1e6)`, `0x4e2697`; snap: reset).
+The camera sits at the eye and looks at `R + K'` (`FUN_004b4d30`, `FUN_0059ad80`), up = +y.
+So the rider is **not** at the view centre in the tube: the aim point is pulled 30 % of the
+way toward the eye's own height and depth, and the view looks more along the barrel than
+at the rider (measured: 6.6 deg p50, 19.9 deg max between the look and the rider). `K` eases
+back to 0 at the same rate once the rider leaves mode 7 and the duck branch.
+
+The field of view does not change: the recorded projection is `m00 = 1.3764`,
+`m11 = 1.8352` on every tube record and on riding records (no zoom, no widening).
+
+### 11.5 What the player sees, entry and exit
+
+At rest (`|E| -> S = 2`) the eye is 2 units from the rider, on the side row 0 of the rider
+node points to, drawn toward the barrel's axis in height and depth, looking back at the
+rider with the barrel around him. On the five recorded runs (all rights, all with row 0
+x > 0) the last eye offsets are at bearings -46..+24 deg, `|E|` 2.00..2.06, height -1.04..+0.54:
+on the +x side of the rider, the opposite side from the curl branch's eye (`6 V'` on -x,
+bearing -170..-180).
+
+- **Entry.** No snap. The direction eases from the riding branch's `u` and the length from
+  the last `|E|` at `4.5h` a frame; the eye has no spring lag. Trestles (entry from riding
+  state `0x32`): the eye swings from `|E|` 5.2 at bearing -162 round the -z side to the +x
+  side (bearing -46, `|E|` 2.05) in about 0.8 s. Sebastian and Indoor enter from the duck-dive branch (`0x47`), which already aims
+  at the same tube point (below), so the eye is already pinned and near.
+- **Exit.** Every recorded run ends in a wipe-out: WIPEOUT_CAM_2 takes over from the tube
+  eye (section 6). A clean exit (mode 2 through `FUN_004da520`, TUBE.md 2.3) is asm-only:
+  the riding branch resumes with `u` = the last tube unit, `L` = `C+0x334`, and the eye
+  spring starting at rest on the tube eye (difference terms 0), so the eye eases to the
+  curl or default target through the `4h` ease and the beach-rate spring (sections 3, 4).
+- **The duck-dive branch** (state `0x47`/`0x48`, `P+0x1848 > 0.75`, level != 6;
+  `0x4e18db..0x4e1c42`) is the same computation with one difference: after the blend,
+  `off.z := -0.25` if above (`0x4e1b80..0x4e1b95`). It also pins the eye (it jumps to
+  `0x4e1f6b`). Its rate store 0.8 (`0x4e1c38`) is never used.
+
+Dependencies: the branch reads the rider node (translation, row 0 x), the hand, `xlo`/`xhi`,
+WAVEDATA slots 115..120, `h` and its own state. It reads **no** tube depth, balance
+(`P+0x10`), stance byte (`P+0x1dc`), break-script mode or beach camera column.
+
+**Left breaks** (asm-only, no left tube is recorded): the flip test's `W'` is `(1, 0, 0)`
+(the flip when `E.x >= -0.5`), and the tube point's clamp sits at `xhi` instead of `xlo`
+with `t` measured from `xhi`. The side of the eye still follows row 0 x of the rider node.
+*Inference*: on a left the rider faces -x in the barrel and the eye goes to -x, the mirror.
+**Goofy**: *inference*: nothing in the branch reads the stance; the eye follows the node's
+row 0 wherever the goofy pose puts it.
+
+### 11.6 Verification
+
+`python tools/compare/checks/camera/check_tubecam.py` (detail in `.superpowers/lane/tubecam.txt`):
+
+| figure | inputs from record N | from N-1 | from N+1 | value |
+| --- | --- | --- | --- | --- |
+| one-step eye error, 313 records (309 tube-to-tube, 4 entries from the duck branch) | rider node translation and row 0 x, `h`, grid box x, WAVEDATA 115..120, col7 | view eye and rider node (BEACH_CAM state: `u`, `E`) | none | p50 5.6e-06, max 2.2e-05 |
+| control: `v.z = -\|v.z\|` always | same | same | none | 105 of 313 off, max 0.164 |
+| control: no flip | same | same | none | 0 of 313 off: the flip was taken on 32 records but `v.z` was already negative there, so the data bound the test, not the operation |
+| control: `P` at slots 118/119 (no lerp) | same | same | none | 255 of 313 off, max 0.053 |
+| control: `P` on the other side of the rider | same | same | none | 313 of 313 off, max 0.55 |
+| chained eye, own state from the first scorable record of each run | same | at the start only | none | eye max 2.7e-05, bearing max 0.001 deg |
+| look: view column 2 vs `unit(R + K' - eye)`, `K` spring chained from rest 90 records before | rider node, view eye (`E`), state, `P+0x1848` | own | none | max 0.001 deg (vs the rider: p50 6.6, max 19.9 deg) |
+| projection in mode 7 and riding | view region | | none | `m00` 1.3764, `m11` 1.8352 on all |
+| viewer (`chase_cam.rs`, no tube branch), chained from the recorded state before each run | as above + markers, zone, board node z, `P+0xe00` | at the start only | none | bearing p50 132.8, max 179.7 deg; `\|E\|` p50 3.37, max 5.57; eye position max 9.24; look max 173.4 deg; branch: curl 301, default 13 |
+
+Not scored: the Trestles entry record (its previous record ran the riding branch, whose `u`
+is the spring's target, not in the view). Sebastian `_lib` files have no `wave2`: their grid
+box and WAVEDATA come from `query_sebastian_1` (equal on all nine Sebastian files with
+`wave2` and on all three of the beach's waves). Excluded, with the reason measured:
+`coverage_wavehouse_1` and `coverage_wavehouse_1_lib` were drawn by FOLLOW_CLOSE_CAM
+(`P+0x1a08` on all 2848 tube records: the camera toggle, action `0xd6`, section 1);
+`coverage_sebastian_1` (932 tube records, mostly coverage-written cells) has `P+0x1a08` =
+BEACH_CAM but a view that does not follow this branch (eye about 3.6 from the rider, error
+0.3); the drawn camera is the manager's (`*(DAT_0071bff4 + 0xb4)`), which the snapshot does
+not record (*inference*: a camera the coverage driver's inputs selected).
+
+### 11.7 What the viewer does differently
+
+`crates/ksps-viewer/src/chase_cam.rs` (as of `dca2c91`) has no mode-7 or duck-dive branch:
+`BeachCam::update` sends every mode but 4 to `want_offset`, so in the tube the curl branch
+runs (301 of 314 records: zone 9, board node beyond marker `0x28`, rider past `mid`) or the
+default (13): the eye goes 6 units along `V'` (bearing about -178 on a right) or 5.8 `s` at
+-125, behind the rider, through the eye spring at the beach's `col17` rate, looking straight
+at the rider. The real eye is 2 units on the opposite side, pinned to its target, looking
+back past the rider. That swap of sides (bearing error p50 133 deg) is the "barrel camera
+from the demo" the owner sees. It is not demo data: no demo, attract or cinematic table
+or path feeds the chase camera (the only demo hook, `main.rs` `orbit`, uses the riding
+default branch for a playing demo's rider).
+
+Port rule, in viewer terms (`chase_cam.rs`):
+
+1. In `BeachCam::update`, after the prone branch and before `want_offset`: if the state is
+   `0x47`/`0x48` with `P+0x1848 > 0.75` (level != 6) or `inp.mode == 7`, run 11.2/11.3
+   (`off.z := min(off.z, -0.25)` for the duck branch only), set `u`, `L` (blended with
+   `|self.e|`), `target = rider + L u`, `self.spring.reset(target)`, `eye = target`.
+2. Add the look-offset spring (`C+0x2e8`): target `(0, 0.3 e.y, 0.3 e.z)` in those two
+   branches and 0 otherwise, `Spring::step` at rate 0.7 (reset on snap), and return
+   `rider + K'` as the look point from `ChaseCam::frame` instead of `inp.rider`.
+3. `CamInputs` gains the rider node's row 0 x (`RiderState::rot[0][0]`), the state
+   `P+0x2c`, `P+0x1848`, the level-6 test, and the wave's `xlo`, `xhi` and WAVEDATA slots
+   115..120 (byte offsets `0x1cc..0x1e0` of the record).
+4. Leave the curl and default branches as they are; they are right outside the tube.
+
+### 11.8 Live request
+
+LIVE_REQUEST (for the controller): free surf on a **left** barrel beach (Teahupoo or
+Pipeline, column 7 = 0), regular stance, then one goofy rider, default camera (no toggle):
+at least three tube entries each, one ridden out cleanly (zone leaves 9 or the board node
+falls behind marker `0x28`). Per frame: the snapshot's `player`, `node`, `node2`, `view`,
+`wave2` regions, plus BEACH_CAM `C+0x2a0..0x350` (cams.bin, as `camera-long`) and the
+manager's camera pointer `*(*0x71bff4 + 0xb4)`. Output shape: a `.snap` plus `cams.bin` and
+`camera.csv` as in `captures/live/camera-long/`. It settles the left mirror, the goofy side
+and the clean exit (11.5).
