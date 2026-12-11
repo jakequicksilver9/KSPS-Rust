@@ -231,6 +231,19 @@ struct Follow {
     banks: usize,
     banks_ok: usize,
     total_ok: usize,
+    /// Pairs not scored for fills, flats and banks: the game's combo is
+    /// not known (after a gap or a write, until the record shows it empty).
+    unknown: usize,
+    /// The mouth band `S+0x1e4`: pairs where it changes (in the record or
+    /// the engine) and match there; matches over every pair.
+    mouth: usize,
+    mouth_ok: usize,
+    mouth_all_ok: usize,
+    /// Fills and banks over every pair, the combo known or not.
+    all_fills: usize,
+    all_fills_ok: usize,
+    all_banks: usize,
+    all_banks_ok: usize,
     misses: BTreeMap<(u32, u32), usize>,
 }
 
@@ -245,13 +258,21 @@ fn follow(game: &std::path::Path, name: &str) -> Option<Follow> {
     let setups: Vec<Option<WaveSetup>> = (0..8u32).map(|w| WaveSetup::load(game, &r.beach, w).ok()).collect();
     let mut out = Follow::default();
     let mut carried: Option<Vec<u8>> = None;
+    // Whether the game's combo is the engine's: not after a gap or a write
+    // (the game's heap combo is then not the one the records lead to,
+    // SCORE.md 11, 13) until the record shows it emptied (a bank, a crash's
+    // bail, or a surface change with the meter not full). A recording
+    // starts with it unknown, as the checker does.
+    let mut known = false;
     for k in 0..r.v.len().saturating_sub(1) {
         let Some(setup) = r.v[k + 1].as_ref().and_then(|b| setups.get(rw(b))?.as_ref()) else {
             carried = None;
+            known = false;
             continue;
         };
         if !pair_ok(&r.v, k) {
             carried = None;
+            known = false;
             continue;
         }
         let (a, b) = (r.v[k].as_ref().unwrap(), r.v[k + 1].as_ref().unwrap());
@@ -272,7 +293,32 @@ fn follow(game: &std::path::Path, name: &str) -> Option<Follow> {
         carried = Some(p.raw_player[o::STORE..o::STORE_END].to_vec());
         let (pa, pp, pb) = (&a.rider.raw_player, &p.raw_player, &b.rider.raw_player);
         out.pairs += 1;
+        let was_known = known;
+        let banked = ru(pb, o::LAST) != ru(pa, o::LAST) || ru(pb, o::TOTAL) != ru(pa, o::TOTAL);
+        let crashed = ru(pb, o::MODE) == 3 && ru(pa, o::MODE) != 3;
+        let surface = ru(pb, o::SURFACE) != ru(pa, o::SURFACE) && rb(pa, o::FULL) == 0;
+        known = known || banked || crashed || surface;
+        out.full_ok += usize::from(rb(pp, o::FULL) == rb(pb, o::FULL));
+        if rf(pp, o::MOUTH) != rf(pa, o::MOUTH) || rf(pb, o::MOUTH) != rf(pa, o::MOUTH) {
+            out.mouth += 1;
+            out.mouth_ok += usize::from(rf(pp, o::MOUTH) == rf(pb, o::MOUTH));
+        }
+        out.mouth_all_ok += usize::from(rf(pp, o::MOUTH) == rf(pb, o::MOUTH));
+        let tot_ok = ru(pp, o::TOTAL) == ru(pb, o::TOTAL);
+        out.total_ok += usize::from(tot_ok);
         let v_ok = (rf(pp, o::VALUE) - rf(pb, o::VALUE)).abs() <= FILL_TOL;
+        if rf(pb, o::VALUE) > rf(pa, o::VALUE) {
+            out.all_fills += 1;
+            out.all_fills_ok += usize::from(v_ok);
+        }
+        if banked {
+            out.all_banks += 1;
+            out.all_banks_ok += usize::from(tot_ok);
+        }
+        if !was_known {
+            out.unknown += 1;
+            continue;
+        }
         if rf(pb, o::VALUE) > rf(pa, o::VALUE) {
             out.fills += 1;
             out.fills_ok += usize::from(v_ok);
@@ -283,10 +329,7 @@ fn follow(game: &std::path::Path, name: &str) -> Option<Follow> {
         if !v_ok {
             *out.misses.entry((a.rider.state, b.rider.state)).or_default() += 1;
         }
-        out.full_ok += usize::from(rb(pp, o::FULL) == rb(pb, o::FULL));
-        let tot_ok = ru(pp, o::TOTAL) == ru(pb, o::TOTAL);
-        out.total_ok += usize::from(tot_ok);
-        if ru(pb, o::LAST) != ru(pa, o::LAST) || ru(pb, o::TOTAL) != ru(pa, o::TOTAL) {
+        if banked {
             out.banks += 1;
             out.banks_ok += usize::from(tot_ok);
         }
@@ -294,18 +337,23 @@ fn follow(game: &std::path::Path, name: &str) -> Option<Follow> {
     Some(out)
 }
 
-/// Recordings whose meter fills only through the call sites this port has
-/// (air chains, landings, air tricks, face tricks), and those whose fills
-/// come mostly from callers in other families' files (the `0xe` and `0x57`
-/// holds, the rail grab, the prologue's events; see `points.rs`).
+/// Recordings whose meter fills through the air chains, landings, air and
+/// face tricks, and those whose fills come mostly from the `0xe` jump's row
+/// and hold and the rail grab's F-turn awards; `query_wavehouse_1` has the
+/// zone-9 depth events (`FUN_004d9790`) and a `wave2` region for the mouth
+/// band.
 const OWN: [&str; 3] = ["plan6_air_tre_1", "plan6_land_seb_spin", "plan6_lip_seb_2"];
-const OTHER: [&str; 3] = ["plan6_spin_tre_1", "plan7_slide_seb_1", "plan7_slide_tre_1"];
+const OTHER: [&str; 4] = ["plan6_spin_tre_1", "plan7_slide_seb_1", "plan7_slide_tre_1", "query_wavehouse_1"];
+/// The recording whose combo is known from its first fill on: its fills
+/// match over every pair too (the slide recordings start inside a jump
+/// whose row was added before the first record).
+const ALL_PAIRS: &str = "plan6_spin_tre_1";
 
 /// Review focus 2 (plan 9): points and the meter move as the game's do.
 /// One step at a time from each record, the combo carried by the engine:
 /// every pair whose meter does not rise matches (the drains, the full
-/// drain, the clamps, the crash's reset); on the air recordings the fills
-/// and the banks match too.
+/// drain, the clamps, the crash's reset), and so do the fills and the
+/// banks while the game's combo is known.
 #[test]
 fn score_and_meter_follow_recording() {
     let Some(game) = game() else { return };
@@ -315,8 +363,16 @@ fn score_and_meter_follow_recording() {
         let mut miss: Vec<_> = f.misses.iter().collect();
         miss.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
         eprintln!(
-            "{name}: pairs {} flat {}/{} fills {}/{} full {} banks {}/{} total {}; misses (N, N+1): {:x?}",
+            "{name}: pairs {} mouth {} (changes {}/{}) unknown {} (all pairs: fills {}/{} banks {}/{}) flat {}/{} fills {}/{} full {} banks {}/{} total {}; misses (N, N+1): {:x?}",
             f.pairs,
+            f.mouth_all_ok,
+            f.mouth_ok,
+            f.mouth,
+            f.unknown,
+            f.all_fills_ok,
+            f.all_fills,
+            f.all_banks_ok,
+            f.all_banks,
             f.flat_ok,
             f.flat,
             f.fills_ok,
@@ -329,10 +385,12 @@ fn score_and_meter_follow_recording() {
         );
         assert!(f.pairs > 400, "{name}: {} pairs", f.pairs);
         assert!(f.flat_ok * 1000 >= f.flat * 999, "{name}: flat {}/{}", f.flat_ok, f.flat);
-        if OWN.contains(name) {
-            assert!(f.full_ok * 1000 >= f.pairs * 999, "{name}: full {}/{}", f.full_ok, f.pairs);
-            assert!(f.fills_ok * 100 >= f.fills * 85, "{name}: fills {}/{}", f.fills_ok, f.fills);
-            assert!(f.total_ok * 1000 >= f.pairs * 995, "{name}: total {}/{}", f.total_ok, f.pairs);
+        assert!(f.full_ok * 1000 >= f.pairs * 999, "{name}: full {}/{}", f.full_ok, f.pairs);
+        assert!(f.fills_ok * 100 >= f.fills * 85, "{name}: fills {}/{}", f.fills_ok, f.fills);
+        assert!(f.total_ok * 1000 >= f.pairs * 995, "{name}: total {}/{}", f.total_ok, f.pairs);
+        assert!(f.mouth_all_ok * 1000 >= f.pairs * 995, "{name}: mouth {}/{}", f.mouth_all_ok, f.pairs);
+        if *name == ALL_PAIRS {
+            assert!(f.all_fills_ok * 100 >= f.all_fills * 95, "{name}: fills {}/{}", f.all_fills_ok, f.all_fills);
         }
     }
 }

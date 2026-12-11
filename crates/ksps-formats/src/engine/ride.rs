@@ -754,6 +754,7 @@ impl Sim<'_> {
         wf(&mut self.bd, b::STEP, h);
         // FUN_004d78b0: the board update unless steer_mode is 6.
         if self.u(p::STEER_MODE) != 6 {
+            self.mouth_band();
             self.board_update();
         }
         // FUN_004d7500: while wiped with mode_copy 3, the pelvis point
@@ -916,6 +917,8 @@ impl Sim<'_> {
             self.set_u(p::STATE, 0x24);
             self.set_u(p::MODE, 2);
         }
+        // `0x4cfe0c`: FUN_004d9790, the depth events (points.rs).
+        self.d9790();
         // FUN_005c25b0: rw_life - rw_clock < 2.5 ends the wave.
         if self.wave_f(W_LIFE) - self.wave_f(W_CLOCK) < 2.5 {
             if self.crash(0xc) {

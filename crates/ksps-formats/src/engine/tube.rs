@@ -34,13 +34,12 @@
 //! The `0x4e` ground block's ratio follows from `d` (the routine at the
 //! same x on the same table), so it adds no read.
 //!
-//! Left out (score, sound, hints; lane B's score object): `FUN_004f4300`,
-//! `FUN_004f4570`, `FUN_004f3fc0`, `FUN_00459c10/9d00/9bd0/9b90`,
+//! The score calls (`FUN_004f4300`, `FUN_004f4570`, `FUN_004f3fc0`,
+//! `FUN_004f53c0`) go to the score object (`points.rs`). Left out (sound,
+//! hints): `FUN_00459c10/9d00/9bd0/9b90`,
 //! `FUN_00447100`, `FUN_0059b810`; the sound filter's output `P+0x19b8`
 //! (its state words are written; nothing in the rider reads the output);
-//! `FUN_005b4460` for trick `0x4d`. `fresh` (`FUN_004f53c0(0x13) == 0`) is
-//! true (every recorded entry is fresh; lane B's score object decides it
-//! later). `[[0x71bff4]+0xa0]` is 1 (free surf), so the balance gains are
+//! `FUN_005b4460` for trick `0x4d`. `[[0x71bff4]+0xa0]` is 1 (free surf), so the balance gains are
 //! `(0.6, 0.007)`.
 
 use std::cell::Cell;
@@ -106,9 +105,6 @@ pub(super) mod w {
     pub const BAL_PERIOD: usize = 0x1c;
     pub const BAL_CHANNEL: usize = 0x20;
     pub const BAL_PLAYER: usize = 0x24;
-    /// `FUN_004d6110`'s pair.
-    pub const P0FC: usize = 0xfc;
-    pub const P100: usize = 0x100;
     pub const STANCE: usize = 0x1dc;
     /// `0x1824`: the one-frame event flag.
     pub const EVENT_FLAG: usize = 0x1824;
@@ -290,17 +286,23 @@ impl Sim<'_> {
         }
         self.set_u(p::STATE, if col40 { 0x4e } else { 0x4c });
         self.tube_rock(0.0, ENTRY_K);
-        // FUN_004db5d0(P+0x1594, 0, 3.0, stat3, fresh), fresh = true.
+        // FUN_004db5d0(P+0x1594, 0, 3.0, stat3, fresh), fresh =
+        // (FUN_004f53c0(0x13) == 0) on the score object; not fresh, the
+        // value, rate and clock carry over (asm-only).
+        let fresh = self.combo_count(0x13).is_none_or(|n| n == 0);
         let player = self.u(w::PLAYER);
         self.set_u(w::BAL_PLAYER, player);
         let t = PERIOD_K * PERIOD_P3 * self.tube_stat3() + PERIOD_P3;
         self.set_f(w::BAL_PERIOD, t);
-        self.set_f(w::BAL_VALUE, 0.0);
-        self.set_f(w::BAL_RATE, 0.0);
-        self.set_f(w::BAL_CLOCK, t * 0.5);
+        if fresh {
+            self.set_f(w::BAL_VALUE, 0.0);
+            self.set_f(w::BAL_RATE, 0.0);
+            self.set_f(w::BAL_CLOCK, t * 0.5);
+        }
         wb(&mut self.pl, w::BAL_CHANNEL, 0);
         self.set_f(w::TUBE_BALANCE, 0.0);
         self.tube_d6110(2);
+        self.score_trick(0x13);
         wb(&mut self.pl, w::EVENT_FLAG, 1);
         wb(&mut self.pl, w::BONUS1, 0);
         wb(&mut self.pl, w::BONUS2, 0);
@@ -327,12 +329,10 @@ impl Sim<'_> {
         v
     }
 
-    /// `FUN_004d6110(k)`: `P+0x100 := P+0xfc`, `P+0xfc := k` (the event on
-    /// a change is not modelled).
+    /// `FUN_004d6110(k)`: `P+0x100 := P+0xfc`, `P+0xfc := k`, and the
+    /// score object's event 3 on a change (points.rs).
     fn tube_d6110(&mut self, k: u32) {
-        let old = self.u(w::P0FC);
-        self.set_u(w::P100, old);
-        self.set_u(w::P0FC, k);
+        self.set_surface(k);
     }
 
     /// `FUN_004da280(a, k)` (TUBE.md 6.2): the type-5 rotation toward the
@@ -587,11 +587,13 @@ impl Sim<'_> {
         if stance {
             pose = -pose;
         }
-        // The depth bonuses (FUN_004f4300, score object): only the flags.
+        // The depth bonuses: FUN_004f4300 on the score object, the flags.
         if t1 < d && rb(&self.pl, w::BONUS1) == 0 && !col40 {
+            self.tube_depth_event(false);
             wb(&mut self.pl, w::BONUS1, 1);
         }
         if t2 < d && rb(&self.pl, w::BONUS2) == 0 && !col40 {
+            self.tube_depth_event(true);
             wb(&mut self.pl, w::BONUS2, 1);
         }
         let x_filter = d / t3;
@@ -733,6 +735,7 @@ impl Sim<'_> {
                 wb(&mut self.pl, w::ROCK_SIDE, 0);
             }
         }
+        self.score_hold_mask(0x1000);
         let free = self.u(w::REQ_ID) == u32::MAX && self.u(w::TRICK) == u32::MAX;
         if self.held(BTN_G) || t2 < d {
             self.set_u(p::STATE, 0x4e);
@@ -835,6 +838,7 @@ impl Sim<'_> {
         let id = if col7 != stance { 0x74 } else { 0x6d };
         self.tube_clip(pose + id, BLEND, true);
         self.set_clip2(0);
+        self.score_hold_mask(if col40 { 0x1000 } else { 0x2000 });
         if d <= t2 - HYST && !g && !col40 {
             self.set_u(p::STATE, 0x4c);
         }
@@ -869,6 +873,8 @@ impl Sim<'_> {
         }
         let tt = h + self.tube_f(w::TUBE_TRICK_TIME);
         self.set_f(w::TUBE_TRICK_TIME, tt);
+        self.score_hold();
+        self.score_hold_mask(0x1000);
         if self.u(w::REQ_ID) == TUBE_TRICK_4D || trick == TUBE_TRICK_4D {
             return;
         }

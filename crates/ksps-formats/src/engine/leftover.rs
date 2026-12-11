@@ -19,7 +19,8 @@
 //! N+1 (play time: the session always carries the controller). The family
 //! adds no field to `oracle_reads`.
 //!
-//! Left out (animation and sound only): the event `FUN_004f4300` and the
+//! The event `FUN_004f4300` goes to the score object (`points.rs`). Left
+//! out (animation only): the
 //! node refresh `FUN_00406490` (vtable `+0x1c`) of `0x57`.
 
 use super::ride::{Sim, V, mul, normalize, p, rv, wb, wv};
@@ -110,9 +111,10 @@ impl Sim<'_> {
     /// State `0x57` (`0x4d0b8b..0x4d0d0b`, LEFTOVER.md 3).
     fn over_the_back(&mut self) {
         if self.u(p::BASE_STATE) != 0x57 {
-            // 3.1: the event `FUN_004f4300` (not modelled), the clips, the
+            // 3.1: the event `FUN_004f4300` (points.rs), the clips, the
             // turn helper, steer_mode 0, the level-out toward -Z, the
             // settle words.
+            self.over_the_back_event();
             self.set_clip(CLIP_BACK, CLIP_BLEND, true);
             self.set_clip2(CLIP2_BACK);
             self.turn(4, 0.0, TURN_K);

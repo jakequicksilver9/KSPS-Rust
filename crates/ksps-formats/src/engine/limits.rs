@@ -947,7 +947,7 @@ impl Sim<'_> {
                 self.play(0xfd, CLIP_BLEND, true);
             }
             // FUN_004f4570(3, h, 0) on the score object (the score lane's).
-            note("unported:0x48 score call FUN_004f4570");
+            self.score_hold();
         }
         // The tube test `0x4d0d83..0x4d0e4d`, shared with `0x48`, and
         // FUN_004da400 (tube.rs): done stays clear, the tube pass runs next.

@@ -192,6 +192,16 @@ const WINDOW_REST: f32 = 0.01;
 /// (`FUN_004aeed0`, `0x4aef26..0x4aef41`).
 const PI: f32 = std::f32::consts::PI;
 const HALF_TURN_TOL: f32 = 0.35;
+/// `[0x669f84]`, `[0x669f80]`: the carve family's lip factor on the take-off
+/// ratio, with and without the level table's `+0x84` word.
+const CARVE_LIP_K40: f32 = 0.5;
+const CARVE_LIP_K: f32 = 0.55;
+/// `[0x66a018]`, `[0x66a01c]`: `FUN_004d9790`'s shares of the marker line.
+const DEPTH_NEAR: f32 = 0.15;
+const DEPTH_FAR: f32 = 0.35;
+/// Bytes `0x19a2`, `0x19a3`: the two depth events given.
+const BONUS1: usize = 0x19a2;
+const BONUS2: usize = 0x19a3;
 
 /// The event table `0x633300` (173 ints, SCORE.md 3).
 fn event_points(id: i32) -> i32 {
@@ -869,6 +879,30 @@ impl<'p, 'c> Score<'p, 'c> {
         self.meter_add(d);
     }
 
+    /// `FUN_004f46a0(case, v, mask)`: the newest trick entry whose row has
+    /// all of `mask`, newest chain first: case 9 `E+0x10 += v`, 10
+    /// `E+0x10 := v` (SCORE.md 5; the F-turn awards).
+    pub fn entry_count(&mut self, case: u32, v: i32, mask: u32) {
+        let before = self.value();
+        let cx = self.cx;
+        let e = self
+            .combo
+            .chains
+            .iter_mut()
+            .rev()
+            .flat_map(|c| c.entries.iter_mut().rev())
+            .find(|e| e.kind == 0 && cx.flags(e.id) & mask == mask);
+        if let Some(e) = e {
+            match case {
+                9 => e.n += v,
+                10 => e.n = v,
+                _ => {}
+            }
+        }
+        let d = self.value() - before;
+        self.meter_add(d);
+    }
+
     /// `FUN_004f4790(case, v)`: the tail chain. Before is taken around the
     /// whole case (`0x4f47aa`, `0x4f486d..0x4f487f`), so the auto row of
     /// case 9/10 fills the meter twice: its own add, then this one.
@@ -1167,6 +1201,196 @@ impl Sim<'_> {
         if last != kind {
             with(self, |s| s.surface_event());
         }
+    }
+
+    /// `FUN_004f4570(3, h, 0)` on the score object: the last trick's hold
+    /// grows by the frame's step (the `0xe` arm `0x4d054a`, the `0x48` arm
+    /// `0x4d0d75`).
+    pub(super) fn score_hold(&mut self) {
+        self.score_hold_mask(0);
+    }
+
+    /// `FUN_004f4570(3, h, mask)`: the tube's holds (`0x1000`, `0x2000`).
+    pub(super) fn score_hold_mask(&mut self, mask: u32) {
+        let h = self.h;
+        with(self, |s| s.entry_word(3, h, mask));
+    }
+
+    /// `FUN_004f3fc0(row)` on the score object.
+    pub(super) fn score_trick(&mut self, row: i32) {
+        with(self, |s| s.trick(row));
+    }
+
+    /// `FUN_004f53c0(row)`: the live combo's trick entries of `row`;
+    /// `None` without the score object.
+    pub(super) fn combo_count(&mut self, row: i32) -> Option<i32> {
+        with(self, |s| s.combo.count_of(row))
+    }
+
+    /// The tube's depth events `FUN_004f4300(2 level)` (`0x4da863`) and
+    /// `(2 level + 1)` (`0x4da8a1`). Level 0 stands in for the BEACHDATA
+    /// row (see [`Sim::over_the_back_event`]): every level gives 200 and
+    /// 300.
+    pub(super) fn tube_depth_event(&mut self, second: bool) {
+        self.score_event(i32::from(second));
+    }
+
+    /// `FUN_004f4300(id)` on the score object.
+    pub(super) fn score_event(&mut self, id: i32) {
+        with(self, |s| s.event(id));
+    }
+
+    /// The `0x57` entry's `FUN_004f4300(0x5f + level)` (`0x4d0ba9`), `level`
+    /// = `[*0x71bff4 + 0x268]`, the BEACHDATA row. The row's index is not in
+    /// the wave setup; every level `0..=0x18` gives an event worth 750 (the
+    /// table `0x633300`) and the event's id is only compared with the
+    /// previous entry's (one level in a session), so level 0 stands in.
+    pub(super) fn over_the_back_event(&mut self) {
+        self.score_event(0x5f);
+    }
+
+    /// `FUN_004d9790` (JTURN.md 2 step 4; the mode-2 prologue's call at
+    /// `0x4cfe0c`, mode 5's in its own prologue): outside zone 9, or with
+    /// `FUN_004da5c0` false, the bytes `0x19a2`, `0x19a3` := 0. Else, `f`
+    /// the rider node's offset from marker `0x35` along the unit `0x35 ->
+    /// 0x36` line of length `L`: `f > 0.35 L` with `0x19a2` set and
+    /// `0x19a3` clear: `FUN_004f4300(2 level + 1)`, `0x19a3 := 1`; then
+    /// `f > 0.15 L` with `0x19a2` clear: `FUN_004f4300(2 level)`,
+    /// `0x19a2 := 1` (`0x4d98b3`, `0x4d98fa`; level 0 stands in, see
+    /// [`Sim::over_the_back_event`]). The markers are the step's wave's
+    /// (`wave2`); without it nothing is added. The sounds are not modelled.
+    pub(super) fn d9790(&mut self) {
+        if self.zone() != 9 || !self.marker28_below() {
+            wb(&mut self.pl, BONUS1, 0);
+            wb(&mut self.pl, BONUS2, 0);
+            return;
+        }
+        let at = |i: usize| -> Option<[f32; 3]> {
+            let e = self.world.wave.extra.as_deref()?;
+            let o = super::surface::wave2::MARKERS + 32 * i;
+            (e.len() >= o + 20).then(|| [rf(e, o + 8), rf(e, o + 12), rf(e, o + 16)])
+        };
+        let (Some(a), Some(b)) = (at(0x35), at(0x36)) else {
+            super::ride::note("unported:FUN_004d9790 markers (no wave2)");
+            return;
+        };
+        let mut u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let l = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+        if 0.0 < l {
+            let k = 1.0 / l;
+            u = [u[0] * k, u[1] * k, u[2] * k];
+        }
+        let n = self.now_node;
+        let f = (n[0] - a[0]) * u[0] + (n[1] - a[1]) * u[1] + (n[2] - a[2]) * u[2];
+        if DEPTH_FAR * l < f && rb(&self.pl, BONUS2) == 0 && rb(&self.pl, BONUS1) != 0 {
+            self.score_event(1);
+            wb(&mut self.pl, BONUS2, 1);
+        }
+        if f <= DEPTH_NEAR * l || rb(&self.pl, BONUS1) != 0 {
+            return;
+        }
+        self.score_event(0);
+        wb(&mut self.pl, BONUS1, 1);
+    }
+
+    /// The mouth band, the start of the board update `FUN_004d78b0`
+    /// (`0x4d78b0..0x4d79c4`, SCORE.md 4.5): `x` = `[P+0x374]+0x20`, the
+    /// body's position x after this frame's RK4 (RIDER_STEP.md: `P+0x374`
+    /// is the body pointer; SCORE.md calls it the board node, and record
+    /// N's board node lags the recorded band by a frame), `d` its distance from the break segments of the table's list
+    /// 2 (`0x90ce2c + 0x18 i`, count `[0x90ce5c]`): 0 inside one, before
+    /// the first `|x - start0|`, between two the nearer edge, past the last
+    /// `x - end_last`; with no segment `|x - [0x90cd38]|` (list 0's first
+    /// end). `S+0x1e4` := 0 when `d <= mouth_near`, 0.5 when
+    /// `d <= mouth_far`, else 1 (`FUN_004f4960`). The table is the one the
+    /// step reads (`duck::step_table`: the ends the draw after record N
+    /// wrote, the counts of tick N+1); without record N's wave, or with an
+    /// end never drawn, `S+0x1e4` keeps its value.
+    pub(super) fn mouth_band(&mut self) {
+        let (Some(setup), Some(prev), Some(t)) = (self.world.setup, self.world.prev_wave, tuning()) else {
+            return;
+        };
+        let x = self.pos()[0];
+        let (table, _) = super::duck::step_table(setup, prev, self.world.wave, x, None);
+        let l = &table.lists[2];
+        let d = if l.n == 0 {
+            match table.lists[0].b[0] {
+                Some(e) => (x - e).abs(),
+                None => {
+                    super::ride::note("unported:mouth band (no end drawn)");
+                    return;
+                }
+            }
+        } else {
+            let n = l.n.min(super::duck::MAX_SEGMENTS);
+            let mut seg = Vec::with_capacity(n);
+            for i in 0..n {
+                match (l.a[i], l.b[i]) {
+                    (Some(a), Some(b)) => seg.push((a, b)),
+                    _ => {
+                        super::ride::note("unported:mouth band (no end drawn)");
+                        return;
+                    }
+                }
+            }
+            let mut d = None;
+            if x < seg[0].0 {
+                d = Some((x - seg[0].0).abs());
+            }
+            for (i, &(a, b)) in seg.iter().enumerate() {
+                if d.is_some() {
+                    break;
+                }
+                if a <= x && x <= b {
+                    d = Some(0.0);
+                } else if let Some(&(na, _)) = seg.get(i + 1) {
+                    if b < x && x < na {
+                        d = Some((x - b).min(na - x));
+                    }
+                }
+            }
+            d.unwrap_or(x - seg[n - 1].1)
+        };
+        let v = if d <= t.mouth_dist[0] {
+            0.0
+        } else if d <= t.mouth_dist[1] {
+            0.5
+        } else {
+            1.0
+        };
+        wf(&mut self.pl, o::MOUTH, v);
+    }
+
+    /// `FUN_004cd2a0(full)`, the carve family (SCORE.md 5; the row choice
+    /// read at `0x4cd2a0..0x4cd351`): `f` = `(0, 0, 1)` through node2's
+    /// matrix; facing the break (`f.x > 0` with the level's break flag, or
+    /// `f.x < 0` without) gives row `0x57` (`f.z > 0`) or `0x55`, else
+    /// `0x56` or `0x54`; then the lip `FUN_004f4570(0, v, 0)` with `v` = 1
+    /// when `full`, else the take-off ratio `FUN_004cdc10` times 0.5
+    /// (`[0x669f84]`, the level table's `+0x84` set) or 0.55 (`[0x669f80]`).
+    pub(super) fn carve_score(&mut self, full: bool, ratio: f32) {
+        let f = self.node_rows[2];
+        let flag = self.beach.breaks_right;
+        let facing = (f[0] > 0.0 && flag) || (f[0] < 0.0 && !flag);
+        let row = match (facing, f[2] > 0.0) {
+            (true, true) => 0x57,
+            (true, false) => 0x55,
+            (false, true) => 0x56,
+            (false, false) => 0x54,
+        };
+        let k = match self.tube_table() {
+            Some(true) => CARVE_LIP_K40,
+            Some(false) => CARVE_LIP_K,
+            None => {
+                super::ride::note("unported:carve lip (no BEACHDATA column 40)");
+                CARVE_LIP_K
+            }
+        };
+        let v = if full { 1.0 } else { ratio * k };
+        with(self, |s| {
+            s.trick(row);
+            s.entry_word(0, v, 0);
+        });
     }
 
     /// `FUN_004aeed0(rad, 0)`'s credit (`0x4aef43..0x4aef5f`):

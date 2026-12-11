@@ -875,14 +875,18 @@ impl Sim<'_> {
         }
     }
 
-    /// The take-off (`0x4cde9f..`, `0x4ce25f..`; TAKEOFF.md 2.1). The score
-    /// call `FUN_004cd2a0` has no effect on the rider.
+    /// The take-off (`0x4cde9f..`, `0x4ce25f..`; TAKEOFF.md 2.1), with the
+    /// score call `FUN_004cd2a0(0)` when not late (points.rs).
     fn to_standup(&mut self) {
         self.set_u(p::STATE, 2);
         self.set_u(p::MODE, 2);
-        let q = (self.takeoff_ratio() * 3.0) as i32;
+        let ratio = self.takeoff_ratio();
+        let q = (ratio * 3.0) as i32;
         self.set_u(t::CLASS, q as u32);
         wb(&mut self.pl, t::LATE, u8::from(q >= LATE_CLASS));
+        if q < LATE_CLASS {
+            self.carve_score(false, ratio);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1016,6 +1020,7 @@ impl Sim<'_> {
         // B = normalise(up x A), up = (0,1,0) (`0x6e7030`, read live).
         let bside = normalize(super::ride::cross([0.0, 1.0, 0.0], a));
         super::ride::wv(&mut self.pl, t::JUMP_SIDE, bside);
+        self.c8ec0(0x40);
         self.set_u(t::P1814, 0x40);
         if self.u(t::JUMP_CLIP) == u32::MAX {
             let (fa, fb) = (dot(fwd, a), dot(fwd, bside));
@@ -1090,8 +1095,11 @@ impl Sim<'_> {
             self.done = false;
             return;
         }
-        // 0x4d0011: FUN_004f10a0(P+0xe2c); the score call has no effect on
-        // the rider.
+        // `0x4d0006`: a late take-off's FUN_004cd2a0(1) (points.rs).
+        if rb(&self.pl, t::LATE) != 0 {
+            self.carve_score(true, 0.0);
+        }
+        // 0x4d0011: FUN_004f10a0(P+0xe2c).
         self.trick_flush();
         self.set_u(p::STATE, 0x4a);
         self.set_u(p::MODE, 2);
@@ -1156,10 +1164,11 @@ impl Sim<'_> {
     }
 
     /// State `0xe` (`0x4d04e3`, read with capstone): the jump's handler.
-    /// `FUN_004f4570(P+0x1008, 3, h, 0)` and `FUN_004c8f00` are not read
-    /// (neither writes the rider's motion).
+    /// `FUN_004c8f00` is not read (it does not write the rider's motion).
     pub(super) fn jump_state(&mut self) {
         self.set_u(p::BASE_STATE, 0xe);
+        // `0x4d054a`: FUN_004f4570(3, h, 0), the hold (SCORE.md 5).
+        self.score_hold();
         let sxn = self.sx != 0.0;
         let f_held = !self.pressed(BTN_F) && self.held(BTN_F);
         // The jump clip ends: its second clip, looped.
