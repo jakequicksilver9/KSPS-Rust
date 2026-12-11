@@ -33,7 +33,9 @@ section 8.
   `1 - BumpFalloff(cos)`.
 - **[C]** **There is no specular highlight.** BEACHDATA columns 61..66 (ColorSpecular,
   SpecularFalloff, SunDirection) reach the shader constants, but neither vertex shader
-  reads those registers. DrawSpecularPass (`0x6845e4`) is 0, and nothing else writes it.
+  reads those registers. DrawSpecularPass (`0x6845e4`) is 0 in the file. Its only other
+  writer is its debug-menu entry (`0x5c6376`, "DrawSpecularPass"); `FUN_005c4b10` does not
+  set it.
 - **[C]** The shadow map is drawn black: rgb 0, alpha = the intensity (1.0). The clear is
   transparent black. Pass 1 multiplies the water behind by
   `1 - 0.25 * a_shadow * max(-L.N, 0)`, so the shadow darkens the water by at most 25%.
@@ -53,7 +55,8 @@ writer of `0x6845e8`/`0x6845ec` exists in the export. **[C]**
 
 Blend mode 2 (`FUN_005f8860` jump table `0x5f8af8`, decoded by the script) sets alpha
 test off, blend on, `ADD`, `SRCALPHA`, `INVSRCALPHA`, Z-write off. `FUN_004a8ab0`
-switches Z-write back on right after it (`0x4a8b66`), so both water passes write depth.
+switches Z-write back on right after it (`0x4a8b66`), so both water passes write depth. The depth test function (`D3DRS_ZFUNC`) for the
+water passes was not checked.
 **[C]**
 
 The shader path is taken when `GetDeviceCaps` reports `VertexShaderVersion` and
@@ -166,11 +169,19 @@ The ripple and foam pattern therefore travels with the wave at its own speed. **
 - Each scene draw computes `frame = round(rate * scene_time)` (`scene + 0x17c` ->
   `scene + 0x180`). `FUN_005fbf70` binds `frames[frame % count]` for a type-5 (IFL)
   texture. The same counter drives `FomE` (51 frames) and every other IFL in the scene.
-- **NOT RESOLVED: which clock `scene + 0x17c` holds** during the ride. `FUN_00517340`
-  writes `G_CLOCK * (1/60)` (`FUN_005fb370`). `FUN_00574810` writes `G_CLOCK` when
-  `0x6be139` is set, or a performance-counter time in mode 2. At 15 fps on `G_CLOCK`, the
-  110-frame loop lasts 7.33 s. On `G_CLOCK/60` it would last 440 s. See LIVE_REQUEST 1.
-  Until then, use `round(15 * t)` with `t` in seconds. **[I]**
+- **NOT RESOLVED: which clock `scene + 0x17c` holds** during the ride, but narrowed.
+  - `FUN_00517340` writes `G_CLOCK * (1/60)` (`FUN_005fb370`).
+  - `FUN_00574810` writes the performance-counter time (`FUN_0050fee0` ->
+    `FUN_004a3480`) when the mode at `+0x9c` is 2.
+  - `FUN_00574810` writes `G_CLOCK` only when `0x6be139` is set. `0x6be139` is bss, and
+    the file has no direct writer of it: a byte scan of `.text` finds 49 references, none
+    a store; the only store nearby is the byte write to `0x6be138` at `0x5170b5`. So that
+    branch (`0x5748a3`) does not run. **[C]** for the scan; an indirect write is not
+    excluded.
+  - That leaves two candidates: `G_CLOCK/60`, where the 110-frame loop would last 440 s,
+    or the performance-counter time in mode 2, where it would last 7.33 s.
+  - Port: keep the rate a setting, default `round(15 * t)` with `t` in seconds, marked
+    **[I]** until LIVE_REQUEST 1.
 - Filtering: min/mag linear (BilinearFilter 1), mip linear, but the frames have no mips.
 
 ## 4. Pass 1: foam and shadow
@@ -230,6 +241,10 @@ holds on every beach without `FomE` follows from WAVEMESH.md 4's mode list.
 - **[C]** `0x952b90` is bss. The file has exactly three references to it, all loads
   (`0x421626`, `0x5709d9`, `0x570a84`; script), so `k = 0`. **The silhouette is black,
   alpha = intensity = 1.0.**
+- **[C]** Intensity `0x6846ac`: `FUN_005c3c00` computes it from the height fade
+  (`0x5c3d5c..0x5c3dc1`), then resets it to `0x684730` = 1.0 because `0x68472c` = 1. The
+  file has one reference to `0x68472c` and no writer (byte scan), so the intensity is
+  always 1.0.
 - **[I]** Render flag 1 forces blend mode 2 on opaque materials (`FUN_004a8ab0`,
   `FUN_005fa9a0`: `(flags & 1) && !(material & 1)` -> mode 2). The target's alpha then
   becomes about 1 where the board covers it and stays 0 elsewhere. This assumes the
@@ -323,4 +338,6 @@ below):
 | silhouette black, shadow darkening <= 25% | `0x952b90` refs; `c1.z = 0.25`; PS A text | none | `watersurf.py` ("0x952b90 only read", "c[0]... c[1].z") |
 | IFL rate 15 (scene-time source unresolved) | `0x69c5f0`, `0x5c4d66` | none | `watersurf.py` ("IFL rate"); clock: LIVE_REQUEST 1 |
 
-Nothing here is FITTED, and nothing is ORACLE-FED: no figure reads a recording.
+Nothing here is FITTED, and nothing is ORACLE-FED: no figure reads a recording. The
+cube-map luminance and the tilt rms are statistics derived from the game textures by the
+script, not values copied from the data.
