@@ -1852,8 +1852,7 @@ impl Sim<'_> {
             return None;
         }
         if self.airborne() {
-            note("unported:FUN_004ab790");
-            return None;
+            return super::objects::test(self);
         }
         let state = self.state();
         let zone = self.zone();
@@ -1927,9 +1926,8 @@ impl Sim<'_> {
                 return Some(0xc);
             }
         }
-        // FUN_004ab790 (a collision test against the level's objects) is not
-        // ported: no hit.
-        None
+        // FUN_004ab790: the level objects (objects.rs).
+        super::objects::test(self)
     }
 
     /// `FUN_004b4e50`: the boundary push near the level box (inset 1), with

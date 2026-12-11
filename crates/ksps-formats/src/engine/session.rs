@@ -89,6 +89,8 @@ pub struct Session {
     /// The rider step's tables row when it differs from the timeline's
     /// ([`Session::with_table_row`]); cleared at the next wave start.
     table_row: Option<usize>,
+    /// The level objects and the session clock they spawn on (objects.rs).
+    objects: super::objects::Play,
 }
 
 fn clock_seed() -> u32 {
@@ -372,11 +374,13 @@ impl Session {
             reseed,
             seeds: vec![seed],
             table_row: None,
+            objects: Default::default(),
         };
         // FUN_005bdd00: rw_wave := 0 and the wave start.
         timeline.start(0, None);
         s.setups = setups;
         s.timeline = timeline;
+        s.objects = super::objects::Play::load(game_dir, beach, s.timeline.remaining);
         let mut e = vec![0u8; w2::LEN];
         put_u(&mut e, W2_ITER_CAP, surface::ITER_CAP_START);
         s.wave.extra = Some(e);
@@ -406,6 +410,7 @@ impl Session {
         let timeline = Timeline::from_wave(&refs, &frame.wave, Rolls::Lcg(seed))?;
         let mut wave = frame.wave.clone();
         timeline.write(&mut wave);
+        let objects = super::objects::Play::load(game_dir, beach, timeline.remaining);
         Ok(Session {
             setups,
             timeline,
@@ -420,6 +425,7 @@ impl Session {
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
             table_row: None,
+            objects,
         })
     }
 
@@ -546,6 +552,9 @@ impl Session {
         self.timeline.tick(DT, Some(self.rider.body_pos[0]));
         self.timeline.write(&mut self.wave);
         self.notes.append(&mut self.timeline.notes);
+        // The level objects' frame (objects.rs, OBJECTS.md 7.1).
+        let zhi = self.setup().zhi;
+        self.objects.tick(&self.timeline, zhi, mode, DT);
         let now = self.rider.clone();
         // Mode 6 steps only the air family's states (`air::mode6`): another
         // family's state id there (state 2, whose mode-6 arm hangs the
@@ -617,6 +626,7 @@ impl Session {
         prev_wave: &WaveGlobals,
     ) -> (RiderState, Option<Vec<u8>>) {
         limits::hold_duck_ratio(self.duck_ratio);
+        self.objects.install();
         let world = World {
             setup: Some(self.setup()),
             wave: &self.wave,
@@ -626,6 +636,7 @@ impl Session {
             timers: self.timers.as_deref(),
         };
         let out = step_with_timers(now, inputs, DT, &world);
+        self.objects.uninstall();
         if let Some(r) = limits::take_duck_ratio() {
             self.duck_ratio = Some(r);
         }
@@ -634,6 +645,11 @@ impl Session {
 
     pub fn rider(&self) -> &RiderState {
         &self.rider
+    }
+
+    /// The level objects and their session clock (objects.rs).
+    pub fn objects_mut(&mut self) -> &mut super::objects::Play {
+        &mut self.objects
     }
 
     pub fn wave(&self) -> &WaveGlobals {

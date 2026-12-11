@@ -1349,9 +1349,11 @@ impl Sim<'_> {
             wb(&mut self.pl, p::OK2, 0);
             wb(&mut self.pl, p::OK, 0);
         }
-        // 11. The collision test FUN_004ab790 (`*0x6e8d60`; a hit crashes
-        // with code 0xc) is not read.
-        note("unported:0xe collision test FUN_004ab790");
+        // 11. The collision test FUN_004ab790 (objects.rs), unconditionally;
+        // a hit crashes with code 0xc (`0x4b58d4`).
+        if let Some(code) = super::objects::test(self) {
+            self.crash(code);
+        }
     }
 }
 
