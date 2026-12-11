@@ -29,6 +29,7 @@
 //! ceiling at 2 does not bite after the framebuffer clamp (a texel above 0.5
 //! saturates anyway), but is kept.
 //!
+//! This is behind `KSPS_RIDER_EXACT=1`; the default is the emissive floor.
 //! Without a `RiderLight` (INDOOR and other beaches with no SCN lights) the
 //! emissive floor below is used.
 //!
@@ -52,6 +53,14 @@ impl Plugin for RiderLookPlugin {
             exact_light.after(bevy::transform::TransformSystems::Propagate),
         );
     }
+}
+
+/// The exact lighting is opt-in (`KSPS_RIDER_EXACT=1`). Ridden at Sebastian
+/// it read very blue: the shaded side gets the TER ambient alone, (0.46, 0.61,
+/// 0.73) there, and the cause was not found, so the signed-off floor look is
+/// the default.
+fn exact_on() -> bool {
+    std::env::var_os("KSPS_RIDER_EXACT").is_some()
 }
 
 /// A beach's lighting for characters and objects.
