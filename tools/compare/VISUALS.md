@@ -497,6 +497,8 @@ and constants above:
   bites at `A + S·ndl = 2`.
 - The vertex colour `v1` multiplies only the ambient term. The sun term is not
   scaled by `v1`.
+- **In game mode `S` is also multiplied by the player's ambient and colour (7.4).**
+  The formula above holds only outside game mode.
 
 ### 7.2 Port target: shadow:lit ratio per beach
 
@@ -551,11 +553,65 @@ the formula. This account does not judge the viewer's current constants.
   from below or that SCN's matrix convention differs. The light-direction source
   in the SCN loader was not traced.
 
+### 7.4 Game mode: the sun is scaled by the player's ambient
+
+The shader lights do not come from the SCN colour directly. Each frame,
+`FUN_00526c90` walks the scene's light objects (`+0x1ec` = light record). It
+queues one light command per object: `FUN_005fd980` for directional,
+`FUN_005fd9f0` for point. `FUN_005fd920` links each command into the group lists
+at `DAT_00b7cf7c`. `FUN_005f9220` builds a mesh's light set from those lists.
+
+- **[C]** The light record holds `color` at `+0x04..+0x10` (×col86 for type 2,
+  `FUN_0051cda0`) and `addcolor` at `+0x14..+0x20` (`FUN_005440d0`).
+- **[C]** Outside game mode the queued colour is `addcolor + (1+addcolor)·color`
+  (`0x52736c..0x5273df`).
+- **[C]** In game mode (`FUN_004700f0`, `0x527198`) the queued colour is
+  `addcolor + (1+addcolor)·color·(E_p ⊙ A_p)` (`0x5271ab..0x52736a`). The
+  factors are:
+  - `A_p`: the light-manager ambient (`vtbl+0x25c` → `+0x14..+0x20`, the same
+    clamped value as the tint in 7.1) of the object at
+    `world(0x6ee5d0)+0x138[viewport]`;
+  - `E_p`: that object's colour `+0x1cc`/255.
+- **[I]** `world+0x138[i]` is player i's rider. In split screen, viewport 0 skips
+  drawing `+0x13c` (player 2), and viewport 1 skips `+0x138` (`0x5276c5`,
+  `0x5276e6`; again at `0x52782c`, `0x527849`).
+- **[C]** Every type-2 light on all 25 beaches has `addcolor` RGB = 0 (`lights` in
+  `skytable.scn_entities`). So the in-game sun is `S ⊙ E_p ⊙ A_p`.
+- **[C]** The rider's other factors are white:
+  - `E` = `0xffffffff`, set by the base constructor at `0x41bda8`;
+  - every vertex colour `v1` in the rider XBMESH files (`xbmesh.py`);
+  - material `+0xc8`.
+- **[C]** The rider mesh's flag high byte (`0x01`) selects light group 0
+  (directional only).
+
+Net for the rider in game mode (`E = E_p = 1`, `A = A_p` at the same position):
+
+    pixel = min( tex · min( A ⊙ (1 + S·ndl), 2 ), 1 )
+
+- The ambient is the scene ambient. It is the TER region ambient + col84/256 at
+  the rider (or col83+col85 underwater), clamped to [0,1]. Scene objects in the
+  same region use the same value.
+- The shaded side is still `tex·A`. What changes is the lit side, which is
+  `tex·A⊙(1+S)`. At SEBASTIA that is (1.92, 1.87, 1.65). The 2.0 ceiling is not
+  reached, and the orange of S is largely cancelled by the blue of A.
+- `lighting.py`'s `S` and `lit` columns are the outside-game-mode values. In game
+  mode, multiply `S` by `A`.
+- Check `ridertint.py SEBASTIA KELLYSLA 175 126 78`:
+  - inputs: the real rider skin mean (175,126,78) measured by the controller,
+    and the skin texel mean (127,87,58) of the KELLYSLA `_T_`/hand textures;
+  - solving each channel for the mean ndl gives 0.63/0.66/0.65 with this model,
+    against 0.29/0.41/0.48 with 7.1's;
+  - at the FITTED common ndl 0.647 the model gives (179,124,78). 7.1's best is
+    (215,123,72).
+  - The rider in the measurement is assumed to be Kelly Slater. NATHANFL fits
+    equally well; TOMCARRO and BRUCEIRO fit worse.
+
 ---
 
 ## Headline figures: provenance
 
-All figures are static: no recording inputs (N or N+1) are involved anywhere.
+All figures are static except the 7.4 check, which takes one recording-derived
+mean (skin RGB, frame N only). No input comes from N+1.
 
 | figure | inputs from N | inputs from N+1 | reproduced by |
 | --- | --- | --- | --- |
@@ -569,5 +625,7 @@ All figures are static: no recording inputs (N or N+1) are involved anywhere.
 | Shadow target 256², border cleared (0,0,0,0), inner (0.5,0.5,0.5,1) only when `0x684628`=0 (file value 1), fov 3.0, far 100000 | none (binary) | none | `disx.py 0x5c3c00 500 --noret`; `pe.py` reads of `0x684620..0x684730` |
 | Rider lighting `min(tex·min(A+S·ndl, 2), 1)`; ×0.5 VS output and mul_x2 PS | none (binary) | none | shader text `0x69d3d4..0x69de90`, `0x69c7ac`; `disx.py 0x600ce0 120 --noret` |
 | Per-beach A 0.41–1.00, S 0.38–4.45, shadow:lit 0.21–0.66 | none (stash) | none | `lighting.py` |
+| Game-mode sun ×(E_p⊙A_p) (7.4); SEBASTIA per-channel mean ndl 0.63/0.66/0.65 vs 7.1's 0.29/0.41/0.48 | binary, stash, skin mean (175,126,78) from a real recording | none | `disx.py 0x5271ab 200 --noret`; `ridertint.py SEBASTIA KELLYSLA 175 126 78` |
 
-No constant in this account is FITTED, and no check is ORACLE-FED.
+The common ndl 0.647 in 7.4 is FITTED (one scalar). Otherwise no constant in this
+account is FITTED, and no check is ORACLE-FED.
