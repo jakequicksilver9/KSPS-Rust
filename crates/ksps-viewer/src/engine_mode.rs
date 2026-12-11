@@ -1043,7 +1043,7 @@ mod tests {
             flags: 0x1a11,
             laps: -1,
             root: 0.0,
-            prev: None,
+            prev: [None, None, None],
         };
         assert_eq!(clip_time(&t, 0.8), 0.8);
         t.flags |= 4;
