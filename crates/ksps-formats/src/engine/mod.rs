@@ -2,12 +2,15 @@
 //! against real frames from the snapshot recorder. No Bevy, no I/O.
 
 pub mod air;
+pub mod duck;
 pub mod face;
 pub mod freerun;
 pub mod fturn;
 pub mod jturn;
 pub mod leftover;
 pub mod limits;
+pub mod objects;
+pub mod points;
 pub mod ride;
 pub mod score;
 pub mod session;
@@ -16,6 +19,7 @@ pub mod step;
 pub mod surface;
 pub mod takeoff;
 pub mod testdata;
+pub mod tube;
 pub mod trick;
 pub mod timeline;
 

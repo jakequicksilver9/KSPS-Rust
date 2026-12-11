@@ -171,8 +171,7 @@ fn main() {
     );
     md.push_str(
         "- ORACLE-FED reads (from record N+1): the query outputs only where the record has no \
-         `wave2` (the ok flags are read twice a frame, one per query); `duck_ratio` \
-         (table 0x90cd2c unrecorded), `clip_finished` (no `timers` region), `pelvis_bone` (the \
+         `wave2` (the ok flags are read twice a frame, one per query); `clip_finished` (no `timers` region), `pelvis_bone` (the \
          pelvis bone, animation), `anim_offset` (FUN_004d7430, channels 1..9 unrecorded) \
          whenever the step needs them:\n",
     );

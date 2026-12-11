@@ -324,6 +324,9 @@ pub struct WaveSetup {
     /// found it: the rider's per-beach constants (`FUN_004add10`) and the
     /// break direction. `None` from [`WaveSetup::build`].
     pub beach_row: Option<crate::beachdata::Beach>,
+    /// The beach's row index in the beach table, the session's level word
+    /// `[*0x71bff4 + 0x268]`. `None` from [`WaveSetup::build`].
+    pub level: Option<u32>,
     /// The crash table `0x66fa38` (codes 0..`0x14`, 19 dwords each) read from
     /// the install's executable by [`WaveSetup::load`] (LIMITS.md section
     /// 3.1). `None` from [`WaveSetup::build`] or when no executable of the
@@ -457,6 +460,14 @@ impl WaveSetup {
                 .find(|(b, _)| *b == n)
                 .map(|(_, p)| p.as_slice())
         };
+        // The level word +0x268: the row's index in the level table.
+        let level = beach_table
+            .as_deref()
+            .and_then(|rows| {
+                let r = find_beach_row(rows, beach)?;
+                rows.iter().position(|b| std::ptr::eq(b, r))
+            })
+            .map(|i| i as u32);
         // FUN_005bb1e0: the row's grid, else the level name's (BEACHDATA
         // column 1), else no wave.
         let level_name = beach_row.as_ref().map_or("", |b| b.level_name());
@@ -483,6 +494,7 @@ impl WaveSetup {
         let speeds = [f(6), f(7), f(8), f(9)];
         let mut setup = WaveSetup::build(want, wave_slot, row, grid, breaks, osc, speeds);
         setup.beach_row = beach_row;
+        setup.level = level;
         setup.wave_file = wave_file;
         setup.wavedata = Some(rec.clone());
         setup.beach_rows = rows.len() as u32;
@@ -605,6 +617,7 @@ impl WaveSetup {
             osc,
             speeds,
             beach_row: None,
+            level: None,
             crash_table: None,
             clip_lengths: None,
             clip_roots: None,
@@ -1175,6 +1188,13 @@ const TOL_STEP: f32 = 0.000_2;
 /// The full query (`FUN_005c25d0` with the record, normal, velocity and zone
 /// pointers set), then `FUN_005c22b0`.
 pub fn solve(setup: &WaveSetup, g: &Globals, req: &Request) -> Solved {
+    solve_in(setup, g, req, None)
+}
+
+/// [`solve`] with the row window (argument 5, flag `0x100`): the interval
+/// `[t_lo, t_hi]` is `window` (two marker records' row parameters,
+/// `0x5c0d9b..0x5c0dbb`) in place of the first and last row knot.
+pub fn solve_in(setup: &WaveSetup, g: &Globals, req: &Request, window: Option<(f32, f32)>) -> Solved {
     let p = req.point;
     let mut cap = req.iter_cap;
     // The gate.
@@ -1210,8 +1230,7 @@ pub fn solve(setup: &WaveSetup, g: &Globals, req: &Request) -> Solved {
     let x = p[0];
     let line = breaking_line(setup, g, x);
     let buf = cross_section(setup, g, x, line);
-    let t_lo = knots[0];
-    let t_hi = knots[n - 1];
+    let (t_lo, t_hi) = window.unwrap_or((knots[0], knots[n - 1]));
     let tol2 = if on_water {
         if verify { req.d1 * req.d1 } else { 0.0 }
     } else {

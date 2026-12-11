@@ -15,10 +15,8 @@
 //! path takes its port's own prediction where it has one, else holds the
 //! value it had; every firing is a note ([`Session::notes`]):
 //!
-//! - `duck_ratio` (`0x47`): the previous ratio held (the break-segment
-//!   table it comes from is built by the wave's breaking code, not ported),
-//!   0.8 before the first (FITTED: the clamp, far from every segment);
-//!   `unported:0x47 ratio (no oracle; held)`.
+//! - `duck_ratio` (`0x47`): no longer read from record N+1; computed from
+//!   the break-segment table (`duck.rs`), kept across frames in play.
 //! - `pelvis_bone`: the posed bone (`clip_pelvis`) when it can be posed,
 //!   else the rider node; the water entry from the computed test;
 //!   `unported:pelvis bone (...)`.
@@ -86,11 +84,16 @@ pub struct Session {
     /// The `0x47` ratio held from the last duck-dive frame
     /// (`limits::hold_duck_ratio`).
     duck_ratio: Option<f32>,
+    /// The rider generator's word `*(0x6ed9b8)` (`tube::hold_generator`),
+    /// seeded with the session's seed.
+    generator: Option<u32>,
     reseed: Reseed,
     seeds: Vec<u32>,
     /// The rider step's tables row when it differs from the timeline's
     /// ([`Session::with_table_row`]); cleared at the next wave start.
     table_row: Option<usize>,
+    /// The level objects and the session clock they spawn on (objects.rs).
+    objects: super::objects::Play,
 }
 
 fn clock_seed() -> u32 {
@@ -100,6 +103,8 @@ fn clock_seed() -> u32 {
 }
 
 fn load_setups(game_dir: &Path, beach: &str) -> Result<Vec<WaveSetup>> {
+    // The score's constants, read once from the install (`points.rs`).
+    super::points::install(game_dir);
     let first = WaveSetup::load(game_dir, beach, 0)?;
     let n = first.beach_rows;
     let mut v = vec![first];
@@ -236,6 +241,14 @@ fn fresh_rider() -> RiderState {
     for i in 0..6 {
         put_u(&mut pl, 0x54 + 4 * i, 0x16a + i as u32);
     }
+    // FUN_004cba60's other two clip-base runs, 0x12 words each (the picks'
+    // clips read them): surfer 3's values, measured (the exe's table and
+    // every recording: P+0xb4 = 0x170, P+0x6c = 0x194). F3 (the surfer
+    // stats writer FUN_004cb740) replaces them with the per-surfer table.
+    for i in 0..0x12 {
+        put_u(&mut pl, 0xb4 + 4 * i, 0x170 + i as u32);
+        put_u(&mut pl, 0x6c + 4 * i, 0x194 + i as u32);
+    }
     // FITTED: the stance byte 0x1dc is 0 (filled at run time; the static
     // .data holds 0).
     pl[0x1dc] = 0;
@@ -371,14 +384,17 @@ impl Session {
             carry_notes: true,
             unported: 0,
             duck_ratio: None,
+            generator: Some(seed),
             reseed,
             seeds: vec![seed],
             table_row: None,
+            objects: Default::default(),
         };
         // FUN_005bdd00: rw_wave := 0 and the wave start.
         timeline.start(0, None);
         s.setups = setups;
         s.timeline = timeline;
+        s.objects = super::objects::Play::load(game_dir, beach, s.timeline.remaining);
         let mut e = vec![0u8; w2::LEN];
         put_u(&mut e, W2_ITER_CAP, surface::ITER_CAP_START);
         s.wave.extra = Some(e);
@@ -408,6 +424,7 @@ impl Session {
         let timeline = Timeline::from_wave(&refs, &frame.wave, Rolls::Lcg(seed))?;
         let mut wave = frame.wave.clone();
         timeline.write(&mut wave);
+        let objects = super::objects::Play::load(game_dir, beach, timeline.remaining);
         Ok(Session {
             setups,
             timeline,
@@ -419,9 +436,11 @@ impl Session {
             carry_notes: false,
             unported: 0,
             duck_ratio: None,
+            generator: Some(seed),
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
             table_row: None,
+            objects,
         })
     }
 
@@ -548,6 +567,9 @@ impl Session {
         self.timeline.tick(DT, Some(self.rider.body_pos[0]));
         self.timeline.write(&mut self.wave);
         self.notes.append(&mut self.timeline.notes);
+        // The level objects' frame (objects.rs, OBJECTS.md 7.1).
+        let zhi = self.setup().zhi;
+        self.objects.tick(&self.timeline, zhi, mode, DT);
         let now = self.rider.clone();
         // Mode 6 steps only the air family's states (`air::mode6`): another
         // family's state id there (state 2, whose mode-6 arm hangs the
@@ -605,6 +627,8 @@ impl Session {
             let _ = takeoff::take_wave_call();
         }
         self.timeline.penalise(takeoff::take_penalty());
+        // The meter and score updates after the board update (`points.rs`).
+        super::points::frame_end(&now, &mut next, DT, self.setup());
         self.rider = next;
         self.timers = timers;
         self.collect_counts();
@@ -619,6 +643,7 @@ impl Session {
         prev_wave: &WaveGlobals,
     ) -> (RiderState, Option<Vec<u8>>) {
         limits::hold_duck_ratio(self.duck_ratio);
+        self.objects.install();
         let world = World {
             setup: Some(self.setup()),
             wave: &self.wave,
@@ -627,7 +652,10 @@ impl Session {
             prev_wave: Some(prev_wave),
             timers: self.timers.as_deref(),
         };
+        super::tube::hold_generator(self.generator);
         let out = step_with_timers(now, inputs, DT, &world);
+        self.objects.uninstall();
+        self.generator = super::tube::take_generator().or(self.generator);
         if let Some(r) = limits::take_duck_ratio() {
             self.duck_ratio = Some(r);
         }
@@ -636,6 +664,11 @@ impl Session {
 
     pub fn rider(&self) -> &RiderState {
         &self.rider
+    }
+
+    /// The level objects and their session clock (objects.rs).
+    pub fn objects_mut(&mut self) -> &mut super::objects::Play {
+        &mut self.objects
     }
 
     pub fn wave(&self) -> &WaveGlobals {

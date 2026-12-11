@@ -78,10 +78,10 @@ mod o {
 
 /// `0x6682e4`, `0x6682e8` (1.0 each) times `0x633630` / `0x62f98c`
 /// (-3.5 / 3.5): the `0x58` launch's momentum z and y (FLIP.md 3.1, 12).
-const LAUNCH_Z: (f32, f32) = (1.0, -3.5);
-const LAUNCH_Y: (f32, f32) = (1.0, 3.5);
+pub(super) const LAUNCH_Z: (f32, f32) = (1.0, -3.5);
+pub(super) const LAUNCH_Y: (f32, f32) = (1.0, 3.5);
 /// `0x62e3b4`: the launch's momentum x factor.
-const LAUNCH_X: f32 = 0.5;
+pub(super) const LAUNCH_X: f32 = 0.5;
 /// `0x66829c` and `0x633680`: `FUN_004b5e80`'s air gravity, 20 * -0.72.
 const AIR_G: f32 = 20.0;
 const AIR_K: f32 = -0.72;
@@ -141,8 +141,8 @@ impl Sim<'_> {
     /// entry frame, state != base), the clip and `0x59` on the second.
     fn upside_down(&mut self) {
         if self.state() == self.u(p::BASE_STATE) {
-            // 0x4d497f: FUN_004f4300(0x3d) on P+0x1008, a score event
-            // (*inference*), not ported.
+            // 0x4d497f: FUN_004f4300(0x3d) on P+0x1008, a score event.
+            super::super::points::with(self, |s| s.event(0x3d));
             if self.flag(o::P461) {
                 self.play_clip(0x10e, BLEND_461, false);
                 self.set_clip2(0x68);
@@ -171,9 +171,13 @@ impl Sim<'_> {
             self.set_flag(off, false);
         }
         if self.flag(o::P461) {
-            // `0x4afece`: not taken from mode 2, whose prologue clears
-            // 0x461 on every pass (FLIP.md 3.1).
-            note("unported:0x58 launch with 0x461 set");
+            // `0x4af9e8`: with 0x461 set the 0x58 branch falls through to
+            // the launch's general path `LAB_004afece` (its slide test, then
+            // the 0x461 arm) and the same tail: the whole launch
+            // (air/flight.rs). Mode 2's prologue clears 0x461 on every pass
+            // (FLIP.md 3.1), so this needs a 0x58 entry from mode 6.
+            self.air_launch();
+            return;
         } else {
             let m = self.momentum();
             let mo = [m[0] * LAUNCH_X, LAUNCH_Y.0 * LAUNCH_Y.1, LAUNCH_Z.0 * LAUNCH_Z.1];
@@ -385,8 +389,7 @@ impl Sim<'_> {
     /// trick requested through the matcher (`trick.rs`). The trick table's
     /// exe columns (clip `+4`, clip2 `+8`, flags, type `+0x18`) come from
     /// the install ([`Sim::trick_row`]). The score calls `FUN_004f3fc0` and
-    /// `FUN_004f4570` are not modelled (they write the score object
-    /// `P+0x1008`, not the rider).
+    /// `FUN_004f4570` go to the score object (`points.rs`).
     fn air_trick(&mut self) {
         let h = self.h;
         // 1.
@@ -490,8 +493,11 @@ impl Sim<'_> {
                 }
             } else if self.f(o::P1E8) > TRICK_DELAY {
                 // FUN_004c8e80, then FUN_004f4570(3, h, 0) on the score
-                // object when `0x1814 == 0x1818` (not modelled).
+                // object when `0x1814 == 0x1818` (`0x4d6a34..0x4d6a53`).
                 self.c8e80();
+                if self.u(o::TRICK_CURRENT) == self.u(o::TRICK_EVENT_LAST) {
+                    super::super::points::with(self, |s| s.entry_word(3, h, 0));
+                }
             }
         }
         // 6.
@@ -523,11 +529,13 @@ impl Sim<'_> {
         }
     }
 
-    /// `FUN_004c8e80`: when `0x1818 != 0x1814`, the score's trick event
-    /// `FUN_004f3fc0` (not modelled), `0x1824 := 1`, `0x1818 := 0x1814`.
+    /// `FUN_004c8e80`: when `0x1818 != 0x1814`, the score's trick entry
+    /// `FUN_004f3fc0(0x1814)` (`points.rs`), `0x1824 := 1`,
+    /// `0x1818 := 0x1814`.
     fn c8e80(&mut self) {
         let cur = self.u(o::TRICK_CURRENT);
         if self.u(o::TRICK_EVENT_LAST) != cur {
+            super::super::points::with(self, |s| s.trick(cur as i32));
             wb(&mut self.pl, p::TRICK_EVENT, 1);
             self.set_u(o::TRICK_EVENT_LAST, cur);
         }

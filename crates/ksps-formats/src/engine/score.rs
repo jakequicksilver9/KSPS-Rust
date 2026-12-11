@@ -81,6 +81,21 @@ pub fn score_step(
 pub fn consecutive(now: &Frame, next: &Frame) -> bool {
     consecutive_but_teleport(now, next)
         && dist(now.rider.body_pos, next.rider.body_pos) <= TELEPORT_SPEED * next.dt
+        && !placed_node(now, next)
+}
+
+/// A recording artefact, not a step: from `0x57` or `0x59`, record N+1's
+/// rider node is off the board node's up axis (more than
+/// [`POS_P95_LIMIT`] from where the node mirror puts it,
+/// [`super::ride::rider_node_deviation`]). Measured on every
+/// `0x57`/`0x59` pair of the corpus (`checks/smallports/node_rel.py`,
+/// `mask57.py`): all 3042 such pairs lie in the recorder's placed trials of
+/// two coverage recordings, none in any live recording; on each the node
+/// sits exactly 0.61922 from the board node (the rider node's length) in
+/// another direction, while next state, speed and yaw agree. The placement
+/// writes the rider's regions but not the skeleton that poses the node.
+pub fn placed_node(now: &Frame, next: &Frame) -> bool {
+    matches!(now.rider.state, 0x57 | 0x59) && super::ride::rider_node_deviation(&next.rider) > POS_P95_LIMIT
 }
 
 /// A respawn pair: the real rider goes from the wipe-out (`0x54`) to state 4

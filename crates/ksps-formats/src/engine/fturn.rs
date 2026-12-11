@@ -45,12 +45,6 @@ fn chain(state: u32) -> Option<Handler> {
 mod q {
     /// Byte: the stance (FTURN.md 2.3 step 4; name *inference*).
     pub const STANCE: usize = 0x1dc;
-    /// The trick event playing (`FUN_004c8ec0` compares with it).
-    pub const EVENT_CUR: usize = 0x1814;
-    /// The last trick event raised.
-    pub const EVENT_LAST: usize = 0x1818;
-    /// Byte: an event was raised.
-    pub const EVENT_RAISED: usize = 0x1824;
     /// `clip_alt`: the clip id offset.
     pub const CLIP_ALT: usize = 0x190c;
     /// Byte `fturn_spin_latch`.
@@ -201,13 +195,12 @@ impl Sim<'_> {
         if spin_scores(a) {
             if rb(&self.pl, q::SPIN_LATCH) == 0 {
                 wb(&mut self.pl, q::SPIN_LATCH, 1);
-                // FUN_004c8ec0(event).
-                if self.u(q::EVENT_CUR) != t.event {
-                    wb(&mut self.pl, q::EVENT_RAISED, 1);
-                    self.set_u(q::EVENT_LAST, t.event);
-                }
+                // FUN_004c8ec0(event), with its trick add (face.rs).
+                self.c8ec0(t.event);
+            } else {
+                // Latch set: FUN_004f46a0(10, ftol(A / pi), 0) (`0x4d13f2`).
+                super::points::with(self, |s| s.entry_count(10, (a / PI) as i32, 0));
             }
-            // Latch set: FUN_004f46a0 on the score object, not modelled.
         }
         // 8. The steer cache `FUN_004cd8a0`, the turn, done.
         let st = self.clamp_stick();

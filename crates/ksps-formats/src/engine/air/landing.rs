@@ -17,10 +17,11 @@
 //! Every x87 step is an f32 operation in the binary's order (LANDING.md 10,
 //! "Precision": the `ref` rewrite is bit-equal only that way).
 //!
-//! Not ported, as no snapshot field changes: `FUN_004aeed0(0, 1)`'s
-//! half-turn credit on the score object, the hint messages
+//! The score calls go to the score object (`points.rs`): `FUN_004aeed0(0,
+//! 1)`'s half-turn credit, and `FUN_004b0c10`'s meter reset, bank and bail.
+//! Not ported, as no snapshot field changes: the hint messages
 //! `FUN_00447100(9 / 5)`, the splash effects, `FUN_004d8b20`'s cue, and
-//! `FUN_004b0c10`'s camera, feedback and broadcast calls.
+//! `FUN_004b0c10`'s camera and feedback calls.
 //!
 //! ORACLE-FED reads in this file: none. Zone, `surface_point` and
 //! `water_velocity` are this frame's first query's (the board update's, with
@@ -55,6 +56,8 @@ mod o {
     pub const TRICK_REQUEST: usize = 0x181c;
     /// The body's word at `+0x94`, zeroed by `FUN_004d8c20`.
     pub const BODY_94: usize = 0x94;
+    /// f32 `air_spin` (`M+0xa50`, `FUN_004aeed0`).
+    pub const AIR_SPIN: usize = 0xdbc;
 }
 
 /// `0x63365c`: the tilt gate's level cosine (cos 25 degrees).
@@ -225,6 +228,8 @@ impl Sim<'_> {
     /// grade.
     fn test_19e0(&mut self) -> bool {
         // 1. FUN_004aeed0(0, 1): the score object's half-turn credit only.
+        let spin = self.f(o::AIR_SPIN);
+        self.half_turn_landing(spin);
         // 2. 0x4b1a13.
         if self.state() == 0x59 {
             self.set_u(o::GRADE, 0);
@@ -281,6 +286,8 @@ impl Sim<'_> {
     /// `FUN_004b11f0` (LANDING.md 4): true for a crash.
     fn test_11f0(&mut self) -> bool {
         // 1. FUN_004aeed0(0, 1), as in FUN_004b19e0.
+        let spin = self.f(o::AIR_SPIN);
+        self.half_turn_landing(spin);
         // 2. 0x4b1205..0x4b1217.
         if self.lflag(p::B1828) || self.lflag(p::B15D8) {
             self.zero_prop_hits();
@@ -367,7 +374,9 @@ impl Sim<'_> {
             self.pl[q::RECORD_COPY..q::RECORD_COPY + n].copy_from_slice(&rec);
         }
         self.set_f(p::WIPE_LIMIT, 50.0);
-        // 5. FUN_004f6d80(0), FUN_004db7a0(): feedback.
+        // 5. FUN_004f6d80(0) on the meter (`0x4b0c6f`); FUN_004db7a0():
+        // feedback.
+        crate::engine::points::with(self, |s| s.meter_set(0.0));
         // 6.
         self.zero_prop_hits();
         // 7. FUN_004c8f10.
@@ -376,7 +385,9 @@ impl Sim<'_> {
         for off in [o::TRICK_REQUEST, o::TRICK_CURRENT, o::P1818] {
             self.set_u(off, u32::MAX);
         }
-        // 8. FUN_004d8c20(0x140, 0x141); FUN_004f4990(1) is a score call.
+        // 8. FUN_004d8c20(0x140, 0x141): its first call is the score's
+        // bank FUN_004f4990(1) (`0x4d8c44`).
+        crate::engine::points::with(self, |s| s.bank(true));
         wv(&mut self.pl, q::PELVIS_VELOCITY, [0.0; 3]);
         let tp = match self.pelvis_bone() {
             Some(bone) => bone,
@@ -408,8 +419,9 @@ impl Sim<'_> {
         if self.bd.len() >= o::BODY_94 + 4 {
             wu(&mut self.bd, o::BODY_94, 0);
         }
-        // 9. Camera calls and FUN_0059b810(1, player, 1): not in the
-        // snapshot.
+        // 9. Camera calls (not in the snapshot), then FUN_0059b810(1,
+        // player, 1) (`0x4b0db9`): the score object's bail.
+        crate::engine::points::with(self, |s| s.wipe_out());
     }
 }
 

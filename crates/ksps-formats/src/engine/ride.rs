@@ -387,6 +387,27 @@ impl Markers {
 
 pub(super) type V = [f32; 3];
 
+/// How far a recorded rider's node (`RiderState::pos`) is from where the
+/// node mirror puts it in live play: the board node from the body
+/// ([`Sim::node_from_body`]: rows turned by the lean, offset `(0, 0.1, 0.2)`)
+/// plus [`RIDER_NODE_UP`] along its up row. 0 on every live 0x57/0x59
+/// record; the recorder's placed trials break it (score.rs).
+pub fn rider_node_deviation(r: &RiderState) -> f32 {
+    let (bd, pl) = (&r.raw_body, &r.raw_player);
+    if bd.len() < b::ORIENTATION + 48 || pl.len() < p::LEAN + 4 {
+        return 0.0;
+    }
+    let o = b::ORIENTATION;
+    let rows = [rv(bd, o), rv(bd, o + 16), rv(bd, o + 32)];
+    let l = rf(pl, p::LEAN);
+    let (sn, cs) = (l.sin(), l.cos());
+    let up = add(mul(rows[0], sn), mul(rows[1], cs));
+    let t = add(add(rv(bd, b::POSITION), mul(rows[1], NODE_UP)), mul(rows[2], NODE_FORWARD));
+    let n = add(t, mul(up, RIDER_NODE_UP));
+    let d = sub(r.pos, n);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
 pub(super) fn rf(b: &[u8], o: usize) -> f32 {
     b.get(o..o + 4)
         .map_or(0.0, |s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
@@ -531,6 +552,9 @@ pub(super) struct Sim<'a> {
     /// The board update returned before the node mirror (a crash with a
     /// launch): the rider node keeps record N's transform.
     pub(super) node_kept: bool,
+    /// The rider node (translation, rows) a family computed itself (the
+    /// wipe-out's `FUN_004c8f40` and pelvis node with the root motion).
+    pub(super) rider_node: Option<(V, [V; 3])>,
     /// The pelvis point ran (`FUN_004d7f70`) and set the rider node.
     pub(super) pelvis_ran: bool,
     /// A clip was started this frame on channel 0 (its controller is fresh).
@@ -645,6 +669,7 @@ impl<'a> Sim<'a> {
                 .get(0x210..0x212)
                 .map_or(u16::MAX, |s| u16::from_le_bytes([s[0], s[1]])),
             node_kept: false,
+            rider_node: None,
             pelvis_ran: false,
             clip_set: false,
             crashed_now: false,
@@ -754,6 +779,7 @@ impl Sim<'_> {
         wf(&mut self.bd, b::STEP, h);
         // FUN_004d78b0: the board update unless steer_mode is 6.
         if self.u(p::STEER_MODE) != 6 {
+            self.mouth_band();
             self.board_update();
         }
         // FUN_004d7500: while wiped with mode_copy 3, the pelvis point
@@ -814,6 +840,14 @@ impl Sim<'_> {
                 }
                 continue;
             }
+            if self.mode() == 7 {
+                // FUN_004d6f30 dispatches mode 7 to FUN_004da5f0 (tube.rs).
+                self.tube_pass();
+                if self.done {
+                    break;
+                }
+                continue;
+            }
             if self.prologue() {
                 break;
             }
@@ -857,6 +891,7 @@ impl Sim<'_> {
         // `0x5f` runs in the switch below. The `0x47`/request-`0x15` rule
         // that follows (`0x4cfb0a`, state `0x48`) is deferred.
         self.cf440();
+        self.duck_tap();
         // FUN_004cdc80: a grounded rider in zones 7, 0x10, 8, 2, 0xf.
         let zone = self.zone();
         if !self.airborne() && matches!(zone, 7 | 0x10 | 8 | 2 | 0xf) {
@@ -907,6 +942,8 @@ impl Sim<'_> {
             self.set_u(p::STATE, 0x24);
             self.set_u(p::MODE, 2);
         }
+        // `0x4cfe0c`: FUN_004d9790, the depth events (points.rs).
+        self.d9790();
         // FUN_005c25b0: rw_life - rw_clock < 2.5 ends the wave.
         if self.wave_f(W_LIFE) - self.wave_f(W_CLOCK) < 2.5 {
             if self.crash(0xc) {
@@ -1137,8 +1174,13 @@ impl Sim<'_> {
     /// The level table's `+0x84` (`0x6e9994 + 0x214 level`, BEACHDATA
     /// column 40, read with `%d`) nonzero; `None` without the column.
     pub(super) fn tube_table(&self) -> Option<bool> {
-        match self.world.setup?.beach_row.as_ref()?.fields.get(40)? {
-            crate::beachdata::Field::Int(v) => Some(*v != 0),
+        self.level_int(40).map(|v| v != 0)
+    }
+
+    /// The level table's column `col` when it is read with `%d`.
+    pub(super) fn level_int(&self, col: usize) -> Option<i32> {
+        match self.world.setup?.beach_row.as_ref()?.fields.get(col)? {
+            crate::beachdata::Field::Int(v) => Some(*v),
             _ => None,
         }
     }
@@ -1169,8 +1211,10 @@ impl Sim<'_> {
     /// (class 5, `0x4d10c4`). Each sets the maneuver and its lean/turn pair
     /// (`M+0x34..`, `P+0x3a0..`), caches the stick and picks a direction by
     /// its bucket; all chain. `0x30` and `0x31` also start the F-turn's or
-    /// the rail grab's clip (CARRIED.md 5); the other picks' clip calls are
-    /// not read.
+    /// the rail grab's clip (CARRIED.md 5); `0x2d`, `0x26` and `0x27` start
+    /// their turn clip ([`Sim::pick_clip`]); `0x33` starts none. The turns
+    /// `0x1c`/`0x3d` themselves call no clip routine (`0x4d3b80..0x4d4081`
+    /// and its callees), so the pick's clip is the turn's.
     fn pick(&mut self) {
         let me = self.state();
         self.set_u(p::BASE_STATE, me);
@@ -1214,7 +1258,59 @@ impl Sim<'_> {
             self.set_clip(id, PICK_BLEND, looped);
             self.set_clip2(id2);
         }
+        // The clip calls of `0x2d`, `0x26` and `0x27` (`0x33` has none,
+        // `0x4d18cf..0x4d194f`): FUN_004ccc70(id, 0.175, looped) and
+        // FUN_004ccdf0(0) on both sides.
+        if let Some(id) = self.pick_clip(me) {
+            match u16::try_from(id) {
+                Ok(c) => {
+                    self.set_clip(c, PICK_BLEND, true);
+                    self.set_clip2(0);
+                }
+                Err(_) => note("unported:clip -1 played"),
+            }
+        }
         self.set_u(p::STATE, next);
+    }
+
+    /// The clip id of picks `0x2d` (`0x4d19b9..0x4d1a5e`), `0x26`
+    /// (`0x4d109c`) and `0x27` (`0x4d1b50..0x4d1bd2`), from the lean step
+    /// `ls` just written, `alt` = `0x190c` and the surfer's clip bases
+    /// (`P+0xb4`/`P+0xd8` for `0x2d`, `P+0x6c`/`P+0x90` for `0x27`;
+    /// FUN_004cba60). The tube set (`0x8f`/`0x98`) is `0x26`'s always, and
+    /// `0x2d`'s/`0x27`'s in zone 9 with the level's tube word (`0x6e9994`)
+    /// set and marker `0x28` below the board (FUN_004da5c0); `0x2d` in zone
+    /// `0xe` adds `0x12` to its plain set.
+    fn pick_clip(&self, me: u32) -> Option<i32> {
+        let ls = self.u(p::LEAN_STEP) as i32;
+        let a9 = (self.u(p::CLIP_ALT) as i32).wrapping_mul(9);
+        let tube = |ls: i32| if ls < 0 { a9 - ls + 0x8f } else { ls - a9 + 0x98 };
+        let plain = |lo: usize, hi: usize, k: i32| {
+            if ls < 0 {
+                a9 + self.u(lo) as i32 - ls + k
+            } else {
+                self.u(hi) as i32 - a9 + k + ls
+            }
+        };
+        let in_tube = || {
+            self.zone() == 9
+                && match self.tube_table() {
+                    Some(t) => t && self.marker28_below(),
+                    None => {
+                        note("unported:pick zone-9 clip (no BEACHDATA column 40)");
+                        false
+                    }
+                }
+        };
+        match me {
+            0x26 => Some(tube(ls)),
+            0x2d if self.zone() == 0xe => Some(plain(0xb4, 0xd8, 0x11)),
+            0x2d if in_tube() => Some(tube(ls)),
+            0x2d => Some(plain(0xb4, 0xd8, -1)),
+            0x27 if in_tube() => Some(tube(ls)),
+            0x27 => Some(plain(0x6c, 0x90, -1)),
+            _ => None,
+        }
     }
 
     /// States `0x1c` (`dir` 5, stick left) and `0x3d` (`dir` 4).
@@ -1260,7 +1356,8 @@ impl Sim<'_> {
             return;
         }
         if self.mode() == 7 {
-            note("unported:mode-7 turn");
+            // `0x4aefd0..0x4af0a2` (tube.rs).
+            self.tube_turn(dir, amount, rate_k);
             return;
         }
         let h = self.h;
@@ -1552,13 +1649,16 @@ impl Sim<'_> {
         // Integrate.
         let state = self.state();
         let mode = self.mode();
-        if !self.airborne() && state == 0x47 {
+        if !self.airborne() && matches!(state, 0x47 | 0x48) {
             let mo = self.duck_momentum(local);
             wv(&mut self.bd, b::MOMENTUM, mo);
-        } else if !self.airborne() && matches!(state, 0x48 | 0x4e) {
-            note("unported:0x48/0x4e momentum");
+        } else if !self.airborne() && state == 0x4e {
+            // The `0x47` block, clamp 30 and `vz` 0.2 (tube.rs).
+            let mo = self.tube_ground_momentum(local);
+            wv(&mut self.bd, b::MOMENTUM, mo);
         } else if mode == 7 {
-            note("unported:mode-7 momentum");
+            // `0x4b3f98..0x4b4094` (tube.rs).
+            self.tube_momentum(c);
         } else if state != 7 {
             let mo = add(self.momentum(), mul(force, h));
             wv(&mut self.bd, b::MOMENTUM, mo);
@@ -1851,8 +1951,7 @@ impl Sim<'_> {
             return None;
         }
         if self.airborne() {
-            note("unported:FUN_004ab790");
-            return None;
+            return super::objects::test(self);
         }
         let state = self.state();
         let zone = self.zone();
@@ -1926,9 +2025,8 @@ impl Sim<'_> {
                 return Some(0xc);
             }
         }
-        // FUN_004ab790 (a collision test against the level's objects) is not
-        // ported: no hit.
-        None
+        // FUN_004ab790: the level objects (objects.rs).
+        super::objects::test(self)
     }
 
     /// `FUN_004b4e50`: the boundary push near the level box (inset 1), with
@@ -2014,7 +2112,18 @@ impl Sim<'_> {
         // `0x4b34b2`/`0x4b34c1` -> `0x4b363e`, path `0x4b386e` (state not
         // 0x11): state 0x57 or zone 7, after the duck dive and mode 4.
         let back = state != 7 && mode != 4 && state != 0x11 && (state == 0x57 || zone == 7);
-        let keel = if back {
+        // State 0x11 in zone 7 (`0x4b366b..0x4b3869`, LEFTOVER.md 6.3): the
+        // same `wa` keel, then projected on `A` (`P+0xe00`), and the drag's
+        // velocity is `A (wa . A)`.
+        let keel11 = state == 0x11 && zone == 7 && mode != 4;
+        let keel = if keel11 {
+            let wa = mul(w, WATER_BACK);
+            let d = dot(wa, c);
+            let kr = mul(sub(wa, mul(c, d)), -self.beach.keel);
+            let a = rv(&self.pl, p::AXIS_A);
+            vr = mul(a, dot(wa, a));
+            mul(a, dot(kr, a))
+        } else if back {
             // `wa = 0.6 w` (`0x62e478`) is both the keel's and the drag's
             // velocity (LEFTOVER.md 6.2).
             vr = mul(w, WATER_BACK);
@@ -2067,10 +2176,20 @@ impl Sim<'_> {
                 mo[2] = 0.0;
                 wv(&mut self.bd, b::MOMENTUM, mo);
             }
-        } else if state == 0x57 || zone == 7 {
-            // State 0x11 in zone 7 (`0x4b366b`, LEFTOVER.md 6.3): read in
-            // the account, not checked (no pairs).
-            note("unported:0x11 zone-7 keel");
+        } else if keel11 {
+            // `0x4b374f..0x4b3869`: `g'` as above, taken off once when it
+            // points along +z; then the body's momentum is projected on `A`
+            // whatever the test gave. `l74 = l60 = 1`.
+            let gy = -(1.0 * self.beach.gravity * self.mass());
+            let u = self.node_rows[1];
+            let q = u[1] * gy;
+            let gp = [0.0 - u[0] * q, gy - u[1] * q, 0.0 - u[2] * q];
+            if gp[2] > 0.0 {
+                f = sub(f, gp);
+            }
+            let a = rv(&self.pl, p::AXIS_A);
+            let mo = self.momentum();
+            wv(&mut self.bd, b::MOMENTUM, mul(a, dot(mo, a)));
         } else if bl {
             l74 = 0.22;
             l60 = 0.22;
@@ -2250,6 +2369,8 @@ impl Sim<'_> {
             // The board update returned before the node mirror (a launch),
             // or the pelvis point left the node alone (phase 1).
             (now.pos, now.rot)
+        } else if let Some(n) = self.rider_node {
+            n
         } else if self.pelvis_ran {
             // The pelvis point is the rider node's translation; its rows
             // come from the orientation settle FUN_004d5bc0.
@@ -2631,7 +2752,8 @@ mod tests {
         };
         let setup = WaveSetup::load(&dir, "SEBASTIAN", 0).unwrap();
         let wave = wave(&[0x41755514, 1, 0, 0, 0, 0, 0, 0x447a0000, 0, 0, 0, 0, 1]);
-        for state in [0x4e, 0x4c] {
+        for state in [0x49, 0x50] {
+            assert!(!crate::engine::step::ported(state), "{state:#x} is ported");
             let mut now = crate::engine::state::tests::sample_frame().rider;
             now.state = state;
             wu(&mut now.raw_player, p::STATE, state);

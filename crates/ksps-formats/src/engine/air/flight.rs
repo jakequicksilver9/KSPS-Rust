@@ -164,10 +164,15 @@ impl Sim<'_> {
     pub(super) fn air_prologue_steps(&mut self) {
         let m = self.mode();
         self.set_u(p::MODE_COPY, m);
-        // FUN_004d6110(1).
+        // FUN_004d6110(1): a change sends event 3 to the score object,
+        // which banks the combo, or with the meter full starts a chain
+        // (`points.rs`).
         let fc = self.u(a::PFC);
         self.set_u(a::P100, fc);
         self.set_u(a::PFC, 1);
+        if fc != 1 {
+            super::super::points::with(self, |s| s.surface_event());
+        }
         wb(&mut self.pl, q::P15B0, 1);
         wb(&mut self.pl, a::B19C8, 0);
         if rb(&self.pl, t::B1827) != 0 && self.u(a::P181C) == 0x27 {
@@ -285,7 +290,9 @@ impl Sim<'_> {
         self.set_u(p::BASE_STATE, 0x25);
         // 0x4d5356: the clip's end (its length from the install).
         if self.air_clip_ended(|o| o.state != 0x25) {
-            // FUN_004f48a0(6, 1) on P+0x1008: scoring (not modelled).
+            // FUN_004f48a0(6, 1) on P+0x1008: chain flag 4 (an air with no
+            // trick).
+            super::super::points::with(self, |s| s.tail_flag(6, true));
             self.set_f(a::P1E4, 0.0);
             self.set_u(p::STATE, 0xc);
             let ft = 2.0 * self.flight_time();
@@ -362,8 +369,18 @@ impl Sim<'_> {
             // `m * (0, 0, 0)` (`0x6e9768`).
             let m = self.mass();
             wv(&mut self.bd, b::MOMENTUM, mul([0.0; 3], m));
-            // FUN_004f48a0(5, 1) when 0x460, FUN_0059b810, sound 0x2a: not
-            // modelled.
+            // 0x4d54bc..0x4d54e9: FUN_004f48a0(5, 1) when 0x460 (chain
+            // flag 1), then FUN_0059b810(0, player, grade 0xd9c): the
+            // landing grade to the score object and the meter. Sound 0x2a
+            // is not modelled.
+            let floater = rb(&self.pl, t::B460) != 0;
+            let grade = self.u(a::D9C);
+            super::super::points::with(self, |s| {
+                if floater {
+                    s.tail_flag(5, true);
+                }
+                s.landing(grade);
+            });
             self.set_f(q::SETTLE_TIME, 0.4);
             self.set_f(q::SETTLE_CLOCK, 0.0);
         }
@@ -531,17 +548,24 @@ impl Sim<'_> {
         self.spin_add(rad);
     }
 
-    /// `FUN_004aeed0(rad, 0)`: `air_spin += rad`, wrapped by pi (each wrap
-    /// a half turn scored through `FUN_004f4790`, not modelled).
+    /// `FUN_004aeed0(rad, 0)`: `air_spin += rad`, wrapped by pi; each wrap
+    /// is a half turn, `FUN_004f4790(9, 1)` on the score object
+    /// (`0x4aef43..0x4aef5f`).
     fn spin_add(&mut self, rad: f32) {
         let pi = std::f32::consts::PI;
         let mut v = rad + self.f(a::AIR_SPIN);
+        let mut wrapped = false;
         if v > pi {
             v -= pi;
+            wrapped = true;
         } else if v < -pi {
             v += pi;
+            wrapped = true;
         }
         self.set_f(a::AIR_SPIN, v);
+        if wrapped {
+            self.half_turn();
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -581,11 +605,14 @@ impl Sim<'_> {
         let b461 = rb(&self.pl, t::B461) != 0;
         let mut generic = true;
         match self.state() {
-            0x58 => {
-                // Lane B's branch (FLIP.md).
-                note("unported:launch from 0x58");
+            0x58 if !b461 => {
+                // `0x4af9e2`: as air/flip.rs `launch58` (FLIP.md 3.1).
+                use super::flip::{LAUNCH_X, LAUNCH_Y, LAUNCH_Z};
                 generic = false;
+                mo = [mo[0] * LAUNCH_X, LAUNCH_Y.0 * LAUNCH_Y.1, LAUNCH_Z.0 * LAUNCH_Z.1];
             }
+            // `0x58` with 0x461 set: `LAB_004afece`, the general path.
+            0x58 => {}
             0x12 => {
                 let n = rv(&self.pl, p::NORMAL);
                 let tube = n[1] > 0.93 && self.in_tube_window();

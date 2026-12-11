@@ -1,20 +1,92 @@
-//! Matching a player's buttons against the game's trick table.
+//! The install's scoring table, and a retired button-buffer policy.
 //!
-//! [`crate::trickdata`] reads `TRICKDATA.DAT`: 95 rows, each a combo of up to
-//! three pad tokens and a score from 100 to 2400, with the tokens spelled out
-//! in the file. The combos and the scores are the game's.
+//! **The tuning file.** At start-up `FUN_004f5f00` reads `SCORING.DAT` from
+//! `SYSTEM.ST2`, a text file of `key value` lines with `//` comments, and
+//! stores each value over a global of the image (tools/compare/SCORE.md
+//! section 3). [`read_tuning`] finds and parses it; the engine's score object
+//! (`engine::points`) maps the keys to its constants. Nothing here holds a
+//! value from the file.
 //!
-//! **When the engine evaluates a combo is not recovered.** Nothing read so far
-//! opens or closes one, and nothing consumes the first integer in each row —
-//! which tracks combo length and reads like a timing window but is not
-//! attributed. So the matching policy here is a reimplementation's choice, not
-//! a reading, and it is kept in one place so it can be replaced when the
-//! engine's own is found.
-//!
-//! The policy: tokens accumulate as they are pressed, the buffer is matched
-//! **longest first** so a three-token trick beats the two-token one inside it,
-//! and a match scores and clears. A buffer that cannot begin any trick is
-//! dropped rather than left to block the next attempt.
+//! **Retired: the buffer policy below.** [`Combo`] was a reimplementation's
+//! guess (a longest-first token buffer) made before the game's own matcher
+//! was read. The game matches combos in its trick-input matcher (TRICK.md,
+//! `engine::trick`) and scores them through the score object
+//! (`engine::points`, SCORE.md); the buffer has no counterpart in the game
+//! and the engine does not use it. It stays only for the viewer's readout,
+//! which has not moved to the score object yet.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// `key value` pairs of a tuning text (`FUN_004f5f00`'s reader): words split
+/// on white space with everything after `//` on a line dropped, taken in
+/// pairs. A value that does not parse as a number is skipped.
+pub fn parse_tuning(text: &[u8]) -> BTreeMap<String, f32> {
+    let text = String::from_utf8_lossy(text);
+    let mut words = Vec::new();
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or("");
+        words.extend(line.split_whitespace().map(str::to_string));
+    }
+    let mut out = BTreeMap::new();
+    for pair in words.chunks(2) {
+        if let [k, v] = pair {
+            if let Ok(x) = v.parse::<f32>() {
+                out.insert(k.clone(), x);
+            }
+        }
+    }
+    out
+}
+
+fn stashes_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("SYSTEM.ST2"))
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The install's scoring table (`SCORING.DAT` in `SYSTEM.ST2`), parsed by
+/// [`parse_tuning`]. `game_dir` may be the install root or any directory
+/// above the stash.
+pub fn read_tuning(game_dir: &Path) -> crate::Result<BTreeMap<String, f32>> {
+    for path in stashes_under(game_dir) {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(stash) = crate::st2::Stash::parse(&bytes) else {
+            continue;
+        };
+        for e in &stash.entries {
+            let Ok(name) = e.name() else { continue };
+            let upper = name.to_ascii_uppercase();
+            let base = upper.rsplit(['\\', '/']).next().unwrap_or(&upper);
+            if base == "SCORING.DAT" {
+                if let Ok(p) = stash.payload(e) {
+                    return Ok(parse_tuning(p));
+                }
+            }
+        }
+    }
+    Err(crate::Error::Grammar {
+        detail: format!("no scoring table under {}", game_dir.display()),
+    })
+}
 
 use crate::trickdata::{Button, Trick};
 

@@ -875,14 +875,18 @@ impl Sim<'_> {
         }
     }
 
-    /// The take-off (`0x4cde9f..`, `0x4ce25f..`; TAKEOFF.md 2.1). The score
-    /// call `FUN_004cd2a0` has no effect on the rider.
+    /// The take-off (`0x4cde9f..`, `0x4ce25f..`; TAKEOFF.md 2.1), with the
+    /// score call `FUN_004cd2a0(0)` when not late (points.rs).
     fn to_standup(&mut self) {
         self.set_u(p::STATE, 2);
         self.set_u(p::MODE, 2);
-        let q = (self.takeoff_ratio() * 3.0) as i32;
+        let ratio = self.takeoff_ratio();
+        let q = (ratio * 3.0) as i32;
         self.set_u(t::CLASS, q as u32);
         wb(&mut self.pl, t::LATE, u8::from(q >= LATE_CLASS));
+        if q < LATE_CLASS {
+            self.carve_score(false, ratio);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1016,6 +1020,7 @@ impl Sim<'_> {
         // B = normalise(up x A), up = (0,1,0) (`0x6e7030`, read live).
         let bside = normalize(super::ride::cross([0.0, 1.0, 0.0], a));
         super::ride::wv(&mut self.pl, t::JUMP_SIDE, bside);
+        self.c8ec0(0x40);
         self.set_u(t::P1814, 0x40);
         if self.u(t::JUMP_CLIP) == u32::MAX {
             let (fa, fb) = (dot(fwd, a), dot(fwd, bside));
@@ -1090,8 +1095,11 @@ impl Sim<'_> {
             self.done = false;
             return;
         }
-        // 0x4d0011: FUN_004f10a0(P+0xe2c); the score call has no effect on
-        // the rider.
+        // `0x4d0006`: a late take-off's FUN_004cd2a0(1) (points.rs).
+        if rb(&self.pl, t::LATE) != 0 {
+            self.carve_score(true, 0.0);
+        }
+        // 0x4d0011: FUN_004f10a0(P+0xe2c).
         self.trick_flush();
         self.set_u(p::STATE, 0x4a);
         self.set_u(p::MODE, 2);
@@ -1156,10 +1164,11 @@ impl Sim<'_> {
     }
 
     /// State `0xe` (`0x4d04e3`, read with capstone): the jump's handler.
-    /// `FUN_004f4570(P+0x1008, 3, h, 0)` and `FUN_004c8f00` are not read
-    /// (neither writes the rider's motion).
+    /// `FUN_004c8f00` is not read (it does not write the rider's motion).
     pub(super) fn jump_state(&mut self) {
         self.set_u(p::BASE_STATE, 0xe);
+        // `0x4d054a`: FUN_004f4570(3, h, 0), the hold (SCORE.md 5).
+        self.score_hold();
         let sxn = self.sx != 0.0;
         let f_held = !self.pressed(BTN_F) && self.held(BTN_F);
         // The jump clip ends: its second clip, looped.
@@ -1211,6 +1220,31 @@ impl Sim<'_> {
         self.set_u(p::STATE, 0xf);
         self.impulse(-2.0);
         self.set_u(p::STEER_MODE, 0);
+    }
+
+    /// The jump's range test (`0x4b525c..0x4b52b0`) at the query's `x`, on
+    /// the break-segment table this step reads (`duck::step_table`, as the
+    /// duck dive and the tube build it). Without the level index or record
+    /// N's wave: false (the query point, as before).
+    fn jump_range_hit(&self, x: f32) -> bool {
+        let (Some(setup), Some(prev)) = (self.world.setup, self.world.prev_wave) else {
+            return false;
+        };
+        let Some(level) = setup.level else {
+            note("unported:jump range list (no level index)");
+            return false;
+        };
+        let (t, _) = super::duck::step_table(setup, prev, self.world.wave, self.pos()[0], None);
+        let l = &t.lists[if level == 6 { 0 } else { 2 }];
+        let mut hit = level == 6;
+        for i in 0..l.n.min(super::duck::MAX_SEGMENTS) {
+            if let (Some(a), Some(b)) = (l.a[i], l.b[i]) {
+                if x > a && x < b {
+                    hit = level != 6;
+                }
+            }
+        }
+        hit
     }
 
     /// `FUN_0040f010` on the body's momentum: `+= (k (0,0,1)) mass`.
@@ -1284,12 +1318,21 @@ impl Sim<'_> {
             // Record N+1's outputs (ORACLE-FED, as the main query reads them).
             Source::Oracle(_) => self.main_query(pos, warm, d1, d2, pos),
         };
-        // The range list `0x90cd38 + 0x80 k` (a run-time table, not
-        // recorded): with the level word not 6 the surface point replaces
-        // the query point only for an `x` inside one of its ranges. Taken
-        // as empty: `p` is the query point (*inference*; it reproduces
-        // every recorded 0xe frame, see TAKEOFF.md 5.4).
-        let at = qp;
+        // The range list (`0x4b525c..0x4b52fb`): the segments of list `k`
+        // of the break-segment table (DUCK.md 3; `0x90cd38 + 0x80 k` is
+        // segment 0's `b`, `-0xc` its `a`, the count at `+0x24`), `k` = 0
+        // when the level word `[*0x71bff4 + 0x268]` is 6, else 2. The flag
+        // starts as `k == 0` and becomes `level != 6` for a query x strictly
+        // inside a segment; when set, the surface point FUN_005c22b0 gives
+        // (`M+0xa88`) replaces `p` and `M+0x990..0x998`.
+        let at = if self.jump_range_hit(qp[0]) {
+            note("jump:surface point (range list)");
+            let sp = rv(&self.pl, p::SURFACE_POINT);
+            wv(&mut self.pl, p::QUERY_POINT, sp);
+            sp
+        } else {
+            qp
+        };
         let rec: Vec<u8> = self.pl[p::RECORD..p::RECORD + 0x21c].to_vec();
         self.pl[p::RECORD2..p::RECORD2 + 0x21c].copy_from_slice(&rec);
         let ok = rb(&self.pl, p::OK);
@@ -1305,7 +1348,9 @@ impl Sim<'_> {
         let mut mo = [a[0] * speed * m, a[1] * speed * m, a[2] * speed * m];
         // 6. The pull towards the surface point: `e = M+0xa88 - p` less its
         // part along the axis, times `2 * 3` (`0x66834c`), `h` and 30
-        // (`0x62f8c8`), plus the .bss vector `0x6e9768` (taken as 0); its
+        // (`0x62f8c8`), plus the .bss vector `0x6e9768`, the zero vector
+        // (measured: AIRFIX.md, its one writer is the static initialiser
+        // storing 0; RIDER_STEP.md 4's fixed vectors), so nothing; its
         // part *across* the normal `M+0x9f4` is added to the momentum.
         let e = sub(rv(&self.pl, p::SURFACE_POINT), at);
         let d = (e[0] * a[0] + e[2] * a[2]) + e[1] * a[1];
@@ -1349,9 +1394,11 @@ impl Sim<'_> {
             wb(&mut self.pl, p::OK2, 0);
             wb(&mut self.pl, p::OK, 0);
         }
-        // 11. The collision test FUN_004ab790 (`*0x6e8d60`; a hit crashes
-        // with code 0xc) is not read.
-        note("unported:0xe collision test FUN_004ab790");
+        // 11. The collision test FUN_004ab790 (objects.rs), unconditionally;
+        // a hit crashes with code 0xc (`0x4b58d4`).
+        if let Some(code) = super::objects::test(self) {
+            self.crash(code);
+        }
     }
 }
 

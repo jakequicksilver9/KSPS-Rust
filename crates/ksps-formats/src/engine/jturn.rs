@@ -18,8 +18,8 @@
 //!
 //! Left out (animation only, no state or motion effect): the clip calls
 //! (`FUN_004ccc70`, `FUN_004ccdf0`, `FUN_004cd020`), as `ride.rs` leaves out
-//! the riding states' clips; `FUN_004c8f00` on the `0x57` exit; zone 9's
-//! score/sound flags in `FUN_004d9790` (not read in either account).
+//! the riding states' clips; `FUN_004c8f00` on the `0x57` exit. Zone 9's
+//! depth events `FUN_004d9790` are the score object's (`points.rs`).
 
 use super::ride::{BTN_J, Sim, V, b, dot, normalize, note, p, rb, rv, wb, wv};
 use super::step::{Family, Handler};
@@ -55,9 +55,6 @@ mod j {
     /// i32 words set to -1 on every pass.
     pub const W1920: usize = 0x1920;
     pub const W1924: usize = 0x1924;
-    /// Bytes `FUN_004d9790` clears outside zone 9.
-    pub const B19A2: usize = 0x19a2;
-    pub const B19A3: usize = 0x19a3;
     /// Byte `0x15b0`, set by the `0x23` arm (SETTLE.md 2.2 item 2).
     pub const B15B0: usize = 0x15b0;
     /// f32 jump axis `0xe0c..0xe14`.
@@ -158,11 +155,8 @@ impl Sim<'_> {
         // 3.
         self.set_u(j::W1924, u32::MAX);
         self.set_u(j::W1920, u32::MAX);
-        // 4. FUN_004d9790 outside zone 9, or when FUN_004da5c0 is false.
-        if self.zone() != 9 || !self.marker28_below() {
-            wb(&mut self.pl, j::B19A2, 0);
-            wb(&mut self.pl, j::B19A3, 0);
-        }
+        // 4. FUN_004d9790 (points.rs).
+        self.d9790();
         // 5.
         let m = self.mode();
         self.set_u(p::MODE_COPY, m);
@@ -175,6 +169,8 @@ impl Sim<'_> {
                 self.set_u(p::STATE, 0x57);
                 wb(&mut self.pl, p::B15D8, 0);
                 wb(&mut self.pl, t::B1827, 0);
+                // FUN_004c8f00 (`0x4cdce7`), as in mode 2's call.
+                self.c8f00();
                 self.set_u(p::MODE, 2);
                 return true;
             }
