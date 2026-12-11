@@ -50,7 +50,7 @@ The `plan5_*` files hold one short mode-3 run and are left out.
 `FUN_004e3bc0` (WIPEOUT_CAM_2's update) finds `BIP01_PELVIS` (`FUN_0059e450` with the name
 at `0x676930`, then `FUN_0056f750`) and takes the translation of its world matrix
 `[bone+0x4c]+0x30` (`0x4e3c9e`). When the stance byte `P+0x1dc` is set and `bone+0x5c` is
-0..2, it reads `[bone+0x50]` instead (`0x4e3c8f`). Stance is 0 in every recording, so that
+0..2, it reads `[bone+0x50]` instead (stance read at `0x4e3c79`). Stance is 0 in every recording, so that
 branch is not exercised. The look point is that translation: after the spring, `FUN_0059ad80`
 is called with it (`0x4e404b`).
 
@@ -73,6 +73,10 @@ y = -0.62 after 0.033 s.
 Measured on the non-blending `0x15a` records (T): look error 0.000 deg with the root's
 translation dropped, p50 2.63, max 3.57 with it added. The root's translation goes to the
 rider node instead, in phase 3 (section 3.2).
+
+Scope: the drop is **measured on `0x15a` only** (12 non-blending records), the one
+root-moving clip a recorded wipe-out plays. For `0x14b`, `0x14e`, `0x161`, `0x162` it is
+*inference* (same skeleton code path, none recorded with a view on it).
 
 ### 2.3 Which record, and blends
 
@@ -114,7 +118,7 @@ node never sinks after phase 3.** The bone does: bone y - node y p50 -4.59, p90 
 
 ### 3.2 Phase 3: `FUN_004d7430` is the root's motion
 
-`FUN_004d7430` (called at `0x4d89ae` in phases 3/4/5) scans the controller channels 9..0
+`FUN_004d7430` (called at `0x4d89a9`, returning to `0x4d89ae`, in phases 3/4/5 only) scans the controller channels 9..0
 for one that is playing and has `+0x6c > 0` and passes `FUN_0040c990(*(P+8))`. Playing
 means: looped with laps left (`+0x60 & 4`, `+0x64` -1 or > 0), else time < end (time > 0
 when reversed, `+0x60 & 2`) (`0x4d7462..0x4d7490`). It returns `+0x6c` plus the y that
@@ -136,6 +140,12 @@ So the root's translation, dropped from the skeleton (section 2.2), moves the no
 offset by `+0x6c` (the ANMX header's `+0xc`). The blend's hold does not count: phase 3 lasts
 the 0.3 s blend, and `0x12e`'s 0.133 s run out before it ends. The last phase-3 frame, whose
 `tp.y` becomes the floor, has lift 0 for `0x12e` and `0.62 - 0.62 = 0` for `0x15a`.
+
+Two limits on this. The lift is added along `DAT_006e7030..38` (`0x4d89b4..`), taken here as
+the world up (0, 1, 0): *inference* (`.bss`, not read; the measured lift is all in y and x/z
+match, which is consistent with it). And the root-y term is only separable from "0" on the
+few `0x15a` records before its root reaches -0.62 (t < 0.033 s, about 4 records of the 76);
+on the rest `+0x6c + root y` and 0 coincide.
 
 ### 3.3 The engine
 
@@ -215,13 +225,27 @@ dir from the held eye): p50 2.39, max 2.55 (T); p50 0.58, max 6.54 (R).
 | --- | --- |
 | node translation, rows | `session.rider().pos`, `.rot` |
 | clip, controller | `raw_player[0x210..0x212]`; `session.timers()` -> `limits::Track::read` (with the engine's `prev` fading clip) |
-| `PELVIS` and root streams | the clip's ANMX (`takeoff::load_clip_pelvis` drops the 5 root-moving clips; with the root's translation dropped they pose like the rest) |
+| `PELVIS` and root streams | the clip's ANMX (`takeoff::load_clip_pelvis` drops the 5 root-moving clips; with the root's translation dropped `0x15a` poses like the rest, measured; the other four by *inference*) |
 | phase | `raw_player[0x18c8]` |
 | water at the eye | `surface::solve` as above, with `session.setup()`, `session.wave()` |
 | camera state | its own: held eye, `+0x2e0`, `dir`, spring, previous eye |
 
 Engine fixes it rests on (not made here; nothing under `crates/` is this lane's): the
 phase-3 lift (section 3.3), and, for blends in phases 0..3, nested fading.
+
+### The viewer's rig and the root's motion (double-count check)
+
+The viewer runs its rig with `root_motion` on in engine mode (`engine_mode.rs:65`), and
+`anim.rs:313/332` then give the rig's parentless bone its clip track's translation. The
+risk: once the engine's lift (section 3.3) carries the root's y into the node, a rig that
+also took node 0's translation would count `0x15a`'s -0.62 twice. Read in the viewer code:
+a rig bone takes a clip node only by name (`set_clip`, `anim.rs:265`: `clip.find(animid)`),
+and `bindings` (`anim.rs:128..131`) drops an empty `animid`. ANMX node 0 has an empty name
+in every clip the wipe-out plays (`probe --tree` on `0x12e`, `0x136`, `0x15a`: node `""`).
+So no rig bone binds node 0, and its translation never reaches the figure: **no double
+count**. What `root_motion` moves is the parentless rig bone's own track (the bone bound by
+name, *inference*: `PELVIS`), which is the `p` of section 2.2, as the game does. Not checked
+against the shipped `.ENT` files' `animid` values (game data, not read here).
 
 ## 6. Verification
 
