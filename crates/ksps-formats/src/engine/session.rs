@@ -653,6 +653,14 @@ impl Session {
         self.timers.as_deref()
     }
 
+    /// The pelvis bone's world position, posed from the rider and
+    /// its controller after this tick ([`limits::pelvis_bone_of`]): what the
+    /// wipe-out camera looks at (WIPEBODY.md 2). `None` when it cannot be
+    /// posed.
+    pub fn pelvis_bone(&self) -> Option<[f32; 3]> {
+        limits::pelvis_bone_of(self.setup(), &self.rider, self.timers()?)
+    }
+
     /// This tick's notes: unported state, and every path the port does not
     /// follow or that a recording would have fed (`unported:...`,
     /// `oracle:...`, `not ported: ...`).

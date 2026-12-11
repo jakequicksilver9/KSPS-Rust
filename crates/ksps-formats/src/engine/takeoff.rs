@@ -238,17 +238,60 @@ pub fn load_clip_roots(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
     load_clips(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v.root)).collect()))
 }
 
-/// Clip id to the `PELVIS` node's position stream, local to the rider node.
-/// Only clips whose root node is the identity are listed: there the stream
-/// alone poses the pelvis bone `BIP01 PELVIS` that the wipe-out reads
-/// (`0x4d8211`, LIMITS.md 3.5). For the others the root's pose would be
-/// needed too, and the bone is left to the fallback.
-pub fn load_clip_pelvis(game_dir: &Path) -> Option<Arc<BTreeMap<u16, crate::anmx::Stream>>> {
+/// Clips whose root node translates but whose pelvis bone is measured to
+/// pose without that translation (WIPEBODY.md 2.2: clip `0x15a`, look error
+/// 0.000 deg with the root dropped). The other four root-moving clips
+/// (`0x14b`, `0x14e`, `0x161`, `0x162`) are not measured and stay out.
+pub const ROOT_DROPPED: [u16; 1] = [0x15a];
+
+/// What the wipe-out poses from one clip (WIPEBODY.md 2, 3.2).
+#[derive(Debug, Clone)]
+pub struct ClipPose {
+    /// The pelvis node's position stream, local to the rider node (the
+    /// root's translation dropped). `None` when the clip has none, or its
+    /// root translates and the rule is not measured on it.
+    pub pelvis: Option<ClipStream>,
+    /// Node 0's (the root's) position stream when the root is not the
+    /// identity: its y is what `FUN_004d7430` adds to `+0x6c`.
+    pub root: Option<ClipStream>,
+}
+
+type ClipStream = crate::anmx::Stream;
+
+impl ClipPose {
+    fn position(s: Option<&ClipStream>, t: f32) -> Option<[f32; 3]> {
+        match s?.sample(t)? {
+            crate::anmx::Value::Position(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The pelvis node's position at pose time `t`.
+    pub fn pelvis_at(&self, t: f32) -> Option<[f32; 3]> {
+        ClipPose::position(self.pelvis.as_ref(), t)
+    }
+
+    /// The root node's y at pose time `t`; `None` for a root at the
+    /// identity.
+    pub fn root_y_at(&self, t: f32) -> Option<f32> {
+        ClipPose::position(self.root.as_ref(), t).map(|p| p[1])
+    }
+}
+
+/// Clip id to its [`ClipPose`]: the pelvis bone that the wipe-out reads
+/// (`0x4d8211`, LIMITS.md 3.5; WIPEBODY.md 2.2) is the pelvis stream alone
+/// (no clip's root rotates; its translation is dropped) for clips whose
+/// root is the identity and for [`ROOT_DROPPED`].
+pub fn load_clip_pelvis(game_dir: &Path) -> Option<Arc<BTreeMap<u16, ClipPose>>> {
     load_clips(game_dir).map(|h| {
         Arc::new(
             h.iter()
-                .filter(|(_, v)| v.root_identity)
-                .filter_map(|(k, v)| v.pelvis.clone().map(|s| (*k, s)))
+                .map(|(k, v)| {
+                    let pose = v.root_identity || ROOT_DROPPED.contains(k);
+                    let pelvis = if pose { v.pelvis.clone() } else { None };
+                    let root = if v.root_identity { None } else { v.root_pos.clone() };
+                    (*k, ClipPose { pelvis, root })
+                })
                 .collect(),
         )
     })
@@ -264,6 +307,8 @@ pub(super) struct ClipInfo {
     pub pelvis: Option<crate::anmx::Stream>,
     /// The root node is posed at the identity over the whole clip.
     pub root_identity: bool,
+    /// The root node's position stream.
+    pub root_pos: Option<ClipStream>,
 }
 
 /// Clip id to its `.ANMX` facts, once per install.
@@ -329,15 +374,17 @@ fn read_clips(game_dir: &Path) -> Option<BTreeMap<u16, ClipInfo>> {
             if body.len() < 0x14 {
                 continue;
             }
-            let (mut pelvis, mut root_identity) = (None, false);
+            let (mut pelvis, mut root_identity, mut root_pos) = (None, false, None);
             if wanted.contains(stem) {
                 if let Ok(a) = crate::anmx::Animation::parse(body) {
-                    pelvis = a
-                        .find("PELVIS")
-                        .and_then(|n| n.track.as_ref())
-                        .and_then(|t| t.stream(crate::anmx::Channel::Position))
-                        .cloned();
+                    let pos = |n: Option<&crate::anmx::Node>| {
+                        n.and_then(|n| n.track.as_ref())
+                            .and_then(|t| t.stream(crate::anmx::Channel::Position))
+                            .cloned()
+                    };
+                    pelvis = pos(a.find("PELVIS"));
                     root_identity = root_is_identity(&a);
+                    root_pos = pos(a.nodes.first());
                 }
             }
             infos.insert(
@@ -347,6 +394,7 @@ fn read_clips(game_dir: &Path) -> Option<BTreeMap<u16, ClipInfo>> {
                     end: rf(body, 0x10),
                     pelvis,
                     root_identity,
+                    root_pos,
                 },
             );
         }
@@ -467,7 +515,7 @@ impl Track {
             flags: 0,
             laps: -1,
             root: 0.0,
-            prev: None,
+            prev: [None; super::limits::FADE_DEPTH],
         }
     }
 
@@ -495,7 +543,7 @@ impl Track {
         super::ride::wu(timers, c + 0x60, self.flags);
         timers[c + 0x64..c + 0x66].copy_from_slice(&self.laps.to_le_bytes());
         wf(timers, c + 0x6c, self.root);
-        super::limits::Fading::write(self.prev, timers);
+        super::limits::Fading::write(&self.prev, timers);
     }
 }
 
@@ -534,15 +582,11 @@ impl Sim<'_> {
         self.clip_set = true;
         let old = self.track;
         let mut tr = self.track.unwrap_or_else(Track::empty);
-        // A blended set leaves the clip that played fading out over it.
+        // A blended set leaves the clip that played fading out under it
+        // (with whatever it was itself blending in over).
         tr.prev = match old {
-            Some(o) if blend > NO_BLEND => Some(super::limits::Fading {
-                id: before,
-                time: o.time,
-                end: o.end,
-                looped: o.flags & 4 != 0,
-            }),
-            _ => None,
+            Some(o) if blend > NO_BLEND => o.fade_out(before),
+            _ => [None; super::limits::FADE_DEPTH],
         };
         tr.time = 0.0;
         tr.elapsed = 0.0;

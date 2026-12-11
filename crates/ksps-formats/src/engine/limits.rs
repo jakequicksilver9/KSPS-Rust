@@ -297,12 +297,18 @@ pub struct Track {
     pub laps: i16,
     /// `+0x6c`: what `FUN_004d7430` adds to the pelvis height.
     pub root: f32,
-    /// The clip fading out while this one blends in (another channel of
+    /// The clips fading out while this one blends in (other channels of
     /// the controller, not recorded): set by a blended clip set in this
     /// port, carried in an engine-only tail of the `timers` bytes
-    /// ([`FADE_TAIL`]). `None` when it is not known.
-    pub prev: Option<Fading>,
+    /// ([`FADE_TAIL`]). `prev[0]` is the clip directly under this one; while
+    /// `prev[i]` itself blends in, `prev[i + 1]` is the one under it (the
+    /// water entry's clip set during the crash's blend, WIPEBODY.md 2.3).
+    /// `None` when it is not known.
+    pub prev: [Option<Fading>; FADE_DEPTH],
 }
+
+/// How many fading levels [`Track::prev`] keeps.
+pub const FADE_DEPTH: usize = 3;
 
 /// A clip that keeps playing while the next one blends in over it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -311,13 +317,19 @@ pub struct Fading {
     pub time: f32,
     pub end: f32,
     pub looped: bool,
+    /// Its own blend in over the next level (`blend` 0: none), and the
+    /// time since it started.
+    pub blend: f32,
+    pub elapsed: f32,
 }
 
 /// The engine-only tail of a `timers` byte vector that carries
-/// [`Track::prev`]: the magic `FADE`, the clip id (u16), looped (u16), time,
-/// end. Recorded regions are [`crate::engine::takeoff::TIMERS_LEN`] long and
-/// have none.
-pub const FADE_TAIL: usize = 16;
+/// [`Track::prev`]: the magic `FADE`, the level count (u32), then per level
+/// the clip id (u16), looped (u16), time, end, blend, elapsed. This is its
+/// longest. Recorded regions are [`crate::engine::takeoff::TIMERS_LEN`] long
+/// and have none.
+pub const FADE_TAIL: usize = 8 + FADE_LEVEL * FADE_DEPTH;
+const FADE_LEVEL: usize = 20;
 const FADE_MAGIC: u32 = 0x4544_4146;
 
 impl Track {
@@ -345,6 +357,40 @@ impl Track {
         })
     }
 
+    /// `FUN_004d7430`'s test that the clip plays (`0x4d7462..0x4d7490`):
+    /// looped with laps left, else time < end (time > 0 reversed). Unlike
+    /// [`Track::finished`], a blend in progress does not count
+    /// (WIPEBODY.md 3.2).
+    pub fn playing(&self) -> bool {
+        if self.flags & 4 != 0 && (self.laps == -1 || self.laps > 0) {
+            return true;
+        }
+        if self.flags & 2 != 0 {
+            return self.time > 0.0;
+        }
+        self.time < self.end
+    }
+
+    /// The fading levels a blended clip set leaves under the new clip:
+    /// this track (clip `id`) on top, and its own fading levels under it
+    /// while it is itself still blending in (WIPEBODY.md 2.3).
+    pub(super) fn fade_out(&self, id: u16) -> [Option<Fading>; FADE_DEPTH] {
+        let blending = self.flags & 0x800 != 0 && self.blend > 0.0 && self.elapsed < self.blend;
+        let mut out = [None; FADE_DEPTH];
+        out[0] = Some(Fading {
+            id,
+            time: self.time,
+            end: self.end,
+            looped: self.flags & 4 != 0,
+            blend: if blending { self.blend } else { 0.0 },
+            elapsed: self.elapsed,
+        });
+        if blending {
+            out[1..].copy_from_slice(&self.prev[..FADE_DEPTH - 1]);
+        }
+        out
+    }
+
     /// `FUN_004cd070` on this track: the clip has ended.
     pub fn finished(&self) -> bool {
         if self.flags & 4 != 0 && (self.laps == -1 || self.laps > 0) {
@@ -364,8 +410,9 @@ impl Track {
     pub fn advance(&mut self, h: f32) {
         self.step = h;
         self.elapsed += h;
-        if let Some(f) = self.prev.as_mut() {
+        for f in self.prev.iter_mut().flatten() {
             f.time += h;
+            f.elapsed += h;
             if f.looped && f.end > 0.01 {
                 while f.time > f.end {
                     f.time -= f.end;
@@ -394,33 +441,51 @@ impl Track {
 }
 
 impl Fading {
-    fn read(timers: &[u8]) -> Option<Fading> {
+    fn read(timers: &[u8]) -> [Option<Fading>; FADE_DEPTH] {
+        let mut out = [None; FADE_DEPTH];
         let o = super::takeoff::TIMERS_LEN;
-        if timers.len() < o + FADE_TAIL || ru(timers, o) != FADE_MAGIC {
-            return None;
+        if timers.len() < o + 8 || ru(timers, o) != FADE_MAGIC {
+            return out;
         }
-        let w = ru(timers, o + 4);
-        Some(Fading {
-            id: (w & 0xffff) as u16,
-            looped: w >> 16 != 0,
-            time: rf(timers, o + 8),
-            end: rf(timers, o + 12),
-        })
+        let n = (ru(timers, o + 4) as usize).min(FADE_DEPTH);
+        for (i, slot) in out.iter_mut().enumerate().take(n) {
+            let b = o + 8 + i * FADE_LEVEL;
+            if timers.len() < b + FADE_LEVEL {
+                break;
+            }
+            let w = ru(timers, b);
+            *slot = Some(Fading {
+                id: (w & 0xffff) as u16,
+                looped: w >> 16 != 0,
+                time: rf(timers, b + 4),
+                end: rf(timers, b + 8),
+                blend: rf(timers, b + 12),
+                elapsed: rf(timers, b + 16),
+            });
+        }
+        out
     }
 
     /// Write `prev` (or clear the tail) into a `timers` vector that is
-    /// already [`super::takeoff::TIMERS_LEN`] long.
-    pub(super) fn write(prev: Option<Fading>, timers: &mut Vec<u8>) {
+    /// already [`super::takeoff::TIMERS_LEN`] long. Levels after the first
+    /// `None` are not written.
+    pub(super) fn write(prev: &[Option<Fading>; FADE_DEPTH], timers: &mut Vec<u8>) {
         let o = super::takeoff::TIMERS_LEN;
-        match prev {
-            Some(f) => {
-                timers.resize(o + FADE_TAIL, 0);
-                wu(timers, o, FADE_MAGIC);
-                wu(timers, o + 4, u32::from(f.id) | (u32::from(f.looped) << 16));
-                wf(timers, o + 8, f.time);
-                wf(timers, o + 12, f.end);
-            }
-            None => timers.truncate(o),
+        let n = prev.iter().take_while(|f| f.is_some()).count();
+        if n == 0 {
+            timers.truncate(o);
+            return;
+        }
+        timers.resize(o + 8 + n * FADE_LEVEL, 0);
+        wu(timers, o, FADE_MAGIC);
+        wu(timers, o + 4, n as u32);
+        for (i, f) in prev.iter().flatten().take(n).enumerate() {
+            let b = o + 8 + i * FADE_LEVEL;
+            wu(timers, b, u32::from(f.id) | (u32::from(f.looped) << 16));
+            wf(timers, b + 4, f.time);
+            wf(timers, b + 8, f.end);
+            wf(timers, b + 12, f.blend);
+            wf(timers, b + 16, f.elapsed);
         }
     }
 
@@ -428,6 +493,71 @@ impl Fading {
     fn pose_time(&self) -> f32 {
         pose_time(self.time, self.end, self.looped)
     }
+}
+
+/// The pelvis bone's world position (WIPEBODY.md 2) from a rider
+/// and its controller as a [`crate::engine::session::Session`] holds them
+/// after a tick (the rider node, record N's clip `P+0x210`, the `timers`
+/// region after the world update's advance): what the wipe-out camera
+/// WIPEOUT_CAM_2 looks at (`0x4e3c9e`). `None` when it cannot be posed (no
+/// controller, the clip not in the data, or a blend whose fading clip is
+/// not known).
+pub fn pelvis_bone_of(
+    setup: &surface::WaveSetup,
+    rider: &super::state::RiderState,
+    timers: &[u8],
+) -> Option<V> {
+    let tr = Track::read(timers)?;
+    let poses = setup.clip_pelvis.as_ref()?;
+    let pl = &rider.raw_player;
+    let id = pl.get(q::CLIP..q::CLIP + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))?;
+    let wipe01 = [ru(pl, q::WIPE_CLIPS) as i32, ru(pl, q::WIPE_CLIPS + 4) as i32];
+    pose_bone(poses, rider.pos, rider.rot, id, &tr, wipe01)
+}
+
+/// `node + R · p`, `p` the pelvis node's position local to the rider node (the
+/// root's translation dropped, no root rotates; WIPEBODY.md 2.2) of clip
+/// `id` at `tr`'s time, lerped from the fading pose by `elapsed / blend`
+/// while a blend runs; the fading pose may itself be a blend (2.3). The
+/// fading clip under a blend must be known: carried from the clip set
+/// ([`Track::prev`]), or wipe clip 0 held at its end under wipe clip 1.
+fn pose_bone(
+    poses: &std::collections::BTreeMap<u16, super::takeoff::ClipPose>,
+    node: V,
+    rot: [V; 3],
+    id: u16,
+    tr: &Track,
+    wipe01: [i32; 2],
+) -> Option<V> {
+    let at = |id: u16, t: f32| poses.get(&id)?.pelvis_at(t);
+    let lerp = |a: V, b: V, w: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * w);
+    // A fading level's pose; a deeper level that cannot be posed leaves
+    // the level unblended.
+    fn faded(levels: &[Option<Fading>], at: &dyn Fn(u16, f32) -> Option<V>) -> Option<V> {
+        let f = levels.first()?.as_ref()?;
+        let p = at(f.id, f.pose_time())?;
+        if f.blend > 0.0 && f.elapsed < f.blend {
+            if let Some(u) = faded(&levels[1..], at) {
+                let w = f.elapsed / f.blend;
+                return Some([0, 1, 2].map(|k| u[k] + (p[k] - u[k]) * w));
+            }
+        }
+        Some(p)
+    }
+    let mut local = at(id, pose_time(tr.time, tr.end, tr.flags & 4 != 0))?;
+    if tr.flags & 0x800 != 0 && tr.blend > 0.0 && tr.elapsed < tr.blend {
+        let fading = match tr.prev[0] {
+            Some(_) => faded(&tr.prev, &at),
+            None if i32::from(id as i16) == wipe01[1] => at(u16::try_from(wipe01[0]).ok()?, f32::MAX),
+            None => None,
+        }?;
+        local = lerp(fading, local, tr.elapsed / tr.blend);
+    }
+    let mut out = node;
+    for (k, o) in out.iter_mut().enumerate() {
+        *o += local[0] * rot[0][k] + local[1] * rot[1][k] + local[2] * rot[2][k];
+    }
+    Some(out)
 }
 
 fn cross(a: V, b: V) -> V {
@@ -1448,56 +1578,29 @@ impl Sim<'_> {
     /// (`FUN_0056f750`, the node's world matrix `+0x30`, `0x4d8216`): the
     /// skeleton the world update posed after frame N, at record N's rider
     /// node, with record N's clip at record N's controller time (LIMITS.md
-    /// 3.5, "The pelvis bone"):
-    /// `node + R · lerp(fading pose, clip pose, elapsed / blend)`, the
-    /// pelvis node's position local to the rider node (the root node is the
-    /// identity). While a blend is in progress the fading clip must be
-    /// known: carried from the clip set ([`Track::prev`]), or wipe clip 0
-    /// held at its end under wipe clip 1. `None` when it cannot be posed.
+    /// 3.5, "The pelvis bone"; WIPEBODY.md 2). See [`pelvis_bone_of`].
     pub(super) fn pelvis_bone(&self) -> Option<V> {
-        use crate::anmx::Value;
         let tr = self.track_start?;
-        let streams = self.world.setup?.clip_pelvis.as_ref()?;
-        let at = |id: u16, t: f32| match streams.get(&id)?.sample(t)? {
-            Value::Position(p) => Some(p),
-            _ => None,
-        };
-        let id = self.clip_start;
-        let mut local = at(id, pose_time(tr.time, tr.end, tr.flags & 4 != 0))?;
-        if tr.flags & 0x800 != 0 && tr.blend > 0.0 && tr.elapsed < tr.blend {
-            let fading = match tr.prev {
-                Some(f) => at(f.id, f.pose_time()),
-                None if i32::from(id as i16) == self.wipe_clip(1) => {
-                    let c0 = u16::try_from(self.wipe_clip(0)).ok()?;
-                    at(c0, f32::MAX)
-                }
-                None => None,
-            }?;
-            let w = tr.elapsed / tr.blend;
-            for k in 0..3 {
-                local[k] = fading[k] + (local[k] - fading[k]) * w;
-            }
-        }
-        let r = self.now_rot;
-        let mut out = self.now_node;
-        for (k, o) in out.iter_mut().enumerate() {
-            *o += local[0] * r[0][k] + local[1] * r[1][k] + local[2] * r[2][k];
-        }
-        Some(out)
+        let poses = self.world.setup?.clip_pelvis.as_ref()?;
+        let wipe01 = [self.wipe_clip(0), self.wipe_clip(1)];
+        pose_bone(poses, self.now_node, self.now_rot, self.clip_start, &tr, wipe01)
     }
 
     /// `FUN_004d7430`: the pelvis height offset, from the first animation
-    /// channel (9 down to 0) that is active, unfinished and has a positive
-    /// `+0x6c`. Only channel 0 is recorded.
+    /// channel (9 down to 0) that plays (time < end, or looped with laps
+    /// left; a blend's hold does not count) and has a positive `+0x6c`:
+    /// `+0x6c` plus the clip's root node y at the controller's time
+    /// (`FUN_0040c910`, `0x4d74e7`; WIPEBODY.md 3.2), else 0. Only channel 0
+    /// is recorded.
     fn anim_offset(&self) -> f32 {
         // The controller this step carries: record N's, or the one a clip
         // set in this step built.
         if let Some(t) = self.track {
-            return if !t.finished() && t.root > 0.0 {
-                t.root
-            } else {
-                0.0
-            };
+            if !(t.playing() && t.root > 0.0) {
+                return 0.0;
+            }
+            let id = self.clip() as u16;
+            return t.root + self.clip_root_y(id, pose_time(t.time, t.end, t.flags & 4 != 0));
         }
         if let Some(o) = self.oracle() {
             note("oracle:anim_offset");
@@ -1506,6 +1609,13 @@ impl Sim<'_> {
             return rf(op, q::PELVIS_POINT + 4) - record_point(op, q::RECORD_COPY)[1];
         }
         0.0
+    }
+
+    /// Clip `id`'s root node y at pose time `t`: 0 for a root at the
+    /// identity, or when the clip is not in the data.
+    fn clip_root_y(&self, id: u16, t: f32) -> f32 {
+        let s = self.world.setup.and_then(|s| s.clip_pelvis.as_ref());
+        s.and_then(|m| m.get(&id)?.root_y_at(t)).unwrap_or(0.0)
     }
 
     /// `FUN_004d7f70`: the pelvis point, the rider node's translation while
@@ -2032,9 +2142,10 @@ mod tests {
         assert!(exits > 10, "{exits} exits in {pairs} pairs");
     }
 
-    /// The pelvis bone is posed from the `PELVIS` stream alone, which needs
-    /// the root node above it to be the identity (LIMITS.md 3.5): the
-    /// streams the engine gets are those clips' only.
+    /// The pelvis bone is posed from the pelvis stream alone, the root's
+    /// translation dropped (WIPEBODY.md 2.2): the clips whose root is the
+    /// identity and the measured root-moving clip `0x15a` get a stream; the
+    /// five root-moving clips carry their root stream for `FUN_004d7430`.
     #[test]
     fn clip_pelvis_streams_have_an_identity_root() {
         let Some(dir) = install() else {
@@ -2042,7 +2153,7 @@ mod tests {
             return;
         };
         let clips = super::super::takeoff::load_clips(&dir).expect("clips");
-        let streams = super::super::takeoff::load_clip_pelvis(&dir).expect("streams");
+        let poses = super::super::takeoff::load_clip_pelvis(&dir).expect("streams");
         let (mut with, mut other) = (0, Vec::new());
         for (id, c) in clips.iter() {
             if c.pelvis.is_some() {
@@ -2051,13 +2162,40 @@ mod tests {
                     other.push(*id);
                 }
             }
+            let pose = &poses[id];
             assert_eq!(
-                streams.contains_key(id),
-                c.pelvis.is_some() && c.root_identity
+                pose.pelvis.is_some(),
+                c.pelvis.is_some() && (c.root_identity || *id == 0x15a)
             );
+            assert_eq!(pose.root.is_some(), !c.root_identity && c.root_pos.is_some());
         }
         assert!(with > 100, "{with} clips with a pelvis");
         assert_eq!(other, [0x14b, 0x14e, 0x15a, 0x161, 0x162]);
+        // `0x15a`'s root goes to y = -0.62 (WIPEBODY.md 2.2).
+        let y = poses[&0x15a].root_y_at(1.0).expect("0x15a root y");
+        assert!((y + 0.62).abs() < 0.01, "{y}");
+    }
+
+    /// The fading levels survive the `timers` tail, nested.
+    #[test]
+    fn fade_tail_round_trips_nested_levels() {
+        let mut tr = Track::empty();
+        let f = |id: u16, blend: f32| Fading { id, time: 0.25, end: 1.0, looped: id == 1, blend, elapsed: 0.1 };
+        tr.prev = [Some(f(0x158, 0.3)), Some(f(1, 0.0)), None];
+        let mut v = Vec::new();
+        tr.write(&mut v);
+        assert_eq!(Track::read(&v).expect("track").prev, tr.prev);
+        let mut b = tr;
+        b.flags |= 0x800;
+        b.blend = 0.3;
+        b.elapsed = 0.1;
+        let out = b.fade_out(0x15a);
+        assert_eq!(out[0].map(|f| f.id), Some(0x15a));
+        assert_eq!(out[1], tr.prev[0]);
+        assert_eq!(out[2], tr.prev[1]);
+        tr.prev = [None; FADE_DEPTH];
+        tr.write(&mut v);
+        assert_eq!(v.len(), super::super::takeoff::TIMERS_LEN);
     }
 
     /// The respawn seed built by rule (TAKEOFF.md 3.5) is the recorded

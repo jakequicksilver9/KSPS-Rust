@@ -336,9 +336,10 @@ pub struct WaveSetup {
     /// Clip id to its root height (the `.ANMX` header `+0xc`, the
     /// controller's `+0x6c`), from the same files.
     pub clip_roots: Option<std::sync::Arc<std::collections::BTreeMap<u16, f32>>>,
-    /// Clip id to the `PELVIS` node's position stream, from the same files
+    /// Clip id to the pelvis and root position streams
+    /// ([`super::takeoff::ClipPose`]), from the same files
     /// (the pelvis bone the wipe-out reads, LIMITS.md 3.5).
-    pub clip_pelvis: Option<std::sync::Arc<std::collections::BTreeMap<u16, crate::anmx::Stream>>>,
+    pub clip_pelvis: Option<std::sync::Arc<std::collections::BTreeMap<u16, super::takeoff::ClipPose>>>,
     /// The trick table (TRICK.md 3: the exe's columns and `TRICKDATA.DAT`
     /// from `SYSTEM.ST2`), read from the install by [`WaveSetup::load`].
     pub tricks: Option<std::sync::Arc<super::trick::TrickTable>>,
