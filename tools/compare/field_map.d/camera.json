@@ -1,0 +1,20 @@
+[
+ {
+  "region": "player",
+  "offset": 3584,
+  "type": "f32",
+  "name": "wave_axis_x",
+  "role": "param",
+  "confidence": "inferred",
+  "evidence": "motion object player+0x36c, +0xa94. x of the wave axis A (P+0xe00..0xe08), per beach: FUN_004ae080 sets M+0xa94 := unit(marker 0x1d - marker 0x17, minus its up part) at session start (SESSION_START.md, AXIS). RIDER_STEP.md 3.2: (pos - marker[0x2f]) . A < 0 gives code 0xc; A also scales the ramp. The camera reads the same vector as its prone/curl direction V: off = 2.7 V - 3.3 W in mode 4 (0x4e174d) and the curl branch (0x4e290c) (CAMERA.md 3, 4.1). Constant (-0.9991229, 0, 0.0418733) in the live recordings (one beach); changes only in demo playback (fm_demo/fm_demo2/fm_demo3: 5 changes, range -0.9992..0.9996). Was unk_player_0e00."
+ },
+ {
+  "region": "player",
+  "offset": 3592,
+  "type": "f32",
+  "name": "wave_axis_z",
+  "role": "param",
+  "confidence": "inferred",
+  "evidence": "motion object player+0x36c, +0xa9c. z of the wave axis A (see wave_axis_x, P+0xe00; y at P+0xe04 is 0 and has no entry). 0.0418733 in the live recordings (RIDER_STEP.md 3.2, CAMERA.md 3: V = (-0.99912, 0, 0.04187)); changes only in demo playback (5 changes, range 0..0.04249). Was unk_player_0e08."
+ }
+]
