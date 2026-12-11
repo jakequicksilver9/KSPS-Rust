@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use super::state::WaveGlobals;
 use crate::breakfile::{BreakScript, MODE_PARAMS, MULTIPLIERS};
-use crate::wave::{BeachWave, Wave};
+use crate::beachdata::Beach as BeachRow;
+use crate::wave::{BeachWave, Wave, DEFAULT_WAVE};
 use crate::{Error, Result};
 
 // ---------------------------------------------------------------------------
@@ -380,10 +381,11 @@ impl WaveSetup {
             let own = !stem.is_empty() && want.starts_with(&stem);
             (!own, p.components().count(), p.clone())
         });
-        let mut beach_text: Option<Vec<u8>> = None;
-        // The level's `.BEACH` may carry a space (`TEA EVE.BEACH`).
+        // Every level file seen, by upper-case base name: which one is this
+        // level's needs the level table, which may come from a later stash.
+        let mut beach_files: Vec<(String, Vec<u8>)> = Vec::new();
         let mut wavedata_text: Option<Vec<u8>> = None;
-        let mut beachdata_text: Option<Vec<u8>> = None;
+        let mut beach_table: Option<Vec<BeachRow>> = None;
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         for path in &stashes {
             let Ok(bytes) = std::fs::read(path) else {
@@ -401,34 +403,52 @@ impl WaveSetup {
                     .unwrap_or(&upper)
                     .to_string();
                 let keep = base.ends_with(".WAVE") || base.ends_with(".BREAK");
-                if base.replace(' ', "") == format!("{want}.BEACH") && beach_text.is_none() {
-                    beach_text = stash.payload(e).ok().map(<[u8]>::to_vec);
+                if base.ends_with(LEVEL_EXT) {
+                    if let Ok(p) = stash.payload(e) {
+                        beach_files.push((base, p.to_vec()));
+                    }
                 } else if base == "WAVEDATA.DAT" && wavedata_text.is_none() {
                     wavedata_text = stash.payload(e).ok().map(<[u8]>::to_vec);
-                } else if base == "BEACHDATA.DAT" && beachdata_text.is_none() {
-                    beachdata_text = stash.payload(e).ok().map(<[u8]>::to_vec);
+                } else if base == "BEACHDATA.DAT" && beach_table.is_none() {
+                    beach_table = stash
+                        .payload(e)
+                        .ok()
+                        .and_then(|t| crate::beachdata::parse(t).ok());
                 } else if keep {
                     if let Ok(p) = stash.payload(e) {
                         files.push((base, p.to_vec()));
                     }
                 }
             }
-            if beach_text.is_some() && wavedata_text.is_some() && beachdata_text.is_some() {
+            if wavedata_text.is_some()
+                && beach_table.is_some()
+                && pick_beach_file(&beach_files, beach_table.as_deref(), &want).is_some()
+            {
                 break;
             }
         }
-        let beach_text = beach_text.ok_or_else(|| Error::Grammar {
-            detail: format!("no {want}.BEACH under {}", game_dir.display()),
-        })?;
+        let beach_row = beach_table
+            .as_deref()
+            .and_then(|rows| find_beach_row(rows, beach))
+            .cloned();
+        let beach_text = pick_beach_file(&beach_files, beach_table.as_deref(), &want)
+            .ok_or_else(|| Error::Grammar {
+                detail: format!("no {want}{LEVEL_EXT} under {}", game_dir.display()),
+            })?;
         let wavedata_text = wavedata_text.ok_or_else(|| Error::Grammar {
             detail: format!("no WAVEDATA.DAT under {}", game_dir.display()),
         })?;
-        let rows = crate::wave::parse_beach(&beach_text)?;
+        let mut rows = crate::wave::parse_beach(beach_text)?;
+        // FUN_005bb0f0: a level file with no `wave` line (one shipped level
+        // has them all commented out) registers one default wave instead.
+        if rows.is_empty() {
+            rows.push(default_beach_wave());
+        }
         let row = rows
             .get(wave_slot as usize)
             .cloned()
             .ok_or_else(|| Error::Grammar {
-                detail: format!("{want}.BEACH has no wave row {wave_slot}"),
+                detail: format!("{want}{LEVEL_EXT} has no wave row {wave_slot}"),
             })?;
         let find = |name: &str| {
             let n = name.to_ascii_uppercase();
@@ -437,9 +457,6 @@ impl WaveSetup {
                 .find(|(b, _)| *b == n)
                 .map(|(_, p)| p.as_slice())
         };
-        let beach_row = beachdata_text
-            .and_then(|t| crate::beachdata::parse(&t).ok())
-            .and_then(|rows| crate::beachdata::find(&rows, &want).cloned());
         // FUN_005bb1e0: the row's grid, else the level name's (BEACHDATA
         // column 1), else no wave.
         let level_name = beach_row.as_ref().map_or("", |b| b.level_name());
@@ -452,9 +469,15 @@ impl WaveSetup {
         let grid = Wave::parse(find(&wave_file).expect("resolved"))?;
         let breaks = find(&format!("{}.BREAK", row.brk)).and_then(|b| BreakScript::parse(b).ok());
         let table = crate::wavedata::parse(&wavedata_text)?;
-        let rec = crate::wavedata::find(&table, &row.wavedata).ok_or_else(|| Error::Grammar {
-            detail: format!("no WAVEDATA record {}", row.wavedata),
-        })?;
+        // FUN_005bdbc0: the row's name, else BEACHDATA column 0 (its retry
+        // with `0x6e9840 + 0x214 * level`), else record 0.
+        let by_name = |n: &str| crate::wavedata::find(&table, n);
+        let rec = by_name(&row.wavedata)
+            .or_else(|| by_name(beach_row.as_ref()?.id()))
+            .or_else(|| table.first())
+            .ok_or_else(|| Error::Grammar {
+                detail: format!("no WAVEDATA record {}", row.wavedata),
+            })?;
         let f = |s: usize| rec.float(s).unwrap_or(0.0);
         let osc = [f(10), f(11), f(12), f(13)];
         let speeds = [f(6), f(7), f(8), f(9)];
@@ -634,6 +657,64 @@ impl WaveSetup {
         } else {
             m
         }
+    }
+}
+
+/// The level-table row a caller's beach name means: column 0 (the id), else
+/// column 1 (the level name, which may carry a space or a hyphen), compared
+/// upper case with spaces and hyphens dropped.
+fn find_beach_row<'a>(rows: &'a [BeachRow], beach: &str) -> Option<&'a BeachRow> {
+    let key = |s: &str| {
+        s.chars()
+            .filter(|c| *c != ' ' && *c != '-')
+            .collect::<String>()
+            .to_ascii_uppercase()
+    };
+    let want = key(beach);
+    rows.iter()
+        .find(|b| key(b.id()) == want)
+        .or_else(|| rows.iter().find(|b| key(b.level_name()) == want))
+}
+
+/// The level file's extension, upper case as stash names compare.
+const LEVEL_EXT: &str = ".BEACH";
+
+/// This level's file among `files` (upper-case base names). The engine opens
+/// `<name>` + [`LEVEL_EXT`] (`FUN_004aa730`, `0x4aa7d3`), the name being
+/// level-table column 1 in free play (`FUN_0050e050` copies `FUN_0050df30()`
+/// to `0x6edf28`), so a hyphen or space in the level name is in the file
+/// name too. Career mode takes the name from its own table (`0x668388`),
+/// not modelled. A name with no level-table row (a second wave file of a
+/// level) falls back to `<want>` + [`LEVEL_EXT`] with spaces dropped.
+fn pick_beach_file<'a>(
+    files: &'a [(String, Vec<u8>)],
+    table: Option<&[BeachRow]>,
+    want: &str,
+) -> Option<&'a [u8]> {
+    let by_level = table
+        .and_then(|rows| find_beach_row(rows, want))
+        .map(|b| format!("{}{LEVEL_EXT}", b.level_name().to_ascii_uppercase()))
+        .and_then(|name| files.iter().find(|(b, _)| *b == name));
+    let wanted = format!("{want}{LEVEL_EXT}");
+    by_level
+        .or_else(|| files.iter().find(|(b, _)| b.replace(' ', "") == wanted))
+        .map(|(_, p)| p.as_slice())
+}
+
+/// The wave `FUN_005bb0f0` registers for a level file with no `wave` line,
+/// `FUN_005bda70('B', "default", "default", "default", 1.0, 60.0)`: grid,
+/// break and wavedata all `default`, scale 1, life 60 (`0x42700000`).
+/// `FUN_005c2830` is not called for it, so column 6 stays 0 here.
+fn default_beach_wave() -> BeachWave {
+    BeachWave {
+        score: "B".to_string(),
+        wave: DEFAULT_WAVE.to_string(),
+        brk: DEFAULT_WAVE.to_string(),
+        wavedata: DEFAULT_WAVE.to_string(),
+        scale: 1.0,
+        duration: 0.0,
+        life: 60.0,
+        rest: Vec::new(),
     }
 }
 
