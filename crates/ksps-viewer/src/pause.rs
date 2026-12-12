@@ -23,7 +23,7 @@ impl Plugin for PausePlugin {
 
 /// Marks the "PAUSED" line.
 #[derive(Component)]
-struct PauseBanner;
+pub(crate) struct PauseBanner;
 
 /// Flip the virtual clock between running and paused; returns whether it is
 /// now paused.

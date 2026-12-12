@@ -16,6 +16,7 @@
 //! `KSPS_DATA` overrides where `Game/Data` is found.
 
 mod anim;
+mod beach_switch;
 mod board_anim;
 mod chase_cam;
 mod demo;
@@ -1603,7 +1604,10 @@ fn main() -> AppExit {
         .add_plugins(mirror::MirrorPlugin)
         .add_plugins(look::LookPlugin)
         .add_plugins(pause::PausePlugin)
-        .add_systems(Startup, load_mesh)
+        // The beach switch reads `Request` and the data root; it marks what
+        // `load_mesh` spawns so a beach can be taken away again.
+        .add_plugins(beach_switch::BeachSwitchPlugin)
+        .add_systems(Startup, beach_switch::first_load)
         .add_systems(Update, capture_frames)
         .add_systems(
             Update,
@@ -1932,6 +1936,25 @@ pub fn section_mesh(
     mesh: &xbmesh::Mesh,
     section: &xbmesh::Section,
 ) -> Option<Mesh> {
+    // A beach prepared off the main thread answers from its record
+    // (`beach_switch::prepare`).
+    if !beach_switch::prepare::active() {
+        return section_mesh_built(file, mesh, section);
+    }
+    let key = beach_switch::prepare::mesh_key(mesh, section);
+    if let Some(m) = beach_switch::prepare::replayed_mesh(&key) {
+        return Some(m);
+    }
+    let built = section_mesh_built(file, mesh, section)?;
+    beach_switch::prepare::record_mesh(&key, &built);
+    Some(built)
+}
+
+fn section_mesh_built(
+    file: &xbmesh::MeshFile,
+    mesh: &xbmesh::Mesh,
+    section: &xbmesh::Section,
+) -> Option<Mesh> {
     let geom = file.geometry(section)?;
     let triangles = file.triangles(section).ok()?;
     if triangles.is_empty() {
@@ -2031,8 +2054,9 @@ fn load_mesh(
     mut view: ResMut<View>,
     assets: Res<AssetServer>,
     request: Res<Request>,
+    provided: Option<ResMut<beach_switch::prepare::ProvidedIndex>>,
 ) {
-    let bytes = match std::fs::read(&request.stash) {
+    let bytes = match beach_switch::prepare::memo_take("stash", || std::fs::read(&request.stash)) {
         Ok(b) => b,
         Err(err) => {
             error!("{}: {err}", request.stash.display());
@@ -2049,7 +2073,10 @@ fn load_mesh(
 
     // A texture is usually not in the stash that references it, so index every
     // stash. Only headers and indexes are read, so this is cheap.
-    let mut index = textures::TextureIndex::build(&data_root(), &request.stash);
+    // A beach prepared off the main thread brings its own index.
+    let mut index = provided
+        .and_then(|mut p| p.0.take())
+        .unwrap_or_else(|| textures::TextureIndex::build(&data_root(), &request.stash));
     info!(
         "indexed {} texture assets across the data directory",
         index.len()
@@ -2223,14 +2250,18 @@ fn load_mesh(
                     );
                     spawn_timeline_overlay(&mut commands, &timeline);
                     commands.insert_resource(timeline);
-                    commands.insert_resource(load_oscillators(
-                        &data_root(),
-                        loaded.wave.as_ref().map_or("", |w| w.wavedata.as_str()),
-                    ));
+                    commands.insert_resource(beach_switch::prepare::memo_take("oscillators", || {
+                        load_oscillators(
+                            &data_root(),
+                            loaded.wave.as_ref().map_or("", |w| w.wavedata.as_str()),
+                        )
+                    }));
                     // A shipped demo for this beach, if there is one. It is
                     // the only ride in the project that is not invented.
                     let beach = loaded.wave.as_ref().map_or("", |w| w.beach.as_str());
-                    if let Some(d) = demo::load_for(&data_root(), beach) {
+                    if let Some(d) =
+                        beach_switch::prepare::memo_take("demo", || demo::load_for(&data_root(), beach))
+                    {
                         recorded_surfer = Some(d.replay.surfer as usize);
                         commands.insert_resource(d);
                     }
@@ -3378,6 +3409,23 @@ fn beach_breaks_right(root: &Path, stash_path: &str) -> bool {
 }
 
 fn find_beachdata(root: &Path) -> Option<Vec<ksps_formats::beachdata::Beach>> {
+    // Read once per data root: the search reads whole stashes until it finds
+    // the table, and a beach load asks for it a dozen times.
+    type Table = Option<Vec<ksps_formats::beachdata::Beach>>;
+    static FOUND: std::sync::Mutex<Vec<(PathBuf, Table)>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(found) = FOUND.lock()
+        && let Some((_, t)) = found.iter().find(|(r, _)| r == root)
+    {
+        return t.clone();
+    }
+    let t = find_beachdata_uncached(root);
+    if let Ok(mut found) = FOUND.lock() {
+        found.push((root.to_path_buf(), t.clone()));
+    }
+    t
+}
+
+fn find_beachdata_uncached(root: &Path) -> Option<Vec<ksps_formats::beachdata::Beach>> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {

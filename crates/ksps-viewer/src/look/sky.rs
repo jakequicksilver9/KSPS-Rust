@@ -147,8 +147,13 @@ fn fix_sky(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     index: Option<ResMut<crate::AssetIndex>>,
+    beach_gen: Option<Res<crate::beach_switch::BeachGen>>,
 ) {
     use ksps_formats::xbmesh::material_flags as mf;
+    // A new beach counts its pieces from zero.
+    if beach_gen.is_some_and(|g| g.is_changed()) {
+        seen.clear();
+    }
     let mut index = index;
     for (entity, piece, handle, info) in &pieces {
         let (kind, mesh) = piece.0.split_once(' ').unwrap_or((&piece.0, ""));
@@ -248,7 +253,14 @@ fn scroll_clouds(
 
 /// Load the beach's `CUBEENV.DDS` once the asset index exists, for the water
 /// reflection (`water::set_cube_env`).
-fn load_cube_env(index: Option<ResMut<crate::AssetIndex>>, mut done: Local<bool>) {
+fn load_cube_env(
+    index: Option<ResMut<crate::AssetIndex>>,
+    beach_gen: Option<Res<crate::beach_switch::BeachGen>>,
+    mut done: Local<bool>,
+) {
+    if beach_gen.is_some_and(|g| g.is_changed()) {
+        *done = false;
+    }
     if *done {
         return;
     }

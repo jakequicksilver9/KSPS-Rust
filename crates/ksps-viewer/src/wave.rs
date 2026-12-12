@@ -1432,24 +1432,27 @@ pub fn spawn_warped(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Option<Handle<Mesh>> {
-    let surface = Surface::build(grid, scale)?;
-    let mesh = warped_mesh(
-        grid,
-        &surface,
-        None,
-        WavePhase::STANDING,
-        None,
-        (1.0, 0.0),
-        scale,
-        Vec2::ZERO,
-    );
+    // The palette first: the mesh's vertex colours read it.
+    crate::look::water::set_beach(label);
+    let mesh = crate::beach_switch::prepare::memo(&format!("warped/{label}/{scale}"), || {
+        let surface = Surface::build(grid, scale)?;
+        Some(warped_mesh(
+            grid,
+            &surface,
+            None,
+            WavePhase::STANDING,
+            None,
+            (1.0, 0.0),
+            scale,
+            Vec2::ZERO,
+        ))
+    })?;
     let handle = meshes.add(mesh);
 
     // The water. White, so the per-vertex colour carries the whole thing: a
     // dark base multiplied by vertex colour swallowed the foam entirely,
     // which is why the water once looked uniform. `wtcnormal` is what gives
     // it a surface rather than a shade.
-    crate::look::water::set_beach(label);
     let water_material = materials.add(crate::look::water::material(water.normal.first().cloned()));
     commands.spawn((
         Mesh3d(handle.clone()),

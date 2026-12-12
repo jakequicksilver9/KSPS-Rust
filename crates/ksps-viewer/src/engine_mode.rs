@@ -294,6 +294,22 @@ pub fn pin_wave_view(mut view: ResMut<View>) {
     }
 }
 
+/// Put a new beach's session in place of the old one (the pause menu's beach
+/// switch): the session, and the per-session bookkeeping back to its start.
+pub fn replace_engine(world: &mut World, mut engine: Engine) {
+    for line in std::mem::take(&mut engine.said) {
+        // The control table was printed at start-up; once is enough.
+        if !line.starts_with("controls") && line.lines().count() < 3 {
+            info!("{line}");
+        }
+    }
+    world.insert_non_send(engine);
+    world.insert_resource(Live::default());
+    world.insert_resource(ClipView::default());
+    world.insert_resource(crate::board_anim::BoardPose::default());
+    world.insert_resource(crate::board_anim::BoardClips::default());
+}
+
 fn say(mut engine: NonSendMut<Engine>) {
     for line in std::mem::take(&mut engine.said) {
         info!("{line}");

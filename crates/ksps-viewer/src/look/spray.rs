@@ -143,16 +143,26 @@ fn empty_mesh() -> Mesh {
 }
 
 /// Build the three meshes and materials once the stash index exists.
+/// Drop the spray's state, so the next beach builds its own (the pause
+/// menu's beach switch; the entities are the switch's to despawn).
+pub fn forget(world: &mut World) {
+    world.remove_resource::<SprayState>();
+}
+
 fn load(
     old: Query<Entity, With<crate::spray::SpraySheet>>,
     index: Option<ResMut<crate::AssetIndex>>,
     state: Option<Res<SprayState>>,
+    beach_gen: Option<Res<crate::beach_switch::BeachGen>>,
     mut done: Local<bool>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    if beach_gen.is_some_and(|g| g.is_changed()) {
+        *done = false;
+    }
     if *done || state.is_some() {
         return;
     }
@@ -190,6 +200,7 @@ fn load(
             Visibility::Inherited,
             bevy::camera::visibility::NoFrustumCulling,
             Name::new("spray"),
+            crate::beach_switch::BeachOwned,
         ));
     };
     let (mut sheet, mut bursts, mut wake) = (Handle::default(), Handle::default(), Handle::default());

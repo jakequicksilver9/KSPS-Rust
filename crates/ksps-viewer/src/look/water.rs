@@ -154,9 +154,21 @@ pub fn beach_key() -> String {
 
 static BEACH: std::sync::RwLock<Option<WaterPalette>> = std::sync::RwLock::new(None);
 
+thread_local! {
+    /// The palette of a beach being prepared on this thread
+    /// (`beach_switch::prepare`), kept apart from the one on screen.
+    static PREPARING: std::cell::Cell<Option<WaterPalette>> = const { std::cell::Cell::new(None) };
+}
+
 /// Select the palette for the level being spawned. The mesh builder is not a
 /// system, so it reads the choice from here.
 pub fn set_beach(label: &str) {
+    // A beach being prepared off the main thread must not repaint the one
+    // on screen.
+    if crate::beach_switch::prepare::recording() {
+        PREPARING.with(|p| p.set(Some(palette_for(label))));
+        return;
+    }
     if let Ok(mut g) = LABEL.write() {
         *g = label.to_string();
     }
@@ -166,6 +178,11 @@ pub fn set_beach(label: &str) {
 }
 
 fn current() -> WaterPalette {
+    if crate::beach_switch::prepare::recording()
+        && let Some(p) = PREPARING.with(std::cell::Cell::get)
+    {
+        return p;
+    }
     BEACH
         .read()
         .ok()

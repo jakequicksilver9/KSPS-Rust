@@ -85,6 +85,11 @@ impl TextureIndex {
         self.by_key.len()
     }
 
+    /// Bytes of payloads read and kept so far.
+    pub fn cached_bytes(&self) -> usize {
+        self.cache.values().map(Vec::len).sum()
+    }
+
     fn read(&mut self, key: &str) -> Option<&[u8]> {
         if !self.cache.contains_key(key) {
             let location = self.by_key.get(key)?.clone();
@@ -324,6 +329,20 @@ pub fn uses_alpha(bytes: &[u8]) -> bool {
 /// `is_srgb` is true because these are base-colour maps: the game authored them
 /// in gamma space, so telling the GPU otherwise washes the scene out.
 pub fn decode(bytes: &[u8], label: &str) -> Option<Image> {
+    // A beach prepared off the main thread answers from its record
+    // (`beach_switch::prepare`).
+    if !crate::beach_switch::prepare::active() {
+        return decode_bytes(bytes, label);
+    }
+    if let Some(image) = crate::beach_switch::prepare::replayed_image(label) {
+        return Some(image);
+    }
+    let image = decode_bytes(bytes, label)?;
+    crate::beach_switch::prepare::record_image(label, &image);
+    Some(image)
+}
+
+fn decode_bytes(bytes: &[u8], label: &str) -> Option<Image> {
     let ext = Path::new(label)
         .extension()
         .and_then(|e| e.to_str())

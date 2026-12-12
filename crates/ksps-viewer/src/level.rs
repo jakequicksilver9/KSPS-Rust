@@ -783,7 +783,9 @@ water.foam.len()
     );
     if let Some(mesh) =
         crate::wave::spawn_warped(&grid, row.scale, &label, water, commands, meshes, materials)
-        && let Some(surface) = ksps_formats::wavemode::Surface::build(&grid, row.scale)
+        && let Some(surface) = crate::beach_switch::prepare::memo(&format!("surface/{wanted}/{}", row.scale), || {
+            ksps_formats::wavemode::Surface::build(&grid, row.scale)
+        })
     {
         info!(
             "warped surface: {} columns, each sampling the profile at its own              breaking-line value (FUN_005c0030 does this at 11)",
