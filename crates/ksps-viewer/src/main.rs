@@ -1609,6 +1609,7 @@ fn main() -> AppExit {
             Update,
             (
                 input,
+                engine_mode::pin_wave_view.run_if(engine_mode::engine_model),
                 orbit,
                 isolate,
                 wave_view,

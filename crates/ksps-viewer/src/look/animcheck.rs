@@ -54,6 +54,17 @@ fn check(
     let inv_node = bt.to_matrix().inverse();
     // The old frame: the body origin and the same orientation family, i.e.
     // the node's frame less the node offset and the lean.
+    {
+        static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let st = r.state as u32;
+        if LAST.swap(st, std::sync::atomic::Ordering::Relaxed) != st {
+            let zone = r.raw_player.get(0xdb4..0xdb8).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            eprintln!(
+                "STATE f={} state={:#04x} mode={} zone={:#x} body=({:.1},{:.1},{:.1}) vel=({:.1},{:.1},{:.1})",
+                *frame, r.state, mode, zone, r.body_pos[0], r.body_pos[1], r.body_pos[2], r.velocity[0], r.velocity[1], r.velocity[2]
+            );
+        }
+    }
     let c2 = r.raw_player.get(0x216..0x218).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
     if *frame % 20 == 1 {
         eprintln!("CLIP2 f={} state={:#04x} clip={} clip2={:#x} name={:?}", *frame, r.state, rig.clip_name, c2, e.clip_name(c2));

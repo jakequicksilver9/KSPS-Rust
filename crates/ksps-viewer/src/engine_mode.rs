@@ -274,6 +274,21 @@ pub fn install(app: &mut App, engine: Engine) {
     }
 }
 
+/// The `W` key cycles the wave's debug views (the authored grid in the
+/// break-mode tint, the region ids, the engine's surface). In engine mode that
+/// showed a flat, untextured green ribbon across the water and took the board
+/// away (the board is drawn on the breaking-wave view only). Play stays on the
+/// game's own wave; `KSPS_DEBUG_VIEWS=1` keeps the cycle.
+pub fn pin_wave_view(mut view: ResMut<View>) {
+    if std::env::var_os("KSPS_DEBUG_VIEWS").is_some() {
+        return;
+    }
+    if view.wave_surface != 3 || view.wave_regions {
+        view.wave_surface = 3;
+        view.wave_regions = false;
+    }
+}
+
 fn say(mut engine: NonSendMut<Engine>) {
     for line in std::mem::take(&mut engine.said) {
         info!("{line}");
