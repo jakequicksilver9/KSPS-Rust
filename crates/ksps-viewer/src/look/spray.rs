@@ -75,6 +75,10 @@ const FLAT_SPEED_SQ: f32 = 12.0;
 /// Half the board's width: where the rail points sit off the board's centre.
 const RAIL_HALF: f32 = 0.26; // TUNED: the board mesh is 0.52 wide.
 /// Type-4 burst particles: count per emission, sizes, life.
+/// OWNER: the spray rises 20% lower than the engine's (2026-12-12). The rise
+/// goes with the square of the upward speed, so that speed is scaled by
+/// sqrt(0.8).
+const HEIGHT_SCALE: f32 = 0.894_427_2;
 const BURST_COUNT: usize = 15;
 const BURST_SIZE: (f32, f32) = (0.1, 0.2);
 const BURST_LIFE: f32 = 0.5;
@@ -353,16 +357,17 @@ fn drive(
                     // When both rails are over the floor only the stronger sprays.
                     let st = if st > STRENGTH_MIN && other > STRENGTH_MIN && st < other { STRENGTH_MIN } else { st };
                     let side = lateral * sign;
+                    let raw = (side + Vec3::Y) * st;
                     let entry = Entry {
                         base: pos + side * RAIL_HALF,
-                        vel: (side + Vec3::Y) * st,
+                        vel: Vec3::new(raw.x, raw.y * HEIGHT_SCALE, raw.z),
                         age: 0.0,
                     };
                     s.rings[k].push_front(entry);
                     if s.rings[k].len() > RING {
                         s.rings[k].pop_back();
                     }
-                    if entry.vel.length_squared() > FLAT_SPEED_SQ {
+                    if raw.length_squared() > FLAT_SPEED_SQ {
                         for _ in 0..BURST_COUNT {
                             let (r, q) = (s.rand(), s.rand());
                             let t = LIFE * (0.2 + 0.8 * r);
@@ -421,7 +426,7 @@ fn drive(
             }
             prev = Some(e.base);
             let m = (i as f32 / RING as f32).max(e.age / LIFE).min(1.0);
-            let flat = e.vel.length_squared() <= FLAT_SPEED_SQ;
+            let flat = Vec3::new(e.vel.x, e.vel.y / HEIGHT_SCALE, e.vel.z).length_squared() <= FLAT_SPEED_SQ;
             let alpha = 1.0 - 0.25 * (e.age / LIFE).min(1.0);
             for b in 0..4 {
                 let t = b as f32 * e.age / 3.0;
