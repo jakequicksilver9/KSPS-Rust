@@ -405,10 +405,17 @@ and its clock-stall J taps then confirm it and walk the boat menus. Unpause
   right 240/240, no None, no wrong row; the steady read agreed on every row. The menu drops
   taps: one Down of five and one closing Escape were lost; Escape is also dropped in a
   wipe-out (the menu did not open). Re-read after every tap.
-- The pause menu's BEACH SELECT map scrolls to the cursor: from BELLS NIGHT land fills the
-  right-hand side, so `screen()`'s ocean test read "menu" and `--beach` gave "beach map did
-  not appear". `screen()` now also says "beach" when the green ring sits on a MAP_SPOTS spot
-  (test_drive_real ScreenTest, Windows Python: wincap needs Windows).
+- The pause menu's BEACH SELECT map scrolls to the cursor (from BELLS NIGHT, Australia sits
+  at the right-hand side). `--beach` from the pause menu gave "beach map did not appear
+  after BEACH SELECT" once. **Cause not confirmed.** The first reading was that land filled
+  the strip `screen()`'s ocean test reads, so it said "menu"; but the grab saved then
+  (captures/live/pausecheck/after_bs.png) passes that ocean test (strip mean 44, 78, 91),
+  so that grab does not show it. A frame caught while the map was still scrolling is one
+  guess; nothing recorded settles it. `screen()` now also says "beach" when the green ring
+  sits on a MAP_SPOTS spot. test_drive_real ScreenTest reaches that fallback only in its
+  two land-sided tests (after_bs.png with the strip painted land-coloured: "beach" with the
+  ring, "menu" without); the maps as saved never get there. Windows Python: wincap needs
+  Windows.
 - **J on TEAHUPOO in the pause-menu map hung the game** (from BELLS NIGHT, 2026-12-10 ~22:40):
   map frozen on screen, G_FRAME 0xb7cf88 stuck, main thread 100 % CPU in FUN_00603380 /
   FUN_00604fc0, keys ignored for > 10 min; only a restart helped. Whether one J or the
@@ -418,15 +425,21 @@ and its clock-stall J taps then confirm it and walk the boat menus. Unpause
   CAREER, one Left, FREESURF, J (as designed).
 - Surfer select (FREESURF): Left/Right switch; from KELLY SLATER, Right -> LISA ANDERSEN ->
   TOM CARROLL. `--to-freesurf --stop-at-surfer` stops there; `--surfer-keys "Right Right"`
-  taps before J. The surfer table (0x66a4c4 + 0x28c i, name at +0, stance byte +0x94, read
+  taps before J (only Left and Right are taken; J or any other key is refused before
+  anything is sent). The surfer table (0x66a4c4 + 0x28c i, name at +0, stance byte +0x94, read
   live) has stance 1 for KalaniRobb (2), NathanFletcher (5), RobMachado (6), TomCarrol (7),
   Pastrana (10), TonyHawk (12), SURFREAK (13). Tom Carroll ridden: P+0x1598 = 7, P+0x1dc = 1.
-- Break type P+0x478 (byte) read 0 at BELLS NIGHT and SEBASTIAN.
+- Break type P+0x478 (byte) read 0 at BELLS NIGHT, SEBASTIAN, INDOOR and TRESTLES, each
+  with 0x90e3d4 = 0 (no break running). Seen once: right after a load TRESTLES read 0x5468
+  there, then 0 (not explained; a wider read than the byte, by its size).
   It is only meaningful while a break runs (0x90e3d4 != 0); the keyframe table (0x10c-byte
   entries from 0x90d85c, u32 type at +0) gives the types at once: SEBASTIAN 0,0,0; TRESTLES
   4,0,0; INDOOR empty (captures/live/breaktype/README.md).
-- `live/rtb.py`: pause menu -> RETURN TO BOAT -> YES with every row read; 4/4 ran clean
-  (boat on FREESURF ~10 s later). With `--to-freesurf --beach NAME` after it, this is the
+- `live/rtb.py`: pause menu -> RETURN TO BOAT -> YES. The pause row is read before and
+  after every Up and before the first J; the YES/NO dialog has no reader, so Up (YES) and
+  the last J go unread and only the boat's FREESURF panel says they took. 4/4 ran clean
+  (boat on FREESURF ~10 s later) in that form. Added since, not yet run against the game:
+  after the first J the pause rows must read gone, else it stops with no further key. With `--to-freesurf --beach NAME` after it, this is the
   way to change beach now. Surfer select opens on KELLY SLATER again after a boat return
   (`--surfer-keys "Left Left"` from there gave ROB MACHADO, index 6).
 - Goofy wipe-outs: captures/live/wipe-goofy/sebastian (Tom Carroll, 6000 records, 7 wipe-outs).

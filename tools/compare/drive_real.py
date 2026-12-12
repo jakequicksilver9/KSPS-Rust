@@ -369,8 +369,9 @@ def main():
                     help="--to-freesurf: tap Right on the beach map until NAME is highlighted "
                          "(map names, see MAP_SPOTS; e.g. Sebastian, Bells, Trestles, 'Wave House')")
     ap.add_argument("--surfer-keys", default="",
-                    help="--to-freesurf: keys to tap on surfer select before J (Left/Right "
-                         "switch surfer; the session's P+0x1598 says which was ridden)")
+                    help="--to-freesurf: Left/Right taps on surfer select before the driver's "
+                         "own J (they switch surfer; the session's P+0x1598 says which was "
+                         "ridden). J or any other key here is refused")
     ap.add_argument("--stop-at-surfer", action="store_true",
                     help="--to-freesurf: stop on surfer select (run again to go on from there)")
     ap.add_argument("--snapdir", default=None, help="save a frame after each step")
@@ -388,6 +389,10 @@ def main():
     ap.add_argument("--left-sign", type=float, default=1.0,
                     help="ride: +1 if Left raises yaw (measured), -1 to flip")
     a = ap.parse_args()
+    try:
+        surfer_keys(a.surfer_keys)
+    except ValueError as e:
+        ap.error(str(e))
     import lease
     lease.guard("drive_real")
 
@@ -746,6 +751,19 @@ def screen_rgb(rgb, w, h):
     return "beach" if ring_spot_rgb(rgb, w, h) is not None else "menu"
 
 
+def surfer_keys(text):
+    """The --surfer-keys taps as a list. Only Left and Right are taken: the driver
+    presses J itself once the taps are done, and a J (or Return, or any other key)
+    among them would confirm a surfer or leave the screen unread. ValueError names
+    the key refused."""
+    keys = text.split()
+    for k in keys:
+        if k.lower() not in ("left", "right"):
+            raise ValueError("--surfer-keys takes only Left and Right, not %r "
+                             "(the driver presses J itself after the taps)" % k)
+    return keys
+
+
 def to_freesurf(disp, a):
     """Title screen, attract demo, or any screen up to board select -> a
     free-surf (infinite time) session at the highlighted beach.
@@ -855,7 +873,7 @@ def to_freesurf(disp, a):
         say("surfer select: stopping here (--stop-at-surfer)")
         return None
     if where == "surfer":
-        for k in getattr(a, "surfer_keys", "").split():
+        for k in surfer_keys(getattr(a, "surfer_keys", "")):
             say("surfer select: %s" % k)
             inj.tap(k, hold)
             time.sleep(1.5)

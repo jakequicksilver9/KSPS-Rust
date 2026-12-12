@@ -157,12 +157,9 @@ class BoatMenuTest(unittest.TestCase):
             self.assertIsNone(drive_real.boat_menu_rgb(*load(rel)), rel)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-# Beach maps: the boat's, and the pause menu's BEACH SELECT map (it scrolls to the
-# cursor; on BELLS NIGHT land fills the right-hand side the ocean test reads).
+# Beach maps: the boat's, and the pause menu's BEACH SELECT map from BELLS NIGHT.
+# Both pass the ocean test as saved; the ring fallback is reached only by the
+# land-sided tests below.
 MAPS = [
     "compare/live/l0-unlock/54_bs.png",
     "live/pausecheck/after_bs.png",
@@ -183,3 +180,60 @@ class ScreenTest(unittest.TestCase):
             if rel in MAPS:
                 continue
             self.assertNotEqual(drive_real.screen_rgb(*load(rel)), "beach", rel)
+
+    def land_sided(self, keep_ring):
+        """after_bs.png with the strip the ocean test reads (x 560..620, y 40..360)
+        painted land-coloured; the ring's green pixels are kept or painted too."""
+        rgb, w, h = load("live/pausecheck/after_bs.png")
+        out = bytearray(rgb)
+        land = bytes((107, 101, 61))        # Australia in this grab, at (540, 290)
+        for y in range(0, 400):
+            for x in range(0, 640):
+                o = (y * w + x) * 3
+                r, g, b = out[o:o + 3]
+                ring = g > 180 and r < 120 and b < 120
+                strip = 560 <= x < 620 and 40 <= y < 360
+                if (ring and not keep_ring) or (strip and not ring):
+                    out[o:o + 3] = land
+        return bytes(out), w, h
+
+    def test_land_sided_map_is_read_by_its_ring(self):
+        """The ring fallback: with land where the ocean test looks, the ring alone
+        says 'beach' (the grab as saved passes the ocean test and never gets there)."""
+        rgb, w, h = self.land_sided(keep_ring=True)
+        self.assertEqual(drive_real.ring_spot_rgb(rgb, w, h), 5)     # BELLS / BELLS NIGHT
+        self.assertEqual(drive_real.screen_rgb(rgb, w, h), "beach")
+        self.assertEqual(drive_real.screen(FakeDisplay(rgb, w, h)), "beach")
+
+    def test_land_sided_map_without_a_ring_is_a_menu(self):
+        rgb, w, h = self.land_sided(keep_ring=False)
+        self.assertIsNone(drive_real.ring_spot_rgb(rgb, w, h))
+        self.assertEqual(drive_real.screen_rgb(rgb, w, h), "menu")
+        self.assertEqual(drive_real.screen(FakeDisplay(rgb, w, h)), "menu")
+
+
+class FakeDisplay:
+    """Stands in for drive_real.Display: one fixed frame."""
+    def __init__(self, rgb, w, h):
+        self.frame = (rgb, w, h)
+
+    def find(self, name):
+        return name
+
+    def grab_rgb(self, win):
+        return self.frame
+
+
+class SurferKeysTest(unittest.TestCase):
+    def test_moves_are_accepted(self):
+        self.assertEqual(drive_real.surfer_keys("Right  Left right"), ["Right", "Left", "right"])
+        self.assertEqual(drive_real.surfer_keys(""), [])
+
+    def test_confirm_and_other_keys_are_refused(self):
+        for bad in ("j", "J", "Right J", "Return", "Left space", "Escape", "g", "Up"):
+            with self.assertRaises(ValueError, msg=bad):
+                drive_real.surfer_keys(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

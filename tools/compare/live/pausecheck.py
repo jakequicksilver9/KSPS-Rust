@@ -4,8 +4,10 @@ python3 pausecheck.py --out DIR [--n 40 --secs 5]
 
 Opens the pause menu (Escape) if it is not open, then for rows 0..5 (Down from
 CONTINUE; J is never pressed) takes N single-grab readings over SECS seconds and
-the steady reading; saves one grab per row. Ends with Up back to CONTINUE and
-Escape (play resumes). Writes DIR/pause_rows.csv and DIR/row<k>.png.
+the steady reading; saves one grab per row. Ends with Up back to CONTINUE (re-read
+after each tap) and Escape (play resumes); if the menu cannot be read on the way
+back, no further key is sent and it is left as it is. Writes DIR/pause_rows.csv and
+DIR/row<k>.png.
 """
 import argparse, os, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -69,18 +71,24 @@ for k in range(6):
     print("row %d %-14s hit %d/%d none %d wrong %d max-none-streak %d steady %s (%.1fs)"
           % (k, d.PAUSE_ROWS[k], hit, len(got), none, wrong, m, st, time.time() - t0), flush=True)
     if st != k:
-        print("steady read disagrees; stopping here, menu left open on the row above")
+        print("steady read disagrees (wanted %d, read %s); sampling stops here" % (k, st))
         break
 open(csv, "w").write("\n".join(lines) + "\n")
 # back to CONTINUE, then close
 for _ in range(10):
     r = d.pause_row_steady(lambda: d.pause_row(disp))
-    if r == 0:
+    if r == 0 or r is None:           # unread: no blind Up
         break
     inj.tap("Up", hold)
     time.sleep(1.0)
-print("back on row", r, flush=True)
+else:
+    r = d.pause_row_steady(lambda: d.pause_row(disp))
+if r is None:
+    print("pause menu not read; no further key sent, menu left as it is", flush=True)
+elif r != 0:
+    print("still on row %d after 10 Up; no Escape sent, menu left open" % r, flush=True)
 if r == 0:
+    print("back on CONTINUE", flush=True)
     inj.tap("Escape", hold)
     time.sleep(1.5)
     print("Escape sent; pause_row now", d.pause_row(disp), flush=True)
