@@ -31,6 +31,7 @@ mod spray;
 mod surf;
 mod telemetry;
 mod textures;
+mod underwater;
 mod wave;
 mod wavefit;
 
@@ -1607,6 +1608,7 @@ fn main() -> AppExit {
         // The beach switch reads `Request` and the data root; it marks what
         // `load_mesh` spawns so a beach can be taken away again.
         .add_plugins(beach_switch::BeachSwitchPlugin)
+        .add_plugins(underwater::UnderwaterPlugin)
         .add_systems(Startup, beach_switch::first_load)
         .add_systems(Update, capture_frames)
         .add_systems(
@@ -2712,6 +2714,7 @@ fn orbit(
     mut view: ResMut<View>,
     engine: Option<NonSend<engine_mode::Engine>>,
     mut camera: Query<&mut Transform, With<Orbit>>,
+    bones: Option<Res<underwater::UnderBones>>,
 ) {
     // The right stick swings the camera, the same way dragging does.
     let controls = pad::read(&pads, &keys);
@@ -2744,10 +2747,16 @@ fn orbit(
         // session. Otherwise (the old model, a demo) it follows the board
         // with the default branch only.
         let engine = engine.filter(|_| !demo.as_ref().is_some_and(|d| d.playing));
-        let inp = match &engine {
+        let mut inp = match &engine {
             Some(e) => engine_mode::cam_inputs(e),
             None => chase_cam::CamInputs::riding(target.translation),
         };
+        // WIPEOUT_CAM_2 aims at the `BIP01 PELVIS` bone (UNDERWATER.md 2).
+        if engine.is_some()
+            && let Some(p) = bones.as_ref().and_then(|b| b.pelvis)
+        {
+            inp.pelvis = p;
+        }
         let (scale, rate) = view.cam_columns;
         let beach = chase_cam::CamBeach { right: view.cam_breaks_right, scale, rate };
         // The player's step is clamped at 0.1 s; the camera gets the same.
@@ -2758,7 +2767,9 @@ fn orbit(
             &inp,
             h,
             &beach,
-            |p| engine.as_ref().map_or(0.0, |e| engine_mode::water_height(e, p)),
+            // The camera's own water: the session's cold query at the eye,
+            // 0 off the wave (UNDERWATER.md 1.1, WIPEBODY.md 4).
+            |p| engine.as_ref().map_or(0.0, |e| underwater::query_water(e, p)),
             // The player's own free look applies on top (zero unless dragged
             // or the right stick is used).
             |t| chase_cam::eye_want(rider_at, t - rider_at, look_free),

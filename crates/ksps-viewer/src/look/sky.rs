@@ -45,7 +45,7 @@ pub struct SectionInfo {
 
 /// A material's texture scroll, in uv per second (material +0xd8/+0xdc).
 #[derive(Component)]
-struct ScrollUv(Vec2);
+pub struct ScrollUv(pub Vec2);
 
 /// The scroll rate when a dome has no material record to read it from.
 // TUNED: by eye, slow enough to read as drifting cloud.

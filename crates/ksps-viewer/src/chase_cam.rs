@@ -468,8 +468,6 @@ pub struct WipeCam {
     /// `+0x2f4..0x2fc`: the flat direction from the pelvis to the eye.
     dir: Vec3,
     spring: Spring,
-    /// The water height taken when the phase first reaches 4/5.
-    under: Option<f32>,
 }
 
 impl WipeCam {
@@ -483,7 +481,6 @@ impl WipeCam {
             low_y: eye.y,
             dir: (eye - rider).with_y(0.0).normalize_or(Vec3::NEG_Z),
             spring,
-            under: None,
         }
     }
 
@@ -495,16 +492,13 @@ impl WipeCam {
     /// (`FUN_005c25d0`). Returns (eye, look point).
     pub fn update(&mut self, pelvis: Vec3, phase: u32, water: f32, h: f32) -> (Vec3, Vec3) {
         let (target, rate) = if matches!(phase, 4 | 5) {
-            // Under water: behind the pelvis along the frozen direction,
-            // looking down at it.
-            // *Inference*: the water height is held from the first frame
-            // under water. The recorded eye's y is constant through each of
-            // the 5 recorded wipe-outs (to 1e-3) while the eye moves 10
-            // units across a moving face; read per frame at the eye, the
-            // height error was 1.0 (median).
-            let w = *self.under.get_or_insert(water);
+            // Under water (UNDERWATER.md 2, WIPEBODY.md 5): behind the pelvis
+            // along the frozen direction, y the water at the previous eye
+            // less 0.8, and never higher than before (`+0x2e0` clamps in
+            // every phase), looking at the pelvis. No FOV change.
+            self.low_y = self.low_y.min(water - WIPE_DEPTH);
             let t = pelvis + self.dir * WIPE_BACK;
-            (t.with_y(w - WIPE_DEPTH), WIPE_RATE_UNDER)
+            (t.with_y(self.low_y), WIPE_RATE_UNDER)
         } else {
             let d = (self.held - pelvis).with_y(0.0);
             let n = d.length();
@@ -697,6 +691,23 @@ mod tests {
         }
         let want = (pelvis + dir * 3.5).with_y(0.2 - 0.8);
         assert!(e.distance(want) < 1e-3, "{e} vs {want}");
+    }
+
+    /// Under water the target is the water at the previous eye less 0.8,
+    /// clamped to the lowest so far: rising water never lifts the eye.
+    #[test]
+    fn under_water_the_eye_never_rises() {
+        let rider = Vec3::new(40.0, 1.0, 5.0);
+        let mut w = WipeCam::begin(rider + Vec3::new(-4.0, 1.0, -4.0), rider);
+        let mut e = Vec3::ZERO;
+        for _ in 0..600 {
+            e = w.update(rider, 4, -1.0, 1.0 / 60.0).0;
+        }
+        assert!((e.y + 1.8).abs() < 1e-3, "{e}");
+        for _ in 0..600 {
+            e = w.update(rider, 4, 2.0, 1.0 / 60.0).0;
+        }
+        assert!((e.y + 1.8).abs() < 1e-3, "rose to {e}");
     }
 
     /// The curl branch's sign rule on a left: `W'` is not negated, so the
