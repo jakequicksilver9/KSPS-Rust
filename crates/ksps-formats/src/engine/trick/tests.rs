@@ -485,3 +485,400 @@ fn clip_after_state1_diagnostic() {
         }
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// Plan 10 T2 (TRICK.md 12): the meter gate, type 6, the second request and
+// the clip-end exit. No recording has any of them (`check_trick.py`,
+// `need-L1`: no `0x462`, no type-6 pass, no state-1 `0x1827`, no clip-end
+// exit, no flag-0x80 request), so each test is built from a recorded frame
+// of `plan6_land_seb_trick12_gdown` with the words the account's asm rule
+// reads set by hand, then stepped (or free-run in a `Session`) with no
+// oracle. L1 TODO: replace each with a free run from plan 10's L1 trial
+// starts (specials with the meter full, type 6 after `0x27`, a second
+// request in state 1, the clip-end exit in the air) once they are recorded.
+// ---------------------------------------------------------------------------
+
+use super::o;
+use crate::engine::state::Inputs;
+
+fn put32(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+fn putf(b: &mut [u8], off: usize, v: f32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+fn f32_at(b: &[u8], off: usize) -> f32 {
+    f32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+}
+fn u16_at(b: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([b[off], b[off + 1]])
+}
+
+const NEUTRAL: Inputs = Inputs { stick_x: 0.0, stick_y: 0.0, buttons: 0 };
+/// Player words of state 1 (TRICK.md 6).
+const MODE: usize = 0x34;
+const CLIP: usize = 0x210;
+const P1826: usize = 0x1826;
+const P1E8: usize = 0x1e8;
+/// The rider track in a `timers` region (`limits::Track::read`).
+const TR_TIME: usize = 8 + 0x48;
+const TR_END: usize = 8 + 0x50;
+const TR_FLAGS: usize = 8 + 0x60;
+
+/// The recording, its played row's setup and the trick table.
+struct Fixture {
+    game: PathBuf,
+    beach: String,
+    v: Vec<Frame>,
+    row: u32,
+    setup: WaveSetup,
+    table: std::sync::Arc<super::TrickTable>,
+}
+
+fn fixture() -> Option<Fixture> {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return None;
+    };
+    let (beach, v) = load("plan6_land_seb_trick12_gdown.snap")?;
+    let row = played_row(&game, &beach, &v);
+    let setup = WaveSetup::load(&game, &beach, row).expect("setup");
+    let table = super::load_table(&game).expect("the trick table");
+    Some(Fixture { game, beach, v, row, setup, table })
+}
+
+impl Fixture {
+    /// Records `k` where `ok(k)` holds for `k..k+4` consecutive, written
+    /// and demo records left out.
+    fn frames(&self, ok: impl Fn(&Frame) -> bool) -> Vec<usize> {
+        let v = &self.v;
+        (0..v.len().saturating_sub(4))
+            .filter(|&k| {
+                (k..k + 4).all(|i| {
+                    ok(&v[i])
+                        && v[i].timers.is_some()
+                        && v[i].flags & (crate::snapshot::DEMO | crate::snapshot::WRITTEN) == 0
+                        && consecutive(&v[i], &v[i + 1])
+                })
+            })
+            .collect()
+    }
+
+    /// Mid-air state-1 records with a looping trick (every recorded one).
+    fn state1(&self) -> Vec<usize> {
+        self.frames(|f| f.rider.state == 1 && f.rider.raw_player[0x454] != 0 && f.rider.raw_player[P1826] != 0)
+    }
+
+    /// One step from `a` (record `k`, changed by the test) with record
+    /// `k+1`'s inputs-free world and no oracle.
+    fn step(&self, k: usize, a: &RiderState, timers: Option<&[u8]>) -> RiderState {
+        let (f, b) = (&self.v[k], &self.v[k + 1]);
+        let world = World {
+            setup: Some(&self.setup),
+            wave: &b.wave,
+            oracle: None,
+            prev_buttons: 0,
+            prev_wave: Some(&f.wave),
+            timers,
+        };
+        step_with_timers(a, &NEUTRAL, b.h, &world).0
+    }
+
+    /// A play session from a (changed) record.
+    fn session(&self, f: &Frame) -> crate::engine::Session {
+        let mut f0 = f.clone();
+        let s = crate::engine::Session::from_frame(&self.game, &self.beach, &f0, f0.timers.clone(), 1)
+            .or_else(|e| {
+                (0..8u32)
+                    .find_map(|r| {
+                        f0.wave.raw[32..36].copy_from_slice(&r.to_le_bytes());
+                        crate::engine::Session::from_frame(&self.game, &self.beach, &f0, f0.timers.clone(), 1).ok()
+                    })
+                    .ok_or(e)
+            })
+            .expect("session");
+        s.with_table_row(self.row as usize)
+    }
+
+    fn list(&self, f: &Frame) -> Vec<super::TrickRow> {
+        let s = u32_at(&f.rider.raw_player, o::SURFER) as usize;
+        self.table.lists[s].iter().filter_map(|&i| self.table.rows.get(usize::try_from(i).ok()?).copied()).collect()
+    }
+}
+
+/// The matcher with nothing queued, no request and the ring holding only
+/// `keys`, pressed in that order just before the clock; no key down (the
+/// neutral step appends no event).
+fn press_ring(pl: &mut [u8], keys: &[u8]) {
+    for i in 0..32 {
+        pl[o::EVENTS + 8 * i] = 0;
+        pl[o::EVENTS + 8 * i + 1] = 0;
+    }
+    pl[o::KEY_STATE..o::KEY_STATE + 0x11].fill(0);
+    let clock = f32_at(pl, o::CLOCK);
+    for (i, &k) in keys.iter().enumerate() {
+        pl[o::EVENTS + 8 * i] = k;
+        pl[o::EVENTS + 8 * i + 1] = 1;
+        putf(pl, o::EVENTS + 8 * i + 4, clock - 0.004 * (keys.len() - i) as f32);
+    }
+    put32(pl, o::INDEX, keys.len() as u32);
+    for w in [o::COUNT, o::HEAD] {
+        put32(pl, w, 0);
+    }
+    for w in [o::LAST, o::REQUEST, o::CURRENT, o::EVENT_LAST] {
+        put32(pl, w, u32::MAX);
+    }
+    pl[o::PENDING] = 0;
+    pl[o::B15D8] = 0;
+    pl[o::HOLD_KEY] = 0;
+    pl[o::MATCHED] = 0;
+}
+
+/// The keys a row's presses come in (TRICK.md 2.2 step 4: a three-key
+/// row's first key is pressed last-but-two).
+fn row_presses(r: &super::TrickRow) -> Vec<u8> {
+    let [k1, k2, k3] = r.keys;
+    if k3 != 0xff { vec![k1, k2, k3] } else { vec![k1, k2] }
+}
+
+/// Each flag-0x80 row of the recorded surfer's list, its presses put in the
+/// ring of a record its type gate admits (air: a mid-air `0xb` record, with
+/// `0x462` for type 6; ground: a riding mode-2 record), one play tick with
+/// the meter's full byte `0x1574` = `full` and the session's gate `gate`:
+/// the rows requested (`0x181c` or `0x1814` = the row), and the rows tried.
+fn special_requests(fx: &Fixture, full: bool, gate: bool) -> (Vec<i32>, Vec<i32>) {
+    let air = fx.frames(|f| f.rider.state == 0xb && f.rider.raw_player[0x454] != 0 && u32_at(&f.rider.raw_player, MODE) == 6);
+    let ground = fx.frames(|f| f.rider.raw_player[0x454] == 0 && u32_at(&f.rider.raw_player, MODE) == 2);
+    assert!(!air.is_empty() && !ground.is_empty(), "{} air, {} ground records", air.len(), ground.len());
+    let (mut hit, mut tried) = (Vec::new(), Vec::new());
+    for r in fx.list(&fx.v[air[0]]) {
+        if r.flags & 0x80 == 0 || r.flags & 0x400 != 0 || r.keys[0] == 0xff {
+            continue;
+        }
+        let k = match r.ty {
+            0 | 9 | 6 => air[air.len() / 2],
+            8 | 5 | 1 => ground[ground.len() / 2],
+            _ => continue,
+        };
+        let mut f = fx.v[k].clone();
+        let pl = &mut f.rider.raw_player;
+        press_ring(pl, &row_presses(&r));
+        pl[o::BONUS] = u8::from(full);
+        if r.ty == 6 {
+            pl[o::P462] = 1;
+        }
+        let mut s = fx.session(&f);
+        s.set_meter_gate(gate);
+        s.tick(NEUTRAL);
+        let pl = &s.rider().raw_player;
+        tried.push(r.id);
+        if u32_at(pl, o::REQUEST) == r.id as u32 || u32_at(pl, o::CURRENT) == r.id as u32 {
+            hit.push(r.id);
+        }
+    }
+    (hit, tried)
+}
+
+/// Review Focus 1, the game's rule (TRICK.md 12.3, `0x4f167b`): with the
+/// gate on (the default) a flag-0x80 row is requested with the meter's full
+/// byte and never without it. L1 TODO: free-run from L1's special trials.
+#[test]
+fn special_row_gate_on_needs_full_meter() {
+    let Some(fx) = fixture() else { return };
+    let (full, tried) = special_requests(&fx, true, true);
+    let (empty, _) = special_requests(&fx, false, true);
+    eprintln!("flag-0x80 rows: {} tried, {} requested with the meter full", tried.len(), full.len());
+    assert!(!full.is_empty(), "no flag-0x80 row requested with the meter full ({tried:?})");
+    assert!(empty.is_empty(), "requested with the meter empty, gate on: {empty:?}");
+}
+
+/// Review Focus 1, play (owner's choice): with the gate off the same rows
+/// are requested at any meter level (the unlock test still applies; it is
+/// on in the tests). L1 TODO: free-run from L1's special trials.
+#[test]
+fn special_row_gate_off_always() {
+    let Some(fx) = fixture() else { return };
+    let (full, _) = special_requests(&fx, true, true);
+    let (off_empty, _) = special_requests(&fx, false, false);
+    let (off_full, _) = special_requests(&fx, true, false);
+    assert!(!full.is_empty());
+    assert_eq!(off_empty, full, "gate off, meter empty");
+    assert_eq!(off_full, full, "gate off, meter full");
+}
+
+/// Review Focus 2 (TRICK.md 12.1): a type-6 trick has the loop flag 0, so
+/// the release exit never fires; at its clip's end it plays its `+1` clip
+/// and holds; the only exit is the touchdown. From each mid-air state-1
+/// record with the running trick made a type-6 row of the list, `0x462`
+/// set, the clip ended, then a play session with no key held (released):
+/// state 1 until the rider lands. L1 TODO: free-run from L1's type-6
+/// trials (after request `0x27`).
+#[test]
+fn held_trick_follows_recording() {
+    let Some(fx) = fixture() else { return };
+    let ks = fx.state1();
+    assert!(!ks.is_empty());
+    let k = ks[0];
+    let six: Vec<super::TrickRow> = fx
+        .list(&fx.v[k])
+        .into_iter()
+        .filter(|r| r.ty == 6 && r.flags & 0x400 == 0 && r.clip >= 0 && !matches!(r.id, 0x29 | 0x2c | 0x2f))
+        .collect();
+    assert!(!six.is_empty(), "no type-6 row in the list");
+    let (mut landed, mut runs) = (0, 0);
+    for r in &six {
+        let mut f = fx.v[k].clone();
+        let pl = &mut f.rider.raw_player;
+        put32(pl, o::CURRENT, r.id as u32);
+        put32(pl, o::EVENT_LAST, r.id as u32);
+        put32(pl, o::REQUEST, r.id as u32);
+        pl[P1826] = 0;
+        pl[o::P462] = 1;
+        pl[o::B15D8] = 1;
+        pl[o::PENDING] = 0;
+        // A hold key with its release in the ring: the release exit would
+        // fire with the loop flag (TRICK.md 6 step 3).
+        pl[o::HOLD_KEY] = 9;
+        let clock = f32_at(pl, o::CLOCK);
+        putf(pl, o::HOLD_TIME, clock - 1.0);
+        let wi = (u32_at(pl, o::INDEX) % 32) as usize;
+        pl[o::EVENTS + 8 * wi] = 9;
+        pl[o::EVENTS + 8 * wi + 1] = 0;
+        putf(pl, o::EVENTS + 8 * wi + 4, clock - 0.01);
+        put32(pl, o::INDEX, ((wi + 1) % 32) as u32);
+        let mut t = f.timers.clone().unwrap();
+        let end = f32_at(&t, TR_END).max(0.1);
+        putf(&mut t, TR_END, end);
+        putf(&mut t, TR_TIME, end);
+        let fl = u32_at(&t, TR_FLAGS) & !(4 | 2 | 0x800);
+        put32(&mut t, TR_FLAGS, fl);
+        f.timers = Some(t.clone());
+        // The clip end: its +1 clip, state 1 kept.
+        let e = fx.step(k, &f.rider, Some(&t));
+        assert_eq!(e.state, 1, "row {}: clip end left state 1", r.id);
+        assert_eq!(i32::from(u16_at(&e.raw_player, CLIP)), r.clip + 1, "row {}: loop clip", r.id);
+        // Released keys, to the touchdown.
+        let mut s = fx.session(&f);
+        let mut last_air = true;
+        for _ in 0..900 {
+            s.tick(NEUTRAL);
+            runs += 1;
+            let rd = s.rider();
+            if rd.state != 1 {
+                assert!(
+                    !last_air || rd.raw_player[0x454] == 0 || u32_at(&rd.raw_player, MODE) == 3,
+                    "row {}: left state 1 in the air (state {:#x})",
+                    r.id,
+                    rd.state
+                );
+                landed += 1;
+                break;
+            }
+            assert_eq!(u32_at(&rd.raw_player, o::CURRENT), r.id as u32, "row {}: trick changed", r.id);
+            last_air = rd.raw_player[0x454] != 0;
+        }
+    }
+    assert_eq!(landed, six.len(), "{landed} of {} type-6 runs reached the touchdown ({runs} ticks)", six.len());
+}
+
+/// Review Focus 3 (TRICK.md 12.4): a queued trick met in state 1. Same
+/// trick: dropped by `FUN_004c8e40`. Another, `0x1e8` inside [0.07, 0.5]:
+/// it waits (`0x1827`), the running trick goes on. `0x1e8 < 0.07`: it
+/// starts at once (one clip, `0x1814` the new one). Behind `0x15d8`
+/// nothing is taken; a stale entry (3 s) is dropped. L1 TODO: free-run from
+/// L1's second-request trials.
+#[test]
+fn second_request_in_state_1() {
+    let Some(fx) = fixture() else { return };
+    let ks = fx.state1();
+    assert!(!ks.is_empty());
+    let mut n = 0;
+    for &k in ks.iter().step_by(7) {
+        let a = &fx.v[k];
+        let cur = u32_at(&a.rider.raw_player, o::CURRENT);
+        let Some(other) = fx
+            .list(a)
+            .into_iter()
+            .find(|r| matches!(r.ty, 0 | 9) && r.flags & 0x10 != 0 && r.flags & 0x4a0 == 0 && r.id as u32 != cur && r.clip >= 0)
+        else {
+            panic!("no other air loop row");
+        };
+        let queued = |id: u32, e8: f32, b15d8: bool, age: f32| {
+            let mut r = a.rider.clone();
+            let pl = &mut r.raw_player;
+            for i in 0..32 {
+                pl[o::EVENTS + 8 * i] = 0;
+            }
+            pl[o::KEY_STATE..o::KEY_STATE + 0x11].fill(0);
+            let clock = f32_at(pl, o::CLOCK);
+            put32(pl, o::COUNT, 1);
+            put32(pl, o::HEAD, 0);
+            put32(pl, o::QUEUE, super::ROW0 + id * super::STRIDE);
+            pl[o::QUEUE + 4] = 9;
+            putf(pl, o::QUEUE + 8, clock);
+            putf(pl, o::QUEUE + 0xc, clock - age);
+            pl[o::PENDING] = 0;
+            pl[o::B15D8] = u8::from(b15d8);
+            putf(pl, P1E8, e8);
+            fx.step(k, &r, a.timers.as_deref())
+        };
+        let w = |r: &RiderState| (u32_at(&r.raw_player, o::CURRENT), r.raw_player[o::PENDING], u32_at(&r.raw_player, o::COUNT));
+        let id = other.id as u32;
+        // The same trick: dropped.
+        let e = queued(cur, 0.2, false, 0.0);
+        assert_eq!((e.state, w(&e)), (1, (cur, 0, 0)), "record {k}: same trick");
+        // Another, inside [0.07, 0.5]: waits.
+        let e = queued(id, 0.2, false, 0.0);
+        assert_eq!((e.state, w(&e)), (1, (cur, 1, 0)), "record {k}: waiting");
+        assert_eq!(u32_at(&e.raw_player, o::REQUEST), id);
+        // Another, 0x1e8 < 0.07: starts at once, 0x1e8 restarted.
+        let e = queued(id, 0.0, false, 0.0);
+        assert_eq!((e.state, w(&e)), (1, (id, 0, 0)), "record {k}: restart");
+        assert_eq!(f32_at(&e.raw_player, P1E8), fx.v[k + 1].h, "record {k}: 0x1e8");
+        // Behind 0x15d8: kept in the queue.
+        let e = queued(id, 0.0, true, 0.0);
+        assert_eq!((e.state, w(&e)), (1, (cur, 0, 1)), "record {k}: behind 0x15d8");
+        // Stale: dropped.
+        let e = queued(id, 0.0, false, 3.5);
+        assert_eq!((e.state, w(&e)), (1, (cur, 0, 0)), "record {k}: stale");
+        n += 1;
+    }
+    assert!(n >= 3, "{n} records");
+}
+
+/// TRICK.md 12.5: a trick without the loop flag (`0x1826` clear, not type
+/// 6) leaves state 1 for `0xb` when its clip ends in the air (`0x1814`,
+/// `0x1818` := -1, `0x15d8` := 0), and not before. L1 TODO: free-run from
+/// L1's clip-end trials (a flag-0x80 air row, a flags-0x28 row).
+#[test]
+fn state1_ends_on_clip_length() {
+    let Some(fx) = fixture() else { return };
+    let ks = fx.state1();
+    assert!(!ks.is_empty());
+    let mut n = 0;
+    for &k in &ks {
+        let mut r = fx.v[k].rider.clone();
+        r.raw_player[P1826] = 0;
+        r.raw_player[o::PENDING] = 0;
+        r.raw_player[o::B15D8] = 1;
+        let cur = u32_at(&r.raw_player, o::CURRENT);
+        let mut t = fx.v[k].timers.clone().unwrap();
+        let fl = u32_at(&t, TR_FLAGS) & !(4 | 2 | 0x800);
+        put32(&mut t, TR_FLAGS, fl);
+        let end = f32_at(&t, TR_END).max(0.1);
+        putf(&mut t, TR_END, end);
+        // Before the end: stays.
+        putf(&mut t, TR_TIME, 0.0);
+        let e = fx.step(k, &r, Some(&t));
+        assert_eq!((e.state, u32_at(&e.raw_player, o::CURRENT)), (1, cur), "record {k}: before the end");
+        // At the end: 0xb.
+        putf(&mut t, TR_TIME, end);
+        let e = fx.step(k, &r, Some(&t));
+        let pl = &e.raw_player;
+        assert_eq!(e.state, 0xb, "record {k}: at the end");
+        assert_eq!((u32_at(pl, o::CURRENT), u32_at(pl, o::EVENT_LAST), pl[o::B15D8]), (u32::MAX, u32::MAX, 0), "record {k}");
+        n += 1;
+    }
+    assert!(n >= 10, "{n} records");
+}

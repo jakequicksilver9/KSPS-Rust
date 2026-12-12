@@ -55,6 +55,29 @@ fn chain(_: u32) -> Option<Handler> {
     None
 }
 
+thread_local! {
+    /// Whether the matcher's flag-0x80 rows need the special meter's full
+    /// byte `P+0x1574` (`0x4f167b..0x4f1688`). On by default, as in the
+    /// game; a session turns it off for play without the meter
+    /// ([`hold_meter_gate`]).
+    static METER_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Sets whether the next steps on this thread test the full meter before a
+/// flag-0x80 row (TRICK.md 12.3). The game always does; play has no special
+/// meter, so the specials are always available there (owner's choice, plan
+/// 10). Off skips only that test: the unlock test (`0x4f169d`,
+/// [`super::points::specials_unlocked`]) still applies, and nothing else
+/// sees a full meter (the stat bonus `FUN_004c8d20`, the score
+/// `FUN_004f3ca0` and the meter update read the real byte).
+pub fn hold_meter_gate(on: bool) {
+    METER_GATE.with(|c| c.set(on));
+}
+
+fn meter_gate() -> bool {
+    METER_GATE.with(|c| c.get())
+}
+
 // ---------------------------------------------------------------------------
 // The trick table
 // ---------------------------------------------------------------------------
@@ -348,7 +371,7 @@ pub fn stick_dir(sx: f32, sy: f32) -> u8 {
 
 /// The player words the matcher reads (record N's) and the request words
 /// it writes.
-struct Words {
+pub(super) struct Words {
     state: u32,
     mode: u32,
     air: bool,
@@ -505,7 +528,7 @@ impl Sim<'_> {
         }
     }
 
-    fn trick_words(&self) -> Words {
+    pub(super) fn trick_words(&self) -> Words {
         Words {
             state: self.state(),
             mode: self.mode(),
@@ -537,14 +560,16 @@ impl Sim<'_> {
             };
             // 1. Flags bit 7 (the byte `R+0xc` negative): the meter.
             if r.flags & 0x80 != 0 {
-                if !w.bonus {
+                // 0x4f167b: FUN_004f6e00 on the meter, the byte `0x1574`;
+                // play's switch ([`hold_meter_gate`]) skips this test only.
+                if !w.bonus && meter_gate() {
                     continue;
                 }
                 // FUN_00561e60(s, id, 0): the unlock test, a save-game
                 // lookup (SCORE.md 8). A clean-room port has no save: the
                 // port option `points::specials_unlocked` stands in (play-
-                // time rule; unlocked unless set), and the full byte above
-                // is always required.
+                // time rule; unlocked unless set), whether or not the full
+                // byte above is asked.
                 if !super::points::specials_unlocked() {
                     continue;
                 }
@@ -656,12 +681,8 @@ impl Sim<'_> {
                 self.trick_consume(a);
                 self.trick_consume(b);
                 if three {
-                    // 0x4f1a99..0x4f1a9d: the key byte at [esp+0x48+4*id], the
-                    // saved C only for row 0 (a game bug, TRICK.md 2.2 step 7).
-                    if r.id == 0 {
-                        self.trick_consume(c);
-                    } else {
-                        note("unported:three-key row's third consume (stack byte)");
+                    if let Some(k) = self.third_key(r.id, c) {
+                        self.trick_consume(k);
                     }
                 }
             }
@@ -670,8 +691,40 @@ impl Sim<'_> {
         }
     }
 
+    /// The third consume's key byte (`0x4f1a99..0x4f1a9d`, TRICK.md 12.2):
+    /// `MOV BL,[ESP + 4*id + 0x48]`, a stack slot of which only index 0 is
+    /// written (the saved C, `0x4f1a53`); for every other row id the byte
+    /// is what the call chain left there. Play-time rule (TRICK.md 12.2,
+    /// `trick_model.third_key`): the bytes the binary fixes, and nothing
+    /// (`None`) where it reads a run-time value. A byte with no press in
+    /// the ring consumes nothing.
+    fn third_key(&self, id: i32, c: u8) -> Option<u8> {
+        match id {
+            // The saved third key.
+            0 => Some(c),
+            // The return addresses 0x4f1c4d, 0x4cc4e3, 0x528331: never a
+            // pressable key (1..0xc), so nothing is consumed.
+            10 => Some(0x4d),
+            12 => Some(0xe3),
+            17 => Some(0x31),
+            // FUN_005279f0's player counter EDI, 2 for the first player.
+            14 => Some(2),
+            // `h` pushed as float32 (0x4f1211, 0x4cc4d7, 0x52832d).
+            8 | 13 | 18 => Some(self.h.to_bits() as u8),
+            // 9, 11: the player object's address (`P + 0xe2c`, `P`), which
+            // the port has none of; every recorded `P` is 16-aligned and
+            // 127 of 128 give no pressable byte: nothing.
+            // 25: an object pointer whose low byte FUN_005279f0's switch
+            // (0x52809e/0x5280b4) leaves 0 or 1, or the pointer's own low
+            // byte; run-time, so nothing.
+            // Every other id: a local of FUN_005279f0 or what an earlier
+            // call left at that depth (run-time): nothing.
+            _ => None,
+        }
+    }
+
     /// `FUN_004f14a0(R, key, time)` (TRICK.md 2.3).
-    fn trick_enqueue(&mut self, r: &TrickRow, key: u8, t: f32, w: &Words) {
+    pub(super) fn trick_enqueue(&mut self, r: &TrickRow, key: u8, t: f32, w: &Words) {
         let n = ru(&self.pl, o::COUNT);
         if n == 10 {
             return;

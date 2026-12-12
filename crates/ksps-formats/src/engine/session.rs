@@ -90,6 +90,10 @@ pub struct Session {
     /// Whether the tube balance may crash the rider (`tube::hold_balance_falls`);
     /// on unless [`Session::set_balance_falls`] turns it off.
     balance_falls: bool,
+    /// Whether the matcher's flag-0x80 rows need the full special meter
+    /// (`trick::hold_meter_gate`); on unless [`Session::set_meter_gate`]
+    /// turns it off.
+    meter_gate: bool,
     reseed: Reseed,
     seeds: Vec<u32>,
     /// The rider step's tables row when it differs from the timeline's
@@ -389,6 +393,7 @@ impl Session {
             duck_ratio: None,
             generator: Some(seed),
             balance_falls: true,
+            meter_gate: true,
             reseed,
             seeds: vec![seed],
             table_row: None,
@@ -442,6 +447,7 @@ impl Session {
             duck_ratio: None,
             generator: Some(seed),
             balance_falls: true,
+            meter_gate: true,
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
             table_row: None,
@@ -659,6 +665,7 @@ impl Session {
         };
         super::tube::hold_generator(self.generator);
         super::tube::hold_balance_falls(self.balance_falls);
+        super::trick::hold_meter_gate(self.meter_gate);
         let out = step_with_timers(now, inputs, DT, &world);
         self.objects.uninstall();
         self.generator = super::tube::take_generator().or(self.generator);
@@ -672,6 +679,15 @@ impl Session {
     /// game always has it; play without a balance meter turns it off.
     pub fn set_balance_falls(&mut self, on: bool) {
         self.balance_falls = on;
+    }
+
+    /// Turns the special meter's gate on the three-key specials (the
+    /// matcher's flag-0x80 rows, TRICK.md 12.3) on or off for this
+    /// session's steps. The game always has it; play without a special
+    /// meter turns it off, so the specials are always available (the unlock
+    /// test still applies).
+    pub fn set_meter_gate(&mut self, on: bool) {
+        self.meter_gate = on;
     }
 
     pub fn rider(&self) -> &RiderState {
