@@ -22,6 +22,19 @@ Groups (pairs N -> N+1: consecutive frames, both records live, no demo):
            from the start with recorded inputs only; the words other
            families own are read from each record (listed in TRICK.md 9).
 
+Plan 10 (TRICK.md 12):
+  rows     static: the recorded surfer's list (exe) with the install's keys
+           and windows at run time: rows that never match, rows an earlier
+           row always takes first (face row 5), the three-key rows and the
+           class of the byte their third consume reads (12.2, 12.6).
+  third    the player pointer P (T+0x1d8) of every recording: 16-aligned,
+           and whether rows 9 and 11's third byte is a pressable key.
+  s1crash  state 1 -> mode 3 (the touchdown): clip2 at N+1 is the last arm's
+           (the crash sets none; 12.5). N+1's base/clip2 classify it.
+  need-L1  counts of what only L1 recordings can hold: 0x462/0x19c8 set, a
+           type-6 pass, a clip-end exit, a second request in state 1, a
+           flag-0x80 or three-key request (all 0 before plan 10's L1).
+
 Prediction inputs: record N (state, base, mode, mode_copy, airborne 0x454,
 0x45d, 0x460..0x462, 0xd6c, 0xd78, zone, stance 0x1dc, 0x1e4, 0x1e8, 0x1f0,
 clip 0x210/0x216, 0x1574, surfer 0x1598, 0x15d8, 0x1814..0x1828, 0x19b4,
@@ -322,6 +335,7 @@ def run_file(path, cache, out, tot):
                             tot["press", "request seen at N+1"] += 1
                 if not ok:
                     out.write("%s %d press keys %s q %s rec %s\n" % (name, k, downs, q, rec_q))
+        leftovers(r, k, tot, out, name)
         if group in ("entry", "state1"):
             s1 = int(r.st[k + 1])
             g = group
@@ -347,6 +361,88 @@ def run_file(path, cache, out, tot):
                 out.write("%s %d %s 0x%x->0x%x pred %s words %s | %s\n" % (
                     name, k, g, r.st[k], s1, nxt, wb, "; ".join(notes)))
     return r
+
+
+def leftovers(r, k, tot, out, name):
+    """TRICK.md 12: what the recordings hold of the plan-10 leftovers, from
+    record N's words (and N+1's state/mode/base/clip2 to classify). Groups
+    s1crash and need-L1."""
+    st0, st1, md1 = int(r.st[k]), int(r.st[k + 1]), int(r.md[k + 1])
+    cur, req = int(r.i(0x1814)[k]), int(r.i(0x181c)[k])
+    looping, pend = int(r.b(0x1826)[k]), int(r.b(0x1827)[k])
+    rows = tm.table()
+    if st0 == 1 and md1 == 3:
+        # 12.4: a touchdown in a frame the state-1 arm ran. FUN_004b0520 and
+        # FUN_004b0c10 call no FUN_004ccdf0, so clip2 at N+1 is the last arm's.
+        c2n, c21 = int(r.h16(0x216)[k]), int(r.h16(0x216)[k + 1])
+        if c21 == c2n:
+            tot["s1crash", "clip2 kept (state-1 arm last)"] += 1
+        elif int(r.i(0x30)[k + 1]) == 0xb and c21 == 0x69:
+            tot["s1crash", "clip2 of the 0xb first pass (release exit that frame)"] += 1
+        else:
+            tot["s1crash", "clip2 other"] += 1
+            out.write("%s %d s1crash clip2 %d -> %d base %#x\n" % (name, k, c2n, c21, int(r.i(0x30)[k + 1])))
+        tot["s1crash", "pairs"] += 1
+    # need-L1: none of these is in a recording before plan 10's L1
+    if int(r.b(0x462)[k]):
+        tot["need-L1", "air_assist 0x462 set"] += 1
+    if int(r.b(0x19c8)[k]) and int(r.md[k]) == 6 and k > 0 and int(r.md[k - 1]) == 6:
+        # outside mode 6 the byte holds other values (not a 0/1 flag there);
+        # the first mode-6 record after 0x57 -> 0x12 still holds them (the
+        # mode-6 arm has not run yet); its prologue zeroes the byte before
+        # any reader (0x4d490f). Counted: records whose frame ran the prologue.
+        tot["need-L1", "0x19c8 set in mode 6"] += 1
+    if int(r.b(0x19c8)[k]) and int(r.md[k]) == 6 and k > 0 and int(r.md[k - 1]) == 2 and st0 == 0x12:
+        tot["need-L1", "(0x19c8 left on the first 0x12 record after mode 2)"] += 1
+    if st0 == 1:
+        if 0 <= cur < tm.NROWS and rows[cur].type == 6:
+            tot["need-L1", "type-6 pass"] += 1
+        if st1 == 0xb and not looping:
+            tot["need-L1", "clip-end exit"] += 1
+        if pend:
+            tot["need-L1", "second request in 1"] += 1
+    if pend and 0 <= req < tm.NROWS:
+        R = rows[req]
+        if R.flags & 0x80:
+            tot["need-L1", "flag-0x80 request"] += 1
+        if R.k3 != 0xff:
+            tot["need-L1", "three-key request"] += 1
+
+
+def rows_static(tot):
+    """TRICK.md 12.2, 12.5 on the recorded surfer's list (exe list, install
+    keys and windows read at run time; only counts and row ids printed)."""
+    ids = tm.surfer_list(3)
+    rows = tm.table()
+    never = [i for i in ids if tm.never_match(rows[i])]
+    sh = tm.shadowed(ids)
+    three = [i for i in ids if not tm.never_match(rows[i]) and rows[i].k3 != 0xff]
+    cons = [i for i in three if not rows[i].flags & 0x12]
+    cls = collections.Counter()
+    for i in cons:
+        cl = tm.third_slot(i)[0]
+        cls["C" if cl == "saved C" else "P-derived" if i in (9, 11) else
+            "fixed non-key" if tm.third_key(i) is not None and not tm.pressable(tm.third_key(i)) else
+            "world-update local"] += 1
+    tot["rows", "list"] = len(ids)
+    tot["rows", "never match"] = len(never)
+    tot["rows", "three-key"] = len(three)
+    tot["rows", "three-key consumed"] = len(cons)
+    return sh, cls, cons
+
+
+def third_bytes(path, cache, tot):
+    """12.2: the player pointer P (T+0x1d8) of each recording and the third
+    byte of rows 9 and 11 it gives."""
+    r = tm.load(path, cache)
+    p = r.u(tm.MO + 0x1d8)
+    vals = set(int(p[k]) for k in range(len(p)) if r.live(k) and p[k])
+    for v in vals:
+        tot["third", "P values"] += 1
+        tot["third", "P 16-aligned"] += int(v & 0xf == 0)
+        for rid in (9, 11):
+            if tm.pressable(tm.third_key(rid, v)):
+                tot["third", "row %d byte pressable" % rid] += 1
 
 
 def trial_starts(r, name):
@@ -492,12 +588,25 @@ def main():
             if os.path.getsize(p) < 4096:
                 continue
             run_file(p, cache, out, tot)
+            third_bytes(p, cache, tot)
         for name in FREERUN:
             freerun(name, cache, out, tot)
+    sh, cls, cons = rows_static(tot)
+    for k_, v in cls.items():
+        tot["rows", "third byte " + k_] = v
+    tot["rows", "shadowed"] = len(sh)
+    tot["third", "row 9 byte pressable"] += 0; tot["third", "row 11 byte pressable"] += 0
+    for k_ in ("air_assist 0x462 set", "0x19c8 set in mode 6", "type-6 pass", "clip-end exit",
+               "second request in 1", "flag-0x80 request", "three-key request"):
+        tot["need-L1", k_] += 0
     print("check_trick: %d files" % len(files))
-    for g in ("matcher", "flush-rule", "reqwords", "press", "press-id", "entry", "state1", "freerun"):
+    for g in ("matcher", "flush-rule", "reqwords", "press", "press-id", "entry", "state1", "freerun",
+              "rows", "third", "s1crash", "need-L1"):
         row = {k[1]: v for k, v in tot.items() if k[0] == g}
         print("%-8s %s" % (g, ", ".join("%s %d" % kv for kv in sorted(row.items()))))
+    print("shadowed rows (later: earlier): %s" % (", ".join("%d: %d" % kv for kv in sorted(sh.items())) or "none"))
+    print("three-key consumed rows by third byte: %s" % ", ".join(
+        "%d %s" % (i, tm.third_slot(i)[0]) for i in cons))
     fm = {k[1]: v for k, v in tot.items() if k[0] == "freerun-miss"}
     print("freerun first misses by field (trials): %s" % (", ".join("%s %d" % kv for kv in sorted(fm.items())) or "none"))
     print("detail: %s" % detail)
