@@ -200,6 +200,13 @@ fn front_alpha(setup: &WaveSetup, cos: f32, cam_y: f32) -> f32 {
     1.0 - a
 }
 
+/// The UV offset of the flowing water: `flow` is the world distance flowed
+/// (x at SpeedX, z at the slot-7 speed), `su`/`sv` the UV per world unit.
+/// Wrapped to one tile to keep the floats small.
+pub fn scroll_uv(su: f32, sv: f32, flow: Vec2) -> Vec2 {
+    Vec2::new((su * flow.x).rem_euclid(1.0), (sv * flow.y).rem_euclid(1.0))
+}
+
 /// The wave as the original draws it.
 pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
     let g = Globals::from_wave(setup, w);
@@ -319,7 +326,7 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
         (if g.flip { t } else { -t }) / (xhi - xlo)
     });
     let sv = tile_v.map_or(1.0 / crate::wave::WATER_TILE, |t| t / (setup.zhi - setup.zlo));
-    let scroll = flow / crate::wave::WATER_TILE;
+    let scroll = scroll_uv(su, sv, flow);
 
     let (nx, nz) = crate::engine_mode::pad_to_open_water(&mut positions, &mut colors, COLS, ROWS);
     let mut nrm = Vec::with_capacity(nx * nz);
@@ -399,6 +406,15 @@ fn view() -> (Vec3, Vec3) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scroll_rate_matches_engine() {
+        // Sebastian: SpeedX 12, du/dx ~ 0.048 -> ~0.57 UV/s, not 18.
+        let (su, speed) = (0.048f32, 12.0f32);
+        let at = |t: f32| scroll_uv(su, 0.0, Vec2::new(speed * t, 0.0)).x;
+        let d = at(0.5) - at(0.0);
+        assert!((d / 0.5 - 0.576).abs() < 0.01, "rate {}", d / 0.5);
+    }
+
     use super::*;
 
     #[test]

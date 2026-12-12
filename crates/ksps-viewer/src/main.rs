@@ -3250,7 +3250,9 @@ fn warp_surface(
             // which global needs the menu's registration order read properly,
             // and renaming the fields on a guess would make the next reader
             // trust the wrong one.
-            let f = Vec2::new(v.speed_x, v.speed_z) * accum;
+            // `accum` already integrates speed_x: it is the x distance flowed.
+            let fz = if v.speed_x.abs() > 1e-6 { accum * v.speed_z / v.speed_x } else { 0.0 };
+            let f = Vec2::new(accum, fz);
             Vec2::new(
                 f.x.rem_euclid(wave::WATER_TILE),
                 f.y.rem_euclid(wave::WATER_TILE),

@@ -845,15 +845,19 @@ pub fn pad_to_open_water(
     (px, pz)
 }
 
+/// The z distance flowed when x has flowed `phase` at `speeds[0]`.
+fn flow_z(speeds: [f32; 4], phase: f32) -> f32 {
+    if speeds[0].abs() > 1e-6 { phase * speeds[1] / speeds[0] } else { 0.0 }
+}
+
 /// The engine's surface as a mesh, built as the original builds it
 /// (`look::gamemesh`): position, normal, uv, colour with the foam weight in
 /// alpha, tangents.
 pub fn wave_mesh(setup: &WaveSetup, w: &WaveGlobals) -> Mesh {
-    let flow = Vec2::new(setup.speeds[0], setup.speeds[1]) * w.phase;
-    let flow = Vec2::new(
-        flow.x.rem_euclid(wave::WATER_TILE),
-        flow.y.rem_euclid(wave::WATER_TILE),
-    );
+    // `w.phase` already integrates SpeedX, so it is the x distance flowed;
+    // z flows at the slot-7 speed in the same time. World units, no wrap:
+    // `gamemesh` turns them into UV and wraps there.
+    let flow = Vec2::new(w.phase, flow_z(setup.speeds, w.phase));
     crate::look::gamemesh::build(setup, w, flow)
 }
 
