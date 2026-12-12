@@ -89,7 +89,7 @@
   },
   "crates/ksps-formats/src/engine": {
    "code": {
-    "address": 2077,
+    "address": 2078,
     "asset_name": 102,
     "beach_name": 127,
     "exe_name": 23,
@@ -118,29 +118,29 @@
   },
   "crates/ksps-viewer": {
    "code": {
-    "address": 65,
-    "asset_name": 68,
+    "address": 66,
+    "asset_name": 70,
     "beach_name": 47,
     "exe_name": 0,
-    "format_name": 224,
-    "fun_dat": 222,
+    "format_name": 232,
+    "fun_dat": 223,
     "include": 0,
     "io_read": 13,
-    "project_name": 150,
+    "project_name": 153,
     "re_tag": 0,
     "trademark": 10
    },
    "kind": "other",
    "test": {
     "address": 9,
-    "asset_name": 24,
+    "asset_name": 29,
     "beach_name": 35,
     "exe_name": 0,
-    "format_name": 69,
+    "format_name": 72,
     "fun_dat": 23,
     "include": 0,
     "io_read": 9,
-    "project_name": 50,
+    "project_name": 51,
     "re_tag": 0,
     "trademark": 2
    }
@@ -148,14 +148,14 @@
   "crates/ksps-viewer/src/look": {
    "code": {
     "address": 5,
-    "asset_name": 17,
+    "asset_name": 19,
     "beach_name": 98,
     "exe_name": 0,
-    "format_name": 11,
+    "format_name": 17,
     "fun_dat": 9,
     "include": 0,
     "io_read": 0,
-    "project_name": 18,
+    "project_name": 23,
     "re_tag": 0,
     "trademark": 0
    },
@@ -205,12 +205,12 @@
   },
   "tools": {
    "code": {
-    "address": 6084,
-    "asset_name": 260,
+    "address": 6102,
+    "asset_name": 263,
     "beach_name": 761,
     "exe_name": 127,
-    "format_name": 408,
-    "fun_dat": 5445,
+    "format_name": 414,
+    "fun_dat": 5467,
     "include": 2,
     "io_read": 21,
     "project_name": 328,
