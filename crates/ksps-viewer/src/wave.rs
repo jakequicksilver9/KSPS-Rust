@@ -772,13 +772,15 @@ pub struct Foam {
     pub water: Option<(Handle<StandardMaterial>, Vec<Handle<Image>>)>,
     /// Frames a second.
     ///
-    /// **Not recovered.** Nothing read says how fast the engine runs an
-    /// `.IFL`; this is the rate at which the sequence reads as moving water.
+    /// The engine's global IFL rate, 15 (`0x69c5f0`, set by `FUN_005c4b10` on
+    /// every beach; WATERSURF.md 3.2): `frame = round(15 * t)` for the water's
+    /// normal sequence and the foam alike.
     pub rate: f32,
 }
 
-/// The foam's frame rate. See [`Foam::rate`].
-pub const FOAM_FPS: f32 = 20.0;
+/// The IFL frame rate of the foam and water sequences. See [`Foam::rate`].
+/// It was 20, a guess: the ripple ran a third too fast.
+pub const FOAM_FPS: f32 = 15.0;
 
 /// Step the foam sequence.
 pub fn run_foam(
@@ -790,7 +792,7 @@ pub fn run_foam(
     if foam.frames.len() < 2 {
         return;
     }
-    let i = (time.elapsed_secs() * foam.rate) as usize % foam.frames.len();
+    let i = (time.elapsed_secs() * foam.rate).round() as usize % foam.frames.len();
     if let Some(mut m) = materials.get_mut(&foam.material)
         && m.base_color_texture.as_ref() != Some(&foam.frames[i])
     {
@@ -801,7 +803,7 @@ pub fn run_foam(
     if let Some((material, frames)) = &foam.water
         && frames.len() > 1
     {
-        let j = (time.elapsed_secs() * foam.rate) as usize % frames.len();
+        let j = (time.elapsed_secs() * foam.rate).round() as usize % frames.len();
         if let Some(mut m) = materials.get_mut(material)
             && m.normal_map_texture.as_ref() != Some(&frames[j])
         {
