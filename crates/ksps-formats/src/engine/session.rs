@@ -87,6 +87,9 @@ pub struct Session {
     /// The rider generator's word `*(0x6ed9b8)` (`tube::hold_generator`),
     /// seeded with the session's seed.
     generator: Option<u32>,
+    /// Whether the tube balance may crash the rider (`tube::hold_balance_falls`);
+    /// on unless [`Session::set_balance_falls`] turns it off.
+    balance_falls: bool,
     reseed: Reseed,
     seeds: Vec<u32>,
     /// The rider step's tables row when it differs from the timeline's
@@ -385,6 +388,7 @@ impl Session {
             unported: 0,
             duck_ratio: None,
             generator: Some(seed),
+            balance_falls: true,
             reseed,
             seeds: vec![seed],
             table_row: None,
@@ -437,6 +441,7 @@ impl Session {
             unported: 0,
             duck_ratio: None,
             generator: Some(seed),
+            balance_falls: true,
             reseed: Reseed::Fixed(seed),
             seeds: vec![seed],
             table_row: None,
@@ -653,6 +658,7 @@ impl Session {
             timers: self.timers.as_deref(),
         };
         super::tube::hold_generator(self.generator);
+        super::tube::hold_balance_falls(self.balance_falls);
         let out = step_with_timers(now, inputs, DT, &world);
         self.objects.uninstall();
         self.generator = super::tube::take_generator().or(self.generator);
@@ -660,6 +666,12 @@ impl Session {
             self.duck_ratio = Some(r);
         }
         out
+    }
+
+    /// Turns the tube balance crash on or off for this session's steps. The
+    /// game always has it; play without a balance meter turns it off.
+    pub fn set_balance_falls(&mut self, on: bool) {
+        self.balance_falls = on;
     }
 
     pub fn rider(&self) -> &RiderState {

@@ -202,7 +202,12 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
         None => Session::new(root, &beach),
     };
     let session = match started {
-        Ok(s) => s,
+        // No balance meter on screen yet, so the tube balance does not crash
+        // the rider in play (owner's call, 2026-12-11); other falls stay.
+        Ok(mut s) => {
+            s.set_balance_falls(false);
+            s
+        }
         Err(e) => {
             if is_beach {
                 eprintln!(

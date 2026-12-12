@@ -80,6 +80,18 @@ thread_local! {
     /// The rider generator's word `*(0x6ed9b8)` for play (no recording),
     /// held per step like the duck dive's ratio.
     static GENERATOR: Cell<Option<u32>> = const { Cell::new(None) };
+    /// Whether the balance tests may crash the rider (`0x4da97c..`). On by
+    /// default, as in the game; a session turns it off for play without the
+    /// balance meter ([`hold_balance_falls`]).
+    static BALANCE_FALLS: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Sets whether the next steps on this thread may crash the rider on the
+/// tube balance (`|b| > 1`). The game always does; play without a balance
+/// meter on screen turns it off (owner's call, 2026-12-11). Other tube
+/// crashes (the normal-y tests) are unaffected.
+pub fn hold_balance_falls(on: bool) {
+    BALANCE_FALLS.with(|c| c.set(on));
 }
 
 /// Sets the play-time rider generator word (`*(0x6ed9b8)`) the next step
@@ -618,9 +630,10 @@ impl Sim<'_> {
         // The crash tests (`0x4da97c..0x4daacd`), record N's normal y.
         let ny = self.tube_f(p::NORMAL + 4);
         let bal = self.tube_f(w::TUBE_BALANCE);
-        let code = if !(bal <= 1.0) {
+        let falls = BALANCE_FALLS.with(Cell::get);
+        let code = if falls && !(bal <= 1.0) {
             Some(0x12 - u32::from(stance))
-        } else if !(-1.0 <= bal) {
+        } else if falls && !(-1.0 <= bal) {
             Some(0x11 + u32::from(stance))
         } else if (self.state() != 0x4e || !col40)
             && ((col40 && ny < NY_COL40)
