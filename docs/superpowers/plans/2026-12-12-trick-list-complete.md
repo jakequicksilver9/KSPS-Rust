@@ -30,7 +30,7 @@
 ## Review Focus
 
 1. **A three-key special in play.** Expected: with the gate off (play) the special row matches at any meter level and `0x5f` (or the row's state) runs with its clip and points; with the gate on (default, scoreboard) it needs the full meter exactly as the game. Pinned in Task 4 (`special_row_gate_on_needs_full_meter`, `special_row_gate_off_always`, free-run from L1's special trials).
-2. **Holding the trick keys in the air (type 6).** Expected: the held trick lasts while held, its loop clip repeats, releasing ends it, landing while held crashes or lands as the game does. Pinned in Task 4 (`held_trick_follows_recording`).
+2. **The air-assist trick (type 6, after request `0x27`).** Expected (TRICK.md 12.1): it holds in its loop clip until the touchdown, which takes `FUN_004b0c10`; releasing the keys does nothing. Pinned in Task 4 (`held_trick_follows_recording`, expecting the trick to last to the touchdown).
 3. **A second trick asked for while one is playing.** Expected: queued or dropped exactly as the game does, never two clips at once. Pinned in Task 4 (`second_request_in_state_1`).
 4. **A trick in the barrel other than the recorded one.** Expected: hold and tube rows (flags `0x02`/`0x04`) and trick `0x4d` run as in the game, not as `0x4f`'s copy. Pinned in Task 6 (`tube_rows_from_recording`).
 
