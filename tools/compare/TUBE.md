@@ -525,3 +525,212 @@ Headline figures, each with its inputs:
 - `FUN_004da280`'s target and what the type-5 rotation adds to the drawn board in the tube.
 - The normal-crash thresholds and column 41: never fired.
 - `P+0x19a4`, `P+0x19a8`, `P+0x19ac`: zeroed at entry, no reader found in the tube code.
+
+## 13. The trick-table rows in the tube (hold `0x02`, tube `0x04`, trick `0x4d`)
+
+Plan 10 H1. Read in `kspsOLD.exe` (the export in `captures/re/`, disassembly where it and the
+decompilation disagree) and measured by `tools/compare/checks/tube/check_tuberows.py` (model:
+`tube_model.py`, and `checks/trick/trick_model.py` for the matcher) on check_tube's ten files.
+Every recorded tube trick is in `coverage_wavehouse_1` (the indoor level, column 40 clear,
+column 7 set, regular stance). Row ids, flags and types below are the executable's columns of
+the trick table (TRICK.md 3); the keys, windows and points come from the install's key file at
+run time and are not written here. The recorded surfer is list 3 (TRICK.md 2.2).
+
+### 13.1 Answers
+
+1. **Hold rows (flag `0x02`) never run.** The five rows with flag `0x02` (`0x40..0x44`, type 1)
+   all carry flag `0x400`, and the matcher skips a row with `0x400` before any other test
+   (`TEST AH,0x4` at `0x4f1615` and `TEST CH,0x4` at `0x4f16f2`, one on each of its two loop
+   paths). `FUN_004f14a0` has
+   two callers: the matcher `FUN_004f15c0` and the `0x4c` arm, which passes only the rows at
+   `0x66e4b8` and `0x66e510` (`0x51`, `0x52`; `0x4db128`, `0x4db16a`). No instruction in the export
+   references the address of rows `0x40..0x44` (search of `captures/re/disasm`). So the hold path of
+   `FUN_004f14a0` (`0x1924..0x192c`, `0x4f14df`) and the matcher's "flag 2, hold key still held"
+   branch (TRICK.md 2.2 step 6) are dead in this build. Asm-only (a negative). Row `0x40` is still
+   used as an id: `FUN_004cd4a0` sets `0x1814 := 0x40` at the F-release jump (TRICK.md 4.2).
+2. **Tube rows (flag `0x04`).** Sixteen rows have flag `0x04`. Four of them never match: `0x13`,
+   `0x14`, `0x51`, `0x52` all carry `0x400`. `0x13` and `0x14` serve as score-event ids (`0x14` is
+   the `0x4e` first pass's `FUN_004c8ec0(0x14)`, 5.2), and `0x51`/`0x52` come only from the
+   `0x4c` arm's N and M (5.1). The other twelve, `0x45..0x50`, are type 4 and are all in list 3.
+   Type 4 matches only in mode 7, and mode 7 matches only type 4 (`0x4f1726`, `0x4f178f`;
+   TRICK.md 2.2 step 3). Their exe flags:
+
+   | rows | flags | meaning in the tube |
+   | --- | --- | --- |
+   | `0x45..0x4c` | `0x54` | `0x40`: pose index added to the clip; `0x10`: clip loops (and not consumed by the matcher); exit after 0.9 s with no trick key held |
+   | `0x4d` | `0xd4` | as above plus `0x80` (meter and unlock: a three-key special); never exits (13.4) |
+   | `0x4e..0x50` | `0xa4` | `0x80` special; `0x20`: exit when the clip ends; no pose offset, no loop |
+   | `0x51`, `0x52` | `0x20424` | `0x400` (matcher never), `0x20` clip-end exit; the arm turns and pushes back (5.3) |
+
+   Measured (row `rows`): 5 hold rows, all never matched; 16 tube rows, 4 never matched, 12
+   matchable and in list 3.
+3. **How a tube row is chosen.** The matcher (before the state machine) matches against the
+   surfer's list in list order and takes at most one row per frame (TRICK.md 2.2). For a flag-`0x04`
+   row `FUN_004f14a0` takes the tube path only when zone `P+0xdb4 == 9` and the state is not
+   `0x4f` (`0x4f151c..0x4f152f`). The tube path calls `FUN_004da580(id, clip, clip2)` with the
+   row's exe columns `+0`, `+4`, `+8`, then sets `T+0x1c4 := time`, `T+0x1c8 := key`, with no queue
+   entry. Otherwise a flag-`0x04` row is queued like any other row (flags nonzero). The four
+   specials need the full meter `P+0x1574` and the unlock test (TRICK.md 2.2 step 1; the port's
+   `Session::set_meter_gate`, plan 10 T2).
+   - In `0x4c` a pending request (`P+0x1974 >= 0`) starts in the same frame, unless G is held, `d >
+     T2`, or the N/M branch is taken first (5.1). Measured (row `request`): the started id, or no
+     start, predicted from record N (`P+0x1974`, else the matcher run on N with the step's inputs)
+     on 1682 of 1682 natural `0x4c` pairs (25 starts) and 55 of 55 pairs after a written cell (10
+     starts).
+   - In `0x4e` the arm drops it (`P+0x1974 := -1`, `0x4daf59..0x4daf67`). Measured (row `0x4e`):
+     `P+0x1974 = -1` at N+1 on 1219 of 1219 natural `0x4e` pairs (plus 40 after a written cell). On
+     a column-40 level the tube is `0x4e` only, so **no tube trick can start there**. The
+     column-40 levels are the four of section 7.
+   - In `0x4f` the tube path is refused, so a match goes to the queue. Measured (row `0x4f`): 38
+     queueings in `0x4f` frames, each the running trick itself (the rows have flag `0x10`, so the
+     key stays in the ring and the row matches again). `FUN_004c8e40` drops each one (id equals
+     `0x1814`, which the start set), so `0x1827` stays 0 on 38 of 38. `P+0x1974` stays -1 on 908 of
+     908 natural `0x4f` pairs. A *different* row matched in `0x4f` would set `0x181c`/`0x1827`
+     (asm, TRICK.md 2.4). That request is not taken in the tube: only `P+0x1974` starts a tube
+     trick. It is cleared by the crash (`FUN_004c8f10`) or by the mode-2 prologue after a clean
+     exit (TRICK.md 4.2). Not recorded: *inference* from those stores.
+   - N or M in `0x4c` with zone not 9 (the out-of-tube clock running) takes the queue path too
+     (rows `0x51`/`0x52` have flags `0x20424`). Asm-only: the 22 recorded N/M requests are all in
+     zone 9 (row `N/M in zone 9`: `P+0x1974` = the row at N+1, 22 of 22, after written cells).
+4. **Trick `0x4d` and `FUN_005b4460`: effects only** (13.4). In the rider's own code, `0x4d` differs
+   from the other rows in two places. The push block pushes `+0.09` along the heading every
+   frame, as if J were held (`0x4daad2..`, 4.2). The `0x4f` arm never runs its exit test
+   (`0x4dad70..0x4dad86`). Both are already in `tube.rs`. The run ends only by a crash or by the
+   out-of-tube clock (2.3).
+5. **The balance.** Every frame in mode 7 the balance object and its crash tests run, whatever the
+   state (3.2, 3.4). Rows with flag `0x40` (`0x45..0x4d`) read the balance through the pose index
+   `p = trunc(4 * P+0x197c)` (6.1). The start's clip is `clip + p + X` (`0x4db1a5..0x4db1b5`). In
+   `0x4f`, when `p` differs from `P+0x1980`, the clip is replayed as `clip + p + X` with blend
+   `0x3ee66667` (`0x4dac57..0x4daca3`). Measured: 17 of 17 recorded replays (row `replay clip
+   (pose changed)`). With the pose forced to 0 (`--ablate no_pose`) the replay rows miss: 0 of
+   the 126 frames it would replay, and 7 of 782 unchanged frames. Rows `0x4e..0x52` do not read it. F held with `P+0x19a0`
+   set zeroes the balance's stick input `u` (3.2), and the start sets `P+0x19a0 := 1`. **With
+   balance falls off (the viewer, `hold_balance_falls(false)`) the balance is held at 0**, so `p`
+   is always 0. The flag-`0x40` rows then play their base clip (plus `X`) and are never replayed:
+   a consistent play behaviour, not a fault. No hold or tube row reads the balance any other way.
+
+### 13.2 The clip offset `X` (`0x4da6a5..0x4da7c9`)
+
+At the top of every mode-7 pass the handler sets a float local `X` (`[ESP+0x1c]`) from
+`P+0x1990` (running) and `P+0x1974` (requested, after this frame's matcher), the level's
+column 7 (`SETNZ` at `0x4da685`) and the stance `P+0x1dc`:
+
+- either id in `0x47`, `0x48`, `0x4a`, `0x4c`: `X := 7` when `col7 xor goofy`, else 0
+  (`0x4da773..0x4da7c1`, the constant `0x40e00000`);
+- else, goofy only: `X := 1` for `0x51` (`0x4da711`), `X := -1` for `0x52` (`0x4da769`);
+- else `X := 0`.
+
+`X` is added (then `__ftol`) to the start's clip (`FADD [ESP+0x28]` at `0x4db1cd`), to the start's
+second clip for `0x51`/`0x52` only (`0x4db237`), and to the `0x4f` replay's clip (`FADD
+[ESP+0x2c]` at `0x4dac97`). *Inference*: `X` picks the mirrored clip of a direction trick
+for the break direction, and the mirrored pose of the N/M lean for a goofy rider. Measured: 9
+recorded starts had `X = 7` (`0x47` x3, `0x48`, `0x4a` x3, `0x4c` x2; row `start clip` with census
+`start clip moved by X`), and `--ablate no_x` fails 9 of 35 start clips and 14 of 17 replays.
+The `X = 0` branch of the four direction rows (column 7 clear, or column 7 set with a goofy
+rider) and the goofy `+-1` are asm-only.
+
+### 13.3 The start, corrected (`0x4db17f..0x4db2b9`)
+
+As 5.3, with two corrections:
+
+- clip `:= __ftol(P+0x1978 + (flags & 0x40 ? p : 0) + X)`, loop `= flags bit 4`, blend 0.3
+  (`FUN_004ccc70`);
+- clip2 `:= P+0x198c` for every row except `0x51`/`0x52`, which take `__ftol(P+0x198c + X)`
+  (`FILD [ESI+0x198c]` at `0x4db22e`), loop `= flags bit 4`, blend 0.3 (`FUN_004ccdf0`). **5.3's
+  "or for `0x51`/`0x52` the first clip again" is wrong**: the second clip is the row's own
+  second clip column. Measured (row `start clip2`): 25 of 25 natural starts and 10 of 10 after
+  written cells. The rule "second clip = first clip" (the port today, `tube.rs:816-817`) holds
+  on 0 of 24 `0x51`/`0x52` starts.
+
+The other words the start writes (`P+0x1990 := id`, `P+0x1974 := -1`, `P+0x1994 := 0`, `P+0x19a0
+:= 1`, `P+0x1814 := id`) were exact on 25 of 25 natural starts and 10 of 10 after written
+cells (row `start words`). For a start the matcher made, `P+0x1978`/`P+0x198c` equal the row's exe
+columns on 11 of 11.
+
+### 13.4 `FUN_005b4460` (`0x5b4460..0x5b4681`): effects only
+
+Called once, at `0x4db278`, as `FUN_005b4460(0.0, &local)` with `local = 0`, when the starting id
+is `0x4d`. Read in the decompilation and the disassembly; not exercised by any recording:
+
+1. If `FUN_005b4420()` is true (an effect started less than 1.54 s ago) it returns at once.
+2. Otherwise `0x951b70 := G_CLOCK` (`0x71c074`). It takes a point from the break-segment table
+   (DUCK.md): `0x90cd2c..0x90cd34` when column 7 is clear (and a float `0x94eb7c := 180`), else
+   the entry indexed by `[0x90cd5c]` (and `0x94eb7c := 0`). It then:
+   - moves the effect entity `*0x90e0b4` there (created by the effects init `FUN_005b0640` from
+     a named model; *inference* from that name: spray blown out of the barrel), shows it
+     (vtable `+0xac(1)`) and sets two integer fields from the clock;
+   - spawns emitter type 9 at the point (`FUN_005b4c20(9, point, 1.0)`; AIRFIX.md (g): the
+     100-record ring at `0x949888`, writes only into the record);
+   - starts sound event `0x2b` (`FUN_0058b230`, 128 callers).
+3. `FUN_005b4420` (`0x5b4420..0x5b4454`): false when `0x951b70 == 0`, else true while `0x951b70 +
+   1.54 >= G_CLOCK` (`0x63d1a0` = 1.54). Its readers are the effects update `FUN_005b2790`, which
+   hides the entity when false, and the clean exit `FUN_004da520`, which then sets `thrust P+0x384
+   := push_scale * 0.18`. The driver zeroes `P+0x384` at the top of every pass of its loop
+   (`0x4d732d..0x4d7339`, `push_scale * 0.0`), before the mode-2 handler runs on `0x4a`. So that
+   thrust is never seen. `0x951b70` is reset only by `FUN_005b0640` and `FUN_005b20f0`.
+
+None of the stores above touch the player, body, wave or random state. The entity's vtable
+calls and the matrix helpers `FUN_004b0750`, `FUN_00415010`, `FUN_00599f50` are not traced;
+that they touch none either is *inference*. **The port needs nothing for the rider.** A renderer may show the barrel effect and an audio layer may play event `0x2b` for
+1.54 s.
+
+### 13.5 The row lookup (`tube.rs:774`)
+
+The N/M request needs only the exe columns of rows `0x51` and `0x52` (`+0` id, `+4` clip, `+8`
+clip2, `+0xc` flags). `FUN_004f14a0` reads nothing of the install's key file for them. The
+port's note `unported:tube trick row (no trick table)` fires only when the setup has no trick
+table: a setup without game data, or one whose key file did not load (`trick::load_table` needs
+both the exe and the key file). Two options for the port, *inference*: resolve the two rows from
+the exe image alone when the key file is missing, or keep the note as a test-only path. Separately,
+the note `tube trick row outside the tube path` (`tube.rs:785`) covers a reachable case: N or M
+with zone not 9 queues row `0x51`/`0x52` like any row (13.1 item 3). The port should call the
+shared `FUN_004f14a0` (`trick.rs` `trick_enqueue`) with key 0 and time 0 instead of the note.
+
+### 13.6 What the recordings exercise, and what needs L1
+
+Recorded (all in `coverage_wavehouse_1`, indoor level): `0x51` x12 and `0x52` x12 (N/M), and
+from the matcher `0x45`, `0x47` x3, `0x48`, `0x4a` x3, `0x4b`, `0x4c` x2. Ten of the eleven
+matcher starts begin on a pair whose record N is written, which check_tube never scores.
+`--after-write` scores them, and every prediction there agrees too. Ten `0x4f` runs end
+naturally, all in a crash; the rest end in written cells.
+
+Not recorded: rows `0x46`, `0x49`, the specials `0x4d..0x50` (with the meter full, or the gate
+off), both `0x4f -> 0x4c` exits (the 0.9 s hold exit with the key released, and the clip-end exit
+of `0x4e..0x50`/`0x51`/`0x52`), `0x4d`'s forced push to the out-of-tube exit, `X = 0` for the
+direction rows, a goofy rider, and N/M outside zone 9. The live requests are in 13.8.
+
+### 13.7 What the port needs (H2)
+
+- `X` (13.2), computed at the top of each mode-7 pass from `P+0x1990`/`P+0x1974` after the
+  matcher, column 7 and the stance. Add it to the start's clip, to the `0x4f` replay's clip
+  (`tube_4f`), and to the second clip of `0x51`/`0x52`.
+- The start's second clip (13.3): `REQ_CLIP2` (+`X` for `0x51`/`0x52`), not the first clip.
+- `FUN_005b4460`: remove the note (13.4). The rider-side behaviour of `0x4d` (forced push, no
+  exit) is already ported. Correct the comment at `tube.rs:725` ("a wave test"): it is the
+  `0x4d` effect clock.
+- The N/M request outside zone 9: the queue path (13.5).
+- Nothing to port for the hold rows (13.1 item 1).
+- Play: with balance falls off, `p = 0`; the matcher already gives `0x45..0x50` in the tube.
+  With the meter gate off, the four specials match at any meter level.
+
+### 13.8 Live requests (for L1)
+
+1. The indoor level (column 40 clear), the recorded surfer, `wave2` and `timers` regions, plus 4
+   bytes at `0x951b70`: at least 3 starts of each of `0x46`, `0x49`, `0x4d`, `0x4e`, `0x4f`, `0x50`
+   (the four specials with the meter full). Hold `0x45..0x4c` past 0.9 s and release, and let one
+   of `0x4e..0x50` and one N/M lean run past their clip end (the `0x4f -> 0x4c` exits). Ride
+   `0x4d` until the rider leaves the tube or crashes.
+2. A column-40-clear level with column 7 clear (a barrel break; also section 11 item 1): 3 starts
+   each of `0x47`, `0x48`, `0x4a`, `0x4c` (the `X = 0` branch).
+3. Tube tricks on a column-40 level are impossible (13.1 item 3); do not spend trials there.
+
+### 13.9 Headline figures
+
+| figure | from N (and the step's inputs, N+1 header) | from N+1 | script |
+| --- | --- | --- | --- |
+| request 1682 / 1682 (+55 / 55 after writes) | state, `P+0x1974`, `P+0x1990`, buttons, the matcher object and words, the trick table, list 3 | `d` (the `d > T2` branch only) | `check_tuberows.py --after-write`, row `request` |
+| start clip, clip2, words 25 / 25 (+10 / 10) | `P+0x1974`, `P+0x1978`, `P+0x198c`, `P+0x1990`, `P+0x197c`, stance, column 7, the row's exe flags and columns | the id (`P+0x1990`; the request row predicts the same id from N) | rows `start *` |
+| replay 17 / 17, unchanged 891 / 891 | `P+0x197c`, `P+0x1980`, `P+0x1978`, `P+0x1990`, stance, column 7, clip of N | none | rows `replay clip *` |
+| `0x4f` keeps `P+0x1974 = -1` 908 / 908; queued row dropped 38 / 38 | state, the matcher object | none | rows `0x4f: *` |
+| `0x4e` drops the request 1219 / 1219 | state | none | row `0x4e: *` |
+| hold rows never matched 5 / 5; tube rows 4 never, 12 matchable | exe flags (`0x400`), list 3 | none | row `rows` |
