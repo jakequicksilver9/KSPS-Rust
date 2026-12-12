@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod animcheck;
 pub mod gamemesh;
 pub mod clipcheck;
 pub mod rider;
@@ -20,6 +21,7 @@ impl Plugin for LookPlugin {
             wavemesh::WaveMeshPlugin,
             rider::RiderLookPlugin,
             clipcheck::ClipCheckPlugin,
+            animcheck::AnimCheckPlugin,
             shadow::ShadowLookPlugin,
             spray::SprayLookPlugin,
             sky::SkyLookPlugin,

@@ -16,6 +16,7 @@
 //! `KSPS_DATA` overrides where `Game/Data` is found.
 
 mod anim;
+mod board_anim;
 mod chase_cam;
 mod demo;
 mod engine_mode;

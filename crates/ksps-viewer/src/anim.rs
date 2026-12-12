@@ -243,7 +243,7 @@ pub fn build(
 /// vectors is the conjugate of the one for column vectors. Measured rather than
 /// assumed -- conjugating cuts the 99th-percentile edge stretch from 2.41 to
 /// 1.91, and every other sign and ordering choice is worse.
-fn quat(q: [f32; 4]) -> Quat {
+pub(crate) fn quat(q: [f32; 4]) -> Quat {
     Quat::from_xyzw(-q[1], -q[2], -q[3], q[0])
 }
 

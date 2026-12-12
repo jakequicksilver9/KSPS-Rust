@@ -109,8 +109,23 @@ pub struct Engine {
     /// Clip id to clip name: manifest 0 of `DEMOS/REPLAY8.RPL`, the table
     /// the engine's clip ids index (TAKEOFF.md 3.2).
     clip_names: BTreeMap<u16, String>,
+    /// Clip2 id to board clip name: manifest 1 of the same file, the table
+    /// the player's second clip (`P+0x216`) indexes.
+    board_clip_names: BTreeMap<u16, String>,
     /// What [`load`] has to say, logged once logging is up.
     said: Vec<String>,
+}
+
+impl Engine {
+    /// The clip table's name for a clip id (rider clips).
+    pub fn clip_name(&self, id: u16) -> Option<&str> {
+        self.clip_names.get(&id).map(String::as_str)
+    }
+
+    /// The board clip table's name for a `clip2` id.
+    pub fn board_clip_name(&self, id: u16) -> Option<&str> {
+        self.board_clip_names.get(&id).map(String::as_str)
+    }
 }
 
 /// Parse a seed: decimal, or hex with `0x`.
@@ -139,7 +154,7 @@ fn beach_id(root: &Path, stash: &Path) -> (String, bool) {
 }
 
 /// Clip id to name from the install's `REPLAY8.RPL`.
-fn clip_names(root: &Path) -> BTreeMap<u16, String> {
+pub(crate) fn clip_names(root: &Path) -> (BTreeMap<u16, String>, BTreeMap<u16, String>) {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -160,13 +175,20 @@ fn clip_names(root: &Path) -> BTreeMap<u16, String> {
                 let Ok(replay) = ksps_formats::replay::parse(&bytes) else {
                     continue;
                 };
-                return (0..0x400u16)
+                let rider = (0..0x400u16)
                     .filter_map(|id| replay.clip_name(id).map(|n| (id, n.to_ascii_uppercase())))
                     .collect();
+                let board = replay.manifests[1]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| !n.is_empty() && *n != "PLACE HOLDER")
+                    .map(|(id, n)| (id as u16, n.to_ascii_uppercase()))
+                    .collect();
+                return (rider, board);
             }
         }
     }
-    BTreeMap::new()
+    (BTreeMap::new(), BTreeMap::new())
 }
 
 /// Start a session on the beach `stash` holds. `None` when it cannot: the
@@ -190,7 +212,7 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
             return None;
         }
     };
-    let clip_names = clip_names(root);
+    let (clip_names, board_clip_names) = clip_names(root);
     let checked = CHECKED_BEACHES.contains(&beach.as_str());
     let mut said = vec![format!(
         "engine mode: the ported engine rides {beach} (wave slot {}, seed {}); {} clip names; {}",
@@ -220,6 +242,7 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
         checked,
         seed,
         clip_names,
+        board_clip_names,
         said,
     })
 }
@@ -231,6 +254,8 @@ pub fn install(app: &mut App, engine: Engine) {
         .init_resource::<EngineMode>()
         .init_resource::<Live>()
         .init_resource::<ClipView>()
+        .init_resource::<crate::board_anim::BoardPose>()
+        .init_resource::<crate::board_anim::BoardClips>()
         .add_systems(Startup, (say, spawn_overlay))
         .add_systems(
             FixedUpdate,
@@ -239,7 +264,7 @@ pub fn install(app: &mut App, engine: Engine) {
         )
         .add_systems(
             Update,
-            (pick_clip, draw_rider, draw_wave, overlay)
+            (pick_clip, crate::board_anim::pick_board, draw_rider, draw_wave, overlay)
                 .chain()
                 .before(crate::orbit)
                 .before(anim::follow_view),
@@ -654,6 +679,7 @@ fn draw_rider(
     engine: NonSend<Engine>,
     view: Res<View>,
     demo: Option<Res<demo::Demo>>,
+    pose: Res<crate::board_anim::BoardPose>,
     mut board: Query<(&mut Transform, &mut Visibility), (With<surf::Board>, Without<RiderAnchor>)>,
     mut anchor: Query<&mut Transform, (With<RiderAnchor>, Without<surf::Board>)>,
 ) {
@@ -675,6 +701,11 @@ fn draw_rider(
     } else {
         (board_rotation(board_node_rows(r)), board_node(r))
     };
+    // The board clip's `BOARD` bone (board_anim.rs), in the board mesh's own
+    // frame: the rider node's axes, which `board_rotation` gives the mesh.
+    // Measured against the rider's feet: in this frame they land on the deck
+    // to 1 cm in two clips; in the board node's own axes they do not.
+    let (at, body_rot) = (at + body_rot * pose.pos, body_rot * pose.rot);
     for (mut t, mut vis) in &mut board {
         *t = Transform {
             translation: at,
@@ -1405,4 +1436,14 @@ mod tests {
         }
         assert_eq!(p[(ncol / 2 + 1) * pnz + 1][1], 0.0);
     }
+}
+
+/// For the diagnostics in `look`.
+pub fn body_rows_pub(body: &[u8]) -> [[f32; 3]; 3] {
+    body_rows(body)
+}
+
+/// For the diagnostics in `look`.
+pub fn board_rotation_pub(rows: [[f32; 3]; 3]) -> Quat {
+    board_rotation(rows)
 }
