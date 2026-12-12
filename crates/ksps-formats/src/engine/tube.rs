@@ -623,7 +623,12 @@ impl Sim<'_> {
         } else {
             None
         };
-        if let Some(u) = u {
+        if !BALANCE_FALLS.with(Cell::get) {
+            // Play without a balance meter: the balance is held centred, so
+            // the pose above (which follows it) stays upright instead of
+            // wobbling toward a fall that cannot come.
+            self.set_f(w::TUBE_BALANCE, 0.0);
+        } else if let Some(u) = u {
             let bv = self.tube_balance_step(u);
             self.set_f(w::TUBE_BALANCE, bv);
         }
