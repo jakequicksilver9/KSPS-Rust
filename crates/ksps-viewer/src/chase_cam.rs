@@ -500,7 +500,9 @@ impl WipeCam {
             let t = pelvis + self.dir * WIPE_BACK;
             (t.with_y(self.low_y), WIPE_RATE_UNDER)
         } else {
-            let d = (self.held - pelvis).with_y(0.0);
+            // The direction and the distance test come from the previous
+            // eye, not the held one (WIPEBODY.md 5).
+            let d = (self.spring.at() - pelvis).with_y(0.0);
             let n = d.length();
             if n > 1e-5 {
                 self.dir = d / n;

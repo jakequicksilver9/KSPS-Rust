@@ -336,8 +336,8 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
 
     // The unflipped breaks carry a negative `su`, which puts the UVs in a
     // mirrored (left-handed) winding, and the generated tangents then leave
-    // the normal map with no effect at all: no ripple on Pipeline, Teahupoo,
-    // Mundaka or G-Land. Mirroring u whole keeps the pattern's world motion
+    // the normal map with no effect at all: no ripple on the tube-wave, reef and point beaches,
+    // alike. Mirroring u whole keeps the pattern's world motion
     // (u -> -u is the same flow seen in a mirror) with the winding the right
     // way round.
     let mirror_u = if su < 0.0 { -1.0 } else { 1.0 };
@@ -426,7 +426,7 @@ fn view() -> (Vec3, Vec3) {
 mod tests {
     #[test]
     fn scroll_rate_matches_engine() {
-        // Sebastian: SpeedX 12, du/dx ~ 0.048 -> ~0.57 UV/s, not 18.
+        // A left-breaking beach: SpeedX 12, du/dx ~ 0.048 -> ~0.57 UV/s, not 18.
         let (su, speed) = (0.048f32, 12.0f32);
         let at = |t: f32| scroll_uv(su, 0.0, Vec2::new(speed * t, 0.0)).x;
         let d = at(0.5) - at(0.0);

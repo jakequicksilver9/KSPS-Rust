@@ -80,14 +80,14 @@ pub fn glow_map(src: &Image, scale: f32) -> Option<Image> {
 /// shows the tilt only where the sun happens to graze it (a steep face in
 /// shade: none). This is that brightness, as the emissive colour (linear)
 /// the tilt map scales.
-// TUNED: by eye against gfx-ref pipeline real-05 / sebastian real-04.
+// TUNED: by eye against two real reference frames.
 pub const GLOW: [f32; 3] = [0.05, 0.09, 0.10];
 
 /// Share of the tilt the sun's lighting sees. The game has no diffuse sun on
 /// the water (only the reflection), so at full strength a low sun turns the
-/// ripple into black bands (Sebastian); the brightness map above carries the
+/// ripple into black bands (on one beach); the brightness map above carries the
 /// ripple at full size.
-// TUNED: by eye against gfx-ref sebastian real-04.
+// TUNED: by eye against a real reference frame.
 pub const LIT: f32 = 0.5;
 
 fn maps(src: &Image, scale: f32) -> Option<(Image, Image)> {

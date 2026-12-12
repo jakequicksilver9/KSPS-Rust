@@ -137,7 +137,7 @@ impl Plugin for UnderwaterPlugin {
             .init_resource::<Bubbles>()
             .add_systems(
                 Update,
-                (tag_set, update_flag, place_set, animate_caustics, rider_ambient)
+                (tag_set, update_flag, place_set, swap_surface, animate_caustics, rider_ambient)
                     .chain()
                     .after(crate::orbit)
                     .after(crate::wave_view)
@@ -162,6 +162,8 @@ fn tag_set(
     mut index: Option<ResMut<crate::AssetIndex>>,
     mut images: ResMut<Assets<Image>>,
     mut uw: ResMut<Underwater>,
+    mats: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     if added.is_empty() {
         return;
@@ -204,6 +206,22 @@ fn tag_set(
         ec.insert((part, Authored(*t), bevy::camera::visibility::NoFrustumCulling));
         if matches!(part, Part::Fish | Part::Shafts | Part::Capsule) {
             ec.insert(Visibility::Hidden);
+        }
+        // The capsule is blend 2 (6.2): its texture's alpha (160 at the top
+        // falling to 0) is the tint, 63 % looking up and clear looking down.
+        // The level builder masks at 0.5, which gave a hard lid; this piece
+        // gets its own blended, unlit, fog-free copy.
+        if part == Part::Capsule
+            && let Ok(m) = mats.get(e)
+            && let Some(src) = materials.get(&m.0)
+        {
+            let mut own = src.clone();
+            own.alpha_mode = AlphaMode::Blend;
+            own.unlit = true;
+            own.fog_enabled = false;
+            own.cull_mode = Some(bevy::render::render_resource::Face::Back);
+            let h = materials.add(own);
+            ec.insert(MeshMaterial3d(h));
         }
         // The material's own uv scroll (fish 0.8 u/s, shafts -0.1 v/s).
         if let Some(i) = info
@@ -298,6 +316,59 @@ fn place_set(
             if piece.0.ends_with("(foam)") && *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
+        }
+    }
+}
+
+/// The water pass as it is seen from below, set aside while it is on.
+#[derive(Component)]
+struct Topside(Handle<crate::look::ripple_fade::WaterMaterial>);
+
+/// The wave from below (6.4, 8 item 6): while `under`, the water pass takes
+/// the underside material -- opaque, no normal map, no glow, none of the
+/// above-water extras -- and gets its own back on surfacing.
+#[allow(clippy::type_complexity)]
+fn swap_surface(
+    mut commands: Commands,
+    uw: Res<Underwater>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut under_mat: Local<Option<Handle<StandardMaterial>>>,
+    water: Query<
+        (
+            Entity,
+            &crate::Piece,
+            Option<&MeshMaterial3d<crate::look::ripple_fade::WaterMaterial>>,
+            Option<&Topside>,
+        ),
+        With<crate::wave::WarpedSurface>,
+    >,
+) {
+    for (e, piece, top, saved) in &water {
+        if piece.0.ends_with("(foam)") {
+            continue;
+        }
+        match (uw.under, top, saved) {
+            (true, Some(top), _) => {
+                let h = under_mat
+                    .get_or_insert_with(|| {
+                        let mut m = crate::look::water::material(None, None);
+                        m.alpha_mode = AlphaMode::Opaque;
+                        m.fog_enabled = false;
+                        materials.add(m)
+                    })
+                    .clone();
+                commands
+                    .entity(e)
+                    .insert((Topside(top.0.clone()), MeshMaterial3d(h)))
+                    .remove::<MeshMaterial3d<crate::look::ripple_fade::WaterMaterial>>();
+            }
+            (false, None, Some(saved)) => {
+                commands
+                    .entity(e)
+                    .insert(MeshMaterial3d(saved.0.clone()))
+                    .remove::<(Topside, MeshMaterial3d<StandardMaterial>)>();
+            }
+            _ => {}
         }
     }
 }
