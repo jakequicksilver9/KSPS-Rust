@@ -334,6 +334,13 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
     let flow = Vec2::new(flow.x, if g.flip { -flow.y } else { flow.y });
     let scroll = scroll_uv(su, sv, flow);
 
+    // The unflipped breaks carry a negative `su`, which puts the UVs in a
+    // mirrored (left-handed) winding, and the generated tangents then leave
+    // the normal map with no effect at all: no ripple on Pipeline, Teahupoo,
+    // Mundaka or G-Land. Mirroring u whole keeps the pattern's world motion
+    // (u -> -u is the same flow seen in a mirror) with the winding the right
+    // way round.
+    let mirror_u = if su < 0.0 { -1.0 } else { 1.0 };
     let (nx, nz) = crate::engine_mode::pad_to_open_water(&mut positions, &mut colors, COLS, ROWS);
     let mut nrm = Vec::with_capacity(nx * nz);
     let mut uvs = Vec::with_capacity(nx * nz);
@@ -354,7 +361,7 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
             } else {
                 rest[iz - 1]
             };
-            uvs.push([su * x + scroll.x, sv * rz + scroll.y]);
+            uvs.push([mirror_u * (su * x + scroll.x), sv * rz + scroll.y]);
         }
     }
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;

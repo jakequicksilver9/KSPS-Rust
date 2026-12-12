@@ -565,6 +565,24 @@ impl ChaseCam {
     }
 }
 
+/// Which engine tick the camera last stepped on, and where it put the eye:
+/// the viewer's camera runs once per engine tick (see `orbit`).
+#[derive(Default)]
+pub struct Lockstep {
+    tick: Option<u64>,
+    pub last: Option<(Vec3, Vec3)>,
+}
+
+impl Lockstep {
+    /// How many ticks have run since the last call: at most four, as the
+    /// engine's own catch-up is capped; 1 on the first call; 0 when none has.
+    pub fn steps(&mut self, tick: u64) -> u32 {
+        let n = self.tick.map_or(1, |t| tick.saturating_sub(t).min(4) as u32);
+        self.tick = Some(tick);
+        n
+    }
+}
+
 /// Add a free-look step (yaw, pitch) to the chase camera's free look.
 pub fn free_look(look: Vec2, step: Vec2) -> Vec2 {
     Vec2::new(look.x + step.x, (look.y + step.y).clamp(-0.4, 1.2))
@@ -599,6 +617,25 @@ pub fn log(t: f32, rider: Vec3, eye: Vec3, look: Vec3) {
         rider.x, rider.y, rider.z, eye.x, eye.y, eye.z, l.x, l.y, l.z,
         d.z.atan2(d.x).to_degrees(),
         Vec2::new(d.x, d.z).length()
+    );
+}
+
+/// `KSPS_CAMTRACE=<file>`: one CSV row per frame (time, branch, rider, eye),
+/// for measuring the camera's frame-to-frame jitter..
+pub fn trace(t: f32, h: f32, steps: u32, branch: Branch, rider: Vec3, eye: Vec3) {
+    use std::io::Write;
+    static OUT: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+    let Some(path) = std::env::var_os("KSPS_CAMTRACE") else { return };
+    let Ok(mut out) = OUT.lock() else { return };
+    let file = out.get_or_insert_with(|| {
+        let mut f = std::fs::File::create(&path).expect("KSPS_CAMTRACE file");
+        let _ = writeln!(f, "t,h,steps,branch,rx,ry,rz,ex,ey,ez");
+        f
+    });
+    let _ = writeln!(
+        file,
+        "{t:.4},{h:.5},{steps},{branch:?},{},{},{},{},{},{}",
+        rider.x, rider.y, rider.z, eye.x, eye.y, eye.z
     );
 }
 
@@ -660,6 +697,15 @@ mod tests {
 
     /// The game's spring reads the previous call's difference: a step in
     /// the target moves the output only from the second call after it.
+    #[test]
+    fn lockstep_counts_engine_ticks_not_frames() {
+        let mut l = Lockstep::default();
+        assert_eq!(l.steps(10), 1);
+        assert_eq!(l.steps(10), 0);
+        assert_eq!(l.steps(12), 2);
+        assert_eq!(l.steps(30), 4);
+    }
+
     #[test]
     fn spring_difference_term_is_the_previous_calls() {
         let mut s = Spring::default();

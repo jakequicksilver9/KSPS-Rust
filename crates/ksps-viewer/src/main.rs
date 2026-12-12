@@ -2715,6 +2715,8 @@ fn orbit(
     engine: Option<NonSend<engine_mode::Engine>>,
     mut camera: Query<&mut Transform, With<Orbit>>,
     bones: Option<Res<underwater::UnderBones>>,
+    fixed: Res<Time<Fixed>>,
+    mut stepped: Local<chase_cam::Lockstep>,
 ) {
     // The right stick swings the camera, the same way dragging does.
     let controls = pad::read(&pads, &keys);
@@ -2763,21 +2765,46 @@ fn orbit(
         let h = time.delta_secs().min(0.1);
         let look_free = view.chase_look;
         let rider_at = inp.rider;
-        let (eye, look) = view.cam.frame(
-            &inp,
-            h,
-            &beach,
-            // The camera's own water: the session's cold query at the eye,
-            // 0 off the wave (UNDERWATER.md 1.1, WIPEBODY.md 4).
-            |p| engine.as_ref().map_or(0.0, |e| underwater::query_water(e, p)),
-            // The player's own free look applies on top (zero unless dragged
-            // or the right stick is used).
-            |t| chase_cam::eye_want(rider_at, t - rider_at, look_free),
-        );
+        // In engine mode the camera steps once per engine tick, at the
+        // game's own 1/60 (CAMERA.md 3: `h` was 1/60 on every record), not
+        // once per rendered frame at the frame's length: the rider moves in
+        // whole ticks, so a frame that ran two ticks (or none) while the
+        // camera took the frame's own `h` made the spring's lag, which is
+        // rider speed times a time, wobble from frame to frame.
+        let steps = engine
+            .is_some()
+            .then(|| stepped.steps((fixed.elapsed().as_secs_f64() * engine_mode::TICK_HZ).round() as u64));
+        let h = if steps.is_some() { (1.0 / engine_mode::TICK_HZ) as f32 } else { h };
+        let mut step = |h: f32| {
+            view.cam.frame(
+                &inp,
+                h,
+                &beach,
+                // The camera's own water: the session's cold query at the eye,
+                // 0 off the wave (UNDERWATER.md 1.1, WIPEBODY.md 4).
+                |p| engine.as_ref().map_or(0.0, |e| underwater::query_water(e, p)),
+                // The player's own free look applies on top (zero unless dragged
+                // or the right stick is used).
+                |t| chase_cam::eye_want(rider_at, t - rider_at, look_free),
+            )
+        };
+        let mut placed = None;
+        for _ in 0..steps.unwrap_or(1) {
+            placed = Some(step(h));
+        }
+        // No tick this frame: the eye stays where the last tick put it.
+        let (eye, look) = match (placed, stepped.last) {
+            (Some(p), _) | (None, Some(p)) => p,
+            (None, None) => step(h),
+        };
+        if steps.is_some() {
+            stepped.last = Some((eye, look));
+        }
         for mut transform in &mut camera {
             transform.translation = eye;
             transform.look_at(look, Vec3::Y);
             chase_cam::log(time.elapsed_secs(), rider_at, eye, look);
+            chase_cam::trace(time.elapsed_secs(), h, steps.unwrap_or(9), view.cam.beach.last_branch(), rider_at, eye);
         }
         return;
     }
