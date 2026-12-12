@@ -594,6 +594,16 @@ pub fn rider_cam_inputs(
     }
 }
 
+/// The board node's orientation rows, `Rz(lean) * R`: row 0 `cos R0 - sin R1`,
+/// row 1 `sin R0 + cos R1`, row 2 `R2` (RIDER_STEP.md 3.5), `lean` at `P+0xd20`.
+pub fn board_node_rows(r: &ksps_formats::engine::state::RiderState) -> [[f32; 3]; 3] {
+    let rows = body_rows(&r.raw_body);
+    let lean = f32_at(&r.raw_player, 0xd20);
+    let (sn, cs) = (lean.sin(), lean.cos());
+    let mix = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| [a[0] * x + b[0] * y, a[1] * x + b[1] * y, a[2] * x + b[2] * y];
+    [mix(rows[0], rows[1], cs, -sn), mix(rows[0], rows[1], sn, cs), rows[2]]
+}
+
 /// The board node `*(P+0xe18)`: the body's position plus `(0, 0.1, 0.2)`
 /// in the body's axes (`ride.rs` `node_from_body`, RIDER_STEP.md 3.5).
 pub fn board_node(r: &ksps_formats::engine::state::RiderState) -> Vec3 {
@@ -655,14 +665,19 @@ fn draw_rider(
     // belongs there only.
     let shown = view.wave_surface == 3 && view.isolate.is_none();
     let rows = body_rows(&r.raw_body);
-    let body_rot = if rows[0] == [0.0; 3] {
-        rows_to_quat(r.rot)
+    // The board is the board node (`node2`, `P+0xd24`): the body's position
+    // plus (0, 0.1, 0.2) in the body's axes, turned by the lean about the
+    // body's forward axis (RIDER_STEP.md 3.5). The viewer drew it at the
+    // body itself: 0.1 low, 0.2 aft and without the lean, so the nose and
+    // the rails dipped under the face in turns.
+    let (body_rot, at) = if rows[0] == [0.0; 3] {
+        (rows_to_quat(r.rot), Vec3::from(r.body_pos))
     } else {
-        board_rotation(rows)
+        (board_rotation(board_node_rows(r)), board_node(r))
     };
     for (mut t, mut vis) in &mut board {
         *t = Transform {
-            translation: Vec3::from(r.body_pos),
+            translation: at,
             rotation: body_rot,
             scale: Vec3::splat(surf::BOARD_SCALE),
         };
