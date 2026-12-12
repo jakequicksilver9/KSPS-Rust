@@ -10,7 +10,7 @@ struct RippleFade {
     flat_glow: vec4<f32>,
 };
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> ripple_fade: RippleFade;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> ripple_fade: RippleFade;
 
 @fragment
 fn fragment(
