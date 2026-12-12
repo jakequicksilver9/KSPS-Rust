@@ -326,14 +326,13 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
         (if g.flip { t } else { -t }) / (xhi - xlo)
     });
     let sv = tile_v.map_or(1.0 / crate::wave::WATER_TILE, |t| t / (setup.zhi - setup.zlo));
-    // The engine's u offset integrates its velocity, which already carries the
-    // flip sign (timeline `speeds`: fx += dt * vel, vel negated when flipped);
-    // `w.phase` integrates vel / sx with that same sign. So the offset takes the
-    // slope's size only: `su`'s own flip sign would count the direction twice
-    // and run the ripple backwards. z's offset integrates vz, which the flip
-    // leaves alone, so undo the flip the shared phase put into `flow.y`.
+    // u: `w.phase` integrates vel / sx with the same signed slope `su` = sx
+    // (timeline `speeds`), so su * phase is the engine's offset fx = ∫ vel dt
+    // for either break direction. z: the engine's offset integrates vz, which
+    // the flip leaves alone, but `flow.y` is built from the shared phase, which
+    // the flip negates; undo that here.
     let flow = Vec2::new(flow.x, if g.flip { -flow.y } else { flow.y });
-    let scroll = scroll_uv(su.abs(), sv, flow);
+    let scroll = scroll_uv(su, sv, flow);
 
     let (nx, nz) = crate::engine_mode::pad_to_open_water(&mut positions, &mut colors, COLS, ROWS);
     let mut nrm = Vec::with_capacity(nx * nz);
