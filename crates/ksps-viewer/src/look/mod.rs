@@ -7,6 +7,7 @@ pub mod gamemesh;
 pub mod clipcheck;
 pub mod rider;
 pub mod ripple;
+pub mod ripple_fade;
 pub mod shadow;
 pub mod sky;
 pub mod spray;
@@ -19,6 +20,7 @@ impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             water::WaterLookPlugin,
+            ripple_fade::RippleFadePlugin,
             wavemesh::WaveMeshPlugin,
             rider::RiderLookPlugin,
             clipcheck::ClipCheckPlugin,

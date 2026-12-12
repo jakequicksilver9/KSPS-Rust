@@ -772,7 +772,7 @@ pub struct Foam {
     pub material: Handle<StandardMaterial>,
     pub frames: Vec<Handle<Image>>,
     /// The water's own normal map sequence and the material wearing it.
-    pub water: Option<(Handle<StandardMaterial>, Vec<Handle<Image>>, Vec<Handle<Image>>)>,
+    pub water: Option<(Handle<crate::look::ripple_fade::WaterMaterial>, Vec<Handle<Image>>, Vec<Handle<Image>>)>,
     /// Frames a second.
     ///
     /// The engine's global IFL rate, 15 (`0x69c5f0`, set by `FUN_005c4b10` on
@@ -790,6 +790,7 @@ pub fn run_foam(
     time: Res<Time>,
     foam: Option<Res<Foam>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut water_materials: ResMut<Assets<crate::look::ripple_fade::WaterMaterial>>,
 ) {
     let Some(foam) = foam else { return };
     if foam.frames.len() < 2 {
@@ -807,12 +808,12 @@ pub fn run_foam(
         && frames.len() > 1
     {
         let j = (time.elapsed_secs() * foam.rate).round() as usize % frames.len();
-        if let Some(mut m) = materials.get_mut(material)
-            && m.normal_map_texture.as_ref() != Some(&frames[j])
+        if let Some(mut m) = water_materials.get_mut(material)
+            && m.base.normal_map_texture.as_ref() != Some(&frames[j])
         {
-            m.normal_map_texture = Some(frames[j].clone());
+            m.base.normal_map_texture = Some(frames[j].clone());
             if let Some(g) = glow.get(j) {
-                m.emissive_texture = Some(g.clone());
+                m.base.emissive_texture = Some(g.clone());
             }
         }
     }
@@ -1459,10 +1460,31 @@ pub fn spawn_warped(
     // dark base multiplied by vertex colour swallowed the foam entirely,
     // which is why the water once looked uniform. `wtcnormal` is what gives
     // it a surface rather than a shade.
-    let water_material = materials.add(crate::look::water::material(
-        water.normal.first().cloned(),
-        water.glow.first().cloned(),
-    ));
+    let base = crate::look::water::material(water.normal.first().cloned(), water.glow.first().cloned());
+    let flat = base.emissive.to_f32_array();
+    // The glow map is 0.5 where the surface is flat.
+    let flat_glow = Vec4::new(flat[0], flat[1], flat[2], 0.0) * (128.0 / 255.0);
+    let flat_glow = flat_glow.with_w(std::env::var("KSPS_RIPPLE_FADE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0));
+    // The material's asset store is not threaded through the loader, so the
+    // asset is inserted by a queued command under an id minted here.
+    static NEXT_WATER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x5741_5445_5200);
+    let water_material = Handle::<crate::look::ripple_fade::WaterMaterial>::Uuid(bevy::asset::uuid::Uuid::from_u128(
+        NEXT_WATER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u128), std::marker::PhantomData,
+    );
+    {
+        let (id, mat) = (
+            water_material.id(),
+            crate::look::ripple_fade::WaterMaterial {
+                base,
+                extension: crate::look::ripple_fade::RippleFade { flat_glow },
+            },
+        );
+        commands.queue(move |world: &mut World| {
+            if let Some(mut a) = world.get_resource_mut::<Assets<crate::look::ripple_fade::WaterMaterial>>() {
+                let _ = a.insert(id, mat);
+            }
+        });
+    }
     commands.spawn((
         Mesh3d(handle.clone()),
         MeshMaterial3d(water_material.clone()),
