@@ -19,7 +19,8 @@
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
-use bevy::shader::ShaderRef;
+use bevy::shader::{Shader, ShaderRef};
+use std::sync::OnceLock;
 
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, RippleFade>;
 
@@ -30,9 +31,13 @@ pub struct RippleFade {
     pub flat_glow: Vec4,
 }
 
+static SHADER: OnceLock<Handle<Shader>> = OnceLock::new();
+
 impl MaterialExtension for RippleFade {
     fn fragment_shader() -> ShaderRef {
-        ShaderRef::Path("embedded://ksps_viewer/look/ripple_fade.wesl".into())
+        SHADER
+            .get()
+            .map_or(ShaderRef::Default, |h| ShaderRef::Handle(h.clone()))
     }
 }
 
@@ -45,7 +50,9 @@ pub struct RippleFadePlugin;
 
 impl Plugin for RippleFadePlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "ripple_fade.wesl");
+        let shader = Shader::from_wesl(include_str!("ripple_fade.wesl"), "ripple_fade.wesl");
+        let handle = app.world_mut().resource_mut::<Assets<Shader>>().add(shader);
+        let _ = SHADER.set(handle);
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default());
         if std::env::var_os("KSPS_FRAMETIME").is_some() {
             app.add_systems(Update, log_frame_time);
