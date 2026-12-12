@@ -759,6 +759,9 @@ pub fn spawn_break_band(
 pub struct WaterTextures {
     /// `wtcnormal`, every frame of it. A hundred and ten on every beach.
     pub normal: Vec<Handle<Image>>,
+    /// The same frames as a brightness map for the emissive slot
+    /// (`look::ripple::GLOW`); empty if they could not be rewritten.
+    pub glow: Vec<Handle<Image>>,
     /// `FomE`, every frame of it. Fifty-one on the beaches that have it.
     pub foam: Vec<Handle<Image>>,
 }
@@ -769,7 +772,7 @@ pub struct Foam {
     pub material: Handle<StandardMaterial>,
     pub frames: Vec<Handle<Image>>,
     /// The water's own normal map sequence and the material wearing it.
-    pub water: Option<(Handle<StandardMaterial>, Vec<Handle<Image>>)>,
+    pub water: Option<(Handle<StandardMaterial>, Vec<Handle<Image>>, Vec<Handle<Image>>)>,
     /// Frames a second.
     ///
     /// The engine's global IFL rate, 15 (`0x69c5f0`, set by `FUN_005c4b10` on
@@ -800,7 +803,7 @@ pub fn run_foam(
     }
     // The water's surface moves too: wtcnormal is a 110-frame sequence, and
     // using one frame of it is a still photograph of moving water.
-    if let Some((material, frames)) = &foam.water
+    if let Some((material, frames, glow)) = &foam.water
         && frames.len() > 1
     {
         let j = (time.elapsed_secs() * foam.rate).round() as usize % frames.len();
@@ -808,6 +811,9 @@ pub fn run_foam(
             && m.normal_map_texture.as_ref() != Some(&frames[j])
         {
             m.normal_map_texture = Some(frames[j].clone());
+            if let Some(g) = glow.get(j) {
+                m.emissive_texture = Some(g.clone());
+            }
         }
     }
 }
@@ -1453,7 +1459,10 @@ pub fn spawn_warped(
     // dark base multiplied by vertex colour swallowed the foam entirely,
     // which is why the water once looked uniform. `wtcnormal` is what gives
     // it a surface rather than a shade.
-    let water_material = materials.add(crate::look::water::material(water.normal.first().cloned()));
+    let water_material = materials.add(crate::look::water::material(
+        water.normal.first().cloned(),
+        water.glow.first().cloned(),
+    ));
     commands.spawn((
         Mesh3d(handle.clone()),
         MeshMaterial3d(water_material.clone()),
@@ -1487,7 +1496,7 @@ pub fn spawn_warped(
         commands.insert_resource(Foam {
             material,
             frames: water.foam.clone(),
-            water: Some((water_material, water.normal.clone())),
+            water: Some((water_material, water.normal.clone(), water.glow.clone())),
             rate: FOAM_FPS,
         });
     }

@@ -6,6 +6,7 @@ pub mod animcheck;
 pub mod gamemesh;
 pub mod clipcheck;
 pub mod rider;
+pub mod ripple;
 pub mod shadow;
 pub mod sky;
 pub mod spray;

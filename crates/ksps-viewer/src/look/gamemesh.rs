@@ -373,6 +373,11 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
         }
     }
     crate::look::wavemesh::backlight(&positions, &nrm, &mut colors);
+    // The game's own tangent: the row direction, which the ripple tilts the
+    // normal along (look/ripple.rs). Not `generate_tangents`, which follows
+    // the UVs' u axis (the crest) and gives the face-smeared pattern no
+    // effect on the steep face and the curl.
+    let tangents = crate::look::ripple::row_tangents(&nrm);
     let mut mesh = Mesh::new(
         bevy::mesh::PrimitiveTopology::TriangleList,
         bevy::asset::RenderAssetUsages::default(),
@@ -381,8 +386,8 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
     .with_inserted_indices(bevy::mesh::Indices::U32(indices));
-    let _ = mesh.generate_tangents();
     mesh
 }
 

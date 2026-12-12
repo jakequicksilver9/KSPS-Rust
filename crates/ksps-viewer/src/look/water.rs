@@ -192,11 +192,18 @@ fn current() -> WaterPalette {
 
 /// The water surface material. White-ish base so vertex colour carries the
 /// hue; `wtcnormal` gives the ripple highlights.
-pub fn material(normal: Option<Handle<Image>>) -> StandardMaterial {
+pub fn material(normal: Option<Handle<Image>>, glow: Option<Handle<Image>>) -> StandardMaterial {
     let palette = current();
     StandardMaterial {
         base_color: Color::linear_rgb(palette.albedo, palette.albedo, palette.albedo),
         normal_map_texture: normal,
+        emissive: if glow.is_some() {
+            let g = crate::look::ripple::GLOW;
+            LinearRgba::rgb(g[0], g[1], g[2])
+        } else {
+            LinearRgba::BLACK
+        },
+        emissive_texture: glow,
         unlit: false,
         // TUNED: roughness decides whether the ripple reads as texture
         // rather than chrome; matched against the real water's soft ripples.

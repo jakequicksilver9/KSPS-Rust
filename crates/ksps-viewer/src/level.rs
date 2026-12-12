@@ -734,28 +734,47 @@ fn load_wave(
     // The game's own water textures, named by the engine at `0x684654`.
     // `.IFL` sequences resolve to their first frame through the index, which
     // is also how the viewer handles every other animated texture.
+    // The game tilts the water normal along the face only (look/ripple.rs).
+    // Its size is the beach's BumpScale (BEACHDATA column 46).
+    let bump = crate::find_beachdata(&crate::data_root())
+        .and_then(|t| {
+            t.iter()
+                .find(|b| b.stash().eq_ignore_ascii_case(&stem.replace(' ', "")))
+                .and_then(|b| b.float(46))
+        })
+        .unwrap_or(1.0);
+    info!("water ripple: BumpScale {bump}");
+    // Every frame: wtcnormal is a 110-frame sequence on every beach, and
+    // one frame of it is a still photograph of moving water.
+    let mut normal = Vec::new();
+    let mut glow = Vec::new();
+    let mut sources: Vec<Image> = Vec::new();
+    for variant in index.variants("wtcnormal") {
+        if let Some(image) = index
+            .resolve(&variant)
+            .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+        {
+            sources.push(image);
+        }
+    }
+    if sources.is_empty()
+        && let Some(image) = index
+            .resolve("wtcnormal")
+            .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
+    {
+        sources.push(image);
+    }
+    for image in sources {
+        if let Some(g) = crate::look::ripple::glow_map(&image, bump) {
+            glow.push(images.add(g));
+        }
+        let t = crate::look::ripple::tilt_map(&image, bump * crate::look::ripple::LIT)
+            .unwrap_or(image);
+        normal.push(images.add(t));
+    }
     let water = crate::wave::WaterTextures {
-        // Every frame: wtcnormal is a 110-frame sequence on every beach, and
-        // one frame of it is a still photograph of moving water.
-        normal: {
-            let mut frames = Vec::new();
-            for variant in index.variants("wtcnormal") {
-                if let Some(image) = index
-                    .resolve(&variant)
-                    .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
-                {
-                    frames.push(images.add(image));
-                }
-            }
-            if frames.is_empty()
-                && let Some(image) = index
-                    .resolve("wtcnormal")
-                    .and_then(|(bytes, label)| crate::textures::decode(&bytes, &label))
-            {
-                frames.push(images.add(image));
-            }
-            frames
-        },
+        normal,
+        glow,
         // Every frame of the sequence, not just the first: FomE is an .IFL
         // and the beaches that have it ship FOME0000 to FOME0050.
         foam: {
