@@ -566,7 +566,10 @@ run time and are not written here. The recorded surfer is list 3 (TRICK.md 2.2).
    matchable and in list 3.
 3. **How a tube row is chosen.** The matcher (before the state machine) matches against the
    surfer's list in list order and takes at most one row per frame (TRICK.md 2.2). For a flag-`0x04`
-   row `FUN_004f14a0` takes the tube path only when zone `P+0xdb4 == 9` and the state is not
+   row `FUN_004f14a0` first refuses the row outright (no tube path, no queue, `T+0x1d4` not set)
+   when the queue is full (`T+0x1b8 == 10`, `0x4f14b6`) or when the row has flag `0x10` and its id
+   equals `T+0x1cc`, the row last queued this frame (`0x4f14bf..0x4f14cf`; rows `0x45..0x4d` carry
+   `0x10`). It then takes the tube path only when zone `P+0xdb4 == 9` and the state is not
    `0x4f` (`0x4f151c..0x4f152f`). The tube path calls `FUN_004da580(id, clip, clip2)` with the
    row's exe columns `+0`, `+4`, `+8`, then sets `T+0x1c4 := time`, `T+0x1c8 := key`, with no queue
    entry. Otherwise a flag-`0x04` row is queued like any other row (flags nonzero). The four
@@ -577,15 +580,18 @@ run time and are not written here. The recorded surfer is list 3 (TRICK.md 2.2).
      start, predicted from record N (`P+0x1974`, else the matcher run on N with the step's inputs)
      on 1682 of 1682 natural `0x4c` pairs (25 starts) and 55 of 55 pairs after a written cell (10
      starts).
-   - In `0x4e` the arm drops it (`P+0x1974 := -1`, `0x4daf59..0x4daf67`). Measured (row `0x4e`):
-     `P+0x1974 = -1` at N+1 on 1219 of 1219 natural `0x4e` pairs (plus 40 after a written cell). On
-     a column-40 level the tube is `0x4e` only, so **no tube trick can start there**. The
-     column-40 levels are the four of section 7.
+   - In `0x4e` the arm drops it (`P+0x1974 := -1`, `0x4daf59..0x4daf67`). **Asm-only**: row `0x4e`
+     (`P+0x1974 = -1` at N+1 on 1219 of 1219 natural `0x4e` pairs, plus 40 after a written cell)
+     only shows the value staying -1. No recorded `0x4e` pair has `P+0x1974 >= 0` at N, so the
+     drop never fires in the recordings. From the asm: on a column-40 level the tube is `0x4e`
+     only, so **no tube trick can start there** (asm-only too). The column-40 levels are the four
+     of section 7.
    - In `0x4f` the tube path is refused, so a match goes to the queue. Measured (row `0x4f`): 38
      queueings in `0x4f` frames, each the running trick itself (the rows have flag `0x10`, so the
      key stays in the ring and the row matches again). `FUN_004c8e40` drops each one (id equals
-     `0x1814`, which the start set), so `0x1827` stays 0 on 38 of 38. `P+0x1974` stays -1 on 908 of
-     908 natural `0x4f` pairs. A *different* row matched in `0x4f` would set `0x181c`/`0x1827`
+     `0x1814`, which the start set), so `0x1827` stays 0 on 38 of 38. These 38 frames are the real
+     test of the refusal. `P+0x1974` stays -1 on 908 of 908 natural `0x4f` pairs, but no
+     recorded `0x4f` pair has `P+0x1974 >= 0` at N, so that row only shows a value staying the same. A *different* row matched in `0x4f` would set `0x181c`/`0x1827`
      (asm, TRICK.md 2.4). That request is not taken in the tube: only `P+0x1974` starts a tube
      trick. It is cleared by the crash (`FUN_004c8f10`) or by the mode-2 prologue after a clean
      exit (TRICK.md 4.2). Not recorded: *inference* from those stores.
@@ -599,7 +605,9 @@ run time and are not written here. The recorded surfer is list 3 (TRICK.md 2.2).
    out-of-tube clock (2.3).
 5. **The balance.** Every frame in mode 7 the balance object and its crash tests run, whatever the
    state (3.2, 3.4). Rows with flag `0x40` (`0x45..0x4d`) read the balance through the pose index
-   `p = trunc(4 * P+0x197c)` (6.1). The start's clip is `clip + p + X` (`0x4db1a5..0x4db1b5`). In
+   `p = trunc(4 * P+0x197c)` (6.1). The start's clip is `clip + p + X` (`0x4db1a5..0x4db1b5`; the `p`
+   term is asm-only at the start: no recorded flag-`0x40` start had `p != 0`, and
+   `--ablate no_pose` keeps 35 of 35 start clips). In
    `0x4f`, when `p` differs from `P+0x1980`, the clip is replayed as `clip + p + X` with blend
    `0x3ee66667` (`0x4dac57..0x4daca3`). Measured: 17 of 17 recorded replays (row `replay clip
    (pose changed)`). With the pose forced to 0 (`--ablate no_pose`) the replay rows miss: 0 of
@@ -626,8 +634,10 @@ second clip for `0x51`/`0x52` only (`0x4db237`), and to the `0x4f` replay's clip
 for the break direction, and the mirrored pose of the N/M lean for a goofy rider. Measured: 9
 recorded starts had `X = 7` (`0x47` x3, `0x48`, `0x4a` x3, `0x4c` x2; row `start clip` with census
 `start clip moved by X`), and `--ablate no_x` fails 9 of 35 start clips and 14 of 17 replays.
-The `X = 0` branch of the four direction rows (column 7 clear, or column 7 set with a goofy
-rider) and the goofy `+-1` are asm-only.
+The data only show `X = 7` on a column-7 level with a regular rider; they cannot tell
+"`col7 xor goofy`" from "always 7". The xor (`0x4da773..0x4da7c1`) is asm-only, and so are the
+`X = 0` branch of the four direction rows (column 7 clear, or column 7 set with a goofy rider)
+and the goofy `+-1`.
 
 ### 13.3 The start, corrected (`0x4db17f..0x4db2b9`)
 
@@ -667,7 +677,11 @@ is `0x4d`. Read in the decompilation and the disassembly; not exercised by any r
    hides the entity when false, and the clean exit `FUN_004da520`, which then sets `thrust P+0x384
    := push_scale * 0.18`. The driver zeroes `P+0x384` at the top of every pass of its loop
    (`0x4d732d..0x4d7339`, `push_scale * 0.0`), before the mode-2 handler runs on `0x4a`. So that
-   thrust is never seen. `0x951b70` is reset only by `FUN_005b0640` and `FUN_005b20f0`.
+   thrust is never seen **on this path** (the tube's own out-of-tube exit, asm). `FUN_004da520`
+   has a second caller, the session clock-out `FUN_004cc1d0` (`0x4cc290`, `0x4cc2ec`,
+   `0x4cc325`, `0x4cc39d`), which is not inside the driver loop. A session that ends within 1.54 s
+   of a `0x4d` start could leave the 0.18 thrust in `P+0x384`. Not traced: whether anything
+   reads it after the clock-out is open. `0x951b70` is reset only by `FUN_005b0640` and `FUN_005b20f0`.
 
 None of the stores above touch the player, body, wave or random state. The entity's vtable
 calls and the matrix helpers `FUN_004b0750`, `FUN_00415010`, `FUN_00599f50` are not traced;
@@ -722,7 +736,8 @@ direction rows, a goofy rider, and N/M outside zone 9. The live requests are in 
    `0x4d` until the rider leaves the tube or crashes.
 2. A column-40-clear level with column 7 clear (a barrel break; also section 11 item 1): 3 starts
    each of `0x47`, `0x48`, `0x4a`, `0x4c` (the `X = 0` branch).
-3. Tube tricks on a column-40 level are impossible (13.1 item 3); do not spend trials there.
+3. Tube tricks on a column-40 level are impossible by the asm (13.1 item 3, asm-only); do not
+   spend trials there.
 
 ### 13.9 Headline figures
 
@@ -731,6 +746,6 @@ direction rows, a goofy rider, and N/M outside zone 9. The live requests are in 
 | request 1682 / 1682 (+55 / 55 after writes) | state, `P+0x1974`, `P+0x1990`, buttons, the matcher object and words, the trick table, list 3 | `d` (the `d > T2` branch only) | `check_tuberows.py --after-write`, row `request` |
 | start clip, clip2, words 25 / 25 (+10 / 10) | `P+0x1974`, `P+0x1978`, `P+0x198c`, `P+0x1990`, `P+0x197c`, stance, column 7, the row's exe flags and columns | the id (`P+0x1990`; the request row predicts the same id from N) | rows `start *` |
 | replay 17 / 17, unchanged 891 / 891 | `P+0x197c`, `P+0x1980`, `P+0x1978`, `P+0x1990`, stance, column 7, clip of N | none | rows `replay clip *` |
-| `0x4f` keeps `P+0x1974 = -1` 908 / 908; queued row dropped 38 / 38 | state, the matcher object | none | rows `0x4f: *` |
-| `0x4e` drops the request 1219 / 1219 | state | none | row `0x4e: *` |
+| `0x4f` refuses the tube path: queued row dropped 38 / 38 (`P+0x1974 = -1` 908 / 908 is a value staying the same) | state, the matcher object | none | rows `0x4f: *` |
+| `0x4e` drops the request: asm-only (1219 / 1219 is a value staying -1; the drop never fires) | state | none | row `0x4e: *` |
 | hold rows never matched 5 / 5; tube rows 4 never, 12 matchable | exe flags (`0x400`), list 3 | none | row `rows` |

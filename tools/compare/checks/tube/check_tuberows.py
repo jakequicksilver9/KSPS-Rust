@@ -22,8 +22,10 @@ Groups (pairs N -> N+1, consecutive and live, neither record written):
            tube path in 0x4f, 0x4f152f); P+0x1814 stays the trick.
            In 0x4f the matcher (trick_model) is run too: a row it queues there
            must be the running trick, which FUN_004c8e40 drops (0x1827 stays 0).
-  drop     every 0x4e pair staying in mode 7: P+0x1974 is -1 at N+1 (the arm
-           drops a pending request, so a column-40 level never starts one).
+  drop     every 0x4e pair staying in mode 7: P+0x1974 is -1 at N+1. No recorded
+           pair has P+0x1974 >= 0 at N, so this shows a value staying -1; the
+           drop itself (0x4daf59..0x4daf67) is asm-only. The same holds for the
+           0x4f row "P+0x1974 stays -1"; there the 38 queued frames are the test.
   N/M      the 0x4c arm's N/M request: in zone 9 P+0x1974 = 0x51/0x52 at N+1;
            outside zone 9 the queue count P+0xfe4 grows by one.
   census   the 0x4f runs by trick id and source, how they end, and how often
