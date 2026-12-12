@@ -22,6 +22,8 @@ Scripts, all under `tools/compare/checks/visuals/`, all read-only:
 | `disx.py VA [n]` | Capstone disassembly, annotated with the f32/i32 value of each absolute address it uses. |
 | `xscan.py PAT.. [--out F]` | Linear sweep of `.text`: every instruction whose operands match a regex (writers of an address or displacement). |
 | `spray.py [SNAP..]` | Spray and shadow-projector constants checked against this account, then the spray strength series computed from recordings (2.2). |
+| `../re_depth/zstates.py [--all] [--range LO HI]` | Every device `SetRenderState` site with its state and value; depth, stencil and z-bias states by default (section 8). |
+| `../re_depth/rider_materials.py [--root DIR] [--flat] PAT..` | Per mesh section: material flag bit 0 (sorted list) and blend mode, as a histogram (section 8.2). |
 
 Per-beach values are game data. They are not copied here: run the scripts.
 
@@ -817,6 +819,140 @@ Measured with `lightdir.py` (static, all 25 stashes):
   value, the same order as Sebastian's 0.647. With the guess the light came
   from below, which explains the viewer's dark (87, 65, 40).
 
+## 8. Depth and draw order: board, rider and water
+
+Question: when a carve banks the board so that a rail goes below the drawn water, does the
+original show the buried rail? **No, on the wave face.** The water is drawn after the board
+and rider with an ordinary depth test, and it writes depth. On the face its alpha is 1,
+so it covers whatever is under it. There is no depth bias, no stencil and no second board
+pass anywhere in the binary.
+
+### 8.1 Device depth state (whole binary)
+
+- **[C]** The binary has 149 `SetRenderState` calls on the device (`[0xb7cf24]`, vtable
+  `+0xc8`), and every one has a constant state number. The only depth states that ever
+  occur are `ZENABLE` (7), `ZWRITEENABLE` (14) and `ZFUNC` (23). **`ZBIAS` (47) is never
+  set. No stencil state (52..59) is ever set.** Script:
+  `re_depth/zstates.py`.
+- **[C]** At device start-up (`0x5f69f5..0x5f6a19`, and the same three on a second set-up path at
+  `0x5f734f..0x5f7373`) the code sets `ZENABLE` 1, `ZWRITEENABLE` 1 and `ZFUNC` 4
+  (`LESSEQUAL`).
+- **[C]** Each scene sets its own depth state when it is drawn (`FUN_005f84a0`,
+  `0x5f85f1..0x5f861f`). `ZENABLE` = scene byte `+0x18c` or `+0x18d`. `ZFUNC` = 4
+  (`LESSEQUAL`) when `+0x18d` is set, else 8 (`ALWAYS`).
+  - At start-up `FUN_005f6e00` sets both bytes on the root scene `0xa54200`
+    (`FUN_005fb250(1)`, `FUN_005fb270(1)`). Those setters have no other callers.
+  - A child scene is a copy of the root (`FUN_005f7fe0`, a 0x1a0-byte copy).
+  - So every 3D scene tests with `LESSEQUAL`. **[I]** The other byte writes at `+0x18c`
+    in the binary are relative to `esi`/`esp` in game code, so they are taken to be other
+    structures, not scenes.
+- **[C]** Blend modes (`FUN_005f8860`, jump table `0x5f8af8`) also set the depth write.
+  This completes 1.3:
+
+| mode | alpha test | blend | `ZWRITEENABLE` |
+| --- | --- | --- | --- |
+| 0 | off | off | 1 |
+| 1 | `GREATER` 0x80 | off | 1 |
+| 2, 5 | off | `ADD`, `SRCALPHA` / `INVSRCALPHA` | 0 |
+| 3 | off | `ADD`, `SRCALPHA` / `ONE` | 0 |
+| 4, 7 | off | `REVSUBTRACT`, `SRCALPHA` / `ONE` | 0 |
+| 6 | off | `ADD`, source blend unchanged / `ONE` | 0 |
+| 8, 9 | as 0, 1 | as 0, 1 | 0 |
+
+  Modes 0 and 1 become 8 and 9 when the scene's `+0x18c` is 0. In 3D scenes that byte is
+  1 (above), so opaque and alpha-tested meshes write depth.
+
+### 8.2 Draw order inside a scene
+
+- **[C]** `FUN_005fd490` queues each mesh section in one of two scene lists
+  (`FUN_005f87d0`). It looks at bit 0 of the section's material flag word:
+  - Bit clear: the section goes to the **opaque list** (`scene+0x114`), sorted by
+    shader key.
+  - Bit set: it goes to the **sorted list** (`scene+0x118`). The key is a view-depth
+    float, or the material's own key at `+0xd4` when material flag 2 is set.
+  - A render flag 1 with object alpha < 1 also forces the sorted list (`|0x801`).
+- **[C]** `FUN_005f84a0` draws a scene in this order:
+  1. its child scenes, recursively;
+  2. the clear;
+  3. the whole opaque list, sorted by ascending unsigned key (`0x5f8110`);
+  4. the whole sorted list, by descending key (`0x5f8130`), which is back to front.
+- **[C]** Board and rider: their sections use the default draw `FUN_005fa9a0`, installed
+  at load (`0x5fcc80`). That draw sets the material's own blend mode (`+0x38`, slot 0's
+  blend op). The player boards (`*_BOARD.XBMESH` in `SURFERS/AUXSTASH`) have 46 sections.
+  42 have bit 0 clear (35 in mode 0, 7 in mode 1). 4 have bit 0 set (3 in mode 2, 1 in
+  mode 3). Script: `re_depth/rider_materials.py --root SURFERS/AUXSTASH _BOARD.XBMESH`.
+- **[C]** The rider bodies (top-level `SURFERS/*.ST2`): 310 sections. 302 have bit 0
+  clear (294 in mode 0, 8 in mode 1). 8 have bit 0 set (6 in mode 2, 2 in mode 3); these are
+  single sections on a few surfers. Script:
+  `re_depth/rider_materials.py --root SURFERS --flat .XBMESH`.
+- **[C]** Order in the world draw `FUN_00526c90`:
+  - Entities whose byte `+0x1e8` differs from the camera-underwater flag (`0x948d70[cam]`,
+    7) are drawn into a pushed child scene. That scene inherits target, view and clear
+    (`FUN_005c6850`), and the parent's clear is then set to 0.
+  - Entities whose byte matches are drawn into the parent.
+  - The wave (`FUN_004db7c0`) is queued last, into the parent.
+  - Either way the board and rider are in an opaque list, and that list is drawn before
+    the parent's sorted list.
+- **[C]** The wave and the skirt have material flags `0x1001` (WATERSURF 1), so bit 0 is
+  set and they go to the sorted list. **The water is drawn after the opaque board and
+  rider.**
+- **[I]** If the entity colour `+0x1cc` were not `0xffffffff`, `FUN_00420ef0` would set
+  render flag 1. `FUN_005fa9a0` would then draw opaque materials in mode 2, which turns
+  depth write off. The water would then paint over the whole board. The game does not
+  look like that, so for board and rider the colour is taken to be `0xffffffff`. The
+  ambient tint still applies through `FUN_00421530` (7.1). This is not read live.
+
+### 8.3 The water passes
+
+- **[C]** `FUN_004a8030` installs the wave, skirt and second-mesh draws:
+  - pass 0: `0x4a9890` → `FUN_004a8ab0(0, ..)`;
+  - pass 1: `0x4a98a0` → `FUN_004a8ab0(1, ..)`.
+
+  `FUN_004a8ab0` is used only for water.
+- **[C]** Each pass sets blend mode 2, then forces `ZWRITEENABLE` 1 (`0x4a8b66`).
+  `ZENABLE` and `ZFUNC` stay as the scene left them (on, `LESSEQUAL`). This answers
+  WATERSURF 1's open point.
+  - Both passes test depth and write depth.
+  - Pass 1 runs at exactly pass 0's depth, so `LESSEQUAL` lets it through.
+  - Particles and spray drawn later (blend 2 or 3, no depth write) are hidden behind the
+    water.
+- **[C]** Pass 0's output alpha is `1 - f_A*(1 - mask)` (WATERSURF 3). The mask is 255 on
+  every wave row except rows 1 and 2, the flat water in front of the face (WAVEMESH 4).
+  - **On the face the water alpha is 1, so it is opaque. A buried rail there is fully
+    hidden.**
+  - On rows 1 and 2 the alpha is `1 - f_A`, so a rail buried there shows through by
+    `f_A`.
+  - **[I]** The skirt's mask was not traced.
+- **[C]** Pass 1 (foam and shadow) blends over pass 0 at the same depth. It only darkens
+  or whitens the water. It does not uncover anything.
+
+### 8.4 What covers the rail
+
+- **[C]** Nothing is drawn to hide or show a buried rail. There is no z-bias, no z-off
+  pass and no stencil.
+- **[C]** The projected shadow is part of water pass 1 (WATERSURF 4).
+- **[I]** The board spray sheet (2, blend 2, no depth write, sorted list) is emitted at
+  the throwing rail during a carve. It is drawn over the board where it lies in front,
+  so in hard turns it partly hides the rail region. That is a side effect, not a
+  depth rule.
+
+### 8.5 Rule for the viewer (Bevy)
+
+- Draw the board and rider opaque (or alpha-mask for blend-mode-1 sections), with depth
+  write on and **no depth bias**.
+- Draw the water after them. Use a normal depth test (Bevy's reverse-Z `GreaterEqual`
+  is `LESSEQUAL`'s equivalent) and **depth write on**. With `AlphaMode::Blend`, Bevy turns
+  depth write off. In that case force it back on in the material's `specialize`
+  (`depth_stencil.depth_write_enabled = true`), or keep the face opaque.
+- Alpha on the wave face must be 1, so a buried rail is cut off at the water line exactly
+  as in the original. Only the flat strip in front of the face (rows 1 and 2) may show it
+  faintly.
+- Spray, foam particles and the wake: depth test on, depth write off, drawn after the
+  water.
+- **[I]** If the board dips below the water more than the original does, that is a
+  placement difference (RIDER_STEP), not a render-state one. No depth trick in the
+  original would hide it.
+
 ---
 
 ## Headline figures: provenance
@@ -843,6 +979,9 @@ comes from N+1.
 | Per-beach A 0.41–1.00, S 0.38–4.45, shadow:lit 0.21–0.66 | none (stash) | none | `lighting.py` |
 | Game-mode sun ×(E_p⊙A_p) (7.4); SEBASTIA per-channel mean ndl 0.63/0.66/0.65 vs 7.1's 0.29/0.41/0.48 | binary, stash, skin mean (175,126,78) from a real recording | none | `disx.py 0x5271ab 200 --noret`; `ridertint.py SEBASTIA KELLYSLA 175 126 78` |
 | Light direction T = row 1 of the `po` matrix, D = −T, no special case (7.5); guess off by 10.0° at SEBASTIA, 150.1° at BELLSNIG | none (binary, stash) | none | `disx.py 0x527496 20`, `disx.py 0x5f8d50 40`, `lightdir.py` |
+| No `ZBIAS`, no stencil; `ZFUNC` `LESSEQUAL`; water passes write depth (8.1, 8.3) | none (binary) | none | `re_depth/zstates.py`; `disx.py 0x5f85f1 14`; `disx.py 0x4a8b5c 6` |
+| Draw order: children, clear, opaque list ascending, sorted list back to front (8.2) | none (binary) | none | `disx.py 0x5f8110 30`; `disx.py 0x5f87d0 40` |
+| Board 46 sections (42 opaque list), rider 310 (302 opaque list) (8.2) | none (stash) | none | `re_depth/rider_materials.py --root SURFERS/AUXSTASH _BOARD.XBMESH`; `... --root SURFERS --flat .XBMESH` |
 | BELLSNIG mean ndl 0.60/0.55/0.47 (7.5) | stash, skin mean (132,99,72) from a real recording | none | `ridertint.py BELLSNIG KELLYSLA 132 99 72` |
 
 The common ndl 0.647 in 7.4 and 0.540 in 7.5 are FITTED (one scalar each). Otherwise no constant in this
