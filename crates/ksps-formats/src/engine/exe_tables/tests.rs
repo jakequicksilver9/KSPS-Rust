@@ -30,10 +30,37 @@ fn tables_roundtrip() {
     eprintln!("TABLES.KXT: {} bytes", bytes.len());
 }
 
+/// Tables with both required sections at their sizes.
+fn valid() -> ExeTables {
+    ExeTables {
+        crash: vec![0; CRASH_LEN],
+        rows: vec![0; ROW_TABLE.2 * ROW_USED],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn empty_required_sections_are_rejected() {
+    assert!(ExeTables::from_bytes(&ExeTables::default().to_bytes()).is_none());
+    let mut t = valid();
+    t.rows.clear();
+    assert!(ExeTables::from_bytes(&t.to_bytes()).is_none());
+    let mut t = valid();
+    t.crash.clear();
+    assert!(ExeTables::from_bytes(&t.to_bytes()).is_none());
+    // A section length that would overflow the offset.
+    let mut b = valid().to_bytes();
+    b[8] = 1;
+    b.truncate(12);
+    b.extend_from_slice(b"ZZZZ");
+    b.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert!(ExeTables::from_bytes(&b).is_none());
+}
+
 #[test]
 fn bytes_are_versioned_and_extensible() {
     assert!(ExeTables::from_exe(&[0u8; 100]).is_none());
-    let t = ExeTables::default();
+    let t = valid();
     let mut b = t.to_bytes();
     assert_eq!(&b[..4], b"KXT1");
     // Unknown section: kept across a round trip.
@@ -61,7 +88,7 @@ fn bytes_are_versioned_and_extensible() {
     bad.push(0);
     assert!(ExeTables::from_bytes(&bad).is_none());
     // A known section of the wrong size.
-    let mut bad = ExeTables::default().to_bytes();
+    let mut bad = valid().to_bytes();
     bad[8] = 1;
     bad.truncate(12);
     bad.extend_from_slice(b"CRSH");

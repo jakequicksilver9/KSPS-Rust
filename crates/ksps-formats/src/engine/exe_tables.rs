@@ -109,26 +109,28 @@ impl ExeTables {
     }
 
     /// `None` for a wrong magic or version, a truncated or malformed
-    /// section, or a known section of a wrong size.
+    /// section, or a known section of a wrong size (the crash and trick-row
+    /// sections must be there in full: `from_exe` never writes them empty).
     pub fn from_bytes(b: &[u8]) -> Option<ExeTables> {
         let u32_at = |o: usize| {
-            b.get(o..o + 4)
+            b.get(o..o.checked_add(4)?)
                 .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
         };
         if b.get(0..4)? != MAGIC || u32_at(4)? != VERSION {
             return None;
         }
         let n = u32_at(8)? as usize;
-        let mut at = 12;
+        let mut at: usize = 12;
         let mut t = ExeTables::default();
         for _ in 0..n {
-            let tag: [u8; 4] = b.get(at..at + 4)?.try_into().ok()?;
+            let tag: [u8; 4] = b.get(at..at.checked_add(4)?)?.try_into().ok()?;
             let len = u32_at(at + 4)? as usize;
-            let data = b.get(at + 8..at + 8 + len)?.to_vec();
-            at += 8 + len;
+            let end = at.checked_add(8)?.checked_add(len)?;
+            let data = b.get(at + 8..end)?.to_vec();
+            at = end;
             match tag {
-                TAG_CRASH if len == 0 || len == CRASH_LEN => t.crash = data,
-                TAG_ROWS if len == 0 || len == ROW_TABLE.2 * ROW_USED => t.rows = data,
+                TAG_CRASH if len == CRASH_LEN => t.crash = data,
+                TAG_ROWS if len == ROW_TABLE.2 * ROW_USED => t.rows = data,
                 TAG_LISTS if len % LIST_BYTES == 0 && len <= LISTS_MAX * LIST_BYTES => {
                     t.lists = data
                 }

@@ -24,9 +24,8 @@ pub trait Install: Send + Sync {
     fn files(&self) -> Vec<String>;
     /// A file's bytes; the lookup ignores ASCII case.
     fn read(&self, path: &str) -> Option<Arc<[u8]>>;
-    /// The executable's tables. In E1, `ExeTables` is a stub holding the
-    /// whole exe (`ExeTables::from_exe(bytes)`); E2 slims it to the ranges
-    /// the engine reads and adds serialization. The signature does not change.
+    /// The executable's tables: the crash table and the trick rows and lists
+    /// (`ExeTables::from_exe`), or a pack's copy of them (`ExeTables::from_bytes`).
     fn exe_tables(&self) -> Option<ExeTables>;
     /// The identity of this install's contents, under which per-install
     /// results (clip facts, the trick table, the score constants) are cached
