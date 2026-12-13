@@ -198,6 +198,10 @@ const B15B0: usize = 0x15b0;
 const UPSIDE: f32 = 0.34;
 /// `0x669fa0`: the take-off class from which the take-off is late.
 const LATE_CLASS: i32 = 5;
+/// The level whose take-off ratio scales `v` (TAKEOFF.md 2.1).
+const LEVEL6_V_LEVEL: u32 = 6;
+/// The scale (2.0 in both executables; TAKEOFF.md 2.1).
+const LEVEL6_V_SCALE: f32 = 2.0;
 /// `0x633658`: the prone G branch's and the jump clip's cosine.
 const COS45: f32 = 0.707;
 /// `0x669f44`: the share of the water velocity the jump leaves out.
@@ -814,11 +818,16 @@ impl Sim<'_> {
         self.done = true;
     }
 
-    /// `FUN_004cdc10`: the take-off ratio. Level 6 doubles `v`; none of the
-    /// recorded beaches is level 6 and the level is not in the snapshot.
+    /// `FUN_004cdc10`: the take-off ratio (TAKEOFF.md 2.1). On level 6
+    /// (the level word, the setup's `level`) `v` is doubled (the account's
+    /// level-6 branch). None of the recorded beaches is level 6. Without a
+    /// setup the level is unknown and `v` is not scaled.
     fn takeoff_ratio(&self) -> f32 {
         let sz = self.f(p::SURFACE_POINT + 8);
-        let v = sz - self.marker_rec(0x11)[2];
+        let mut v = sz - self.marker_rec(0x11)[2];
+        if self.world.setup.and_then(|s| s.level) == Some(LEVEL6_V_LEVEL) {
+            v *= LEVEL6_V_SCALE;
+        }
         let mut d = sz - self.node_t[2];
         if d < 0.0 {
             d = 0.0;

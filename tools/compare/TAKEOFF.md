@@ -178,6 +178,28 @@ v    = sp.z - marker[0x11].z            (doubled when the level index is 6)
 ratio = d / v
 ```
 
+The level-6 branch (`0x4cdc27..0x4cdc42`, read from `kspsOLD.exe`):
+`0x4cdc27` loads the pointer `[0x71bff4]`, `0x4cdc33` reads its word `+0x268`
+(the level index: the level table's row number, the port's
+`WaveSetup::level`), `0x4cdc3d` compares it with 6 and, when equal,
+`0x4cdc42` multiplies `v` (still on the x87 stack, after the `FSUBR` at
+`0x4cdc39`) by the f32 at `0x669f90`, which is `0x40000000` = 2.0 in both
+`kspsOLD.exe` and `ksps.exe` (read from the files' `.rdata`). No other level
+is tested. Ported in `engine/takeoff.rs` `takeoff_ratio` (plan 11, B2-6).
+None of the recorded beaches is level 6, so the 67 take-offs below do not
+exercise it; `tests/census_takeoff.rs` `row_6_first_takeoff_rides` does
+(row 6 under the census carve: class 8, late, before; class 4, riding,
+after; no other row's census changes).
+
+Both callers truncate `3 · ratio` with `__ftol` (`0x607c74`: `FISTP` to a
+64-bit integer under chop rounding, the low 32 bits returned), then compare
+signed with 5 (`JL`). An infinite or NaN ratio (`v` = 0) therefore gives
+the 64-bit integer indefinite, whose low half is class 0, not late; a finite
+`3 · ratio` at or above 2^31 gives its low 32 bits. The port's
+`(ratio * 3.0) as i32` saturates to `i32::MAX` (late) in both cases: not yet
+matched (inference from the code; the plan 11 census shows class
+`i32::MAX` on row 24's tick-1 take-off).
+
 Measured: `0x168` predicted on 67/67 take-offs (Sebastian 19, Wave House 24,
 Trestles 24), values 0..6.
 
