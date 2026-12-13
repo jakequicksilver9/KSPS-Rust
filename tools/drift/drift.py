@@ -37,7 +37,9 @@ BEACHES = [
 ]
 INPUTS = ["carve", "tricks", "wipeout"]
 EVERY = 300
-COUNT = 9
+# Frame k is taken at tick k * EVERY, so 8 frames end the run at tick 2700, the last
+# row of the input scripts: no tick reads the live pad or keyboard.
+COUNT = 8
 SWITCH_COUNT = 8
 SWITCH_EVERY = 650
 PIXEL_TOL = 8
@@ -70,8 +72,8 @@ def run_viewer(binary, stash, script, name, out, switch=None):
     if frames.exists():
         shutil.rmtree(frames)
     frames.mkdir(parents=True)
-    env = dict(os.environ)
-    env.pop("KSPS_OLD_RIDER", None)
+    # Nothing inherited may steer the run: drop every KSPS_* and set what is needed.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KSPS_")}
     env.update(
         KSPS_NO_OVERLAY="1",
         KSPS_WINDOW="1280x720",
@@ -88,7 +90,6 @@ def run_viewer(binary, stash, script, name, out, switch=None):
     if switch:
         env["KSPS_DRIFT_SWITCH"] = ",".join(switch)
         env["KSPS_DRIFT_SWITCH_EVERY"] = str(SWITCH_EVERY)
-        env.pop("KSPS_CAMTRACE", None)
     else:
         env["KSPS_CAMTRACE"] = str(out / f"{name}.camtrace.csv")
     print(f"  {name} ...", flush=True)
@@ -124,6 +125,9 @@ def first_csv_diff(a, b):
     return f"{a.name}: {len(la)} lines against {len(lb)}"
 
 
+STATS = []  # (frame, max channel difference, share of differing pixels)
+
+
 def frame_diff(a, b):
     """None if the frames agree within tolerance, else a message."""
     import numpy as np
@@ -134,6 +138,7 @@ def frame_diff(a, b):
         return f"{a.parent.name}/{a.name}: size {x.shape} against {y.shape}"
     worst = np.abs(x - y).max(axis=2)
     share = float((worst <= PIXEL_TOL).mean())
+    STATS.append((f"{a.parent.name}/{a.name}", int(worst.max()), float((worst > 0).mean())))
     if share < PIXEL_SHARE:
         ys, xs = np.nonzero(worst > PIXEL_TOL)
         return (f"{a.parent.name}/{a.name}: {share * 100:.3f} % of pixels within {PIXEL_TOL} "
@@ -189,6 +194,11 @@ def main():
             shutil.rmtree(new)
         record(find_bin(a.viewer_bin), new)
     bad = compare(base, new)
+    if STATS:
+        for name, mx, share in STATS:
+            print(f"  {name}: max channel difference {mx}, {share * 100:.3f} % of pixels differ")
+        print(f"  worst over {len(STATS)} frames: max {max(s[1] for s in STATS)}, "
+              f"{max(s[2] for s in STATS) * 100:.3f} % of pixels")
     if bad:
         print(f"DRIFT: {len(bad)} difference(s); first:")
         for m in bad[:10]:
