@@ -73,19 +73,48 @@ pub fn pick_board(
     *pose = sample(clip, rig.time);
 }
 
-/// The `BOARD` bone at clip time `t` (held at the ends); the identity for a
-/// clip with no such bone or stream.
+/// The `BOARD` bone at clip time `t` (held at the ends), composed under its
+/// parents (`MAIN`); the identity for a clip with no such bone.
+///
+/// The flips' board clips (`ALL_AIR_FLIP_B_1B`, `_F_1B`, `_L_1_B`,
+/// `_R_1_B`) turn `MAIN`, the parent, through 180 degrees at the middle
+/// and hold `BOARD` still; every other board clip read so far holds `MAIN`
+/// at the identity and moves `BOARD`. Sampling `BOARD` alone left the board
+/// rigid through the flips.
 pub fn sample(clip: &anmx::Animation, t: f32) -> BoardPose {
     let mut pose = BoardPose::default();
-    let Some(node) = clip.find("BOARD").and_then(|n| n.track.as_ref()) else { return pose };
+    let Some(board) = clip.nodes.iter().position(|n| n.name.eq_ignore_ascii_case("BOARD")) else { return pose };
     let t = t.clamp(0.0, clip.duration.max(0.0));
-    if let Some(anmx::Value::Position(p)) = node.stream(anmx::Channel::Position).and_then(|s| s.sample(t)) {
-        pose.pos = Vec3::from(p);
+    let parent = |i: usize| clip.nodes.iter().position(|n| clip.children(n).contains(&i));
+    // Child to root; a malformed tree cannot loop.
+    let mut chain = vec![board];
+    while let Some(p) = chain.last().and_then(|&i| parent(i)) {
+        if chain.contains(&p) {
+            break;
+        }
+        chain.push(p);
     }
-    if let Some(anmx::Value::Rotation(q)) = node.stream(anmx::Channel::Rotation).and_then(|s| s.sample(t)) {
-        pose.rot = anim::quat(q);
+    for &i in &chain {
+        let (pos, rot) = local(clip, i, t);
+        // The parent over the pose so far: p' = pos + rot * p.
+        pose.pos = pos + rot * pose.pos;
+        pose.rot = rot * pose.rot;
     }
     pose
+}
+
+/// A node's own position and rotation at `t` (the identity where it has no
+/// such stream).
+fn local(clip: &anmx::Animation, i: usize, t: f32) -> (Vec3, Quat) {
+    let (mut pos, mut rot) = (Vec3::ZERO, Quat::IDENTITY);
+    let Some(track) = clip.nodes.get(i).and_then(|n| n.track.as_ref()) else { return (pos, rot) };
+    if let Some(anmx::Value::Position(p)) = track.stream(anmx::Channel::Position).and_then(|s| s.sample(t)) {
+        pos = Vec3::from(p);
+    }
+    if let Some(anmx::Value::Rotation(q)) = track.stream(anmx::Channel::Rotation).and_then(|s| s.sample(t)) {
+        rot = anim::quat(q);
+    }
+    (pos, rot)
 }
 
 #[cfg(test)]
@@ -161,5 +190,24 @@ mod tests {
         assert!(sample(&hop, 0.2).pos.y > 0.15, "hop lifts the board");
         let tilt = sample(&lien, 0.0).rot.angle_between(Quat::IDENTITY).to_degrees();
         assert!(tilt > 30.0, "lien tilts the board: {tilt} deg");
+    }
+
+    /// The flips' board clips turn the board over at the middle and back
+    /// at the end; the turn is on `MAIN`, `BOARD`'s parent. (The back flip
+    /// row plays clip2 15, `ALL_AIR_FLIP_B_1B`, in the L1 air trials.)
+    #[test]
+    fn flip_board_clips_turn_the_board_over() {
+        let require = testdata::require_data();
+        for file in ["ALL_AIR_FLIP_B_1B.ANMX", "ALL_AIR_FLIP_F_1B.ANMX", "ALL_AIR_FLIP_L_1_B.ANMX", "ALL_AIR_FLIP_R_1_B.ANMX"] {
+            let Some(clip) = load(file) else {
+                testdata::skip_with(require, &format!("no {file}"));
+                return;
+            };
+            let deg = |t: f32| sample(&clip, t).rot.angle_between(Quat::IDENTITY).to_degrees();
+            assert!(deg(0.0) < 1.0, "{file}: starts level");
+            let mid = deg(clip.duration / 2.0);
+            assert!(mid > 170.0, "{file}: over at the middle: {mid} deg");
+            assert!(deg(clip.duration) < 1.0, "{file}: level at the end");
+        }
     }
 }
