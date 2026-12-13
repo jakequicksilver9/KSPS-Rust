@@ -482,7 +482,7 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
   0x25): id 23 0x00 (2), id 24 0x10 (2), id 28 0xc4 (1).
   Dump check (LIVE_REQUEST 1): for every hit with id >= 18 the dump of the same frame
   (0x320 bytes at the 0x52832e call's ESP) holds the slot at offset 4 id - 0x48, and its low
-  byte equals BL in 26 of 26 hits (ids 22, 23, 24, 25, 28, 40, 41). Slot 24 read 0x02682010
+  byte equals BL in 23 of 23 hits (ids 22 x4, 23 x2, 24 x2, 25 x6, 28 x1, 40 x4, 41 x4). Slot 24 read 0x02682010
   (the world update's `this`, low byte 0x10 = id 24's BL); slot 22 0x3c888889 (1/60);
   slots 40/41 0x00261c00. Ids 9-11 are below the dump (P-relative), not checked.
 - Lip launch `0x12` with 0x45d set: ~1 per 3000 hunt frames by riding. `--lip 0.05 --climb
@@ -509,14 +509,15 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
   trials void, see above; 256 MB), `seb_c` (24 trials from 0x12 launches: 0x27 then type 6,
   flags-0x28 and flag-0x80 rows to clip end, second requests), `seb_d` (32: type-6 two- and
   three-key rows after 0x27 with an 8-frame gap, air type 0 landed and crashed), `seb_e`
-  (0x27 in 0x25 x3, face requests refused at zone-0xe starts, specials from a non-full
-  meter), `seb_f` (25 face trials from full starts). `seb_b`, `seb_b2`: header only.
+  (0x27 in 0x25 x3, face requests (see the face-pairs bullet below), specials from a
+  non-full meter), `seb_f` (25 face trials from full starts). `seb_b`, `seb_b2`: header only.
 - Type-6 two-key rows need a gap after 0x27's second TRI (`r0x27.w8.r0x2c` starts state 1;
   `r0x27.r0x2c` with no gap never did). The touchdown crash goes with 0x27, not with type 6:
   every trial with 0x27 asked in 0x12 crashed (0x54) at the touchdown, 26 of 26, including
   the 6 seb_c trials where no type-6 state ran; 0x462 still read 1 on the crash record in
   all 26. **Type 6: 0 landed of the 5 the plan asks for** (20 type-6 runs, all crashed).
-- Air type 0 (`tricks10sum.py`, no 0x27): seb_c 12 landed / 2 crashed, seb_d 11 / 5
+- Air type 0 (`tricks10sum.py`, no 0x27; the label is loose: these counts also take in
+  the flag-0x80 rows 0x19/0x16 and the flags-0x28 row 0x31): seb_c 12 landed / 2 crashed, seb_d 11 / 5
   (rows 0x32/0x37/0x34 alone 9 / 3); 23 landed / 7 crashed in all. The report's "10 / 6"
   was wrong.
 - Face pairs (seb_e, seb_f): seb_e rep 0 (ride start 0, zone 0xb, full byte 0) entered a
@@ -546,11 +547,14 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
   so after any place() the way to change beach is restart, then retype both codes.
 - Wave House tube (zone 9): zone 9 is reached heading +x at x 68-73 (FeedbackSteer
   x 20..80, speed ~23), usually followed by a wipe-out near x 85-110. With Down held
-  40 frames from the zone-9 trigger, the rider entered 0x4c (mode 7) on 3 of 16 triggers
-  (ind_a). All 3 entries had |yaw| 1.9-3.1; the misses mostly had |yaw| < 1.5.
-  `--on-z9 --z9-yaw 1.5` (trigger = first riding zone-9 stop with |yaw| >= 1.5)
-  entered on the first trigger. Dry recipe searches (`--searchtube`) from placed zone-9
-  starts found nothing (NOTUBE, 14 starts): the placed starts were slow or at the zone edge.
+  40 frames from the zone-9 trigger, the rider reached mode 7 on 4 of 16 triggers (ind_a;
+  one of them crashed at once), |yaw| 1.91-3.07; all 12 misses were below 1.44.
+  `--on-z9 --z9-yaw 1.5` is a **driving aid, not a game rule**: with it ind_d entered 9 of
+  18, ind_e 20 of 22, ind_f 9 of 9 (ind_d misses up to |yaw| 3.0). The trigger is the
+  first stop meeting the zone/yaw test after one that does not, so it can fire twice in
+  one zone-9 visit if |yaw| crosses the limit again after a trial (not fixed).
+  ind_b's `--searchtube` placed 14 zone-9 starts (dry, nothing recorded; NOTUBE on all:
+  slow or at the zone edge); that session then changed beach by restart, not by menu.
 - Teahupoo is the other way round: the tube entries (tea_a) had |yaw| 0.33-1.55 and the
   misses 1.62-2.93 (one miss at 0.62), so use `--z9-yaw-max 1.6` there (tea_b: 11 of 12 triggers
   entered). Teahupoo steer `--x-min 20 --x-max 70`; zone 9 was met at x 0-19.
@@ -561,11 +565,16 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
   gfx-ref/_unlock/map-after-cheat2.png (the 22-beach map, 17 spots), then G and
   `--to-freesurf --beach Teahupoo` from the surfer screen (TEAHUPOO row 10).
 - Tube recordings (Kelly Slater, hook on; logs/ind_*.log, tea_*.log): Wave House
-  `plan10_ind_a` (0x46 x2, a Down+Left+TRI hold), `ind_c` (0x49 x1, a cut 0x4e: the
-  H-token parse crash), `ind_d`, `ind_e`, `ind_f` (full meter, |yaw| >= 1.5); Teahupoo
+  `plan10_ind_a` (0x46 x2, a Down+Left+TRI hold), `ind_c` (0x49 x1; the cut trial is
+  H0x49x70, which reached 0x4e and died on the H-token parse bug at rec 224), `ind_d`, `ind_e`, `ind_f` (full meter, |yaw| >= 1.5); Teahupoo
   `plan10_tea_a`, `tea_b` (0x47/0x48/0x4a/0x4c, plain tube rides). The only exits to
   riding (0x4a mode 2) are the six 0x4d trials; every other tube trial ended in 0x54.
-  Hook ids for the tube specials: 0x4e -> 78, 0x4f -> 79, 0x50 -> 80 (one hook hit per trial).
+  Hook ids for the tube specials: 0x4e -> 78 (BL 0x50), 0x4f -> 79 (BL 0xb0), 0x50 -> 80
+  (BL 0x1f), one hook hit per trial; the dump check passes for all three.
+  Row starts (P+0x1990) differ from trial counts: 0x46 2 taps + 2 holds, 0x49 2 taps + 5
+  holds, 0x4d 6, 0x4e 5, 0x4f 3, 0x50 2, 0x47 4, 0x48 1, 0x4a 3, 0x4c 4. In 5 completed
+  trials the keys were pressed while the rider was in 0x4e and no row started (0x1990
+  stayed -1): the 0x4e request drop seen live (TUBE.md 13.9 calls it asm-only).
 - tricks10 additions: `--on-z9`, `--z9-yaw`, `--z9-yaw-max`, `--tube-full`, `--searchtube KINDS`,
   tokens `?tube` / `?tubeD` (wait for / hold Down until mode 7, up to 60 frames) and
   `H<id>x<n>` (hold all of a row's keys n frames). `end` now also waits while mode is 7.

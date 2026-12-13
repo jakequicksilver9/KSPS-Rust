@@ -156,10 +156,10 @@ ap.add_argument("--on-tube", action="store_true", help="triggered mode: the trig
                 "first 0x4c stop (mode 7, zone 9) of a tube ride instead of a 0x12 launch")
 ap.add_argument("--on-z9", action="store_true", help="triggered mode: the trigger is the first "
                 "grounded riding stop in zone 9 (the curl) after a stop outside it")
-ap.add_argument("--z9-yaw", type=float, default=0.0, help="--on-z9: also need |yaw| >= this "
+ap.add_argument("--z9-yaw", type=float, default=0.0, help="--on-z9 driving aid: also need |yaw| >= this "
                 "(the trigger is the first riding zone-9 stop meeting it)")
 ap.add_argument("--z9-yaw-max", type=float, default=99.0, help="--on-z9: also need |yaw| <= this")
-ap.add_argument("--tube-full", action="store_true", help="--on-tube: only with the meter full")
+ap.add_argument("--tube-full", action="store_true", help="--on-tube and --on-z9: trigger only with the meter full")
 ap.add_argument("--on12-any", action="store_true", help="any 0x12 launch qualifies")
 ap.add_argument("--ride", type=int, default=30000, help="triggered mode: frames to ride at most")
 ap.add_argument("--pre", type=int, default=30, help="triggered mode: stops recorded before a trial")
