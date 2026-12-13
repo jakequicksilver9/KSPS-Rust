@@ -28,18 +28,21 @@ const TUBE_FILES: [&str; 8] = [
     "coverage_wavehouse_1_lib.snap",
 ];
 
-fn load(name: &str) -> Option<(String, Vec<Frame>)> {
-    let snap = crate::engine::testdata::snap_dir().join(name);
-    let Ok((header, records)) = crate::snapshot::open(&snap) else {
-        crate::engine::testdata::skip(&format!("no {name}"));
+/// A recording's beach and its frames by record index (`None` where a
+/// record has no rider). The one place these tests open a recording.
+fn open_frames(path: &std::path::Path) -> Option<(String, Vec<Option<Frame>>)> {
+    let Ok((header, records)) = crate::snapshot::open(path) else {
+        crate::engine::testdata::skip(&format!("no {}", path.display()));
         return None;
     };
     let beach = header.beach.to_ascii_uppercase();
-    let v = records
-        .into_iter()
-        .filter_map(|r| crate::engine::frame_from(&header, &r))
-        .collect();
+    let v = records.map(|r| crate::engine::frame_from(&header, &r)).collect();
     Some((beach, v))
+}
+
+fn load(name: &str) -> Option<(String, Vec<Frame>)> {
+    let (beach, v) = open_frames(&crate::engine::testdata::snap_dir().join(name))?;
+    Some((beach, v.into_iter().flatten().collect()))
 }
 
 fn mode(f: &Frame) -> u32 {
@@ -184,6 +187,9 @@ use crate::engine::surface::WaveSetup;
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+fn f32_at(b: &[u8], o: usize) -> f32 {
+    f32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 fn u16_at(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes(b[o..o + 2].try_into().unwrap())
@@ -427,7 +433,7 @@ fn tube_rows_from_recording() {
 // ---------------------------------------------------------------------------
 
 /// The L1 tube recordings: Wave House (the indoor level, column 40 clear,
-/// column 7 set) and Teahupoo, Kelly Slater, triggered rides with no write
+/// column 7 set) and the reef-break level, one surfer, triggered rides with no write
 /// during the trials. `Some(n)`: only the trials ending before record `n`
 /// (ind_c's cut `H0x49x70` trial, records 199 on, has no RESULT line and
 /// is skipped). ind_a ran without `--tube-full`: its `0x46` starts are at
@@ -466,8 +472,9 @@ fn l1_trials(log: &str) -> Vec<(String, usize, usize)> {
 ///
 /// - Each recorded start: the engine enters `0x4f` on the same record with
 ///   the same trick, clip and second clip; the recorded clip is the
-///   request's clip plus `X` (TUBE.md 13.2; `X = 7` only for the direction
-///   rows at Wave House, column 7 set with a regular rider).
+///   request's clip plus `X` (TUBE.md 13.2). L1 has no direction-row start
+///   at Wave House; its direction rows are on the reef-break level (column
+///   7 clear, regular rider), all with `X = 0`.
 /// - Each recorded request made in `0x4e` (`P+0x1978` or `P+0x198c`
 ///   rewritten by `FUN_004da580` while `P+0x1974` reads -1 and no trick
 ///   starts): the engine writes the same words and drops the request too
@@ -499,16 +506,12 @@ fn tube_rows_from_l1_recordings() {
     let (mut trials, mut exits_4d, mut crash_same, mut crash_runs) = (0, 0, 0, 0);
     for (name, cut) in L1_FILES {
         let path = dir.join(format!("plan10_{name}.snap"));
-        let Ok(log) = std::fs::read_to_string(logs.join(format!("{name}.log"))) else {
+        let Some(log) = crate::engine::testdata::read_text(&logs.join(format!("{name}.log"))) else {
             crate::engine::testdata::skip(&format!("no {name}.log"));
             return;
         };
-        let Ok((header, records)) = crate::snapshot::open(&path) else {
-            crate::engine::testdata::skip(&format!("no plan10_{name}.snap"));
-            return;
-        };
-        let beach = header.beach.to_ascii_uppercase();
-        let v: Vec<Frame> = records.map(|r| crate::engine::frame_from(&header, &r).expect("a rider record")).collect();
+        let Some((beach, v)) = open_frames(&path) else { return };
+        let v: Vec<Frame> = v.into_iter().map(|f| f.expect("a rider record")).collect();
         for (kind, a, b) in l1_trials(&log) {
             if cut.is_some_and(|n| b >= n) {
                 continue;
@@ -521,6 +524,9 @@ fn tube_rows_from_l1_recordings() {
             let col7 = s.setup().beach_row.as_ref().expect("a beach row").breaks_right();
             let (mut entered, mut started, mut eng_crash, mut rec_crash) = (false, false, None, None);
             let mut exit_4d = None;
+            // The first kick's sign (the first non-zero `P+0x10` after the
+            // entry), engine and recorded: negative = true.
+            let (mut eng_kick, mut rec_kick) = (None, None);
             for i in a + 1..=b {
                 let (n, r) = (&v[i - 1], &v[i]);
                 s.tick(r.inputs.clone());
@@ -532,11 +538,20 @@ fn tube_rows_from_l1_recordings() {
                 let (gp, rp, np) = (&g.raw_player, &r.rider.raw_player, &n.rider.raw_player);
                 let gm = u32_at(gp, 0x34);
                 entered |= mode(r) == 7;
-                if eng_crash.is_none() && g.state == 0x54 && entered {
+                // Either side's first crash counts, before the entry too, so
+                // the state check below cannot let one side crash unseen.
+                if eng_crash.is_none() && g.state == 0x54 {
                     eng_crash = Some(i);
                 }
-                if rec_crash.is_none() && r.rider.state == 0x54 && entered {
+                if rec_crash.is_none() && r.rider.state == 0x54 {
                     rec_crash = Some(i);
+                }
+                let (gb, rb) = (f32_at(gp, super::w::BAL_VALUE), f32_at(rp, super::w::BAL_VALUE));
+                if entered && eng_kick.is_none() && gb != 0.0 {
+                    eng_kick = Some(gb < 0.0);
+                }
+                if entered && rec_kick.is_none() && rb != 0.0 {
+                    rec_kick = Some(rb < 0.0);
                 }
                 assert!(
                     g.state == r.rider.state || g.state == 0x54 || r.rider.state == 0x54,
@@ -598,6 +613,14 @@ fn tube_rows_from_l1_recordings() {
             assert!(rec_crash.is_some(), "{tag}: the recording does not end in 0x54");
             crash_runs += 1;
             crash_same += usize::from(eng_crash == rec_crash);
+            if eng_crash != rec_crash {
+                // TUBE.md 13: every crash-record difference comes with the
+                // other first-kick sign at the entry (the rider generator).
+                assert!(
+                    eng_kick.is_some() && rec_kick.is_some() && eng_kick != rec_kick,
+                    "{tag}: crash on record {eng_crash:?}, recorded {rec_crash:?}, with first kick negative {eng_kick:?}, recorded {rec_kick:?}"
+                );
+            }
             // No input past the trial: the engine leaves the tube by a crash.
             let mut n = 0;
             while u32_at(&s.rider().raw_player, 0x34) == 7 && n < 600 {
@@ -617,6 +640,11 @@ fn tube_rows_from_l1_recordings() {
         [(0x46, 7), (0x47, 4), (0x48, 1), (0x49, 7), (0x4a, 3), (0x4c, 4), (0x4d, 6), (0x4e, 5), (0x4f, 3), (0x50, 2)].into();
     assert_eq!(starts, want, "rows started");
     assert_eq!(exits_4d, 6);
+    // OPEN: the crash record agrees on 26 of the 47 crash runs; the rest
+    // differ by the first kick's sign (asserted above), which play draws
+    // from the session's own generator. A floor, not a match.
+    assert_eq!(crash_runs, 47, "trials ending in 0x54");
+    assert!(crash_same >= 26, "crash on the recorded record: {crash_same} of {crash_runs} (floor 26)");
     // Five trials with no start (the keys pressed in 0x4e, review-L1.md)
     // and two 0x4d trials whose first press fell in 0x4e.
     assert_eq!(drops.len(), 7, "requests dropped in 0x4e");

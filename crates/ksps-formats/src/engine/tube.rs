@@ -237,8 +237,9 @@ const ROW_STRIDE: u32 = 0x58;
 /// direction rows when `col7 xor goofy`, else 0; for a goofy rider +1 for
 /// `0x51` and -1 for `0x52`; else 0. Always a whole number, so the game's
 /// `__ftol(float clip + X)` equals the integer sum (clip ids are small).
-/// Asm-only beyond `X = 7` (column 7 set, regular): the `X = 0` branch of
-/// the direction rows and the goofy `+-1` are not recorded.
+/// Measured for a regular rider: `X = 7` with column 7 set, `X = 0` with
+/// column 7 clear (L1, TUBE.md 13.2). Asm-only: the goofy rider (the xor
+/// with a goofy stance, and the `+-1`).
 pub(super) fn clip_offset(running: u32, requested: u32, col7: bool, goofy: bool) -> i32 {
     let either = |id: u32| running == id || requested == id;
     if X_ROWS.iter().any(|&id| either(id)) {

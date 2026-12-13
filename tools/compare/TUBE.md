@@ -634,10 +634,11 @@ second clip for `0x51`/`0x52` only (`0x4db237`), and to the `0x4f` replay's clip
 for the break direction, and the mirrored pose of the N/M lean for a goofy rider. Measured: 9
 recorded starts had `X = 7` (`0x47` x3, `0x48`, `0x4a` x3, `0x4c` x2; row `start clip` with census
 `start clip moved by X`), and `--ablate no_x` fails 9 of 35 start clips and 14 of 17 replays.
-The data only show `X = 7` on a column-7 level with a regular rider; they cannot tell
-"`col7 xor goofy`" from "always 7". The xor (`0x4da773..0x4da7c1`) is asm-only, and so are the
-`X = 0` branch of the four direction rows (column 7 clear, or column 7 set with a goofy rider)
-and the goofy `+-1`.
+These recordings show `X = 7` on a column-7 level with a regular rider. L1 (plan 10) measured the
+`X = 0` branch live at Teahupoo (column 7 clear, regular rider): 12 direction-row starts (`0x47`
+x4, `0x48`, `0x4a` x3, `0x4c` x4) have `X = 0`, and the engine matches their clips
+(`tube_rows_from_l1_recordings`). So "always 7" is ruled out. Still asm-only: the goofy rider,
+both the xor with a goofy stance (column 7 set with a goofy rider giving 0) and the goofy `+-1`.
 
 ### 13.3 The start, corrected (`0x4db17f..0x4db2b9`)
 
@@ -710,8 +711,8 @@ naturally, all in a crash; the rest end in written cells.
 
 Not recorded: rows `0x46`, `0x49`, the specials `0x4d..0x50` (with the meter full, or the gate
 off), both `0x4f -> 0x4c` exits (the 0.9 s hold exit with the key released, and the clip-end exit
-of `0x4e..0x50`/`0x51`/`0x52`), `0x4d`'s forced push to the out-of-tube exit, `X = 0` for the
-direction rows, a goofy rider, and N/M outside zone 9. The live requests are in 13.8.
+of `0x4e..0x50`/`0x51`/`0x52`), `0x4d`'s forced push to the out-of-tube exit, a goofy rider, and
+N/M outside zone 9 (`X = 0` for the direction rows is now measured by L1, 13.2). The live requests are in 13.8.
 
 ### 13.7 What the port needs (H2)
 

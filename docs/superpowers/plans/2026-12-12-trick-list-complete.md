@@ -119,6 +119,7 @@
 
 - Not recorded: failed specials; a landed type 6 (every type-6 run ends in the touchdown crash); holds for `0x45`/`0x47`/`0x48`/`0x4a`/`0x4b`/`0x4c`; fewer than 3 starts for `0x50` and `0x48`.
 - The tube entry balance: its sign and magnitude (`ind_e` record 922, `ind_f` record 549; the `0x47` entry arm). The `tube_balance_sign` read is still ORACLE-FED (29 reads on the scoreboard).
+- The tube crash record: the L1 tube free run (`tube_rows_from_l1_recordings`) crashes on the recorded record in 26 of 47 crash runs. The test asserts 26 as a floor and that every mismatch has the other first-kick balance sign at the entry; the crash record itself is not matched.
 - The `seb_d` touchdown slack (`SEB_D_TOUCHDOWN` in `l1.rs`): seb_d's starts equal seb_c's except in `wave2`, and the game's first step already differs, so the engine's run from seb_d is seb_c's game and lands up to 4 records off.
 - The `place()` stale-pointer crash rule (LIVE_NOTES): ksps.exe faulted at `0x4f3a68` in the beach unload after RETURN TO BOAT following placed trials (inferred stale pointers from `place()`). Live drivers avoid it by restarting; the rule is not traced.
 - V1's live check that a three-key special lands from a fresh ride is not in the ledger (the viewer was checked by tests and a screenshot).

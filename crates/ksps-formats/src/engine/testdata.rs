@@ -23,7 +23,7 @@ pub fn workspace_root() -> PathBuf {
 /// `gitdir: <main>/.git/worktrees/<name>`. `None` in the main checkout itself
 /// (where `.git` is a directory) or when there is no `.git`.
 pub fn main_checkout(ws: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(ws.join(".git")).ok()?;
+    let text = read_text(&ws.join(".git"))?;
     let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
     let gitdir = ws.join(gitdir); // absolute stays absolute
     let worktrees = gitdir.parent()?;
@@ -32,6 +32,12 @@ pub fn main_checkout(ws: &Path) -> Option<PathBuf> {
     }
     let dot_git = worktrees.parent()?;
     Some(dot_git.parent()?.to_path_buf())
+}
+
+/// A text file's contents (a capture log, the `.git` file), `None` when it
+/// cannot be read. The one text read for tests and examples.
+pub fn read_text(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
 }
 
 /// The lookup order, on explicit inputs.

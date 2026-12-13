@@ -6,7 +6,8 @@ use crate::engine::state::{Frame, RiderState};
 use crate::engine::step::{World, step_with_timers};
 use crate::engine::surface::WaveSetup;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use crate::snapshot::{DEMO, WRITTEN};
+use std::path::{Path, PathBuf};
 
 fn install() -> Option<PathBuf> {
     crate::engine::testdata::game()
@@ -14,6 +15,22 @@ fn install() -> Option<PathBuf> {
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+
+/// A recording's beach and its frames by record index, only the records
+/// `want` asks for (`None` elsewhere, and where a record has no rider).
+/// The one place these tests (and `l1`) open a recording.
+pub(super) fn open_frames(path: &Path, want: impl Fn(usize) -> bool) -> Option<(String, Vec<Option<Frame>>)> {
+    let Ok((header, records)) = crate::snapshot::open(path) else {
+        crate::engine::testdata::skip(&format!("no {}", path.display()));
+        return None;
+    };
+    let beach = header.beach.to_ascii_uppercase();
+    let v = records
+        .enumerate()
+        .map(|(i, r)| if want(i) { crate::engine::frame_from(&header, &r) } else { None })
+        .collect();
+    Some((beach, v))
 }
 
 /// A recording under `captures/compare` (the `plan6_*` files) or its
@@ -24,16 +41,8 @@ fn load(name: &str) -> Option<(String, Vec<Frame>)> {
     } else {
         crate::engine::testdata::snap_dir().join(name)
     };
-    let Ok((header, records)) = crate::snapshot::open(&snap) else {
-        crate::engine::testdata::skip(&format!("no {name}"));
-        return None;
-    };
-    let beach = header.beach.to_ascii_uppercase();
-    let v = records
-        .into_iter()
-        .filter_map(|r| crate::engine::frame_from(&header, &r))
-        .collect();
-    Some((beach, v))
+    let (beach, v) = open_frames(&snap, |_| true)?;
+    Some((beach, v.into_iter().flatten().collect()))
 }
 
 /// The recordings with state 1 (TRICK.md 10).
@@ -187,7 +196,7 @@ fn state1_pairs_match_recordings() {
             .then(|| played_row(&game, &beach, &v));
         for k in 0..v.len() - 1 {
             let (a, b) = (&v[k], &v[k + 1]);
-            if (a.flags | b.flags) & (crate::snapshot::DEMO | crate::snapshot::WRITTEN) != 0 || !consecutive(a, b) {
+            if (a.flags | b.flags) & (DEMO | WRITTEN) != 0 || !consecutive(a, b) {
                 continue;
             }
             let into1 = matches!(a.rider.state, 0xb | 0xc) && b.rider.state == 1;
@@ -241,7 +250,7 @@ fn matcher_matches_recordings() {
             .then(|| played_row(&game, &beach, &v));
         for k in 0..v.len() - 1 {
             let (a, b) = (&v[k], &v[k + 1]);
-            if (a.flags | b.flags) & (crate::snapshot::DEMO | crate::snapshot::WRITTEN) != 0
+            if (a.flags | b.flags) & (DEMO | WRITTEN) != 0
                 || !consecutive(a, b)
                 || !crate::engine::step::ported(a.rider.state)
             {
@@ -556,7 +565,7 @@ impl Fixture {
                 (k..k + 4).all(|i| {
                     ok(&v[i])
                         && v[i].timers.is_some()
-                        && v[i].flags & (crate::snapshot::DEMO | crate::snapshot::WRITTEN) == 0
+                        && v[i].flags & (DEMO | WRITTEN) == 0
                         && consecutive(&v[i], &v[i + 1])
                 })
             })

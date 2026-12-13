@@ -46,7 +46,7 @@ fn logs() -> PathBuf {
 /// The `RESULT` lines of `seb_<x>.log`: `  RESULT <spec> rep <n> recs <a>-<b>: ...`.
 pub(super) fn trials_of(x: &str) -> Option<Vec<Trial>> {
     let path = logs().join(format!("seb_{x}.log"));
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some(text) = crate::engine::testdata::read_text(&path) else {
         crate::engine::testdata::skip(&format!("no {}", path.display()));
         return None;
     };
@@ -77,16 +77,7 @@ pub(super) struct Rec {
 
 pub(super) fn load(x: &str, ts: &[Trial]) -> Option<Rec> {
     let path = crate::engine::testdata::captures().join("compare").join(format!("plan10_seb_{x}.snap"));
-    let Ok((header, records)) = crate::snapshot::open(&path) else {
-        crate::engine::testdata::skip(&format!("no {}", path.display()));
-        return None;
-    };
-    let beach = header.beach.to_ascii_uppercase();
-    let want = |i: usize| ts.iter().any(|t| (t.a..=t.b).contains(&i));
-    let v = records
-        .enumerate()
-        .map(|(i, r)| if want(i) { crate::engine::frame_from(&header, &r) } else { None })
-        .collect();
+    let (beach, v) = open_frames(&path, |i| ts.iter().any(|t| (t.a..=t.b).contains(&i)))?;
     Some(Rec { beach, v })
 }
 
@@ -560,7 +551,7 @@ fn l1_free_run_diagnostic() {
             let recd = r.riders(t);
             let (eng, notes) = run(&game, &r, t, true);
             let first = (0..recd.len()).find(|&i| (recd[i].state, mode(&recd[i])) != (eng[i].state, mode(&eng[i])));
-            let written = r.f(t.a).flags & crate::snapshot::WRITTEN != 0;
+            let written = r.f(t.a).flags & WRITTEN != 0;
             let wd = (0..recd.len()).find_map(|i| {
                 let mut d = words_diff(&eng[i], &recd[i]);
                 d.retain(|w| *w != "matcher");
