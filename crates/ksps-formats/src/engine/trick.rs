@@ -25,9 +25,11 @@
 //! each transition ([`Sim::trick_flush`], [`Sim::trick_clear`]).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::exe_tables::ExeTables;
+use crate::install::{DirInstall, Install};
 use super::ride::{Sim, note, rb, rf, ru, wb, wf, wu};
 use super::step::{Family, Handler};
 
@@ -219,24 +221,11 @@ pub fn table_from(exe: &[u8], trickdata: &[u8]) -> Option<TrickTable> {
 
 /// `TRICKDATA.DAT` out of the install's `SYSTEM.ST2` (any `.ST2` under
 /// `game_dir`, `Data/SYSTEM.ST2` first).
-fn trickdata(game_dir: &Path) -> Option<Vec<u8>> {
-    let mut paths = vec![game_dir.join("Data").join("SYSTEM.ST2")];
-    let mut stack = vec![game_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
-                paths.push(p);
-            }
-        }
-    }
+fn trickdata(inst: &dyn Install) -> Option<Vec<u8>> {
+    let mut paths = vec!["Data/SYSTEM.ST2".to_string()];
+    paths.extend(crate::install::st2_paths(inst));
     for path in &paths {
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(bytes) = inst.read(path) else {
             continue;
         };
         let Ok(stash) = crate::st2::Stash::parse(&bytes) else {
@@ -259,41 +248,45 @@ fn trickdata(game_dir: &Path) -> Option<Vec<u8>> {
 /// `ksps.exe`, of the expected build, in `game_dir`, its `Game` folder or
 /// its parent; `TRICKDATA.DAT` from its stashes). Read once per folder.
 pub fn load_table(game_dir: &Path) -> Option<Arc<TrickTable>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<TrickTable>>>>> = OnceLock::new();
+    load_table_in(&DirInstall::new(game_dir))
+}
+
+/// [`load_table`] over any install; cached by the install's id when it gives one.
+pub fn load_table_in(inst: &dyn Install) -> Option<Arc<TrickTable>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<TrickTable>>>>> = OnceLock::new();
+    let Some(key) = inst.id() else {
+        return load_uncached(inst).map(Arc::new);
+    };
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(t) = cache.lock().ok()?.get(game_dir) {
+    if let Some(t) = cache.lock().ok()?.get(&key) {
         return t.clone();
     }
-    let t = load_uncached(game_dir).map(Arc::new);
+    let t = load_uncached(inst).map(Arc::new);
     if let Ok(mut c) = cache.lock() {
-        c.insert(game_dir.to_path_buf(), t.clone());
+        c.insert(key, t.clone());
     }
     t
 }
 
-fn load_uncached(game_dir: &Path) -> Option<TrickTable> {
-    let text = trickdata(game_dir)?;
-    table_from(&find_exe(game_dir)?, &text)
+fn load_uncached(inst: &dyn Install) -> Option<TrickTable> {
+    let text = trickdata(inst)?;
+    table_from_tables(inst.exe_tables().as_ref(), &text)
 }
 
-/// The install's executable of the expected build: `kspsOLD.exe`, else
-/// `ksps.exe`, in `game_dir`, its `Game` folder or its parent.
+/// The install's executable of the expected build, for the tests.
+#[cfg(test)]
 fn find_exe(game_dir: &Path) -> Option<Vec<u8>> {
-    let mut dirs = vec![game_dir.to_path_buf(), game_dir.join("Game")];
-    if let Some(parent) = game_dir.parent() {
-        dirs.push(parent.to_path_buf());
-    }
-    for d in &dirs {
-        for name in ["kspsOLD.exe", "ksps.exe"] {
-            let Ok(bytes) = std::fs::read(d.join(name)) else {
-                continue;
-            };
-            if exe_at(&bytes, ROW0, 4).is_some() {
-                return Some(bytes);
-            }
-        }
-    }
-    None
+    DirInstall::new(game_dir).exe_tables().map(|t| t.exe().to_vec())
+}
+
+/// [`table_from`] over the install's executable tables.
+pub fn table_from_tables(tables: Option<&ExeTables>, trickdata: &[u8]) -> Option<TrickTable> {
+    table_from(tables?.exe(), trickdata)
+}
+
+/// Whether `exe` is a PE image of the build the trick rows were read from.
+pub(crate) fn is_expected_build(exe: &[u8]) -> bool {
+    exe_at(exe, ROW0, 4).is_some()
 }
 
 // ---------------------------------------------------------------------------

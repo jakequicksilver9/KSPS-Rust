@@ -336,31 +336,46 @@ pub fn set_specials_unlocked(on: bool) {
     SPECIALS_UNLOCKED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-static TUNING: RwLock<Option<Arc<Tuning>>> = RwLock::new(None);
+/// The constants and the id of the install they were read from (`None`:
+/// an install without an id, read afresh each start).
+static TUNING: RwLock<Option<(Option<u64>, Arc<Tuning>)>> = RwLock::new(None);
 
 /// Read the install's scoring table once (the start-up's `FUN_004f5f00`):
 /// the game keeps the values in globals, and so does the port. True when
 /// the table is (or already was) loaded.
 pub fn install(game_dir: &Path) -> bool {
-    if tuning().is_some() {
+    install_from(&crate::install::DirInstall::new(game_dir))
+}
+
+/// [`install`] over any install.
+pub fn install_from(inst: &dyn crate::install::Install) -> bool {
+    let id = inst.id();
+    if id.is_some() && TUNING.read().ok().is_some_and(|g| g.as_ref().is_some_and(|(i, _)| *i == id)) {
         return true;
     }
-    match crate::scoring::read_tuning(game_dir) {
+    match crate::scoring::read_tuning_in(inst) {
         Ok(table) => {
             let t = Arc::new(Tuning::with_table(&table));
             if let Ok(mut g) = TUNING.write() {
-                g.get_or_insert(t);
+                *g = Some((id, t));
             }
             true
         }
-        Err(_) => false,
+        Err(_) => {
+            // This install has no table: the constants of another one must
+            // not stand in for it.
+            if let Ok(mut g) = TUNING.write() {
+                *g = None;
+            }
+            false
+        }
     }
 }
 
 /// The loaded constants; `None` before [`install`] (the score then does not
 /// run: a recording's step keeps the record's score words).
 pub fn tuning() -> Option<Arc<Tuning>> {
-    TUNING.read().ok().and_then(|g| g.clone())
+    TUNING.read().ok().and_then(|g| g.as_ref().map(|(_, t)| t.clone()))
 }
 
 // ---------------------------------------------------------------------------

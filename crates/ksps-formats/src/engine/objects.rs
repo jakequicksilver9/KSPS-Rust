@@ -431,7 +431,12 @@ impl Play {
     /// The list of `beach` under the game folder, the clock at 0 for the
     /// timeline's `remaining`. No list when the scripts cannot be read.
     pub fn load(game_dir: &std::path::Path, level: &str, remaining: f32) -> Play {
-        let level = LevelData::load(game_dir, level).ok().map(|d| Level::from_data(&d));
+        Play::load_in(&crate::install::DirInstall::new(game_dir), level, remaining)
+    }
+
+    /// [`Play::load`] over any install.
+    pub fn load_in(inst: &dyn crate::install::Install, level: &str, remaining: f32) -> Play {
+        let level = LevelData::load_in(inst, level).ok().map(|d| Level::from_data(&d));
         Play::with_level(level, remaining)
     }
 

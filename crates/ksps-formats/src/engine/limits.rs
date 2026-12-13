@@ -212,25 +212,11 @@ const CRASH_CODES: usize = 0x15;
 /// The build the table was read from.
 const PE_TIMESTAMP: u32 = 0x3f40_da1b;
 
-/// Read the crash table from the install's executable (`kspsOLD.exe`, else
-/// `ksps.exe`, of the expected build), looking in `game_dir`, its `Game`
-/// folder and its parent.
-pub fn load_crash_table(game_dir: &std::path::Path) -> Option<Vec<[u32; 19]>> {
-    let mut dirs = vec![game_dir.to_path_buf(), game_dir.join("Game")];
-    if let Some(parent) = game_dir.parent() {
-        dirs.push(parent.to_path_buf());
-    }
-    for d in &dirs {
-        for name in ["kspsOLD.exe", "ksps.exe"] {
-            let Ok(bytes) = std::fs::read(d.join(name)) else {
-                continue;
-            };
-            if let Some(t) = crash_table_from_exe(&bytes) {
-                return Some(t);
-            }
-        }
-    }
-    None
+/// Read the crash table from the install's executable tables
+/// (`Install::exe_tables`: `kspsOLD.exe`, else `ksps.exe`, of the expected
+/// build).
+pub fn load_crash_table(tables: Option<&super::exe_tables::ExeTables>) -> Option<Vec<[u32; 19]>> {
+    crash_table_from_exe(tables?.exe())
 }
 
 /// The crash table out of a PE image's file-backed sections.
