@@ -62,6 +62,9 @@ record N's.
 | the duck dive `0x07`, the late take-off `0x56`, `0x2b`/`0x2c` differences | EXTRA.md 1, 2, 3 |
 | crash codes: which state raises which | LIMITS.md 3.1 |
 | the F-release jump test (`0xe`) | TAKEOFF.md 5.3 |
+| trick input leftovers: type 6 and `0x27`, the three-key third consume, the meter gate, a second request in state 1, the clip-end exit, face row 5 | TRICK.md: 12 Plan 10 (12.1 to 12.7); tests: `engine/trick/tests/l1.rs` |
+| trick-table rows in the tube (hold `0x02`, tube `0x04`, trick `0x4d`) | TUBE.md: 13 (13.1 Answers, 13.6 what is recorded); tests: `engine/tube/tests.rs` `tube_rows_from_l1_recordings` |
+| the plan-10 L1 trick recordings (`plan10_seb_a`..`seb_f`; the Wave House and Teahupoo tube trials), keys per trial, findings | LIVE_NOTES.md: Plan 10 L1: tricks, specials, type 6, tube tricks |
 | reads outside the snapshot | RIDER_STEP.md 4, LIMITS.md 5, TAKEOFF.md 7 (each "ORACLE-FED") |
 | worked examples and verification | section "Verification and worked examples" of each of the three |
 | how a session starts, seed, default controls | SESSION_START.md: 1, 3, 4 |

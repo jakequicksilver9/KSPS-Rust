@@ -735,9 +735,14 @@ do.
    model had the prologue wrong (it dropped `0x27` only when the gate
    passed); fixed (`trick_model.prologue6`), with no change on the
    recordings (no `0x27` request is recorded).
-9. **Recorded**: nothing. `need-L1` counts no live record with `0x462`
-   set, none with `0x19c8` set in a frame that ran the mode-6 prologue, and
-   no state-1 pass with a type-6 trick. Outside mode 6 the byte `0x19c8`
+9. **Recorded** (plan 10 L1, LIVE_NOTES): the L1 recordings `seb_c` and
+   `seb_d` hold the type-6 runs and the `0x27`-in-`0x12` requests; the
+   engine free-runs them in `engine/trick/tests/l1.rs`
+   (`held_trick_follows_recording`, `air_assist_crashes_at_touchdown`). No
+   type-6 trick has been recorded landing (each ends in the touchdown
+   crash). Before L1 the corpus had none: `need-L1` counts no live record
+   with `0x462` set, none with `0x19c8` set in a frame that ran the mode-6
+   prologue, and no state-1 pass with a type-6 trick. Outside mode 6 the byte `0x19c8`
    holds other values (65, 101, 159, 230 in live mode-2/3/4 records; their
    writer is not traced). They survive into the first mode-6 record after
    `0x57` -> `0x12` (265 records, all that hand-over: the `0x12` arm first
@@ -884,8 +889,11 @@ From 2.3, 2.4 and section 6, in frame order:
    they are queued: rule 3 applies at once.
 
 The release exit with a request pending: the `0xb` arm runs in the same
-frame and takes it (section 7). Recorded: no state-1 record has `0x1827`
-set (`need-L1`, "second request in 1": 0).
+frame and takes it (section 7). Recorded: the L1 recording `seb_c` holds
+the second-request trials (12.7 item 3); `engine/trick/tests/l1.rs`
+`second_request_in_state_1` free-runs them, `0x1827` and `0x1e8` included.
+The pre-L1 corpus had no state-1 record with `0x1827` set (`need-L1`,
+"second request in 1": 0).
 
 ### 12.5 The exit on the clip's end, and clip2 at a state-1 crash
 
@@ -900,8 +908,11 @@ install's (TAKEOFF.md 3.4; the engine's `clip_finished`). Before the end,
 at `FUN_004cd020() > 0.1`: `FUN_004c8e80`, `FUN_004c8ef0`. In the recorded
 surfer's list the rows that end this way are the flag-`0x80` air rows and
 the type-0 rows with flags `0x28` (exe flags); its one `0x08` row is `0x27`,
-which never reaches state 1 (12.1). Recorded: none
-(`need-L1`, "clip-end exit": 0; every recorded trick had the loop flag).
+which never reaches state 1 (12.1). Recorded: the L1 recording `seb_c`
+holds `0x31` and `0x19` played to their clip end in the air;
+`engine/trick/tests/l1.rs` `state1_ends_on_clip_length` free-runs them. The
+pre-L1 corpus had none (`need-L1`, "clip-end exit": 0; every recorded trick
+had the loop flag).
 
 **clip2 at a state-1 crash.** The touchdown crash is raised in the board
 update after the state machine. Neither `FUN_004b0520` nor `FUN_004b0c10`

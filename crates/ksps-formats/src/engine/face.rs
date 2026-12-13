@@ -545,7 +545,9 @@ impl Sim<'_> {
     }
 
     /// State `0x5f` (`0x4d44ae..0x4d45a0`, FACETRICK.md 6): a three-key
-    /// row's clips. No recording reaches it.
+    /// row's clips. The L1 recordings reach it (`plan10_seb_a`, `seb_e`):
+    /// `trick/tests/l1.rs` `special_row_gate_on_needs_full_meter` and
+    /// `special_row_gate_off_always` free-run them through this arm.
     fn arm_5f(&mut self) {
         let req = self.u(q::REQUEST);
         if self.u(p::BASE_STATE) != 0x5f {

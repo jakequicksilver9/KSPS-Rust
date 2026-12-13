@@ -48,39 +48,77 @@
 ### Task 1 (S0): Seam — baseline
 **Lane:** S  **Kind:** seam  **Needs:** -  **Review:** no
 **Owns:** captures/compare/scoreboard-base-plan10.md (untracked), the plan-10 ledger `.superpowers/sdd/2026-12-12-tricks/progress.md`
-- [ ] Run `tools/compare/stepcheck_all.sh captures/compare/scoreboard-base-plan10.md`; confirm 31/32 states pass as plan 9 left them (record any change); start the ledger with the scout's table; commit the ledger only.
+- [x] Run `tools/compare/stepcheck_all.sh captures/compare/scoreboard-base-plan10.md`; confirm 31/32 states pass as plan 9 left them (record any change); start the ledger with the scout's table; commit the ledger only.
 
 ### Task 2 (L1): Live — tricks, specials, held
 **Lane:** L  **Kind:** live  **Needs:** S0, owner types the cheat  **Review:** yes  **Live:** owner
 **Owns:** captures/compare/plan10_*.snap, tools/compare/LIVE_NOTES.md (tricks section)
-- [ ] With the score region in the snapshot: per kind (air type 0/9, face, held type 6, three-key special with the meter filled by riding, tube trick) at least 5 landed and 3 failed trials on Sebastian; tube tricks also on one left. Recorded surfer only. Note the keys pressed per trial.
+- [ ] With the score region in the snapshot: per kind (air type 0/9, face, held type 6, three-key special with the meter filled by riding, tube trick) at least 5 landed and 3 failed trials on Sebastian; tube tricks also on one left. Recorded surfer only. Note the keys pressed per trial. **Open (J1):** recorded on Sebastian, Wave House and Teahupoo except failed specials, a landed type 6, holds for `0x45`/`0x47`/`0x48`/`0x4a`/`0x4b`/`0x4c`, and 3 starts for `0x50`/`0x48` (see Outcome).
 
 ### Task 3 (T1): Account — trick input leftovers
 **Lane:** T  **Kind:** RE  **Needs:** -  **Review:** yes  **Live:** request only
 **Owns:** tools/compare/TRICK.md (§12 onward), FACETRICK.md §10, tools/compare/checks/trick/
-- [ ] Read the type-6 held path (`0x462` and its loop clip), the three-key third consume, a second request while in state 1, the state-1 exit on clip length, `clip2` on state-1 crash exits, and whether face row 5 can be requested; extend `trick_model.py`/`check_trick.py` to the existing recordings, then L1's.
+- [x] Read the type-6 held path (`0x462` and its loop clip), the three-key third consume, a second request while in state 1, the state-1 exit on clip length, `clip2` on state-1 crash exits, and whether face row 5 can be requested; extend `trick_model.py`/`check_trick.py` to the existing recordings, then L1's.
 
 ### Task 4 (T2): Port — trick input leftovers
 **Lane:** T  **Kind:** port  **Needs:** T1, S0 (L1 for its tests)  **Review:** yes
 **Owns:** engine/trick.rs, engine/air/flip.rs, engine/face.rs (rows named in T1 only)
-- [ ] Port T1. Add `Session::set_meter_gate(on: bool)` (default true; a thread-local like `tube::hold_balance_falls`) that makes the flag-`0x80` rows skip the full-meter test when off. Tests: `special_row_gate_on_needs_full_meter`, `special_row_gate_off_always`, `held_trick_follows_recording`, `second_request_in_state_1`, `state1_ends_on_clip_length`, each a free-run from L1 trial starts; remove the matching `unported:` notes; scoreboard no worse than base.
+- [x] Port T1. Add `Session::set_meter_gate(on: bool)` (default true; a thread-local like `tube::hold_balance_falls`) that makes the flag-`0x80` rows skip the full-meter test when off. Tests: `special_row_gate_on_needs_full_meter`, `special_row_gate_off_always`, `held_trick_follows_recording`, `second_request_in_state_1`, `state1_ends_on_clip_length`, each a free-run from L1 trial starts; remove the matching `unported:` notes; scoreboard no worse than base.
 
 ### Task 5 (H1): Account — hold and tube rows
 **Lane:** H  **Kind:** RE  **Needs:** -  **Review:** yes  **Live:** request only
 **Owns:** tools/compare/TUBE.md (new section), tools/compare/checks/tube/
-- [ ] Read how rows with flags `0x02`/`0x04` are chosen and run in mode 7, `FUN_005b4460` (trick `0x4d`), and the tube trick row lookup; checker against the `0x4f` rows and L1's tube tricks.
+- [x] Read how rows with flags `0x02`/`0x04` are chosen and run in mode 7, `FUN_005b4460` (trick `0x4d`), and the tube trick row lookup; checker against the `0x4f` rows and L1's tube tricks.
 
 ### Task 6 (H2): Port — hold and tube rows
 **Lane:** H  **Kind:** port  **Needs:** H1, S0 (L1 for its tests)  **Review:** yes
 **Owns:** engine/tube.rs
-- [ ] Port H1. Test `tube_rows_from_recording` (free-run from each L1 tube-trick start); `0x4c/0x4e/0x4f` stay at 100 %; remove `unported:FUN_005b4460 (trick 0x4d)` and `tube trick row (no trick table)`.
+- [x] Port H1. Test `tube_rows_from_recording` (free-run from each L1 tube-trick start); `0x4c/0x4e/0x4f` stay at 100 %; remove `unported:FUN_005b4460 (trick 0x4d)` and `tube trick row (no trick table)`.
 
 ### Task 7 (V1): Viewer — specials always available
 **Lane:** V  **Kind:** viewer  **Needs:** T2  **Review:** no
 **Owns:** crates/ksps-viewer/src/engine_mode.rs
-- [ ] Call `s.set_meter_gate(false)` next to `set_balance_falls(false)` with the owner's-call comment; `cargo test -p ksps-viewer`; a live check that a three-key special lands from a fresh ride.
+- [x] Call `s.set_meter_gate(false)` next to `set_balance_falls(false)` with the owner's-call comment; `cargo test -p ksps-viewer`; a live check that a three-key special lands from a fresh ride.
 
 ### Task 8 (J1): Join
 **Lane:** J  **Kind:** join  **Needs:** all  **Review:** branch
 **Owns:** captures/compare/scoreboard-plan10.md, tools/compare/PRIMER.md (pointers), this plan's Outcome
-- [ ] Full scoreboard and `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats`; confirm no `unported:` note names a row of the recorded surfer's list (other surfers' lists stay out of scope); record the outcome here.
+- [x] Full scoreboard and `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats`; confirm no `unported:` note names a row of the recorded surfer's list (other surfers' lists stay out of scope); record the outcome here.
+
+## Outcome (J1, 2026-12-12, from master 4431578)
+
+### What landed
+
+| task | commit(s) | what |
+| --- | --- | --- |
+| S0 | (ledger, untracked baseline) | `scoreboard-base-plan10.md`: 32 of 32 judged rows pass, 0 regressions against base-plan9 |
+| T1 | 2675e45, e3ecb2d, add24a9 | TRICK.md 12-15, FACETRICK.md 10: type 6 lasts to the touchdown (Review Focus 2 corrected, 65cd5d1), the third consume, the meter gate, the second request in state 1, the clip-end exit, clip2 at a state-1 crash, face row 5 never requested |
+| H1 | 810f2e5, 0f33349 | TUBE.md 13 and `check_tuberows.py`: hold rows never match, tube rows through the matcher, the clip offset X, `FUN_005b4460` effects only |
+| T2 | 4bf4d6f | `Session::set_meter_gate` (default on; off skips only the full-meter test), the third consume's rule, `trick_enqueue` pub(super) |
+| H2 | d81a053 | tube rows: X, the row's own clip2, N/M queued outside zone 9, `0x4d` effects only |
+| V1 | 405dbc3 | the viewer turns the meter gate off (owner's call); viewer tests pass, no shader errors |
+| L1 | 9f5377f, 518d4f0, 773ea4e, 51d4e0c, 44da3ab | LIVE_NOTES "Plan 10 L1": Sebastian `plan10_seb_a/c/d/e/f`; Wave House `ind_a`..`ind_f`; Teahupoo `tea_a/b` |
+| T3 | abf98f1 | `engine/trick/tests/l1.rs`: free runs from the L1 trials (specials with the gate on and off, type 6 to the `0x54` touchdown, the `0x27`-in-`0x12` crash, the second request, the `0x31`/`0x19` clip-end exits, face rows 3/4/6/7/8); the air prologue tests `0x45d != 0` |
+| H3 | 4431578 | `engine/tube/tests.rs` `tube_rows_from_l1_recordings`: 53 L1 trials free-run from the trigger, seven `0x4e` request drops reproduced; `tube_request` calls `trick_enqueue` |
+| J1 | this commit | scoreboard and full tests; stale "no recording" text pointed to the L1 tests (face.rs `arm_5f`, TRICK.md 12.1/12.4/12.5); PRIMER pointers |
+
+### Gate results
+
+- Scoreboard `captures/compare/scoreboard-plan10.md`: 34 rows, 32 pass, `0x30` (23 frames) and `0x58` (15) too few to judge, as at base. `scorediff.py scoreboard-base-plan10.md scoreboard-plan10.md`: `OK: 34 rows compared (34 outside the family), 0 regressions`.
+- `KSPS_REQUIRE_DATA=1 cargo test -p ksps-formats`: pass, 345 passed, 0 failed, 9 ignored (lib 307 + 9 ignored in 1400 s; 3, 35 and 0 in the other targets), no SKIP. `clean_audit --check` (Global Constraints) already fails at 4431578 in the engine test groups (beach_name +1, format_name +5, trademark +1, io_read +2 over the baseline); J1 adds none. Plan 11 should fix or refresh the baseline.
+- `unported:` notes: the scoreboard footer lists one, `unported:FUN_004d9790 markers (no wave2)` (15954 frames), which names no trick row. The L1 tests fail on any `oracle:` note or any `unported:` note that names a trick or `0x5f` (`assert_no_oracle`), and they pass. The other trick-row notes in the code (`trick table (not in the install)`, `trick list of surfer (out of the table)`, `queued trick row outside the table`, `0x5f trick row outside the table`, `tube trick row (no trick table)`) fire only without the install's table or for a row outside it, and fire on no recording. No row of the recorded surfer's list is unported.
+- S0 follow-up, skipped pairs 22437 -> 25479 (+3042): every one comes from plan 9 F2 (0b15a48), which added `score::placed_node`, the `0x57`/`0x59` placed-trial mask. It skips a pair from `0x57` or `0x59` when record N+1's rider node is off the board node's up axis, a recording artefact: the placement writes the rider's regions but not the skeleton. Per file against base-plan9: `coverage_trestles_1` +2346 skipped (the `0x59` row drops from 12795 to 10449 frames) and `coverage_wavehouse_1` +696 (`0x57` drops from 6520 to 5824). No other file or row changed. This is expected: all 3042 lie in the recorder's placed trials, none in a live recording.
+
+### Owner's play choices (2026-12-12)
+
+- No special meter in play: the three-key specials are always available (`set_meter_gate(false)` in the viewer). The engine keeps the game's gate by default, for the scoreboard.
+- No trick names or other HUD text on screen.
+- One surfer, the recorded one. Other surfers' trick lists and the surfer choice are out of scope.
+
+### Still open
+
+- Not recorded: failed specials; a landed type 6 (every type-6 run ends in the touchdown crash); holds for `0x45`/`0x47`/`0x48`/`0x4a`/`0x4b`/`0x4c`; fewer than 3 starts for `0x50` and `0x48`.
+- The tube entry balance: its sign and magnitude (`ind_e` record 922, `ind_f` record 549; the `0x47` entry arm). The `tube_balance_sign` read is still ORACLE-FED (29 reads on the scoreboard).
+- The `seb_d` touchdown slack (`SEB_D_TOUCHDOWN` in `l1.rs`): seb_d's starts equal seb_c's except in `wave2`, and the game's first step already differs, so the engine's run from seb_d is seb_c's game and lands up to 4 records off.
+- The `place()` stale-pointer crash rule (LIVE_NOTES): ksps.exe faulted at `0x4f3a68` in the beach unload after RETURN TO BOAT following placed trials (inferred stale pointers from `place()`). Live drivers avoid it by restarting; the rule is not traced.
+- V1's live check that a three-key special lands from a fresh ride is not in the ledger (the viewer was checked by tests and a screenshot).
