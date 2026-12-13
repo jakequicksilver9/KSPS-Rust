@@ -538,3 +538,34 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
   states the offsets with the wrong sign).
 - `tricks10.py` now logs argv and stops at --max-records on any stop (seb_a went to 6797
   because the limit was tested only between trials).
+- **Cheat codes** (626 555-6043, 328 555-4497; the owner's, they unlock everything):
+  boat menu > EXTRAS > CHEATS shows the phone. J on ENTER CODE, then type the 10 digits
+  with the number keys (keysyms 0-9, `drive_real.py` keys). After the 10th digit it goes
+  back to the menu, which now shows TOGGLE CHEAT: do not press J there. Do the second
+  code the same way. Check with `p10`: byte 0x6e28cf = 1. A restart loses nothing else,
+  so after any place() the way to change beach is restart, then retype both codes.
+- Wave House tube (zone 9): zone 9 is reached heading +x at x 68-73 (FeedbackSteer
+  x 20..80, speed ~23), usually followed by a wipe-out near x 85-110. With Down held
+  40 frames from the zone-9 trigger, the rider entered 0x4c (mode 7) on 3 of 16 triggers
+  (ind_a). All 3 entries had |yaw| 1.9-3.1; the misses mostly had |yaw| < 1.5.
+  `--on-z9 --z9-yaw 1.5` (trigger = first riding zone-9 stop with |yaw| >= 1.5)
+  entered on the first trigger. Dry recipe searches (`--searchtube`) from placed zone-9
+  starts found nothing (NOTUBE, 14 starts): the placed starts were slow or at the zone edge.
+- Teahupoo is the other way round: the tube entries (tea_a) had |yaw| 0.33-1.55 and the
+  misses 1.62-2.93 (one miss at 0.62), so use `--z9-yaw-max 1.6` there (tea_b: 11 of 12 triggers
+  entered). Teahupoo steer `--x-min 20 --x-max 70`; zone 9 was met at x 0-19.
+- Restart route that worked (2026-12-12 22:08): `wineserver -k`, launch, Return x2, Return
+  (intro), the boat idle may fall into DEMO MODE: Return leaves it; CAREER shows, Right
+  Right -> EXTRAS, J, Down x5 -> CHEATS, J, the codes, Escape Escape G Right Right ->
+  FREESURF, `--to-freesurf --stop-at-surfer`, J -> map. The map matched
+  gfx-ref/_unlock/map-after-cheat2.png (the 22-beach map, 17 spots), then G and
+  `--to-freesurf --beach Teahupoo` from the surfer screen (TEAHUPOO row 10).
+- Tube recordings (Kelly Slater, hook on; logs/ind_*.log, tea_*.log): Wave House
+  `plan10_ind_a` (0x46 x2, a Down+Left+TRI hold), `ind_c` (0x49 x1, a cut 0x4e: the
+  H-token parse crash), `ind_d`, `ind_e`, `ind_f` (full meter, |yaw| >= 1.5); Teahupoo
+  `plan10_tea_a`, `tea_b` (0x47/0x48/0x4a/0x4c, plain tube rides). The only exits to
+  riding (0x4a mode 2) are the six 0x4d trials; every other tube trial ended in 0x54.
+  Hook ids for the tube specials: 0x4e -> 78, 0x4f -> 79, 0x50 -> 80 (one hook hit per trial).
+- tricks10 additions: `--on-z9`, `--z9-yaw`, `--z9-yaw-max`, `--tube-full`, `--searchtube KINDS`,
+  tokens `?tube` / `?tubeD` (wait for / hold Down until mode 7, up to 60 frames) and
+  `H<id>x<n>` (hold all of a row's keys n frames). `end` now also waits while mode is 7.

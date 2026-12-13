@@ -158,6 +158,7 @@ ap.add_argument("--on-z9", action="store_true", help="triggered mode: the trigge
                 "grounded riding stop in zone 9 (the curl) after a stop outside it")
 ap.add_argument("--z9-yaw", type=float, default=0.0, help="--on-z9: also need |yaw| >= this "
                 "(the trigger is the first riding zone-9 stop meeting it)")
+ap.add_argument("--z9-yaw-max", type=float, default=99.0, help="--on-z9: also need |yaw| <= this")
 ap.add_argument("--tube-full", action="store_true", help="--on-tube: only with the meter full")
 ap.add_argument("--on12-any", action="store_true", help="any 0x12 launch qualifies")
 ap.add_argument("--ride", type=int, default=30000, help="triggered mode: frames to ride at most")
@@ -573,7 +574,7 @@ try:
                     def z9ok(q):
                         return (q is not None and q.regions is not None and riding(q)
                                 and common.fld(q, "zone") == 9
-                                and abs(common.yaw(q)) >= a.z9_yaw)
+                                and a.z9_yaw <= abs(common.yaw(q)) <= a.z9_yaw_max)
                     hit = (z9ok(s) and prev is not None and prev.regions is not None
                            and not z9ok(prev) and (P(s)[0x1574] or not a.tube_full))
                 elif a.on_tube:
