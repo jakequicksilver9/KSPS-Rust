@@ -178,7 +178,7 @@ impl Sim<'_> {
         if rb(&self.pl, t::B1827) != 0 && self.u(a::P181C) == 0x27 {
             if self.f(a::AIR_CLOCK) < AIR_T_GATE
                 && rb(&self.pl, t::B461) == 0
-                && rb(&self.pl, a::B45D) == 1
+                && rb(&self.pl, a::B45D) != 0
                 && rb(&self.pl, t::B460) == 0
             {
                 wb(&mut self.pl, a::B19C8, 1);

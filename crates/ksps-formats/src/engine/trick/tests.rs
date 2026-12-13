@@ -488,15 +488,13 @@ fn clip_after_state1_diagnostic() {
 
 
 // ---------------------------------------------------------------------------
-// Plan 10 T2 (TRICK.md 12): the meter gate, type 6, the second request and
-// the clip-end exit. No recording has any of them (`check_trick.py`,
-// `need-L1`: no `0x462`, no type-6 pass, no state-1 `0x1827`, no clip-end
-// exit, no flag-0x80 request), so each test is built from a recorded frame
-// of `plan6_land_seb_trick12_gdown` with the words the account's asm rule
-// reads set by hand, then stepped (or free-run in a `Session`) with no
-// oracle. L1 TODO: replace each with a free run from plan 10's L1 trial
-// starts (specials with the meter full, type 6 after `0x27`, a second
-// request in state 1, the clip-end exit in the air) once they are recorded.
+// Plan 10 T2 (TRICK.md 12): unit tests for what the L1 free runs (`l1.rs`,
+// the plan's named tests) do not reach: every flag-0x80 row of the list
+// (L1 recorded rows 9, 0xa, 0xb), every type-6 row (L1: 0x28, 0x29, 0x2c,
+// 0x2e), and the queue's stale and behind-`0x15d8` rules. Each is built
+// from a recorded frame of `plan6_land_seb_trick12_gdown` with the words
+// the account's asm rule reads set by hand, then stepped (or free-run in a
+// `Session`) with no oracle.
 // ---------------------------------------------------------------------------
 
 use super::o;
@@ -682,9 +680,10 @@ fn special_requests(fx: &Fixture, full: bool, gate: bool) -> (Vec<i32>, Vec<i32>
 
 /// Review Focus 1, the game's rule (TRICK.md 12.3, `0x4f167b`): with the
 /// gate on (the default) a flag-0x80 row is requested with the meter's full
-/// byte and never without it. L1 TODO: free-run from L1's special trials.
+/// byte and never without it. Every row; the L1 free run is
+/// `l1::special_row_gate_on_needs_full_meter`.
 #[test]
-fn special_row_gate_on_needs_full_meter() {
+fn special_rows_gate_on_every_row() {
     let Some(fx) = fixture() else { return };
     let (full, tried) = special_requests(&fx, true, true);
     let (empty, _) = special_requests(&fx, false, true);
@@ -695,9 +694,10 @@ fn special_row_gate_on_needs_full_meter() {
 
 /// Review Focus 1, play (owner's choice): with the gate off the same rows
 /// are requested at any meter level (the unlock test still applies; it is
-/// on in the tests). L1 TODO: free-run from L1's special trials.
+/// on in the tests). Every row; the L1 free run is
+/// `l1::special_row_gate_off_always`.
 #[test]
-fn special_row_gate_off_always() {
+fn special_rows_gate_off_every_row() {
     let Some(fx) = fixture() else { return };
     let (full, _) = special_requests(&fx, true, true);
     let (off_empty, _) = special_requests(&fx, false, false);
@@ -712,10 +712,10 @@ fn special_row_gate_off_always() {
 /// and holds; the only exit is the touchdown. From each mid-air state-1
 /// record with the running trick made a type-6 row of the list, `0x462`
 /// set, the clip ended, then a play session with no key held (released):
-/// state 1 until the rider lands. L1 TODO: free-run from L1's type-6
-/// trials (after request `0x27`).
+/// state 1 until the rider lands. Every type-6 row but the three-clip
+/// ones; the L1 free run is `l1::held_trick_follows_recording`.
 #[test]
-fn held_trick_follows_recording() {
+fn type6_every_row_holds_to_touchdown() {
     let Some(fx) = fixture() else { return };
     let ks = fx.state1();
     assert!(!ks.is_empty());
@@ -786,10 +786,10 @@ fn held_trick_follows_recording() {
 /// trick: dropped by `FUN_004c8e40`. Another, `0x1e8` inside [0.07, 0.5]:
 /// it waits (`0x1827`), the running trick goes on. `0x1e8 < 0.07`: it
 /// starts at once (one clip, `0x1814` the new one). Behind `0x15d8`
-/// nothing is taken; a stale entry (3 s) is dropped. L1 TODO: free-run from
-/// L1's second-request trials.
+/// nothing is taken; a stale entry (3 s) is dropped (not recorded). The L1
+/// free run is `l1::second_request_in_state_1`.
 #[test]
-fn second_request_in_state_1() {
+fn second_request_queue_rules() {
     let Some(fx) = fixture() else { return };
     let ks = fx.state1();
     assert!(!ks.is_empty());
@@ -847,38 +847,4 @@ fn second_request_in_state_1() {
     assert!(n >= 3, "{n} records");
 }
 
-/// TRICK.md 12.5: a trick without the loop flag (`0x1826` clear, not type
-/// 6) leaves state 1 for `0xb` when its clip ends in the air (`0x1814`,
-/// `0x1818` := -1, `0x15d8` := 0), and not before. L1 TODO: free-run from
-/// L1's clip-end trials (a flag-0x80 air row, a flags-0x28 row).
-#[test]
-fn state1_ends_on_clip_length() {
-    let Some(fx) = fixture() else { return };
-    let ks = fx.state1();
-    assert!(!ks.is_empty());
-    let mut n = 0;
-    for &k in &ks {
-        let mut r = fx.v[k].rider.clone();
-        r.raw_player[P1826] = 0;
-        r.raw_player[o::PENDING] = 0;
-        r.raw_player[o::B15D8] = 1;
-        let cur = u32_at(&r.raw_player, o::CURRENT);
-        let mut t = fx.v[k].timers.clone().unwrap();
-        let fl = u32_at(&t, TR_FLAGS) & !(4 | 2 | 0x800);
-        put32(&mut t, TR_FLAGS, fl);
-        let end = f32_at(&t, TR_END).max(0.1);
-        putf(&mut t, TR_END, end);
-        // Before the end: stays.
-        putf(&mut t, TR_TIME, 0.0);
-        let e = fx.step(k, &r, Some(&t));
-        assert_eq!((e.state, u32_at(&e.raw_player, o::CURRENT)), (1, cur), "record {k}: before the end");
-        // At the end: 0xb.
-        putf(&mut t, TR_TIME, end);
-        let e = fx.step(k, &r, Some(&t));
-        let pl = &e.raw_player;
-        assert_eq!(e.state, 0xb, "record {k}: at the end");
-        assert_eq!((u32_at(pl, o::CURRENT), u32_at(pl, o::EVENT_LAST), pl[o::B15D8]), (u32::MAX, u32::MAX, 0), "record {k}");
-        n += 1;
-    }
-    assert!(n >= 10, "{n} records");
-}
+mod l1;
