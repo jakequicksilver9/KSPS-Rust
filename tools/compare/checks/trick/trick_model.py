@@ -292,13 +292,13 @@ class Ctx:
              ("looping", 0x1826, "b"), ("pend", 0x1827, "b"), ("in1", 0x1828, "b"),
              ("done", 0x1844, "b"), ("t184c", 0x184c, "i"), ("t1858", 0x1858, "i"),
              ("yaw", 0x1878, "b"), ("clk", 0x19b4, "f"), ("f19c8", 0x19c8, "b"),
-             ("f1924", 0x1924, "i"))
+             ("f1924", 0x1924, "i"), ("P", MO + 0x1d8, "u"))
 
     @staticmethod
     def from_rec(r, k):
         c = Ctx()
         for name, o, ty in Ctx.WORDS:
-            v = {"i": r.i, "b": r.b, "f": r.f, "h": r.h16}[ty](o)[k]
+            v = {"i": r.i, "b": r.b, "f": r.f, "h": r.h16, "u": r.u}[ty](o)[k]
             setattr(c, name, f32(v) if ty == "f" else int(v))
         c.m = Matcher.from_bytes(r.pbytes(k, MO, 0x1dc))
         return c
@@ -507,13 +507,143 @@ def match(m, c, sx, sy, notes, surfer=None):
             if consume:
                 _consume(m, A); _consume(m, B)
                 if cnt:
-                    # 0x4f1a99: the key consumed is the stack dword at
-                    # [esp+0x48+4*row id], not the saved C (a game bug); only
-                    # row id 0 reads the saved C. Not modelled: nothing consumed.
-                    notes.append("3-key row %d: stack read [esp+0x48+4*%d] (not modelled)" % (rid, rid))
+                    # 0x4f1a99..0x4f1a9d: the key consumed is the low byte of
+                    # the stack dword at [esp+0x48+4*row id], not the saved C
+                    # (a game bug; TRICK.md 12.2). third_key() gives it where
+                    # the binary fixes it; elsewhere it is a run-time value of
+                    # the world update and nothing is consumed here (the
+                    # play-time rule of TRICK.md 12.2).
+                    key = third_key(rid, getattr(c, "P", None), getattr(c, "h_step", None), C)
+                    if key is None:
+                        notes.append("3-key row %d: third byte [esp+0x48+4*%d] is a run-time value (%s); "
+                                     "not consumed" % (rid, rid, third_slot(rid)[0]))
+                    else:
+                        _consume(m, key)
             _enqueue(m, c, R, B, t, notes)
             return rid
     return None
+
+
+# ---------------------------------------------------------------------------
+# The three-key rows' third consume (TRICK.md 12.2)
+#
+# FUN_004f15c0 reads the byte at [ESP + 0x48 + 4*id] (0x4f1a99..0x4f1a9d).
+# ESP there is E - 0x70 (SUB ESP,0x60 and four pushes; E = the entry ESP, the
+# return address at [E]), so the dword is at E - 0x28 + 4*id. Only index 0 is
+# written (0x4f1a53: the saved C, k1). The rest, from the call chain
+# FUN_005279f0 -> (vtable 0x633880 slot 1) FUN_004cc3d0 -> FUN_004f1c30
+# (at 0x4cc4de) -> FUN_004f1210 / FUN_004f15c0 (both entered with the same E):
+# ids 1..7 read E-0x24..E-0xc, left by FUN_004f1210's callees (not traced);
+# id 8 is E-8: FUN_004f1210's PUSH EDI (0x4f1211) =
+# h (EDI = h in FUN_004cc3d0 from 0x4cc4c0); id 9 is E-4: its PUSH ESI
+# (0x4f1210) = T = P+0xe2c; id 10 is [E] = 0x4f1c4d (the return address of
+# the call at 0x4f1c48); id 11 is FUN_004f1c30's PUSH ESI (0x4f1c30) = P;
+# id 12 the return address 0x4cc4e3; id 13 h (pushed at 0x4cc4d7); id 14
+# FUN_004cc3d0's PUSH EDI (0x4cc400) = FUN_005279f0's player counter EDI
+# (2 for the first player, 0x528312); id 15 its PUSH EBX (0x4cc3ff); id 16
+# its PUSH ESI (0x4cc3d0) = FUN_005279f0's ESI = world+0x140 (0x52830c);
+# id 17 the return address 0x528331; id 18 h (pushed at 0x52832d); id >= 19
+# the local of FUN_005279f0 at its entry ESP - (0x36c - 4*id).
+
+# FUN_005279f0's locals that it writes before the call at 0x52832e
+# (CFG-tracked ESP; entry-relative offsets), by the id that reads them.
+W279_LOCALS = {
+    23: ("object pointer", 0x527efc),          # -0x310, the second object loop
+    24: ("world pointer", 0x527a49),           # -0x30c, EBP = this
+    25: ("object pointer or a 0/1 byte", 0x527e3c),   # -0x308; 0x52809e/0x5280b4 write BL
+    26: ("0 on the paths that store it", 0x527bfc),    # -0x304
+    28: ("list end pointer", 0x527e1a),        # -0x2fc
+    44: ("written at 0x527ed8", 0x527ed8),     # -0x2bc
+}
+# (stack_slots.py derives these from the Ghidra export.)
+
+
+def third_slot(rid):
+    """(class, entry-relative offset) of the dword the third consume of row
+    `rid` reads (see above)."""
+    off = -0x28 + 4 * rid
+    if rid == 0:
+        return "saved C", off
+    if rid <= 7:
+        return "FUN_004f1210 callee frame", off
+    fixed = {8: "h", 9: "T = P+0xe2c", 10: "return 0x4f1c4d", 11: "P", 12: "return 0x4cc4e3",
+             13: "h", 14: "player counter (2)", 15: "FUN_005279f0 EBX", 16: "world+0x140",
+             17: "return 0x528331", 18: "h"}
+    if rid in fixed:
+        return fixed[rid], off
+    w = 0x36c - 4 * rid
+    if rid in W279_LOCALS:
+        return "world-update local -%#x: %s" % (w, W279_LOCALS[rid][0]), off
+    return "world-update local -%#x: not written before the call" % w, off
+
+
+def third_key(rid, P=None, h=None, C=None):
+    """The key byte the third consume uses, where the binary fixes it (with
+    the player pointer P and the step h when given); None where it is a
+    run-time value. A byte with no press in the ring consumes nothing."""
+    if rid == 0:
+        return C
+    if rid == 10:
+        return 0x4d
+    if rid == 12:
+        return 0xe3
+    if rid == 17:
+        return 0x31
+    if rid == 14:
+        return 2
+    if rid in (9, 11) and P is not None:
+        return ((P + 0xe2c) if rid == 9 else P) & 0xff
+    if rid in (8, 13, 18) and h is not None:
+        return struct.unpack("<I", struct.pack("<f", float(h)))[0] & 0xff
+    return None
+
+
+def pressable(key):
+    """A key FUN_004f1210 can write as a press: 1..0xc (0xd..0x10 are always 0)."""
+    return key is not None and 1 <= key <= 0xc
+
+
+# ---------------------------------------------------------------------------
+# Rows the matcher can never queue (TRICK.md 12.5)
+
+def never_match(R):
+    """Skipped before the key test, or a key FUN_004f1210 never writes."""
+    if R.k1 == 0xff or R.flags & 0x400:
+        return True
+    ks = [R.k1, R.k2] + ([R.k3] if R.k3 != 0xff else [])
+    return any(not pressable(k) and not (1 <= k <= 8) for k in ks)
+
+
+def path(R):
+    """6: direction + button (2.2 step 6); 7: every other row."""
+    three = R.k3 != 0xff
+    return 6 if (not three and 1 <= R.k1 <= 8 and not 1 <= R.k2 <= 8) else 7
+
+
+def shadowed(ids):
+    """Rows of the list (in matcher order) that an earlier row always takes
+    first: same keys and type, the earlier row's gates no stronger (no 0x80
+    unless the later has it; flag 2 on the later only if on the earlier),
+    and its window equal (path 6) or not shorter (path 7, whose early return
+    on no newest press in the window ends the search anyway). Returns
+    {later id: earlier id}."""
+    rows = table(); out = {}
+    for j, rid in enumerate(ids):
+        R = rows[rid]
+        if never_match(R):
+            continue
+        for qid in ids[:j]:
+            Q = rows[qid]
+            if never_match(Q) or (Q.k1, Q.k2, Q.k3, Q.type) != (R.k1, R.k2, R.k3, R.type):
+                continue
+            if Q.flags & 0x80 and not R.flags & 0x80:
+                continue
+            if R.flags & 2 and not Q.flags & 2:
+                continue
+            if Q.window == R.window or (path(R) == 7 and Q.window > R.window):
+                out[rid] = qid
+                break
+    return out
 
 
 def request(c, rid):
@@ -550,6 +680,7 @@ def trick_input(c, h, sx, sy, buttons, notes):
         return None, None
     m = c.m
     m.f1d4 = 0; m.f1d5 = 0
+    c.h_step = h                     # pushed at 0x4cc4d7: the third consume's id 13
     read_keys(m, sx, sy, buttons)
     q = match(m, c, sx, sy, notes)
     rq = dequeue(m, c, notes)
@@ -675,11 +806,14 @@ def _e80(c):
 
 
 def prologue6(c):
-    """The mode-6 prologue's trick words (FLIP.md 1): 0x19c8 for trick 0x27."""
+    """The mode-6 prologue's trick words (FLIP.md 1, 0x4d48fe..0x4d4952):
+    0x19c8 for trick 0x27. A pending 0x27 is dropped whether or not the
+    gate passes (every branch joins at 0x4d4952, 0x1827 := 0)."""
     c.f19c8 = 0
-    if (c.pend and c.req == 0x27 and c.d6c < f32(0.4) and not c.f461 and c.f45d
-            and not c.f460):
-        c.f19c8 = 1; c.pend = 0
+    if c.pend and c.req == 0x27:
+        if c.d6c < f32(0.4) and not c.f461 and c.f45d and not c.f460:
+            c.f19c8 = 1
+        c.pend = 0
 
 
 def c8f10(c):

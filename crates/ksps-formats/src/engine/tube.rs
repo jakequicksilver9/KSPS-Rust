@@ -39,7 +39,7 @@
 //! hints): `FUN_00459c10/9d00/9bd0/9b90`,
 //! `FUN_00447100`, `FUN_0059b810`; the sound filter's output `P+0x19b8`
 //! (its state words are written; nothing in the rider reads the output);
-//! `FUN_005b4460` for trick `0x4d`. `[[0x71bff4]+0xa0]` is 1 (free surf), so the balance gains are
+//! `FUN_005b4460` for trick `0x4d` (effects only, TUBE.md 13.4). `[[0x71bff4]+0xa0]` is 1 (free surf), so the balance gains are
 //! `(0.6, 0.007)`.
 
 use std::cell::Cell;
@@ -214,6 +214,49 @@ const TUBE_TRICK_N: u32 = 0x51;
 const TUBE_TRICK_M: u32 = 0x52;
 /// Trick `0x4d`: never ends in the tube.
 const TUBE_TRICK_4D: u32 = 0x4d;
+/// The four direction rows whose clip moves by 7 when `col7 xor goofy`
+/// (`0x4da6b3..0x4da6f7`, TUBE.md 13.2).
+const X_ROWS: [u32; 4] = [0x47, 0x48, 0x4a, 0x4c];
+/// `0x40e00000`: the direction rows' clip offset.
+const X_DIR: i32 = 7;
+/// The exe flags column of rows `0x51`/`0x52` (TUBE.md 13.1 item 2): the
+/// N/M request's path test without a trick table.
+const NM_FLAGS: u32 = 0x20424;
+/// `0x66c8e0`, `0x58`: the trick table's first row and its stride (a queue
+/// slot holds the row's address, as `trick.rs` writes it).
+const ROW0: u32 = 0x0066_c8e0;
+const ROW_STRIDE: u32 = 0x58;
+
+/// The float local `X` (`[ESP+0x1c]`, `0x4da6a5..0x4da7c9`, TUBE.md 13.2)
+/// from the running trick `P+0x1990`, the request `P+0x1974` (after this
+/// frame's matcher), the level's column 7 and the stance (goofy): 7 for the
+/// direction rows when `col7 xor goofy`, else 0; for a goofy rider +1 for
+/// `0x51` and -1 for `0x52`; else 0. Always a whole number, so the game's
+/// `__ftol(float clip + X)` equals the integer sum (clip ids are small).
+/// Asm-only beyond `X = 7` (column 7 set, regular): the `X = 0` branch of
+/// the direction rows and the goofy `+-1` are not recorded.
+pub(super) fn clip_offset(running: u32, requested: u32, col7: bool, goofy: bool) -> i32 {
+    let either = |id: u32| running == id || requested == id;
+    if X_ROWS.iter().any(|&id| either(id)) {
+        if col7 != goofy { X_DIR } else { 0 }
+    } else if goofy && either(TUBE_TRICK_N) {
+        1
+    } else if goofy && either(TUBE_TRICK_M) {
+        -1
+    } else {
+        0
+    }
+}
+
+/// The start's two clips (`0x4db17f..0x4db2b9`, TUBE.md 13.3): `clip + (flags
+/// & 0x40 ? pose : 0) + X`, and the row's own second clip, `+ X` for
+/// `0x51`/`0x52` only (`FILD [ESI+0x198c]` at `0x4db22e`). `nm` says the
+/// start is an N/M row.
+pub(super) fn start_clips(clip: i32, clip2: i32, flags: u32, pose: i32, x: i32, nm: bool) -> (i32, i32) {
+    let p = if flags & 0x40 != 0 { pose } else { 0 };
+    (clip + p + x, if nm { clip2 + x } else { clip2 })
+}
+
 /// wave table slots 121..123 (`0x92c8cc`): `T1`, `T2`, `T3`; 116 and 119
 /// (`0x92c8b8`, `0x92c8c4`): the duck block's line.
 const SLOT_T1: usize = 121;
@@ -585,6 +628,9 @@ impl Sim<'_> {
                 (f32::INFINITY, f32::INFINITY, f32::INFINITY)
             }
         };
+        // `0x4da6a5..0x4da7c9`: the clip offset X from the running trick and
+        // the request (after this frame's matcher), column 7 and the stance.
+        let x = clip_offset(self.u(w::TRICK), self.u(w::REQ_ID), col7, rb(&self.pl, w::STANCE) != 0);
         let d = self.tube_depth(t3);
         let sc = self.clamp_stick();
         self.set_f(p::STEER_CACHED, sc);
@@ -686,11 +732,11 @@ impl Sim<'_> {
         let g = self.held(BTN_G);
         let mut arm_ran = true;
         match self.state() {
-            0x4c => self.tube_4c(pose, dir, d, t2),
+            0x4c => self.tube_4c(pose, dir, d, t2, x),
             0x4e => {
                 self.tube_4e(pose, d, t2, col7, col40, stance, g, &mut l25);
             }
-            0x4f => self.tube_4f(pose, col7),
+            0x4f => self.tube_4f(pose, col7, x),
             _ => arm_ran = false,
         }
         if arm_ran {
@@ -722,14 +768,15 @@ impl Sim<'_> {
         self.set_u(p::BASE_STATE, st);
         self.set_u(p::STATE, 0x4a);
         self.set_u(p::MODE, 2);
-        // FUN_005b4420 (a wave test, not read) gates `thrust := 0.18 *
+        // FUN_005b4420 (the `0x4d` effect clock: true while `0x951b70 +
+        // 1.54 >= G_CLOCK`, TUBE.md 13.4) gates `thrust := 0.18 *
         // push_scale`; the driver zeroes the push again before the mode-2
-        // handler, so it is never seen.
+        // handler (`0x4d732d`), so it is never seen.
         wb(&mut self.pl, p::B1828, 0);
     }
 
     /// State `0x4c` (`0x4daf76..0x4db2d7`, TUBE.md 5.1).
-    fn tube_4c(&mut self, pose: i32, dir: i32, d: f32, t2: f32) {
+    fn tube_4c(&mut self, pose: i32, dir: i32, d: f32, t2: f32, x: i32) {
         self.set_u(w::CURRENT, u32::MAX);
         let base = if dir == 1 { 0x20 } else { 0x19 };
         if self.u(p::BASE_STATE) == 0x4c {
@@ -762,32 +809,61 @@ impl Sim<'_> {
         } else if self.held(BTN_M) && free {
             self.tube_request(TUBE_TRICK_M);
         } else if (self.u(w::REQ_ID) as i32) >= 0 {
-            self.tube_trick_start(pose);
+            self.tube_trick_start(pose, x);
         }
         self.tube_turn(4, 0.0, 4.5);
     }
 
-    /// `FUN_004f14a0(row, 0, 0)` for the N and M rows: the trick queue's
-    /// tube path hands the trick to `FUN_004da580` (TRICK.md 2.3).
+    /// `FUN_004f14a0(row, 0, 0)` for the N and M rows (TRICK.md 2.3,
+    /// TUBE.md 13.5): in zone 9 the tube path hands the trick to
+    /// `FUN_004da580`; outside it (the out-of-tube clock running) the row is
+    /// queued like any row with flags. Only the row's exe columns are read
+    /// (id, clip, clip2, flags); without a trick table the path test uses
+    /// the rows' exe flags, and only the tube path, which needs the clip
+    /// columns, has nothing to hand on.
     fn tube_request(&mut self, id: u32) {
-        let Some(r) = self.trick_row(id) else {
-            note("unported:tube trick row (no trick table)");
-            return;
-        };
+        let row = self.trick_row(id);
+        let flags = row.map_or(NM_FLAGS, |r| r.flags);
         if self.u(tr::COUNT) == 10 {
             return;
         }
-        if r.flags & 0x10 != 0 && r.id == self.u(tr::LAST) as i32 {
+        if flags & 0x10 != 0 && id == self.u(tr::LAST) {
             return;
         }
         wb(&mut self.pl, tr::MATCHED, 1);
-        if r.flags & 2 != 0 || r.flags & 4 == 0 || self.zone() != 9 || self.state() == 0x4f {
-            note("unported:tube trick row outside the tube path");
+        if let Some(r) = row.filter(|r| r.flags & 2 != 0) {
+            // The hold path (`0x4f14df`); rows 0x51/0x52 have no hold flag
+            // (TUBE.md 13.1 item 1), so it is not reached.
+            self.set_u(tr::W1924, r.id as u32);
+            self.set_u(tr::W1928, r.clip as u32);
+            self.set_u(tr::W192C, r.clip2 as u32);
+            self.set_f(tr::HOLD_TIME, 0.0);
+            wb(&mut self.pl, tr::HOLD_KEY, 0);
             return;
         }
-        self.da580(r.id, r.clip, r.clip2);
-        self.set_f(tr::HOLD_TIME, 0.0);
-        wb(&mut self.pl, tr::HOLD_KEY, 0);
+        if flags & 4 != 0 && self.zone() == 9 && self.state() != 0x4f {
+            let Some(r) = row else {
+                note("unported:tube trick row (no trick table)");
+                return;
+            };
+            self.da580(r.id, r.clip, r.clip2);
+            self.set_f(tr::HOLD_TIME, 0.0);
+            wb(&mut self.pl, tr::HOLD_KEY, 0);
+            return;
+        }
+        if flags != 0 {
+            // The queue path (`trick.rs` `trick_enqueue`) with key 0, time 0.
+            let n = self.u(tr::COUNT);
+            let i = ((self.u(tr::HEAD) + n) % 10) as usize;
+            let q = tr::QUEUE + 16 * i;
+            self.set_u(q, ROW0 + id * ROW_STRIDE);
+            wb(&mut self.pl, q + 4, 0);
+            self.set_f(q + 8, 0.0);
+            let c = self.tube_f(tr::CLOCK);
+            self.set_f(q + 0xc, c);
+            self.set_u(tr::COUNT, n + 1);
+            self.set_u(tr::LAST, id);
+        }
     }
 
     /// `FUN_004da580(id, clip, clip2)`: the tube trick request, from the
@@ -803,25 +879,25 @@ impl Sim<'_> {
     }
 
     /// The tube trick's start in the `0x4c` arm (`0x4db18a..0x4db2b0`).
-    fn tube_trick_start(&mut self, pose: i32) {
+    /// `x` is the pass's clip offset (TUBE.md 13.2).
+    fn tube_trick_start(&mut self, pose: i32, x: i32) {
         wb(&mut self.pl, w::TUBE_TRICK_HELD, 1);
         let id = self.u(w::REQ_ID);
         let fl = self.tube_trick_flags(id);
-        let mut clip = self.u(w::REQ_CLIP) as i32;
-        if fl & 0x40 != 0 {
-            clip += pose;
-        }
+        let nm = matches!(self.u(w::TRICK), TUBE_TRICK_N | TUBE_TRICK_M) || matches!(id, TUBE_TRICK_N | TUBE_TRICK_M);
+        let (clip, clip2) =
+            start_clips(self.u(w::REQ_CLIP) as i32, self.u(w::REQ_CLIP2) as i32, fl, pose, x, nm);
         let looped = (fl >> 4) & 1 != 0;
         self.tube_clip(clip, BLEND, looped);
-        let two = matches!(self.u(w::TRICK), TUBE_TRICK_N | TUBE_TRICK_M) || matches!(id, TUBE_TRICK_N | TUBE_TRICK_M);
-        let clip2 = if two { clip } else { self.u(w::REQ_CLIP2) as i32 };
         match u16::try_from(clip2) {
             Ok(c) => self.set_clip2(c),
             Err(_) => note("unported:tube clip2 below 0"),
         }
-        if id == TUBE_TRICK_4D {
-            note("unported:FUN_005b4460 (trick 0x4d)");
-        }
+        // Trick 0x4d also calls FUN_005b4460(0.0, &0) here (`0x4db278`):
+        // effects only (the barrel effect, an emitter, sound event 0x2b; TUBE.md
+        // 13.4). It touches no player, body, wave or random word, so the rider
+        // needs nothing; 0x4d's rider-side differences (the forced push, no
+        // exit test) are in the pass and in `tube_4f`.
         self.set_u(w::REQ_ID, u32::MAX);
         self.set_u(w::TRICK, id);
         self.set_u(p::STATE, 0x4f);
@@ -869,7 +945,7 @@ impl Sim<'_> {
     }
 
     /// State `0x4f` (`0x4dac40..0x4dae16`, TUBE.md 5.3).
-    fn tube_4f(&mut self, pose: i32, col7: bool) {
+    fn tube_4f(&mut self, pose: i32, col7: bool, x: i32) {
         let h = self.h;
         self.set_u(p::BASE_STATE, 0x4f);
         let tc = h + self.tube_f(w::TUBE_TRICK_CLOCK);
@@ -877,7 +953,8 @@ impl Sim<'_> {
         let trick = self.u(w::TRICK);
         let fl = self.tube_trick_flags(trick);
         if self.u(w::POSE) as i32 != pose && fl & 0x40 != 0 {
-            let clip = self.u(w::REQ_CLIP) as i32 + pose;
+            // `0x4dac57..0x4daca3`: `__ftol(clip + p + X)` (TUBE.md 13.1 item 5).
+            let clip = self.u(w::REQ_CLIP) as i32 + pose + x;
             self.tube_clip(clip, TUBE_TRICK_BLEND, (fl >> 4) & 1 != 0);
         }
         if trick == TUBE_TRICK_N {

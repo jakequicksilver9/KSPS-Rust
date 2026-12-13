@@ -162,7 +162,8 @@ second row with the same keys, so the order was not tested.
      then the key byte at `[esp + 0x48 + 4 id]` (`0x4f1a99..0x4f1a9d`).
      That is the saved-key array indexed by the **row id**, not by 0: a game
      bug. For id 0 it is C; for any other id it is a stale stack byte, so C
-     is normally left in the ring (*inference* for which byte it is).
+     is normally left in the ring. The byte is the low byte of the dword
+     at `E - 0x28 + 4 id` (`E` = the entry ESP; 12.2, `stack_slots.py`).
 8. A match calls `FUN_004f14a0(R, B, time)` and **returns**: at most one row
    per frame.
 
@@ -239,8 +240,9 @@ flag). A request for the trick already running is dropped.
   the loop flag `0x1825`; `0x20` sets `0x15d8` when taken (a landing in
   the trick crashes, LANDING.md 3 step 3; and the queue stalls).
 - **Type** (2.2 step 3): 0 and 9 in the air, 8/4/5 on the face (4 in the
-  tube), 6 held in the air with `0x462`, 1 in `0xd`/`0xe` or the air.
-  State 1 tests type 6 (section 6).
+  tube), 6 in the air with air assist `0x462` (12.1: no key is held; it
+  lasts to the touchdown), 1 in `0xd`/`0xe` or the air. State 1 tests type
+  6 (section 6).
 - The exe columns state 1 uses: clip `+4`, clip2 `+8`, flags (loop), type.
 
 ## 4. Other writers: the flush and the request clears
@@ -423,21 +425,22 @@ only for trick `0x27`.
 4. When airborne is clear: state `0x11`, done `:= 0`, `0x15d8 := 0`; go to
    step 6.
 5. Otherwise (`0x4d67ce..0x4d6a58`):
-   - `held = (row 0x1814).type == 6`. After the release exit `0x1814` is
+   - `t6 = (row 0x1814).type == 6` (the air-assist type, 12.1; not a held
+     key). After the release exit `0x1814` is
      -1, so the dword read is `0x66c8a0`, before the table (0x3f800000 in
      the image: not 6).
-   - With `held`: `0x1878 := 0`, `0x184c := 0`, and **no** spin inputs
+   - With `t6`: `0x1878 := 0`, `0x184c := 0`, and **no** spin inputs
      and **no** steering this pass.
-   - Without `held`: when `stick_x != 0` and `0x1858 == 4`, the same
+   - Without `t6`: when `stick_x != 0` and `0x1858 == 4`, the same
      cancel; then the `0xbf`/`0xbc` spin inputs as in FLIP.md 3.3 (an
      `0xbc` start skips the steering); then `FUN_004cdb30(h)` when
      `0x1878` is clear.
    - When `0x1826` is clear (a trick that ends with its clip):
-     - when `FUN_004cd070` (the clip ended): `held` loops the clip: clip
+     - when `FUN_004cd070` (the clip ended): `t6` loops the clip: clip
        `R+4 + 2`, clip2 `R+8 + 2`, blend 0.3, looped, when the current clip
        `0x210` is `R+4 + 1` and the trick is `0x29`, `0x2c` or `0x2f`;
        else clip `R+4 + 1`, clip2 `R+8 + 1`, blend 0.3, looped unless the
-       trick is `0x29`/`0x2c`/`0x2f`. Not `held`: state `0xb`,
+       trick is `0x29`/`0x2c`/`0x2f`. Not `t6`: state `0xb`,
        `FUN_004c8f00`, done `:= 0`, `0x15d8 := 0`.
      - else, when `FUN_004cd020() > 0.1` (`0x62e344`; time / end):
        `FUN_004c8e80`, `FUN_004c8ef0`.
@@ -465,7 +468,7 @@ ends 12 frames after the clip starts.
 | 1 | `0x1826`, released, blend done, `0x19b4 >= 0.5` | `0xb` | rest of the state-1 pass, then the `0xb` arm (its first pass: clip `0x10e`/`0x10f`, FLIP.md 3.3) |
 | 1 | airborne clear | `0x11` | the `0x11` arm (AIR.md) |
 | 1 | `0x1826` clear, clip ended, not type 6 | `0xb` | the `0xb` arm |
-| 1 | type 6, clip ended | 1 | the clip loops |
+| 1 | type 6, clip ended | 1 | the clip loops; a type-6 row has loop flag 0 (flags `0x228`, `0x4c8e61..0x4c8e6e`), so the release exit never fires and the trick leaves state 1 only at the touchdown (12.1) |
 | 1 | the board update's landing test (LANDING.md 3, 4) | crash `0x54`, mode 3 | record N+1 |
 
 The landing: the board update runs after the state machine. `0x1828 = 1`
@@ -545,7 +548,11 @@ attract demo), which every group skips. No other recording has state 1.
 
 ### Results
 
-`python tools/compare/checks/trick/check_trick.py` (128 recordings):
+`python tools/compare/checks/trick/check_trick.py` (128 recordings when
+this table was written; the 140-recording figures of plan 10 are in
+section 15: matcher 485126, flush 2752, reqwords 251657 in scope, press
+5393 agree with 192 queued (154 seen at N+1), entry 52890, state1 and
+freerun unchanged):
 
 | group | result |
 |---|---|
@@ -638,25 +645,340 @@ outside states 1/`0xb`/`0xc` (the flush and clear sites read it), the
   - the flushes and the stores of 4.1/4.2 from the arms' own sites;
   - the touchdown from the ported board update (LANDING.md).
 
-## 12. Not settled
+## 12. Plan 10: the leftovers of the trick input
 
-- The surfer-list index `s` (`*(0x71bff4)+0x294+4 P[0x1594]`) equals
-  `P+0x1598`: *inference*.
-- `FUN_00561e60` (unlock) and the meter rows (flags `0x80`): not traced;
-  `0x1574` was 0 at every recorded match.
-- The three-key rows' third consume reads a stack byte (2.2 step 7): which
-  byte for each id was not traced.
-- Flags `0x02` and `0x04` rows (hold rows, tube rows, `FUN_004da580`): no
-  row with them was taken in the recordings.
-- Type-6 (held) tricks, the clip-ended exit and the `+1`/`+2` loops:
-  binary only; no recorded trick had type 6 or a clip that ends.
-- A second request while in state 1 restarts the clip only outside
-  `0x1e8 in [0.07, 0.5]`: binary only; no record in state 1 has `0x1827` set
-  in any `plan6_*` recording (`check_trick.py`, group state1: no "second request" count).
+Sources added for this section: the mode-6 arm `FUN_004d48d0` (its
+prologue `0x4d48fe..0x4d4952`, the `0x12` case `0x4d4e4f..0x4d4e9e`, the
+state switch `0x4d5b34`/`0x4d5b5c`), the launch `FUN_004af8d0`, the respawn
+`FUN_004b0110`, `FUN_004f1c30`, `FUN_004f1210`, `FUN_004f1450`, the player
+update `FUN_004cc3d0` (with its tail `FUN_004cc400`), the world update
+`FUN_005279f0` up to its call at `0x52832e`, `FUN_004f6e00` and its ten
+callers, `FUN_004cd070`, `FUN_004cd020`, the crashes `FUN_004b0520` and
+`FUN_004b0c10`. Checks: `check_trick.py` (new groups `rows`, `third`,
+`s1crash`, `need-L1`) and `stack_slots.py` (the stack read of 12.2, from the
+Ghidra export). Statements are measured unless marked *inference*. Row ids
+here are exe row indices; which rows have three keys and how long their
+windows are is install data, which the checks read at run time and print
+only as counts and ids.
+
+### 12.1 Type 6: the air-assist tricks (no key is held)
+
+Type 6 is not a "held key" trick. It is the trick type that the
+air-assist switch opens, and it lasts until the touchdown whatever the keys
+do.
+
+1. **The gate** (2.2 step 3, `0x4f16fb..0x4f1720`): a type-6 row is tried
+   only with airborne `0x454` and `0x462` (`air_assist`) both set.
+2. **Who writes `0x462`.** Every byte store to `P+0x462` (or `M+0xf6`,
+   `M = P+0x36c`) in the export: `:= 1` at `0x4d4e91` (the `0x12` arm),
+   `0x4d63a2` (the `0xb`/`0xc` arm) and `0x4d6660` (state 1), each only
+   when `0x19c8` is set; `:= 0` at the launch `FUN_004af8d0` (`0x4af8e4`,
+   its first store) and the respawn `FUN_004b0110` (`0x4b0478`). Nothing
+   else clears it, the landing included: once set, it holds until the next
+   launch or respawn.
+3. **Who writes `0x19c8`**: only the mode-6 prologue. Every mode-6 frame
+   `0x19c8 := 0` (`0x4d490f`); then, when `0x1827` is set and `0x181c ==
+   0x27` (`0x4d4917`): `0x19c8 := 1` when `0xd6c` (air clock) `< 0.4`
+   (`0x669fec`, strict: `TEST AH,5; JP`), `0x461` clear, `0x45d` set and
+   `0x460` clear (`0x4d4920..0x4d494b`); and **`0x1827 := 0` in every case**
+   (all four failed tests jump to `0x4d4952`). So request `0x27` never
+   becomes a state-1 trick in mode 6; it is the air-assist switch. The
+   prologue runs before the state switch in the same function, so the
+   frame's own arm sees `0x19c8`: per the switch table only `0x12`, `0xb`,
+   `0xc` and 1 set `0x462` from it. In `0x25`, `0x59`, `0x11`, `0x58` and
+   `0x5e` the request is dropped with no effect (`0x19c8` is cleared the next
+   frame).
+4. **The rows.** In the recorded surfer's list (exe `.data`) row `0x27` is a
+   type-0 row with flags `0x08` (queued, consumed; needs the air). The
+   type-6 rows of that list are `0x26` (never: flag `0x400`) and
+   `0x28..0x2f`, all with flags `0x228` (exe): `0x20` set, `0x10`, `0x02` and
+   `0x80` clear. So a type-6 row is queued and consumed; taking it sets
+   `0x15d8` (2.4); its request has the loop flag `0x1825 = (flags >> 4) & 1
+   = 0` (`0x4c8e61..0x4c8e6e`).
+5. **State 1 with a type-6 trick** (section 6, `0x4d6620..0x4d6ad7`):
+   - step 2 starts clip `R+4` / clip2 `R+8`, blend 0.2, **not looped**;
+     `0x1826 := 0`;
+   - the release exit (step 3) needs `0x1826`, so it can never fire:
+     **releasing the keys does nothing**;
+   - every pass: `0x1878 := 0`, `0x184c := 0`, no spin inputs, no steering
+     (`FUN_004cdb30` is not called);
+   - until the clip ends: when `FUN_004cd020` (time / end, capped at 1)
+     passes 0.1: `FUN_004c8e80` (the score's trick event, once) and
+     `FUN_004c8ef0`;
+   - at the clip end (`FUN_004cd070`): for tricks `0x29`, `0x2c`, `0x2f`:
+     clip `R+4+1` / clip2 `R+8+1`, blend 0.3, not looped, and at its end
+     (the current clip `0x210` is `R+4+1`) clip `R+4+2` / `R+8+2`, blend 0.3,
+     looped; for the other type-6 tricks clip `R+4+1` / `R+8+1`, blend 0.3,
+     looped (`0x4d68ec..0x4d6996`, `local_10`). The pass then skips the rest
+     (jump to `0x4d6a6f`). A looped clip never ends (`FUN_004cd070` is 0
+     for a looped track with loops -1 or above 0), so the trick holds in its
+     loop clip.
+6. **While it runs `0x15d8` is set**, so `FUN_004f1b40` takes nothing off
+   the queue (2.4): every press that matches a row is queued (at most 10)
+   and is dropped at its turn if it was queued 3 s or more before. No second
+   trick can start (12.4).
+7. **The only exit is the touchdown.** Airborne clear sends state 1 to
+   `0x11` (step 4). The board update's landing test runs in the frame of the
+   touchdown with `0x1828 = 1` (LANDING.md 3, step 3): it writes the crash
+   code (`FUN_004b1520`), skips the hint because `0x462` is set, and returns
+   1; with `0x460` clear and `0x462` set the caller takes `FUN_004b0c10(0x140,
+   0x141)` (`0x4b2f8c`, LANDING.md 6.2), not `FUN_004b0520`. With `0x462` set
+   a landing with no trick also returns 1 (LANDING.md 3 step 4), so the
+   type-6 trick does not change how the flight ends; the air assist does
+   (*inference* from LANDING.md: every air-assisted flight ends in
+   `FUN_004b0c10`).
+8. **The engine** already has every piece: the prologue's `0x19c8`
+   (`air/flight.rs`, which also drops the `0x27` request in every case), the
+   `0x462` stores (`air/flip.rs`, `air/flight.rs`), the type gate
+   (`trick.rs`), the type-6 pass and its loop clips (`air/flip.rs`,
+   `trick_loop_clip`), the `0x462` landing (`air/landing.rs`). The checker's
+   model had the prologue wrong (it dropped `0x27` only when the gate
+   passed); fixed (`trick_model.prologue6`), with no change on the
+   recordings (no `0x27` request is recorded).
+9. **Recorded**: nothing. `need-L1` counts no live record with `0x462`
+   set, none with `0x19c8` set in a frame that ran the mode-6 prologue, and
+   no state-1 pass with a type-6 trick. Outside mode 6 the byte `0x19c8`
+   holds other values (65, 101, 159, 230 in live mode-2/3/4 records; their
+   writer is not traced). They survive into the first mode-6 record after
+   `0x57` -> `0x12` (265 records, all that hand-over: the `0x12` arm first
+   runs the next frame, 4.1 R1a), and the next frame's prologue zeroes the
+   byte before any reader (`0x4d490f`), so they never reach `0x462`.
+
+### 12.2 The three-key rows' third consume
+
+`0x4f1a99..0x4f1a9d`: `MOV EBP,[ESP+0x1c]` (the row id), `MOV BL,[ESP +
+EBP*4 + 0x48]`, then `FUN_004f1450(BL, 1)` once (`local_3c` = 1 for three
+keys). Only `[ESP+0x48]` (index 0) is written (`0x4f1a53`: the third key C,
+`k1`). `stack_slots.py` tracks the stack depth through the call chain
+`FUN_005279f0` (`0x52832e`, vtable `0x633880` slot 1) -> `FUN_004cc3d0`
+(`0x4cc4de`) -> `FUN_004f1c30` (`0x4f1c41`, `0x4f1c48`) -> `FUN_004f1210` /
+`FUN_004f15c0`, with no merge conflict. With `E` = the entry ESP of
+`FUN_004f15c0` (the return address at `[E]`): ESP at the read is `E-0x70`,
+so the byte is the low byte of the dword at **`E - 0x28 + 4 id`**.
+`FUN_004f1210` is entered with the same `E`. `E` is `FUN_004cc3d0`'s entry
+`- 0x1c` and `FUN_005279f0`'s entry `- 0x344`.
+
+| id | dword | what it holds |
+|---|---|---|
+| 0 | `E-0x28` | the saved C (`0x4f1a53`) |
+| 1..7 | `E-0x24..E-0xc` | left by `FUN_004f1210`'s callees (not traced) |
+| 8 | `E-8` | `h` (`FUN_004f1210`'s `PUSH EDI`, `0x4f1211`; EDI = `h` from `0x4cc4c0`) |
+| 9 | `E-4` | `T = P+0xe2c` (`FUN_004f1210`'s `PUSH ESI`, `0x4f1210`) |
+| 10 | `E` | return address `0x4f1c4d`: byte `0x4d` |
+| 11 | `E+4` | `P` (`FUN_004f1c30`'s `PUSH ESI`, `0x4f1c30`) |
+| 12 | `E+8` | return address `0x4cc4e3`: byte `0xe3` |
+| 13 | `E+0xc` | `h` (`PUSH EDI`, `0x4cc4d7`) |
+| 14 | `E+0x10` | `FUN_005279f0`'s player counter EDI, 2 for the first player (`0x528312`; pushed at `0x4cc400`) |
+| 15 | `E+0x14` | `FUN_005279f0`'s EBX (pushed at `0x4cc3ff`; not traced) |
+| 16 | `E+0x18` | `world+0x140` (`FUN_005279f0`'s ESI, `0x52830c`; pushed at `0x4cc3d0`) |
+| 17 | `E+0x1c` | return address `0x528331`: byte `0x31` |
+| 18 | `E+0x20` | `h` (`PUSH EAX`, `0x52832d`) |
+| 19..94 | `FUN_005279f0`'s local at its entry `- (0x36c - 4 id)` | written before the call only for ids 23 (`0x527efc`, an object pointer of the second object loop), 24 (`0x527a49`, the world pointer EBP), 25 (`0x527e3c`, an object pointer; the switch at `0x528024` writes its low byte 0 or 1 at `0x52809e`/`0x5280b4`), 26 (0, four stores), 28 (`0x527e1a`, a list end pointer), 44 (`0x527ed8`); every other id: not written by `FUN_005279f0` before the call, so it holds what an earlier call at that depth left |
+
+The meaning of the values in ids 23..44 ("object pointer", "list end") is
+*inference* from the code around the stores.
+
+**What the byte does.** `FUN_004f1450(key, 1)` walks the whole ring from
+the newest event back (not limited by the window) and clears the key byte
+of the newest event with that key and down = 1. Only bytes 1..`0xc` can
+meet a press (`0xd..0x10` are never pressed, 2.1; a byte 0 meets only
+presses already consumed, whose key byte is 0). Any other byte consumes
+nothing and leaves C in the ring.
+
+**The recorded surfer** (`check_trick.py`, group `rows`): the list has 24
+three-key rows that can match, and 23 of them consume (one has flag
+`0x10`). Their third byte: ids 9 and 11 from `P` (2 rows), id 10 the fixed
+byte `0x4d` (1), and a local of `FUN_005279f0` for the other 20 (ids 22..43
+and 78..80; none is 26 or 44). Measured (group `third`, 128 distinct `P`
+values (`T+0x1d8`) over the live records of 140 recordings): every `P` is
+a multiple of 16. So id 11's byte (`P & 0xff`) is never a pressable key, and
+id 9's byte (`(P + 0x2c) & 0xff`, low nibble `0xc`) is the key `0xc`
+(SQUARE) only when `P & 0xff = 0xe0`. One of the 128 values has that
+(`fm_demo2`): in that session a match of row 9 would also clear the newest
+SQUARE press still in the ring, after B's.
+
+**What is left in the ring** (*inference* from 2.2 step 7): with C not
+consumed, the row's own C press stays visible; a repeat of the same row
+within its window then needs only A and B (the old C is the press before
+the new A).
+
+**For the port (play-time rule).** Consume C for id 0. For ids 10, 12, 17
+(fixed non-key bytes) consume nothing; for id 14 consume key 2; for ids 8,
+13, 18 the low byte of `h`'s float32 bits. Ids 9 and 11 depend on the
+address of the player object, which the engine does not have: consume
+nothing (what 127 of the 128 recorded `P` give). Every other id reads a run-time
+value of the world update: consume nothing. This is a play-time rule, not
+a reading of the binary, and how often it is wrong is not known:
+
+- **Row 25** (a three-key flag-`0x80` air row of the recorded surfer) reads
+  the local at `-0x308`. The first object loop stores a pointer there
+  (`0x527e3c`); the switch of the second loop (`0x528024`) then overwrites
+  its low byte with BL, 0 or 1 (`0x52809e`, `0x5280b4`). So row 25's byte is
+  0, 1 or a pointer's low byte, depending on which store ran last
+  (*inference*: the last object the loops process). A 1 is a pressable key:
+  then the third consume clears the newest press of key 1 (`PAD_U`).
+- **Pointer slots** (rows 23, 24, 28): a pointer's low byte is aligned, so a
+  4-aligned pointer gives 4, 8 or `0xc` with probability 3 in 64. Row 24's
+  byte is the world pointer's (`this` of `FUN_005279f0`), which is fixed for
+  a session and can be measured once, as `P` is.
+- **Unwritten slots** (the other 16 rows): what earlier calls at that depth
+  left. If that low byte were uniform, 12 of 256 values (about 5 %) would be
+  pressable (*inference*; nothing shows it is uniform).
+
+In every case the byte consumes only if that key has a press in the ring.
+`LIVE_REQUEST` 1 (12.7) measures the byte.
+`trick_model.third_key` is this rule (`None` = consume nothing).
+
+### 12.3 The full meter and the unlock: how a flag-`0x80` row is gated
+
+`FUN_004f15c0`, the surfer's list path (cheat byte `*(0x71bea8)+0x5d` clear):
+
+1. `0x4f1670`: flags byte `R+0xc` not negative: go to the keys (`0x4f16d0`).
+2. `0x4f167b..0x4f1688`: `FUN_004f6e00` on `ECX = P+0x1568` (the meter M):
+   `MOV AL,[ECX+0xc]; RET` = the byte `P+0x1574`. Zero: next row.
+3. `0x4f168e..0x4f169b`: the flags byte again (still negative).
+4. `0x4f169d..0x4f16c6`: `FUN_00561e60(s, id, 0)` with `ECX = 0x7100bc`, `s =
+   *(*(0x71bff4) + 0x294 + 4 P[0x1594])` (SCORE.md 8 traces it). Zero:
+   next row.
+
+With the cheat byte set (all 95 rows in table order), only step 2 is asked
+(`0x4f1626..0x4f1637`).
+
+**The play switch** (owner's choice, plan 10): skip step 2 only; keep step 4
+(the engine's `points::specials_unlocked`). Nothing else reads the meter to
+decide whether a special starts or runs: `FUN_004f6e00`'s other callers are
+the HUD (`FUN_0043ddc0`, `FUN_0043f150`, `FUN_0044c170`), a stat bonus
+(`FUN_004c8d20`, called by the launch and the rotation driver), the score
+(`FUN_004f3ca0`), the meter update (`FUN_004f6ae0`), `FUN_004cc1d0`,
+`FUN_004db550` and `FUN_00504bc0`; none is in the matcher, state 1, `0x5f`
+or the face arms. The switch must not make those see a full meter. With the
+meter not full a running flag-`0x80` row gets the normal drain (SCORE.md 6.2
+step 3); the special drain of step 4 needs the full byte.
+
+### 12.4 A second request while in state 1
+
+From 2.3, 2.4 and section 6, in frame order:
+
+1. The matcher queues at most one row per frame. `FUN_004f1b40` takes at
+   most one entry per frame and only while `0x15d8` is clear; an entry
+   queued 3 s or more before its turn is dropped.
+2. `FUN_004c8e40` drops a request for the running trick (`id == 0x1814`);
+   otherwise it overwrites `0x181c`, `0x1827` and `0x1825`. So **at most one
+   request waits, the newest**; an older pending one is replaced.
+3. State 1, step 2: a pending request starts at once when `0x1f0` is set or
+   `0x1e8 > 0.5` or `0x1e8 < 0.07`; its clips replace track 0 and clip2
+   (`FUN_004ccc70`, `FUN_004ccdf0`: one clip per track, **never two at
+   once**), `0x1814 := 0x181c`, `0x1826 :=` the new loop flag, `0x1e8 := 0`.
+   With `0x1e8` in `[0.07, 0.5]` it waits with `0x1827` set and is tested
+   again every pass.
+4. Behind a flag-`0x20` trick (`0x15d8` set: the recorded surfer's flag-`0x80`
+   air rows, flags `0xa8`, and the type-6 rows, `0x228`) nothing is taken off
+   the queue: a second press is **queued**. After the trick ends by its
+   clip (`0xa8` rows: `0x1826 = 0`, 12.5), `0x15d8` is clear, the next
+   frame's matcher takes the oldest entry still under 3 s, and the `0xb`
+   arm turns it into state 1 at once (section 5). Behind a type-6 trick the
+   stall lasts to the touchdown; the crash's `FUN_004c8f10` clears `0x15d8`,
+   mode 3 skips the matcher, and the respawn flush (4.1 R7) empties the
+   queue, so those presses are lost.
+5. Rows without `0x20` (the recorded `0x18` loop rows) are taken the frame
+   they are queued: rule 3 applies at once.
+
+The release exit with a request pending: the `0xb` arm runs in the same
+frame and takes it (section 7). Recorded: no state-1 record has `0x1827`
+set (`need-L1`, "second request in 1": 0).
+
+### 12.5 The exit on the clip's end, and clip2 at a state-1 crash
+
+**The exit** (section 6 step 5, `0x4d68ec..0x4d6a68`): with `0x1826` clear
+(a row without flag `0x10`) and the trick not type 6, when `FUN_004cd070`
+is true: state `0xb`, `FUN_004c8f00` (`0x1814 = 0x1818 = -1`), done `:= 0`,
+then `0x4d6a61`: `0x1844 := 0`, `0x15d8 := 0`; then step 6. `FUN_004cd070`
+(`0x4cd070`): 1 with no track; 0 for a looped track with loops -1 or above
+0; 0 while time < end (forward) or time > 0 (reverse, flag 2); 0 while the
+blend runs (flag `0x800`, elapsed < blend); else 1. The clip length is the
+install's (TAKEOFF.md 3.4; the engine's `clip_finished`). Before the end,
+at `FUN_004cd020() > 0.1`: `FUN_004c8e80`, `FUN_004c8ef0`. In the recorded
+surfer's list the rows that end this way are the flag-`0x80` air rows and
+the type-0 rows with flags `0x28` (exe flags); its one `0x08` row is `0x27`,
+which never reaches state 1 (12.1). Recorded: none
+(`need-L1`, "clip-end exit": 0; every recorded trick had the loop flag).
+
+**clip2 at a state-1 crash.** The touchdown crash is raised in the board
+update after the state machine. Neither `FUN_004b0520` nor `FUN_004b0c10`
+calls `FUN_004ccdf0` (their callee lists), so at record N+1 clip2 (`0x216`)
+is what the frame's last arm set: the trick's clip2 (or its loop clip2)
+when the state-1 arm ran last; the `0xb` first pass's `0x69` (FLIP.md 3.3)
+when the release exit fired in the touchdown frame (base `0xb` at N+1).
+The crash arm sets its own on its first pass, at N+2 (LIMITS.md 3).
+Measured (`check_trick.py`, group `s1crash`): of the 24 state-1 -> `0x54`
+pairs, 22 keep the trick's clip2 at N+1 and 2 have the `0xb` first pass's
+`0x69` with base `0xb` at N+1 (the two release-exit touchdowns of section
+7); none other. The engine sets no
+clip2 at a crash; that agrees.
+
+### 12.6 Face row 5 is never requested (recorded surfer)
+
+In the recorded surfer's list row 3 comes before row 5 (positions 6 and 8;
+the matcher's order). Both are type 8 with flags `0x20021` (exe), and with
+the shipped install they have the same keys and the same window
+(`check_trick.py`, group `rows`, `trick_model.shadowed`). The matcher tries
+row 3 first and returns on the first match (2.2 step 8), whether or not
+`FUN_004f14a0` then refuses it; when row 3 does not match, row 5 cannot
+(same keys, same window, same gates; for a two-button row, no newest press
+in the window ends the search at row 3, `0x4f19c0`). With the cheat byte
+set the rows are tried in table order, 3 before 5. `FUN_004c8e40` (called
+only by `FUN_004f1b40`) is the only writer of a real id to `0x181c` (the
+others store -1: `FUN_004c8f10`, `FUN_004c91b0` at `0x4ca23a`). So request 5
+never exists for this surfer and `FUN_004cf440`'s request-5 branch is dead
+for it. Nothing to port. `shadowed` finds no other shadowed row in the
+list.
+
+### 12.7 Live requests
+
+1. **The third byte.** A code hook at `0x4f1aa1` (after `MOV BL,[ESP +
+   EBP*4 + 0x48]`) logging per hit: frame, EBP (row id), BL, ESP; plus once
+   per session, at `0x52832e`, the 0x320 bytes at ESP. Trials: the face
+   three-key rows 9, 10, 11 with the meter full, the flag-`0x80` air rows
+   (**row 25** among them, several times: its byte can be 0, 1 or a
+   pointer's, 12.2), and the type-6 three-key rows after the air-assist
+   switch. Output: a CSV `frame,id,bl,esp` and the dump. Without a hook,
+   row 24's byte alone can be read once per session as the low byte of
+   `FUN_005279f0`'s `this` (*inference*: the world object that
+   `*(0x6ee5d0)` points to; `FUN_0043f150` reads the players at
+   `*(0x6ee5d0)+0x140`).
+2. **Type 6.** After a face launch, request row `0x27` within 0.4 s of the
+   launch, then a type-6 row (direction and button, and the three-key form);
+   in some trials hold the keys to the touchdown, in others release them at
+   once. The snapshot must hold `0x462`, `0x19c8`, the trick words, the
+   matcher, track 0 and clip/clip2. Also one `0x27` request in `0x25`
+   (expected: no `0x462`).
+3. **A second request in state 1.** With a loop-flag trick running, a
+   second trick asked at `0x1e8 < 0.07`, inside `[0.07, 0.5]` and after
+   0.5; the same trick asked again; and a second trick asked during a
+   flag-`0x80` air trick (meter full) and during a type-6 trick.
+4. **The clip-end exit.** A flag-`0x80` air row and a flags-`0x28` row
+   played to their clip end in the air.
+
+Plan 10's L1 trials (live lane) cover 2 to 4 if they include the cases
+named; 1 needs a code hook (the lease and the owner's write permission).
+
+## 13. Not settled
+
+- The surfer-list index: the matcher reads `*(0x71bff4)+0x294+4 P[0x1594]`;
+  that it equals `P+0x1598` (3 in every recording) is *inference*.
+- `FUN_00561e60` (the unlock test) is traced in SCORE.md 8 (asm-only); no
+  flag-`0x80` row was requested in a recording, so neither it nor the meter
+  test has run on one.
+- The third consume reads a run-time byte for most ids (12.2): the port's
+  rule is a play-time rule until `LIVE_REQUEST` 1.
+- Flags `0x02` and `0x04` rows (hold rows, tube rows, `FUN_004da580`): the
+  H lane's (TUBE.md).
+- Type 6, the second request, the clip-end exit and the `+1`/`+2` loop clips
+  are binary only (12.1, 12.4, 12.5) until plan 10's L1 recordings.
 - `+0x54` of a row (the second int of TRICKDATA.DAT) is not read here
   (*inference*: the score).
 
-## 13. Constants
+## 14. Constants
 
 | address | value | use |
 |---|---|---|
@@ -671,26 +993,29 @@ outside states 1/`0xb`/`0xc` (the flush and clear sites read it), the
 | `0x62e344` | 0.1 | `FUN_004cd020` bound |
 | `0x3e4ccccd`, `0x3e99999a` | 0.2, 0.3 | blends of the trick clip and its loops |
 | `0x669f48` | dword 1 | `FUN_004d5bc0`'s third argument |
+| `0x669fec` | 0.4 | the air-clock bound of the air-assist switch (12.1) |
+| `0x4f1c4d`, `0x4cc4e3`, `0x528331` | | return addresses the third consume reads for ids 10, 12, 17 (12.2) |
 
-## 14. Headline figures: what comes from where
+## 15. Headline figures: what comes from where
 
 One line per figure: inputs from record N; inputs from record N+1; the
 script.
 
-- matcher 453270/453270: N's matcher object and words (state, base, mode,
+- matcher 485126/485126 (140 recordings): N's matcher object and words (state, base, mode,
   copy, airborne, `0x462`, `0xd78`, zone, `0x1574`, `0x1598`, `0x15d8`,
   `0x1814`); N+1's stick, buttons, h, and for the flush sites R1b, R3-R7
   N+1's state/mode/base (ORACLE-FED); `check_trick.py` group matcher.
-- flush sites 2683 (per rule): N's state, base, mode, copy, `0xd14`; N+1's
+- flush sites 2752 (per rule): N's state, base, mode, copy, `0xd14`; N+1's
   state, mode, base (R1b, R3-R7); `check_trick.py` group flush-rule.
-- reqwords 249475/249475 in scope: N's request words and the matcher;
+- reqwords 251657/251657 in scope: N's request words and the matcher;
   N+1's inputs, and N+1's state/mode/base to pick the store sites
   (ORACLE-FED); `check_trick.py` group reqwords (`--ablate-stores` for the
   control).
-- press 4683 agree, 41 queued and requested: N's matcher object and words;
+- press 5393/5393 agree, 192 queued and requested (154 seen at N+1; the
+  others are taken in the same frame by a mode-2 arm, *inference*): N's matcher object and words;
   N+1's stick, buttons, h (the request is compared with N+1's
   `0x181c`/`0x1827`/`0x1814`); `check_trick.py` group press.
-- entry 52150/52150, 38 to state 1: N's state, `0x1827`, `0x461`,
+- entry 52890/52890, 38 to state 1: N's state, `0x1827`, `0x461`,
   airborne, the trick words, track 0; N+1's state for the `0x12`/`0x25`
   hand-over (ORACLE-FED) and stick/buttons/h; scored on N+1's `0x1828`;
   `check_trick.py` group entry.
@@ -706,5 +1031,24 @@ script.
   state/mode for the flush and clear sites, the hand-over and the
   touchdown (ORACLE-FED); the state-1 clip's time from the model, not the
   record; `check_trick.py` group freerun.
+- the third consume's stack slots (12.2): no recording; the Ghidra export's
+  disassembly only; `stack_slots.py`.
+- `P` 16-aligned in 128/128 values; row 11's byte never pressable, row 9's
+  pressable for 1 value: record N's `T+0x1d8` (every live record); nothing
+  from N+1; `check_trick.py` group third.
+- s1crash 22 kept + 2 from the `0xb` first pass, of 24: N's state (1) and clip2; N+1's mode (3, the
+  touchdown), clip2 and base, which classify the outcome (ORACLE-FED by
+  construction: the figure is about N+1's clip2); `check_trick.py` group
+  s1crash.
+- face row 5 shadowed by row 3, no other shadowed row; the counts of
+  three-key rows and their third-byte classes: the exe list and columns,
+  the install's keys and windows at run time; no recording; `check_trick.py`
+  group rows.
+- need-L1 all 0 (no `0x462`, no `0x19c8` in a frame that ran the mode-6
+  prologue, no type-6 pass, clip-end exit, second request, flag-`0x80` or
+  three-key request in any live record; 265 records keep a stale
+  `0x19c8` on the `0x57` -> `0x12` hand-over): record N's words (and N-1's
+  mode), N+1's state for the clip-end exit; `check_trick.py` group need-L1.
 - FITTED values: none. The `0x54` split of R3 is a rule chosen on the
-  recordings (4.1), not a fitted constant.
+  recordings (4.1), not a fitted constant. The third-consume rule of 12.2
+  is a play-time rule, not fitted.

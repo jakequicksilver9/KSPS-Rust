@@ -437,6 +437,20 @@ are `0x14`/`0x35`/`0x17`/`0x38` -> `0x4a` and the ride-away states' ends.
   following record; whether the game clears it before the matcher reads it
   is not measured. (The snap branch and `0x2e`'s stick branches are now
   recorded: section 9.)
+- For the recorded surfer only rows 9, 10 and 11 can start `0x5f`: its
+  list (exe `.data`, TRICK.md 2.2) holds no other of rows 9..`0x10`. The
+  matcher gates them on the full byte `0x1574` and then the unlock test
+  (TRICK.md 12.3, `0x4f167b..0x4f16c6`); plan 10's play switch skips the
+  meter test only. After a match their third key is not consumed in the
+  recorded sessions but one (TRICK.md 12.2: the byte read for row 10 is
+  `0x4d`; for rows 9 and 11 it comes from the player's address, a pressable
+  key only for row 9 in one recorded session), so the first key's press
+  stays in the ring.
+- Face row 5 is never requested for the recorded surfer: row 3 comes
+  before it in the list with the same type, flags and, in the shipped
+  install, the same keys and window, and the matcher returns on the first
+  match (TRICK.md 12.6; `check_trick.py`, group `rows`). `FUN_004cf440`'s
+  request-5 branch (section 2) is dead for this surfer; nothing to port.
 - The drop branch is recorded only with the marker moved (section 2); a
   drop with an unmodified marker (the body at or below marker `0x2b`'s z,
   or a zone outside the list) is not recorded. No riding start at

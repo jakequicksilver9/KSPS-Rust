@@ -154,5 +154,14 @@
   "role": "timer",
   "confidence": "measured",
   "evidence": "TRICK.md 5: P+0x1e8, 0 when state 1 starts a trick clip, += h at the end of every state-1 pass (0x4d6a93). A new request restarts the clip only when it is > 0.5 or < 0.07; > 0.07 runs FUN_004c8e80 for a looping trick. check_trick.py group state1."
+ },
+ {
+  "region": "player",
+  "offset": 1122,
+  "type": "u8",
+  "name": "air_assist",
+  "role": "state",
+  "confidence": "inferred",
+  "evidence": "TRICK.md 12.1 (with FLIP.md 3.3, 4 and AIR.md 4, 8): M+0xf6. Every byte store in the export: := 1 by the 0x12 arm (0x4d4e91), the 0xb/0xc arm FUN_004d6380 (0x4d63a2) and state 1 FUN_004d6620 (0x4d6660), each when 0x19c8 is set (the mode-6 prologue, request 0x27 with air_clock < 0.4, 0x4d4917..0x4d494b; the 0x27 request is dropped in every case, 0x4d4952); := 0 by the launch FUN_004af8d0 (0x4af8e4) and the respawn FUN_004b0110 (0x4b0478); not by the landing. Gates the type-6 trick rows (0x4f1706..0x4f1720). While set and airborne the board update scales gravity by 0.8 and adds 15 k along (0,0,1), k = air_clock / air_time_est^2 (0 if > 1) (0x4b2868..0x4b28c3); a landing with it set returns 1 from FUN_004b19e0 and takes FUN_004b0c10(0x140, 0x141) (LANDING.md 3, 7). Never set in a live record (check_trick.py, group need-L1)."
  }
 ]
