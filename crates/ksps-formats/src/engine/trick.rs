@@ -183,11 +183,29 @@ fn exe_at(d: &[u8], va: u32, n: usize) -> Option<&[u8]> {
 /// each line parsed as `"%[^,], %[^,], %[^,], %d, %d, "` (`0x679034`), the
 /// names mapped by `FUN_00502680`.
 pub fn table_from(exe: &[u8], trickdata: &[u8]) -> Option<TrickTable> {
+    table_with(
+        |r| exe_at(exe, ROW0 + r as u32 * STRIDE, ROW_USED),
+        |s| exe_at(exe, LISTS + s as u32 * LIST_STRIDE, 4 * LIST_LEN),
+        trickdata,
+    )
+}
+
+/// The bytes of each row the table reads (`+0` .. `+0x1c`).
+pub(crate) const ROW_USED: usize = 0x1c;
+pub(crate) const LIST_BYTES: usize = 4 * LIST_LEN;
+pub(crate) const LISTS_MAX: usize = SURFERS;
+
+/// [`table_from`] over the row and list bytes, however they are held.
+fn table_with<'a>(
+    row_at: impl Fn(usize) -> Option<&'a [u8]>,
+    list_at: impl Fn(usize) -> Option<&'a [u8]>,
+    trickdata: &[u8],
+) -> Option<TrickTable> {
     let text = String::from_utf8_lossy(trickdata);
     let lines: Vec<&str> = text.split('\n').collect();
     let mut rows = Vec::with_capacity(ROWS);
     for r in 0..ROWS {
-        let b = exe_at(exe, ROW0 + r as u32 * STRIDE, 0x1c)?;
+        let b = row_at(r)?;
         let w = |i: usize| i32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
         let f: Vec<&str> = lines.get(r)?.split(',').map(str::trim).collect();
         if f.len() < 5 {
@@ -207,7 +225,7 @@ pub fn table_from(exe: &[u8], trickdata: &[u8]) -> Option<TrickTable> {
     }
     let mut lists = Vec::new();
     for s in 0..SURFERS {
-        let Some(b) = exe_at(exe, LISTS + s as u32 * LIST_STRIDE, 4 * LIST_LEN) else {
+        let Some(b) = list_at(s) else {
             break;
         };
         lists.push(
@@ -276,18 +294,37 @@ fn load_uncached(inst: &dyn Install) -> Option<TrickTable> {
 /// The install's executable of the expected build, for the tests.
 #[cfg(test)]
 fn find_exe(game_dir: &Path) -> Option<Vec<u8>> {
-    DirInstall::new(game_dir).exe_tables().map(|t| t.exe().to_vec())
+    let mut dirs = vec![game_dir.to_path_buf(), game_dir.join("Game")];
+    if let Some(parent) = game_dir.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    for d in &dirs {
+        for name in ["kspsOLD.exe", "ksps.exe"] {
+            let Ok(bytes) = std::fs::read(d.join(name)) else {
+                continue;
+            };
+            if exe_at(&bytes, ROW0, 4).is_some() {
+                return Some(bytes);
+            }
+        }
+    }
+    None
 }
 
 /// [`table_from`] over the install's executable tables.
 pub fn table_from_tables(tables: Option<&ExeTables>, trickdata: &[u8]) -> Option<TrickTable> {
-    table_from(tables?.exe(), trickdata)
+    let t = tables?;
+    table_with(|r| t.trick_row(r), |s| t.trick_list(s), trickdata)
 }
 
-/// Whether `exe` is a PE image of the build the trick rows were read from.
-pub(crate) fn is_expected_build(exe: &[u8]) -> bool {
-    exe_at(exe, ROW0, 4).is_some()
+/// The bytes at `va` of a PE image of the expected build.
+pub(crate) fn exe_bytes(exe: &[u8], va: u32, n: usize) -> Option<&[u8]> {
+    exe_at(exe, va, n)
 }
+
+/// Where the trick rows and lists sit in the image, and their strides.
+pub(crate) const ROW_TABLE: (u32, u32, usize) = (ROW0, STRIDE, ROWS);
+pub(crate) const LIST_TABLE: (u32, u32) = (LISTS, LIST_STRIDE);
 
 // ---------------------------------------------------------------------------
 // The matcher object T = P+0xe2c

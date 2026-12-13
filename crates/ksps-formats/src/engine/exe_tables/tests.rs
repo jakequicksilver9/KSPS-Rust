@@ -1,0 +1,115 @@
+use super::*;
+use crate::engine::session::Session;
+use crate::engine::state::Inputs;
+use crate::engine::testdata;
+use crate::install::{DirInstall, Install, MemInstall};
+
+fn exe_of(game: &std::path::Path) -> Vec<u8> {
+    for d in [game.to_path_buf(), game.join("Game")] {
+        for n in ["kspsOLD.exe", "ksps.exe"] {
+            if let Ok(b) = std::fs::read(d.join(n)) {
+                if ExeTables::from_exe(&b).is_some() {
+                    return b;
+                }
+            }
+        }
+    }
+    panic!("no executable of the expected build");
+}
+
+#[test]
+fn tables_roundtrip() {
+    let Some(game) = testdata::game() else {
+        testdata::skip("no game install");
+        return;
+    };
+    let t = ExeTables::from_exe(&exe_of(&game)).unwrap();
+    let bytes = t.to_bytes();
+    assert_eq!(ExeTables::from_bytes(&bytes), Some(t.clone()));
+    assert!(bytes.len() < 20_000, "{} bytes", bytes.len());
+    eprintln!("TABLES.KXT: {} bytes", bytes.len());
+}
+
+#[test]
+fn bytes_are_versioned_and_extensible() {
+    let t = ExeTables::default();
+    let mut b = t.to_bytes();
+    assert_eq!(&b[..4], b"KXT1");
+    // Unknown section: kept across a round trip.
+    b[8] += 1;
+    b.extend_from_slice(b"ZZZZ");
+    b.extend_from_slice(&3u32.to_le_bytes());
+    b.extend_from_slice(&[1, 2, 3]);
+    let u = ExeTables::from_bytes(&b).unwrap();
+    assert_eq!(u.to_bytes(), {
+        let mut v = b.clone();
+        // Known sections first, then extras, as written.
+        v.truncate(v.len());
+        v
+    });
+    // Wrong magic, wrong version, truncation, trailing bytes.
+    let good = t.to_bytes();
+    let mut bad = good.clone();
+    bad[0] = b'X';
+    assert!(ExeTables::from_bytes(&bad).is_none());
+    let mut bad = good.clone();
+    bad[4] = 2;
+    assert!(ExeTables::from_bytes(&bad).is_none());
+    assert!(ExeTables::from_bytes(&good[..good.len() - 1]).is_none());
+    let mut bad = good.clone();
+    bad.push(0);
+    assert!(ExeTables::from_bytes(&bad).is_none());
+    // A known section of the wrong size.
+    let mut bad = ExeTables::default().to_bytes();
+    bad[8] = 1;
+    bad.truncate(12);
+    bad.extend_from_slice(b"CRSH");
+    bad.extend_from_slice(&1u32.to_le_bytes());
+    bad.push(0);
+    assert!(ExeTables::from_bytes(&bad).is_none());
+}
+
+/// Tricks and crashes: a stick stream with the trick buttons pressed.
+fn stream() -> Vec<Inputs> {
+    (0..1200u32)
+        .map(|t| Inputs {
+            stick_x: if (t / 60) % 2 == 0 { 0.8 } else { -0.8 },
+            stick_y: if t < 100 { 1.0 } else { ((t % 120) as f32 / 60.0 - 1.0) * 0.9 },
+            buttons: [0, 1, 2, 4, 8, 3, 5, 9][((t / 20) % 8) as usize],
+        })
+        .collect()
+}
+
+#[test]
+fn session_without_exe_uses_tables() {
+    let Some(game) = testdata::game() else {
+        testdata::skip("no game install");
+        return;
+    };
+    let dir = DirInstall::new(&game);
+    let mut mem = MemInstall::new();
+    for f in dir.files() {
+        mem.insert(&f, dir.read(&f).unwrap());
+    }
+    // Through the byte form, as a pack carries it.
+    let t = ExeTables::from_bytes(&ExeTables::from_exe(&exe_of(&game)).unwrap().to_bytes()).unwrap();
+    mem.set_tables(t);
+    let mut a = Session::with_seed(&game, "SEBASTIAN", 7).unwrap();
+    let mut b = Session::from_install(&mem, "SEBASTIAN", 7).unwrap();
+    for (n, i) in stream().into_iter().enumerate() {
+        a.tick(i.clone());
+        b.tick(i);
+        assert_eq!(a.rider(), b.rider(), "rider at tick {n}");
+        assert_eq!(a.wave(), b.wave(), "wave at tick {n}");
+    }
+    // The tricks table came through: a session without tables has none.
+    let bare = {
+        let mut m = MemInstall::new();
+        for f in dir.files() {
+            m.insert(&f, dir.read(&f).unwrap());
+        }
+        m
+    };
+    assert!(crate::engine::trick::load_table_in(&bare).is_none());
+    assert!(crate::engine::trick::load_table_in(&mem).is_some());
+}

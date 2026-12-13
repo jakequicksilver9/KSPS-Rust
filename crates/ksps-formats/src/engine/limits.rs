@@ -207,8 +207,8 @@ const UP: V = [0.0, 1.0, 0.0];
 // ---------------------------------------------------------------------------
 
 /// `0x66fa38 + code * 0x4c`.
-const CRASH_TABLE_VA: u32 = 0x0066_fa38;
-const CRASH_CODES: usize = 0x15;
+pub(crate) const CRASH_TABLE_VA: u32 = 0x0066_fa38;
+pub(crate) const CRASH_CODES: usize = 0x15;
 /// The build the table was read from.
 const PE_TIMESTAMP: u32 = 0x3f40_da1b;
 
@@ -216,7 +216,26 @@ const PE_TIMESTAMP: u32 = 0x3f40_da1b;
 /// (`Install::exe_tables`: `kspsOLD.exe`, else `ksps.exe`, of the expected
 /// build).
 pub fn load_crash_table(tables: Option<&super::exe_tables::ExeTables>) -> Option<Vec<[u32; 19]>> {
-    crash_table_from_exe(tables?.exe())
+    crash_table_from_bytes(tables?.crash_bytes()?)
+}
+
+/// The crash table out of its `CRASH_CODES * 0x4c` bytes.
+pub(crate) fn crash_table_from_bytes(b: &[u8]) -> Option<Vec<[u32; 19]>> {
+    if b.len() != CRASH_CODES * 0x4c {
+        return None;
+    }
+    let w = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    Some(
+        (0..CRASH_CODES)
+            .map(|c| {
+                let mut row = [0u32; 19];
+                for (i, x) in row.iter_mut().enumerate() {
+                    *x = w(c * 0x4c + 4 * i);
+                }
+                row
+            })
+            .collect(),
+    )
 }
 
 /// The crash table out of a PE image's file-backed sections.
