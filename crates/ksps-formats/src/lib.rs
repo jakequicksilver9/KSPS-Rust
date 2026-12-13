@@ -31,6 +31,7 @@ pub mod chunk;
 pub mod engine;
 pub mod install;
 pub mod levelobj;
+pub mod math;
 pub mod name;
 pub mod replay;
 pub mod rider;

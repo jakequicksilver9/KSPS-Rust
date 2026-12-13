@@ -107,6 +107,9 @@ fn main() {
                 let h = hash_of(&s);
                 chain = chain.rotate_left(5) ^ h;
                 println!("{t} {h:016x}");
+                if std::env::var("FH_DUMP").ok().and_then(|v| v.parse::<usize>().ok()) == Some(t) {
+                    eprintln!("RIDER {:?}\nWAVE {:?}\nBONE {:?}\nNOTES {:?}\nSEEDS {:?}\nTIMERS {:?}", s.rider(), s.wave(), s.pelvis_bone(), s.notes(), s.seeds(), s.timers());
+                }
             }
             println!("chain {} {chain:016x}", a[3]);
         }
