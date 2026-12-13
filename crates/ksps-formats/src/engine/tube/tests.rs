@@ -422,7 +422,203 @@ fn tube_rows_from_recording() {
     assert!(starts >= 30, "{starts} starts");
 }
 
-// TODO(plan 10 L1): `tube_rows_from_l1_recordings`: the same free run from
-// L1's indoor-level recordings (rows 0x46, 0x49, the specials 0x4d..0x50
-// with the meter full, the 0x4f -> 0x4c exits) and from the barrel break
-// (column 7 clear: the X = 0 branch), once they are recorded.
+// ---------------------------------------------------------------------------
+// Plan 10 L1's tube recordings (LIVE_NOTES, plan-10 section)
+// ---------------------------------------------------------------------------
+
+/// The L1 tube recordings: Wave House (the indoor level, column 40 clear,
+/// column 7 set) and Teahupoo, Kelly Slater, triggered rides with no write
+/// during the trials. `Some(n)`: only the trials ending before record `n`
+/// (ind_c's cut `H0x49x70` trial, records 199 on, has no RESULT line and
+/// is skipped). ind_a ran without `--tube-full`: its `0x46` starts are at
+/// partial meter (`0x46` is no special, so the meter does not gate it).
+const L1_FILES: [(&str, Option<usize>); 7] = [
+    ("ind_a", None),
+    ("ind_c", Some(199)),
+    ("ind_d", None),
+    ("ind_e", None),
+    ("ind_f", None),
+    ("tea_a", None),
+    ("tea_b", None),
+];
+
+/// The completed trials of one L1 log: each RESULT line without `ABORTED`,
+/// as (the trial, first record = the trigger, last record).
+fn l1_trials(log: &str) -> Vec<(String, usize, usize)> {
+    log.lines()
+        .filter(|l| l.trim_start().starts_with("RESULT ") && !l.contains("ABORTED"))
+        .map(|l| {
+            let mut w = l.split_whitespace();
+            let kind = format!("{} rep {}", w.nth(1).unwrap(), w.nth(1).unwrap());
+            let recs = l.split(" recs ").nth(1).unwrap().split_whitespace().next().unwrap();
+            let (a, b) = recs.trim_end_matches(':').split_once('-').unwrap();
+            (kind, a.parse().unwrap(), b.parse().unwrap())
+        })
+        .collect()
+}
+
+/// Plan 10 H3: every completed L1 tube trial, free-run in a `Session` from
+/// its first record (the trigger, before the tube entry) with the recorded
+/// inputs only (no `oracle:` read may fire: the tube's depth and the kick's
+/// sign take their play-time rules). Each trial is labelled by the row it
+/// actually started (`P+0x1990` on the record that enters `0x4f`), not by
+/// the keys its plan pressed.
+///
+/// - Each recorded start: the engine enters `0x4f` on the same record with
+///   the same trick, clip and second clip; the recorded clip is the
+///   request's clip plus `X` (TUBE.md 13.2; `X = 7` only for the direction
+///   rows at Wave House, column 7 set with a regular rider).
+/// - Each recorded request made in `0x4e` (`P+0x1978` or `P+0x198c`
+///   rewritten by `FUN_004da580` while `P+0x1974` reads -1 and no trick
+///   starts): the engine writes the same words and drops the request too
+///   (TUBE.md 13.1 item 3, the `0x4e` arm's drop; L1 recorded it live).
+/// - The exit: only `0x4d` reaches riding (`0x4f`, then `0x4a` mode 2, on
+///   the recorded record, no crash). Every other trial ends in `0x54`: the
+///   engine is never in mode 2 after the entry, and run on with no input
+///   past the trial (at most 600 ticks) it leaves mode 7 by `0x54`.
+/// - State: the engine's state is the recorded one on every record of the
+///   trial except where one side has crashed (`0x54`) and the other not
+///   yet. The crash record is not matched: the balance's first kick takes
+///   its sign from the rider generator (not recorded; the session's own
+///   LCG), and on every trial whose crash record differs the first kick's
+///   sign at the entry differs.
+#[test]
+fn tube_rows_from_l1_recordings() {
+    let Some(game) = crate::engine::testdata::game() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let clip = crate::engine::limits::q::CLIP;
+    let clip2 = crate::engine::takeoff::t::CLIP2;
+    let dir = crate::engine::testdata::captures().join("compare");
+    let logs = dir.join("live/plan10-L1/logs");
+    let mut starts = std::collections::BTreeMap::new();
+    let mut drops = Vec::new();
+    let mut no_start = Vec::new();
+    let mut xs = std::collections::BTreeSet::new();
+    let (mut trials, mut exits_4d, mut crash_same, mut crash_runs) = (0, 0, 0, 0);
+    for (name, cut) in L1_FILES {
+        let path = dir.join(format!("plan10_{name}.snap"));
+        let Ok(log) = std::fs::read_to_string(logs.join(format!("{name}.log"))) else {
+            crate::engine::testdata::skip(&format!("no {name}.log"));
+            return;
+        };
+        let Ok((header, records)) = crate::snapshot::open(&path) else {
+            crate::engine::testdata::skip(&format!("no plan10_{name}.snap"));
+            return;
+        };
+        let beach = header.beach.to_ascii_uppercase();
+        let v: Vec<Frame> = records.map(|r| crate::engine::frame_from(&header, &r).expect("a rider record")).collect();
+        for (kind, a, b) in l1_trials(&log) {
+            if cut.is_some_and(|n| b >= n) {
+                continue;
+            }
+            trials += 1;
+            let tag = format!("{name} {kind} (records {a}-{b})");
+            assert!((a..b).all(|i| consecutive(&v[i], &v[i + 1])), "{tag}: not consecutive");
+            let f0 = &v[a];
+            let mut s = Session::from_frame(&game, &beach, f0, f0.timers.clone(), 1).expect("a session from the trigger");
+            let col7 = s.setup().beach_row.as_ref().expect("a beach row").breaks_right();
+            let (mut entered, mut started, mut eng_crash, mut rec_crash) = (false, false, None, None);
+            let mut exit_4d = None;
+            for i in a + 1..=b {
+                let (n, r) = (&v[i - 1], &v[i]);
+                s.tick(r.inputs.clone());
+                let at = format!("{tag}, record {i} (frame {})", r.frame);
+                for note in s.notes() {
+                    assert!(!note.starts_with("oracle:"), "{at}: {note}");
+                }
+                let g = s.rider();
+                let (gp, rp, np) = (&g.raw_player, &r.rider.raw_player, &n.rider.raw_player);
+                let gm = u32_at(gp, 0x34);
+                entered |= mode(r) == 7;
+                if eng_crash.is_none() && g.state == 0x54 && entered {
+                    eng_crash = Some(i);
+                }
+                if rec_crash.is_none() && r.rider.state == 0x54 && entered {
+                    rec_crash = Some(i);
+                }
+                assert!(
+                    g.state == r.rider.state || g.state == 0x54 || r.rider.state == 0x54,
+                    "{at}: state {:#x}, recorded {:#x}",
+                    g.state,
+                    r.rider.state
+                );
+                // A recorded start (0x4c -> 0x4f).
+                if r.rider.state == 0x4f && n.rider.state != 0x4f {
+                    let id = u32_at(rp, super::w::TRICK);
+                    started = true;
+                    *starts.entry(id).or_insert(0) += 1;
+                    let goofy = rp[super::w::STANCE] != 0;
+                    let x = clip_offset(id, u32::MAX, col7, goofy);
+                    xs.insert((beach.clone(), col7, id, x));
+                    assert_eq!(
+                        (g.state, u32_at(gp, super::w::TRICK), u16_at(gp, clip), u16_at(gp, clip2)),
+                        (0x4f, id, u16_at(rp, clip), u16_at(rp, clip2)),
+                        "{at}: start of {id:#x} (state, trick, clip, clip2)"
+                    );
+                    assert_eq!(
+                        i32::from(u16_at(rp, clip)) - u32_at(rp, super::w::REQ_CLIP) as i32,
+                        x,
+                        "{at}: recorded start clip of {id:#x} less the request's clip (X)"
+                    );
+                }
+                // A request made and dropped in 0x4e.
+                let rewrote = [super::w::REQ_CLIP, super::w::REQ_CLIP2].iter().any(|&o| u32_at(np, o) != u32_at(rp, o));
+                if n.rider.state == 0x4e && rewrote {
+                    assert_eq!(u32_at(rp, super::w::REQ_ID), u32::MAX, "{at}: recorded request kept");
+                    assert_ne!(r.rider.state, 0x4f, "{at}");
+                    assert_eq!(
+                        (u32_at(gp, super::w::REQ_ID), u32_at(gp, super::w::REQ_CLIP), u32_at(gp, super::w::REQ_CLIP2)),
+                        (u32::MAX, u32_at(rp, super::w::REQ_CLIP), u32_at(rp, super::w::REQ_CLIP2)),
+                        "{at}: 0x4e request (P+0x1974, P+0x1978, P+0x198c)"
+                    );
+                    assert_ne!(g.state, 0x4f, "{at}: the engine started a trick in 0x4e");
+                    drops.push((name, i, u32_at(rp, super::w::REQ_CLIP)));
+                }
+                // 0x4d's exit to riding.
+                if mode(n) == 7 && mode(r) == 2 {
+                    assert_eq!(u32_at(np, super::w::TRICK), 0x4d, "{at}: only 0x4d exits to riding");
+                    assert_eq!(n.rider.state, 0x4f, "{at}");
+                    assert_eq!((g.state, gm), (0x4a, 2), "{at}: 0x4d's exit (state, mode)");
+                    exit_4d = Some(i);
+                }
+                if entered && exit_4d.is_none() {
+                    assert_ne!(gm, 2, "{at}: the engine reached riding without 0x4d");
+                }
+            }
+            if !started {
+                no_start.push(format!("{name} {kind}"));
+            }
+            if exit_4d.is_some() {
+                exits_4d += 1;
+                assert!(eng_crash.is_none() && rec_crash.is_none(), "{tag}: a crash in a 0x4d run");
+                continue;
+            }
+            assert!(rec_crash.is_some(), "{tag}: the recording does not end in 0x54");
+            crash_runs += 1;
+            crash_same += usize::from(eng_crash == rec_crash);
+            // No input past the trial: the engine leaves the tube by a crash.
+            let mut n = 0;
+            while u32_at(&s.rider().raw_player, 0x34) == 7 && n < 600 {
+                s.tick(crate::engine::state::Inputs { stick_x: 0.0, stick_y: 0.0, buttons: 0 });
+                n += 1;
+            }
+            let g = s.rider();
+            assert_eq!((g.state, u32_at(&g.raw_player, 0x34)), (0x54, 3), "{tag}: the engine's exit ({n} ticks past the trial)");
+        }
+    }
+    eprintln!(
+        "{trials} trials; rows started {starts:x?}; no start {no_start:?}; dropped in 0x4e (file, record, clip) {drops:x?}; 0x4d exits {exits_4d}; crash on the recorded record {crash_same} of {crash_runs}; (beach, column 7, row, X) {xs:x?}"
+    );
+    // The review of L1 (review-L1.md, the re-review's tube table), plus
+    // the ?tube rides with no row.
+    let want: std::collections::BTreeMap<u32, i32> =
+        [(0x46, 7), (0x47, 4), (0x48, 1), (0x49, 7), (0x4a, 3), (0x4c, 4), (0x4d, 6), (0x4e, 5), (0x4f, 3), (0x50, 2)].into();
+    assert_eq!(starts, want, "rows started");
+    assert_eq!(exits_4d, 6);
+    // Five trials with no start (the keys pressed in 0x4e, review-L1.md)
+    // and two 0x4d trials whose first press fell in 0x4e.
+    assert_eq!(drops.len(), 7, "requests dropped in 0x4e");
+    assert_eq!(no_start.len(), 11, "trials with no start (5 dropped, 6 plain rides)");
+}

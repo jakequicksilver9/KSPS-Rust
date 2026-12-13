@@ -47,6 +47,7 @@ use std::cell::Cell;
 use super::limits::{Fallback, acos_table};
 use super::ride::{BTN_F, BTN_G, BTN_J, Sim, V, b, mul, note, p, rb, rf, rv, wb, wf, wv};
 use super::step::{Family, Handler};
+use super::trick::TrickRow;
 use super::trick::o as tr;
 
 #[cfg(test)]
@@ -223,8 +224,11 @@ const X_DIR: i32 = 7;
 /// N/M request's path test without a trick table.
 const NM_FLAGS: u32 = 0x20424;
 /// `0x66c8e0`, `0x58`: the trick table's first row and its stride (a queue
-/// slot holds the row's address, as `trick.rs` writes it).
+/// slot holds the row's address, as `trick.rs` writes it); the tests read
+/// the queue with them.
+#[cfg(test)]
 const ROW0: u32 = 0x0066_c8e0;
+#[cfg(test)]
 const ROW_STRIDE: u32 = 0x58;
 
 /// The float local `X` (`[ESP+0x1c]`, `0x4da6a5..0x4da7c9`, TUBE.md 13.2)
@@ -815,55 +819,31 @@ impl Sim<'_> {
     }
 
     /// `FUN_004f14a0(row, 0, 0)` for the N and M rows (TRICK.md 2.3,
-    /// TUBE.md 13.5): in zone 9 the tube path hands the trick to
-    /// `FUN_004da580`; outside it (the out-of-tube clock running) the row is
-    /// queued like any row with flags. Only the row's exe columns are read
-    /// (id, clip, clip2, flags); without a trick table the path test uses
-    /// the rows' exe flags, and only the tube path, which needs the clip
-    /// columns, has nothing to hand on.
+    /// TUBE.md 13.5): the trick module's `trick_enqueue` with key 0 and
+    /// time 0. In zone 9 the tube path hands the trick to `FUN_004da580`;
+    /// outside it (the out-of-tube clock running) the row is queued like
+    /// any row with flags. Only the row's exe columns are read (id, clip,
+    /// clip2, flags). Without a trick table the rows' exe flags stand in
+    /// with no clip columns: the queue path needs none, and the tube path,
+    /// which hands the clips on, has nothing to hand on.
     fn tube_request(&mut self, id: u32) {
-        let row = self.trick_row(id);
-        let flags = row.map_or(NM_FLAGS, |r| r.flags);
-        if self.u(tr::COUNT) == 10 {
-            return;
-        }
-        if flags & 0x10 != 0 && id == self.u(tr::LAST) {
-            return;
-        }
-        wb(&mut self.pl, tr::MATCHED, 1);
-        if let Some(r) = row.filter(|r| r.flags & 2 != 0) {
-            // The hold path (`0x4f14df`); rows 0x51/0x52 have no hold flag
-            // (TUBE.md 13.1 item 1), so it is not reached.
-            self.set_u(tr::W1924, r.id as u32);
-            self.set_u(tr::W1928, r.clip as u32);
-            self.set_u(tr::W192C, r.clip2 as u32);
-            self.set_f(tr::HOLD_TIME, 0.0);
-            wb(&mut self.pl, tr::HOLD_KEY, 0);
-            return;
-        }
-        if flags & 4 != 0 && self.zone() == 9 && self.state() != 0x4f {
-            let Some(r) = row else {
-                note("unported:tube trick row (no trick table)");
-                return;
-            };
-            self.da580(r.id, r.clip, r.clip2);
-            self.set_f(tr::HOLD_TIME, 0.0);
-            wb(&mut self.pl, tr::HOLD_KEY, 0);
-            return;
-        }
-        if flags != 0 {
-            // The queue path (`trick.rs` `trick_enqueue`) with key 0, time 0.
-            let n = self.u(tr::COUNT);
-            let i = ((self.u(tr::HEAD) + n) % 10) as usize;
-            let q = tr::QUEUE + 16 * i;
-            self.set_u(q, ROW0 + id * ROW_STRIDE);
-            wb(&mut self.pl, q + 4, 0);
-            self.set_f(q + 8, 0.0);
-            let c = self.tube_f(tr::CLOCK);
-            self.set_f(q + 0xc, c);
-            self.set_u(tr::COUNT, n + 1);
-            self.set_u(tr::LAST, id);
-        }
+        let w = self.trick_words();
+        let r = match self.trick_row(id) {
+            Some(r) => r,
+            None => {
+                // NM_FLAGS: no hold flag, no 0x10; the tube path is the
+                // one that needs the clips.
+                if self.zone() == 9 && self.state() != 0x4f {
+                    if self.u(tr::COUNT) != 10 {
+                        wb(&mut self.pl, tr::MATCHED, 1);
+                        note("unported:tube trick row (no trick table)");
+                    }
+                    return;
+                }
+                TrickRow { id: id as i32, clip: 0, clip2: 0, flags: NM_FLAGS, ty: 0, keys: [0; 3], window: 0, points: 0 }
+            }
+        };
+        self.trick_enqueue(&r, 0, 0.0, &w);
     }
 
     /// `FUN_004da580(id, clip, clip2)`: the tube trick request, from the

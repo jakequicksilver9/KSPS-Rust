@@ -749,3 +749,12 @@ direction rows, a goofy rider, and N/M outside zone 9. The live requests are in 
 | `0x4f` refuses the tube path: queued row dropped 38 / 38 (`P+0x1974 = -1` 908 / 908 is a value staying the same) | state, the matcher object | none | rows `0x4f: *` |
 | `0x4e` drops the request: asm-only (1219 / 1219 is a value staying -1; the drop never fires) | state | none | row `0x4e: *` |
 | hold rows never matched 5 / 5; tube rows 4 never, 12 matchable | exe flags (`0x400`), list 3 | none | row `rows` |
+
+**Live observation (plan 10 L1, added by H3; not from the asm).** The `0x4e` drop fires in the
+L1 recordings. Seven requests were made while the rider was in `0x4e`: `FUN_004da580` rewrote
+`P+0x1978` to the row's clip, `P+0x1974` read -1 on the same record, and no trick started there.
+They are `plan10_ind_d` records 878 (`0x4d`) and 1441 (`0x49`), `ind_e` 448 (`0x4f`), 774 (`0x4d`)
+and 2773 (`0x50`), `ind_f` 56 (`0x46`), and `tea_a` 2069 (`0x48`). Five of those trials started no
+row at all. The "never fires" in 13.1 item 3 and in the table above holds only for check_tube's ten
+files. The port already drops the request (`tube_4e`), and `tube_rows_from_l1_recordings`
+reproduces all seven drops from a free run.
