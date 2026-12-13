@@ -714,11 +714,18 @@ def wave_words(r):
     return struct.unpack("<13I", regions_of(r)["wave"])
 
 
-def random_steer(rng, st, paddle=True):
+def random_steer(rng, st, paddle=True, paddle_frames=None):
     """build_library's random-arrow plan for the next stretch: paddle 0-3 s
-    (none without `paddle`) and stand when prone, else hold a random arrow set
-    for 8-70 frames."""
+    (none without `paddle`; with `paddle_frames`: idle in state 4, then exactly
+    that many from the first state-5/6 stop) and stand when
+    prone, else hold a random arrow set for 8-70 frames."""
     if st in (4, 5, 6):
+        if paddle_frames is not None:
+            # A normal pause: no keys until the get-up clip (state 4) ends,
+            # then paddle exactly `paddle_frames` from the first state-5/6 stop.
+            if st == 4:
+                return [[]]
+            return [["Up"]] * paddle_frames + [["f"]] * 12
         return [["Up"]] * (rng.choice([0, 60, 120, 180]) if paddle else 0) + [["f"]] * 12
     k = rng.choice([[], [], ["Left"], ["Right"], ["Left"], ["Right"], ["Up"], ["Down"],
                     ["Right", "Up"], ["Left", "Up"]])
@@ -782,22 +789,31 @@ class FeedbackSteer:
 
 
 def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=30000,
-               max_wait=4000, paddle=True, steer_with=None):
+               max_wait=4000, paddle=True, steer_with=None, paddle_frames=None,
+               want_slot=False, wait_random=False):
     """The wave-query corpus: random-arrow riding, every frame recorded, from
     the first respawn (a new wave starting, phase 0) until at least
     `min_lives` whole wave lives are in the file and `min_riding` rider
     records are in a riding state, ending at the next respawn. Nothing is
-    placed: the only writes are the idle-timer reset and the pause menu's J."""
+    placed: the only writes are the idle-timer reset and the pause menu's J.
+    `paddle_frames`: every prone plan paddles exactly that many frames, then F.
+    `want_slot`: also keep going until one whole life on a wave other than
+    wave-table row 0 (rw_wave != 0) is in the file (still bounded by
+    `max_records`).
+    `wait_random`: with `steer_with`, steer at random (and wipe out) until the
+    first respawn, and with `steer_with` only from the first record on."""
     plan, left = [], 0
+
+    recording = False
 
     def steer(s):
         nonlocal plan, left
-        if steer_with is not None:
+        if steer_with is not None and (recording or not wait_random):
             rig.keys(steer_with.keys(s))
             return
         st = state_of(s.regions) if s.regions is not None else None
         if left <= 0:
-            plan = random_steer(rng, st, paddle)
+            plan = random_steer(rng, st, paddle, paddle_frames)
             left = len(plan)
         rig.keys(plan[len(plan) - left])
         left -= 1
@@ -818,10 +834,15 @@ def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=300
     else:
         raise RuntimeError("no new wave in %d frames" % max_wait)
     log("respawn at frame %d (wave %d)" % (s.frame, wave_words(s.regions)[W_WAVE]))
+    recording = True
+    if wait_random and steer_with is not None:
+        rig.keys([])
     prev = 0
     lives = riding = n = 0
     written = False
     stages = set()
+    slot_done = not want_slot
+    life_wave = wave_words(s.regions)[W_WAVE] if s.regions else None
     while n < max_records:
         if s.regions is not None:
             w = wave_words(s.regions)
@@ -844,8 +865,12 @@ def query_ride(rig, rec, rng, log, min_lives=3, min_riding=6000, max_records=300
         ph = wave_words(s.regions)[W_PHASE] if s.regions else None
         if ph == 0 and prev not in (0, None):
             lives += 1
-            log("  life %d done at frame %d: %d records, %d riding" % (lives, s.frame, n, riding))
-            if lives >= min_lives and riding >= min_riding:
+            log("  life %d done at frame %d: %d records, %d riding (wave %s)" % (
+                lives, s.frame, n, riding, life_wave))
+            if life_wave not in (0, None):
+                slot_done = True
+            life_wave = wave_words(s.regions)[W_WAVE] if s.regions else None
+            if lives >= min_lives and riding >= min_riding and slot_done:
                 rec.write(s, written=written)     # the respawn that ends it
                 n += 1
                 break
@@ -1064,6 +1089,12 @@ def main():
                     help="--query: stop once the file would pass this many MB")
     ap.add_argument("--no-paddle", action="store_true",
                     help="--query: stand straight away when prone (more riding per record)")
+    ap.add_argument("--paddle-frames", type=int, default=None,
+                    help="--query: no keys in state 4, then paddle exactly this many frames, then F")
+    ap.add_argument("--want-slot", action="store_true",
+                    help="--query: also record until one whole life on wave row 1 or 2 ends")
+    ap.add_argument("--wait-random", action="store_true",
+                    help="--query --feedback: random arrows until the first respawn, then feedback")
     ap.add_argument("--takeoff", action="store_true",
                     help="record the take-off corpus (--beach, --out; --max-mb caps it)")
     ap.add_argument("--min-cycles", type=int, default=24,
@@ -1102,15 +1133,22 @@ def main():
                            "respawn; nothing placed (seed %d%s)." % (
                                a.min_lives, a.min_riding, a.seed,
                                ", no paddling" if a.no_paddle else "") +
+                           (" Every take-off paddles %d frames, then F." % a.paddle_frames
+                            if a.paddle_frames is not None else "") +
+                           (" Continued until a life on wave row 1 or 2 ended."
+                            if a.want_slot else "") +
                            (" Steered by FeedbackSteer (drive_real's feedback ride "
                             "controller), not random arrows; capped at %g MB." % a.max_mb
-                            if a.feedback else ""))
+                            if a.feedback else "") +
+                           (" Random arrows until the first respawn (not recorded)."
+                            if a.feedback and a.wait_random else ""))
             try:
                 size = sum(n for _, n in snap_real.REGIONS) + 28
                 cap = int(a.max_mb * 1e6 // size) if a.max_mb else 30000
                 n, lives, riding = query_ride(
                     rig, rec, rng, print, a.min_lives, a.min_riding, max_records=cap,
-                    paddle=not a.no_paddle,
+                    paddle=not a.no_paddle, paddle_frames=a.paddle_frames,
+                    want_slot=a.want_slot, wait_random=a.wait_random,
                     steer_with=FeedbackSteer() if a.feedback else None)
             finally:
                 rec.close()

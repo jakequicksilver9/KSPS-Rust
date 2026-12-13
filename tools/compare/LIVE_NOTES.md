@@ -578,3 +578,32 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - tricks10 additions: `--on-z9`, `--z9-yaw`, `--z9-yaw-max`, `--tube-full`, `--searchtube KINDS`,
   tokens `?tube` / `?tubeD` (wait for / hold Down until mode 7, up to 60 frames) and
   `H<id>x<n>` (hold all of a row's keys n frames). `end` now also waits while mode is 7.
+
+## Plan 11 B3: per-row timeline recordings (2026-12-13)
+
+- `coverage_real.py --query` new flags: `--paddle-frames N` (no keys in state 4, then Up
+  exactly N frames from the first state-5/6 stop, then F 12: a fixed "normal pause"
+  take-off on every respawn), `--want-slot` (keep going until a life on wave row 1 or 2,
+  `rw_wave != 0`, has ended), `--wait-random` (with `--feedback`: random arrows until the
+  first respawn, so it wipes out; feedback only once recording starts). Files
+  `captures/compare/plan11_b3_row<N>_<x>.snap`, index in `captures/compare/b3-batch1.md`.
+- Writing to /mnt/c runs ~10 records/s (36.7 KB each), so 290 MB is ~13 min: run
+  recorders with `run_in_background`, never under a `timeout` shorter than that. A
+  `timeout` that kills wsl.exe also kills the recorder (log lost, file cut at a record
+  boundary, pin and tap left in): `coverage_real.py --unpin` cleaned it up.
+- `--feedback` alone never left the wait loop at row 6 (no wipe-out in 4000 frames: "no
+  new wave", header-only file); hence `--wait-random`.
+- Rows not on the beach map (24; also 17 and 20 by MAP_SPOTS): on the FREESURF map the
+  highlighted spot's BEACHDATA row is a u32 on the heap (0x22ce4ac in the 2026-12-13
+  session; found read-only by scanning for the row while moving the cursor: 7, 21, 5, 3,
+  16). Writing 24 there, then J, board select J, loaded row 24 (a live write, undone by a
+  restart; the address is per session, re-scan each time).
+- Restart menus: after the intro the boat idles into DEMO MODE within ~15 s; Return leaves
+  it (loading, then the title). Boat order seen: CAREER, Right -> MULTIPLAYER, Right ->
+  EXTRAS, Right -> OPTIONS. In EXTRAS one Down per `drive_real.py key` call registered
+  (several in one call: only the first); on the phone a repeated digit (5 5) is dropped
+  even 1.3 s apart: send it in its own call and read the screen after each group. A
+  wrong 10-digit code just goes back to ENTER CODE.
+- RETURN TO BOAT (`live/rtb.py`) after sessions with no `place()` ran clean three times,
+  then `--to-freesurf --beach NAME` loaded the next row. `--stop-at-surfer` then one J
+  was dropped at the surfer screen; a second J opened the map.
