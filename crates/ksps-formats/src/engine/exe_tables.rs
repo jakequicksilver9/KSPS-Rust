@@ -61,10 +61,9 @@ impl ExeTables {
             };
             lists.extend_from_slice(b);
         }
-        // An image that is neither a crash-table build nor a trick-row build
-        // is not of the expected build.
-        let first_row = exe_bytes(exe, row0, 4).is_some();
-        if crash.is_none() && !first_row {
+        // Both tables must be there: an image with only one of them is not
+        // the build, and the next executable is tried instead.
+        if crash.is_none() || rows.is_empty() {
             return None;
         }
         Some(ExeTables {

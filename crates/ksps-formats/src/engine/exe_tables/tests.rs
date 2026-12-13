@@ -32,6 +32,7 @@ fn tables_roundtrip() {
 
 #[test]
 fn bytes_are_versioned_and_extensible() {
+    assert!(ExeTables::from_exe(&[0u8; 100]).is_none());
     let t = ExeTables::default();
     let mut b = t.to_bytes();
     assert_eq!(&b[..4], b"KXT1");
