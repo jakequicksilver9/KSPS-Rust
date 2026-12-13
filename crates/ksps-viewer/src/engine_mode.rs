@@ -206,6 +206,10 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
         // the rider in play (owner's call, 2026-12-11); other falls stay.
         Ok(mut s) => {
             s.set_balance_falls(false);
+            // No special meter in play: the three-key specials are always
+            // available (owner's call, 2026-12-12; only the full-meter test
+            // is skipped, TRICK.md 12.2).
+            s.set_meter_gate(false);
             s
         }
         Err(e) => {
