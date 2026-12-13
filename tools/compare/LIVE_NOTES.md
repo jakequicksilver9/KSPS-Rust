@@ -474,20 +474,36 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - `trickhook.py`: stub at `0x4f1aa1` logs (frame, EBP=id, EBX, ESP) per third consume;
   stub at `0x52832b` copies 0x320 bytes at the call's ESP every frame. `gamectl --recover`
   undoes both (counted with the query tap). ESP at the read was 0x23f728 on every hit.
-- Third byte (BL) measured: id 9 0x3c, id 10 0x4d, id 11 0x10, id 23 0x00, id 24 0x10,
-  id 25 0x90, id 28 0xc4, id 40 0x00 (type-6 three-key row 0x28).
-- Lip launch `0x12` with 0x45d set: ~1 per 3000 hunt frames by riding; `--lip`/`--climb`
-  in a recorded ride gave none in 64000 frames. `--search12` found recipes on 4 of 6 full
+- Third byte (BL), from the `hook` region (`live/tricks10sum.py`; CSV
+  captures/compare/live/plan10-L1/hook_third.csv, 35 hits, summary.txt beside it):
+  valid trials: id 9 0x3c (6/6), id 10 0x4d (3/3), id 11 0x10 (3/3), id 22 0x89 (4/4, seb_d
+  r0x16), id 25 0x90 (4/4 seb_c r0x19; also 2 in void trials), id 40 0x00 (4/4, row 0x28),
+  id 41 0x00 (4/4, seb_d r0x29). **Only from the void seb_a hop trials** (rider stuck in
+  0x25): id 23 0x00 (2), id 24 0x10 (2), id 28 0xc4 (1).
+  Dump check (LIVE_REQUEST 1): for every hit with id >= 18 the dump of the same frame
+  (0x320 bytes at the 0x52832e call's ESP) holds the slot at offset 4 id - 0x48, and its low
+  byte equals BL in 26 of 26 hits (ids 22, 23, 24, 25, 28, 40, 41). Slot 24 read 0x02682010
+  (the world update's `this`, low byte 0x10 = id 24's BL); slot 22 0x3c888889 (1/60);
+  slots 40/41 0x00261c00. Ids 9-11 are below the dump (P-relative), not checked.
+- Lip launch `0x12` with 0x45d set: ~1 per 3000 hunt frames by riding. `--lip 0.05 --climb
+  0.01` in a recorded ride (seb_b2) gave none in 24000 frames (the run was killed, rc 143);
+  seb_b's 40000 frames do not count (the rider was in the void 0x25 fall throughout). `--search12` found recipes on 4 of 6 full
   and 4 of 6 ride starts (arrow 10-30 frames, J 8-30 frames).
 - Changing beach: the game was found in EXTRAS > CHEATS (the phone). G does nothing
   there; Escape twice leaves the phone (first Escape shows ENTER CODE / TOGGLE CHEAT:
   do not press J there), G backs to the boat, Right x2 from EXTRAS -> FREESURF, then
   `--to-freesurf --beach Sebastian`. `common.Live()` while the boat menu is up presses J
   up to 6 times ("the game stays paused"): check the screen first.
-- **`rtb.py` from a Sebastian session (2026-12-12 ~20:37) ended with ksps.exe gone**: the
-  pause rows read gone after the first J, then the script's boat wait failed on a missing
-  window (`disp.find` None -> XGetGeometry TypeError) and no wine process was left. The
-  unlock went with it. Until understood, change beach only with the owner present.
+- **`rtb.py` from a Sebastian session (2026-12-12 ~20:37) crashed the game**: WSL
+  /tmp/ksps_launch.log 20:37:28 `wine: Unhandled page fault on read access to 2E302071 at
+  address 004F3A68`. 0x4f3a68 is `MOV ESI,[EBX]` in FUN_004f3a60 (a list clear, head
+  [this+8]), reached from teardown paths during the beach unload after RETURN TO BOAT > YES;
+  the head read was ASCII, i.e. stale. *Inference*: `place()` writes the whole player
+  struct back, heap pointers included, from records ~117000 frames old (and the void
+  falls are a second candidate). **Rule from now on: after any `place()` in a session,
+  never RETURN TO BOAT or BEACH SELECT; restart the game instead** (a restart is cheap
+  with the codes below). Making place() skip pointer fields is not done: which of the
+  0x1a54 bytes are pointers is not known.
 - Recordings (Sebastian, Kelly Slater, hook on, logs in
   captures/compare/live/plan10-L1/logs/): `plan10_seb_a` (specials 9/0xa/0xb x3 valid; hop
   trials void, see above; 256 MB), `seb_c` (24 trials from 0x12 launches: 0x27 then type 6,
@@ -496,6 +512,29 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
   (0x27 in 0x25 x3, face requests refused at zone-0xe starts, specials from a non-full
   meter), `seb_f` (25 face trials from full starts). `seb_b`, `seb_b2`: header only.
 - Type-6 two-key rows need a gap after 0x27's second TRI (`r0x27.w8.r0x2c` starts state 1;
-  `r0x27.r0x2c` with no gap never did). Every type-6 trial ended in 0x54 at the touchdown.
-- Face pairs from riding starts in zone 0xe set 0x181c but enter no face state (12 of 15);
-  from zone 3/6 starts 22 of 25 entered one.
+  `r0x27.r0x2c` with no gap never did). The touchdown crash goes with 0x27, not with type 6:
+  every trial with 0x27 asked in 0x12 crashed (0x54) at the touchdown, 26 of 26, including
+  the 6 seb_c trials where no type-6 state ran; 0x462 still read 1 on the crash record in
+  all 26. **Type 6: 0 landed of the 5 the plan asks for** (20 type-6 runs, all crashed).
+- Air type 0 (`tricks10sum.py`, no 0x27): seb_c 12 landed / 2 crashed, seb_d 11 / 5
+  (rows 0x32/0x37/0x34 alone 9 / 3); 23 landed / 7 crashed in all. The report's "10 / 6"
+  was wrong.
+- Face pairs (seb_e, seb_f): seb_e rep 0 (ride start 0, zone 0xb, full byte 0) entered a
+  face state in 3 of 5 (and the meter jumped 0.495 -> 1.000 with 0x1574 0->1 at rec
+  233->234); seb_e reps 1-2 (zone 0xe, full byte 0) entered none of 10 (0x181c set);
+  seb_f (starts in zones 3, 6, 0xe, 0xe, 3, full byte 1) entered one in 23 of 25, all 10
+  zone-0xe trials included. Zone does not explain the refusals; **cause unknown** (the full
+  byte separates seb_e reps 1-2 from seb_f, *inference*, and seb_e rep 0 does not fit it).
+- Second request in state 1 (TRICK 12.7 item 3; P+0x1e8 at N-1 and N of the record where
+  0x181c changes, seb_c): hold 0x34 3 frames then 0x3a: the 0x34 request was replaced before
+  state 1 ran, so 0x3a alone started (no request at 0x1e8 < 0.07 was recorded); 15 frames:
+  asked at 0x1e8 0.1667 (N-1), 0x1827 stayed 1, 0x3a started 19 records later (x2);
+  40 frames: asked at 0.5833, started on the same record (0x1e8 0.0167 at N) (x2); same
+  trick twice (0x34 again): 0x181c did not change (x2); 0x3a during the flag-0x80 0x19:
+  0x181c unchanged while 0x19 ran, 0x3a started after 0x19's clip end (0xb one record),
+  then crashed (x2); during type 6: not recorded (the 0x2d of that plan never started).
+- `plan10_seb_a_specials.snap` (1584 records, 60 MB): seb_a records 0-527, 2533-3060,
+  5066-5593 (source record = k, k + 2005, k + 4010 in the three ranges; the file's own note
+  states the offsets with the wrong sign).
+- `tricks10.py` now logs argv and stops at --max-records on any stop (seb_a went to 6797
+  because the limit was tested only between trials).

@@ -90,5 +90,44 @@ class OnOff(unittest.TestCase):
         self.assertEqual(len(dump), th.DUMP_SIZE)
 
 
+class FakeTracer:
+    """What gamectl.recover_held uses of a Tracer: stop_all, peek, mem, detach."""
+
+    def __init__(self, mem):
+        self.mem = mem
+        self.stopped = self.detached = False
+
+    def stop_all(self, deadline):
+        self.stopped = True
+
+    def peek(self, addr):
+        return self.mem.get(addr, 1)[0]
+
+    def detach(self):
+        self.detached = True
+
+
+class RecoverHeld(unittest.TestCase):
+    def test_undoes_hooks_and_tap(self):
+        g, m = game()
+        th.TrickHook(g).__enter__()                   # a killed tricks10 run
+        m.put(snap_real.TAP_SITE, snap_real.tap_call())   # and a killed recorder
+        m.put(gamectl.G_FIXED, b"\x01")
+        tr = FakeTracer(m)
+        had, fixed, unpinned, untapped = gamectl.recover_held(tr)
+        self.assertTrue(tr.stopped and tr.detached)
+        self.assertEqual((fixed, unpinned, untapped), (1, 0, 3))
+        self.assertEqual(m.get(th.SITE1, 5).hex(), th.SITE1_ORIG)
+        self.assertEqual(m.get(th.SITE2, 6).hex(), th.SITE2_ORIG)
+        self.assertEqual(m.get(snap_real.TAP_SITE, 5).hex(), snap_real.TAP_SITE_ORIG)
+        self.assertEqual(m.get(gamectl.G_FIXED, 1), b"\x00")
+
+    def test_nothing_to_undo(self):
+        g, m = game()
+        tr = FakeTracer(m)
+        self.assertEqual(gamectl.recover_held(tr)[3], 0)
+        self.assertEqual(m.get(th.SITE1, 5).hex(), th.SITE1_ORIG)
+
+
 if __name__ == "__main__":
     unittest.main()

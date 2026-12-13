@@ -223,6 +223,10 @@ lv.rig.stop = stop
 REGIONS = snap_real.REGIONS + [("hook", trickhook.HOOK_SIZE), ("p10", P10_SIZE)]
 
 
+class Full(Exception):
+    """--max-records reached."""
+
+
 class Rec(coverage_real.Recorder):
     def __init__(self, path, beach, notes):
         header = {"pe_timestamp": coverage_real.tap_real.PE_TIMESTAMP, "beach": beach,
@@ -235,6 +239,7 @@ class Rec(coverage_real.Recorder):
 
 DOC = __doc__.split("\n\n")[3].replace("\n", " ")
 
+log("argv", " ".join(sys.argv))
 try:
     lv.s = lv.rig.stop()
     log("beach", lv.beach, common.desc(lv.s), "surfer P+0x1598 %d" % word(lv.s, 0x1598, "i"),
@@ -331,6 +336,8 @@ try:
     T = {}
 
     def do(keys):
+        if not T.get("dry") and lv.rec.n >= a.max_records:
+            raise Full()
         s = lv.step(keys, record=not T.get("dry"))
         T["n"] += 1
         r = lv.rec.n - 1 if not T.get("dry") else -1
@@ -368,6 +375,15 @@ try:
                 return
 
     def trial(spec, rep, S=None, dry=False):
+        try:
+            return trial_(spec, rep, S, dry)
+        except Full:
+            T["full"] = True
+            log("  MAX RECORDS %d reached in %s rep %d: trial cut, no more trials" % (
+                a.max_records, spec, rep))
+            return False
+
+    def trial_(spec, rep, S=None, dry=False):
         """Run one trial's plan from S written back, or (S None) from the current stop.
         dry: nothing recorded; returns whether every ?12 token was met."""
         toks = spec.split("/", 1)[1].split(".")
@@ -379,6 +395,8 @@ try:
             lv.written = True
             lv.s = lv.rig.stop()
             if not dry:
+                if lv.rec.n >= a.max_records:
+                    raise Full()
                 lv.record()
         s0 = lv.s
         first = lv.rec.n - 1 if not dry else -1
@@ -485,13 +503,15 @@ try:
     if a.trials:
         trials = [t for t in a.trials.split(",") if t]
         for rep in range(a.reps):
+            if T.get("full"):
+                break
             for spec in trials:
                 kind = spec.split("/", 1)[0]
                 lst = starts.get(kind, [])
                 if not lst:
                     log("SKIP %s: no %s start" % (spec, kind))
                     continue
-                if lv.rec.n >= a.max_records:
+                if T.get("full"):
                     break
                 S = lst[rep % len(lst)]
                 if kind.endswith("12"):
@@ -503,7 +523,7 @@ try:
         buf, plan, prev, k12, rng = [], [], None, 0, random.Random(a.seed)
         climb_n = 0
         for i in range(a.ride):
-            if lv.rec.n >= a.max_records or k12 >= len(plans) * a.reps:
+            if T.get("full") or lv.rec.n + a.pre + 1 >= a.max_records or k12 >= len(plans) * a.reps:
                 break
             s = lv.s
             if s.regions is not None:
