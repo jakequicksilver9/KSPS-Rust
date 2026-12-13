@@ -14,6 +14,7 @@ use ksps_formats::engine::limits::Track;
 use ksps_formats::engine::session::{Session, UNPORTED_RESPAWN_TICKS};
 use ksps_formats::engine::state::{Inputs, WaveGlobals};
 use ksps_formats::engine::step::ported;
+use ksps_formats::engine::timeline::CHECKED_BEACHES;
 use ksps_formats::engine::surface::{self, Globals, WaveSetup};
 
 use crate::pad::RealInput;
@@ -90,10 +91,6 @@ pub fn configure_fixed_step(app: &mut App) {
 // ---------------------------------------------------------------------------
 // The session
 // ---------------------------------------------------------------------------
-
-/// The beaches the timeline port was checked on (the recorded ones:
-/// Sebastian, Trestles, Wave House).
-pub const CHECKED_BEACHES: [&str; 3] = ["SEBASTIAN", "TRESTLES", "INDOOR"];
 
 /// The session and what the viewer needs alongside it. A non-send
 /// resource: the session's roll source may hold a closure that is not

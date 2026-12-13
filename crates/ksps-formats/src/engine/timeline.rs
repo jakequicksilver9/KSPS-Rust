@@ -40,6 +40,12 @@ use crate::{Error, Result};
 /// recordings' `dt` and `h`).
 pub const DT: f32 = 1.0 / 60.0;
 
+/// The beaches the timeline port was checked on (the recorded ones:
+/// the level table's ids, upper case). A beach not listed still runs; the
+/// viewer and the web menu mark it unchecked. `beach_census` reports which
+/// rows are in this list.
+pub const CHECKED_BEACHES: &[&str] = &["SEBASTIAN", "TRESTLES", "INDOOR"];
+
 /// Stage durations `D[mode][0..6]`, the tables each mode object's `+4`
 /// points at (`0x684358, 0x684390, 0x6843c8, 0x684400, 0x684468,
 /// 0x6844d0`). `D[m][0]` is overwritten by every install.
