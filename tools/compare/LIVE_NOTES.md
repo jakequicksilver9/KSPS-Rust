@@ -445,3 +445,57 @@ and its clock-stall J taps then confirm it and walk the boat menus. Unpause
 - Goofy wipe-outs: captures/live/wipe-goofy/sebastian (Tom Carroll, 6000 records, 7 wipe-outs).
 - Running `pausecheck.py`/`rtb.py`: Python from /mnt/c starts slowly (~1 min for the first
   import after a while); allow for it in timeouts.
+
+## Plan 10 L1: tricks, specials, type 6, tube tricks (2026-12-12)
+
+Driver `live/tricks10.py` (doc string has the token grammar). Hunt (unrecorded) -> starts
+file `plan10_<out>_starts.snap` (one record per start, kinds in the header after `KINDS:`);
+`--starts-from` reuses a starts file of the SAME game session. Trials `KIND/tok.tok...`:
+`J<n>`, `w<n>`, `r<id>` (row keys read from the install at run time), `R<id>` (last key set
+held to the touchdown), `k<K+K>x<n>`, `?12`, `end`. `--search12 full,ride` finds per start
+a dry recipe (arrow k frames, then J jf frames) whose launch reaches `0x12` with `0x45d` 1,
+`0x461` 0, `0x460` 0; `KIND12/...` trials replay it (placement is exact, so every trial of
+that start launches the same way). `--on12 PLANS` / `--on-tube [--tube-full]`: a recorded
+ride that runs the next plan on each natural trigger (`--pre` stops before it recorded).
+Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10`
+(`0x951b70`, the unlock globals and bytes of SCORE.md 10; layout in the doc string).
+
+- **Never place an airborne start.** `place()` does not restore the rider's animation track,
+  so a `0x25` written back never ends: the rider stays in `0x25`, airborne, and falls for
+  ever (y -4e6 after 40000 frames; `plan10_seb_a` hop trials, records 528-2532,
+  3061-5065, 5594-6796, are that and are void). Writing a grounded start back fixes it.
+  Get air from a placed riding start plus J (or a `--search12` recipe).
+- Meter: `--fill 0.03` (a face pair from rows 3,4,6,7,8 at random grounded frames) fills
+  the special meter to 1.0 by riding in ~600 frames at Sebastian; full starts are then
+  plentiful (187 of 424 riding candidates in 3000 frames). No memory write was needed.
+- Unlock: after the owner's cheat `p10` reads byte `0x6e28cf` = 1 (the unlock test's
+  "all" byte, SCORE.md 8), `0x6be139` 1, mode word 1, surfer 3 (P+0x1598 3, Kelly Slater).
+  The specials 9, 0xa, 0xb started `0x5f` on every full-meter trial.
+- `trickhook.py`: stub at `0x4f1aa1` logs (frame, EBP=id, EBX, ESP) per third consume;
+  stub at `0x52832b` copies 0x320 bytes at the call's ESP every frame. `gamectl --recover`
+  undoes both (counted with the query tap). ESP at the read was 0x23f728 on every hit.
+- Third byte (BL) measured: id 9 0x3c, id 10 0x4d, id 11 0x10, id 23 0x00, id 24 0x10,
+  id 25 0x90, id 28 0xc4, id 40 0x00 (type-6 three-key row 0x28).
+- Lip launch `0x12` with 0x45d set: ~1 per 3000 hunt frames by riding; `--lip`/`--climb`
+  in a recorded ride gave none in 64000 frames. `--search12` found recipes on 4 of 6 full
+  and 4 of 6 ride starts (arrow 10-30 frames, J 8-30 frames).
+- Changing beach: the game was found in EXTRAS > CHEATS (the phone). G does nothing
+  there; Escape twice leaves the phone (first Escape shows ENTER CODE / TOGGLE CHEAT:
+  do not press J there), G backs to the boat, Right x2 from EXTRAS -> FREESURF, then
+  `--to-freesurf --beach Sebastian`. `common.Live()` while the boat menu is up presses J
+  up to 6 times ("the game stays paused"): check the screen first.
+- **`rtb.py` from a Sebastian session (2026-12-12 ~20:37) ended with ksps.exe gone**: the
+  pause rows read gone after the first J, then the script's boat wait failed on a missing
+  window (`disp.find` None -> XGetGeometry TypeError) and no wine process was left. The
+  unlock went with it. Until understood, change beach only with the owner present.
+- Recordings (Sebastian, Kelly Slater, hook on, logs in
+  captures/compare/live/plan10-L1/logs/): `plan10_seb_a` (specials 9/0xa/0xb x3 valid; hop
+  trials void, see above; 256 MB), `seb_c` (24 trials from 0x12 launches: 0x27 then type 6,
+  flags-0x28 and flag-0x80 rows to clip end, second requests), `seb_d` (32: type-6 two- and
+  three-key rows after 0x27 with an 8-frame gap, air type 0 landed and crashed), `seb_e`
+  (0x27 in 0x25 x3, face requests refused at zone-0xe starts, specials from a non-full
+  meter), `seb_f` (25 face trials from full starts). `seb_b`, `seb_b2`: header only.
+- Type-6 two-key rows need a gap after 0x27's second TRI (`r0x27.w8.r0x2c` starts state 1;
+  `r0x27.r0x2c` with no gap never did). Every type-6 trial ended in 0x54 at the touchdown.
+- Face pairs from riding starts in zone 0xe set 0x181c but enter no face state (12 of 15);
+  from zone 3/6 starts 22 of 25 entered one.

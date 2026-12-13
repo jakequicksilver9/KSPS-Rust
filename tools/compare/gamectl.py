@@ -548,8 +548,8 @@ def recover(pid=None):
 
 def recover_held(tr):
     """recover() after the seize: stop every thread first, so that no code is
-    patched under a running thread, then undo the fixed-step bit, the step pin
-    and the query tap, and let go (tr.detach() takes the breakpoint out).
+    patched under a running thread, then undo the fixed-step bit, the step pin,
+    the query tap and the trick hooks (counted with the tap), and let go (tr.detach() takes the breakpoint out).
     Returns (breakpoint byte, fixed-step byte, pin patches undone, tap undone)."""
     try:
         tr.stop_all(time.monotonic() + STALL_S)
@@ -569,11 +569,13 @@ def recover_held(tr):
         tr.mem.write(bytes([fixed & ~1]))
     import coverage_real          # the step pin a killed coverage/repeat run left
     import snap_real              # the query tap a killed recorder left
+    import trickhook              # the trick hooks a killed tricks10 run left
     view = Game()
     view.mem = tr.mem
     view.held = True
     unpinned = coverage_real.unpin_h(view)
     untapped = snap_real.untap_query(view)
+    untapped += trickhook.unhook(view)
     tr.detach()                   # stops every thread, restores the byte, lets go
     return had, fixed, unpinned, untapped
 
