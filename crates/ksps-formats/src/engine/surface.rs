@@ -348,6 +348,9 @@ pub struct WaveSetup {
     /// The trick table (TRICK.md 3: the exe's columns and `TRICKDATA.DAT`
     /// from `SYSTEM.ST2`), read from the install by [`WaveSetup::load`].
     pub tricks: Option<std::sync::Arc<super::trick::TrickTable>>,
+    /// The score's constants from the install's scoring table (SCORE.md 3),
+    /// read by [`WaveSetup::load`]. `None` without a table.
+    pub tuning: Option<std::sync::Arc<super::points::Tuning>>,
     /// The row's whole `WAVEDATA.DAT` record, as the wave build copies it
     /// (`wave2 +0x68dc`, slot `i` at `+4i`): the timeline's speeds and grid
     /// scales (WAVE_TIMELINE.md section 2) and the words the rider reads.
@@ -510,6 +513,7 @@ impl WaveSetup {
         setup.clip_roots = clips.as_deref().map(super::takeoff::clip_roots_of);
         setup.clip_pelvis = clips.as_deref().map(super::takeoff::clip_pelvis_of);
         setup.tricks = super::trick::load_table_in(inst);
+        setup.tuning = super::points::tuning_of(inst);
         Ok(setup)
     }
 
@@ -630,6 +634,7 @@ impl WaveSetup {
             clip_roots: None,
             clip_pelvis: None,
             tricks: None,
+            tuning: None,
             wavedata: None,
             beach_rows: wave_slot + 1,
         }

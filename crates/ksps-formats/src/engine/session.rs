@@ -120,8 +120,6 @@ fn clock_seed() -> u32 {
 }
 
 fn load_setups(inst: &dyn Install, beach: &str) -> Result<Vec<WaveSetup>> {
-    // The score's constants, read once from the install (`points.rs`).
-    super::points::install_from(inst);
     let first = WaveSetup::load_in(inst, beach, 0)?;
     let n = first.beach_rows;
     let mut v = vec![first];
