@@ -16,7 +16,9 @@
 //! which has not moved to the score object yet.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use crate::install::{DirInstall, Install};
 
 /// `key value` pairs of a tuning text (`FUN_004f5f00`'s reader): words split
 /// on white space with everything after `//` on a line dropped, taken in
@@ -39,34 +41,28 @@ pub fn parse_tuning(text: &[u8]) -> BTreeMap<String, f32> {
     out
 }
 
-fn stashes_under(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("SYSTEM.ST2"))
-            {
-                out.push(p);
-            }
-        }
-    }
-    out
+fn stashes_under(inst: &dyn Install) -> Vec<String> {
+    inst.files()
+        .into_iter()
+        .filter(|p| {
+            p.rsplit('/')
+                .next()
+                .is_some_and(|n| n.eq_ignore_ascii_case("SYSTEM.ST2"))
+        })
+        .collect()
 }
 
 /// The install's scoring table (`SCORING.DAT` in `SYSTEM.ST2`), parsed by
 /// [`parse_tuning`]. `game_dir` may be the install root or any directory
 /// above the stash.
 pub fn read_tuning(game_dir: &Path) -> crate::Result<BTreeMap<String, f32>> {
-    for path in stashes_under(game_dir) {
-        let Ok(bytes) = std::fs::read(&path) else {
+    read_tuning_in(&DirInstall::new(game_dir))
+}
+
+/// [`read_tuning`] over any install.
+pub fn read_tuning_in(inst: &dyn Install) -> crate::Result<BTreeMap<String, f32>> {
+    for path in stashes_under(inst) {
+        let Some(bytes) = inst.read(&path) else {
             continue;
         };
         let Ok(stash) = crate::st2::Stash::parse(&bytes) else {
@@ -84,7 +80,7 @@ pub fn read_tuning(game_dir: &Path) -> crate::Result<BTreeMap<String, f32>> {
         }
     }
     Err(crate::Error::Grammar {
-        detail: format!("no scoring table under {}", game_dir.display()),
+        detail: "no scoring table in the install".to_string(),
     })
 }
 

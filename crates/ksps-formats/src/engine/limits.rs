@@ -207,30 +207,35 @@ const UP: V = [0.0, 1.0, 0.0];
 // ---------------------------------------------------------------------------
 
 /// `0x66fa38 + code * 0x4c`.
-const CRASH_TABLE_VA: u32 = 0x0066_fa38;
-const CRASH_CODES: usize = 0x15;
+pub(crate) const CRASH_TABLE_VA: u32 = 0x0066_fa38;
+pub(crate) const CRASH_CODES: usize = 0x15;
 /// The build the table was read from.
 const PE_TIMESTAMP: u32 = 0x3f40_da1b;
 
-/// Read the crash table from the install's executable (`kspsOLD.exe`, else
-/// `ksps.exe`, of the expected build), looking in `game_dir`, its `Game`
-/// folder and its parent.
-pub fn load_crash_table(game_dir: &std::path::Path) -> Option<Vec<[u32; 19]>> {
-    let mut dirs = vec![game_dir.to_path_buf(), game_dir.join("Game")];
-    if let Some(parent) = game_dir.parent() {
-        dirs.push(parent.to_path_buf());
+/// Read the crash table from the install's executable tables
+/// (`Install::exe_tables`: `kspsOLD.exe`, else `ksps.exe`, of the expected
+/// build).
+pub fn load_crash_table(tables: Option<&super::exe_tables::ExeTables>) -> Option<Vec<[u32; 19]>> {
+    crash_table_from_bytes(tables?.crash_bytes()?)
+}
+
+/// The crash table out of its `CRASH_CODES * 0x4c` bytes.
+pub(crate) fn crash_table_from_bytes(b: &[u8]) -> Option<Vec<[u32; 19]>> {
+    if b.len() != CRASH_CODES * 0x4c {
+        return None;
     }
-    for d in &dirs {
-        for name in ["kspsOLD.exe", "ksps.exe"] {
-            let Ok(bytes) = std::fs::read(d.join(name)) else {
-                continue;
-            };
-            if let Some(t) = crash_table_from_exe(&bytes) {
-                return Some(t);
-            }
-        }
-    }
-    None
+    let w = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    Some(
+        (0..CRASH_CODES)
+            .map(|c| {
+                let mut row = [0u32; 19];
+                for (i, x) in row.iter_mut().enumerate() {
+                    *x = w(c * 0x4c + 4 * i);
+                }
+                row
+            })
+            .collect(),
+    )
 }
 
 /// The crash table out of a PE image's file-backed sections.

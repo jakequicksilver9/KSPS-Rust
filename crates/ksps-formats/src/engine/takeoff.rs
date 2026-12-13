@@ -45,6 +45,7 @@ use super::ride::{
     BTN_F, BTN_G, BTN_J, Sim, V, add, dot, mul, normalize, note, p, rb, rf, rv, sub, wb, wf,
 };
 use super::step::{Family, Handler};
+use crate::install::{DirInstall, Install};
 
 /// The states this module adds to the step.
 pub const STATES: [u32; 7] = [4, 5, 6, 7, 2, 0xe, 0x56];
@@ -228,14 +229,34 @@ const BOARD_TRACK: usize = 0xd0;
 /// file's header word at `+0x10` (`FUN_0040b280`, `0x40b2cf`). Loaded once
 /// per install. `None` when the install has no `REPLAY8.RPL`.
 pub fn load_clip_lengths(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
-    load_clips(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v.end)).collect()))
+    load_clip_lengths_in(&DirInstall::new(game_dir))
+}
+
+/// [`load_clip_lengths`] over any install.
+pub fn load_clip_lengths_in(inst: &dyn Install) -> Option<Arc<BTreeMap<u16, f32>>> {
+    load_clips_in(inst).map(|h| clip_lengths_of(&h))
+}
+
+/// The lengths out of already-loaded clip facts.
+pub(super) fn clip_lengths_of(h: &BTreeMap<u16, ClipInfo>) -> Arc<BTreeMap<u16, f32>> {
+    Arc::new(h.iter().map(|(k, v)| (*k, v.end)).collect())
 }
 
 /// Clip id to the `.ANMX` header word at `+0xc`: the loader `FUN_0040b280`
 /// copies it into the controller's `+0x6c` (`0x40b4e8`), the root height
 /// `FUN_004d7430` adds to the pelvis point (LIMITS.md 3.5).
 pub fn load_clip_roots(game_dir: &Path) -> Option<Arc<BTreeMap<u16, f32>>> {
-    load_clips(game_dir).map(|h| Arc::new(h.iter().map(|(k, v)| (*k, v.root)).collect()))
+    load_clip_roots_in(&DirInstall::new(game_dir))
+}
+
+/// [`load_clip_roots`] over any install.
+pub fn load_clip_roots_in(inst: &dyn Install) -> Option<Arc<BTreeMap<u16, f32>>> {
+    load_clips_in(inst).map(|h| clip_roots_of(&h))
+}
+
+/// The roots out of already-loaded clip facts.
+pub(super) fn clip_roots_of(h: &BTreeMap<u16, ClipInfo>) -> Arc<BTreeMap<u16, f32>> {
+    Arc::new(h.iter().map(|(k, v)| (*k, v.root)).collect())
 }
 
 /// Clips whose root node translates but whose pelvis bone is measured to
@@ -283,18 +304,26 @@ impl ClipPose {
 /// (no clip's root rotates; its translation is dropped) for clips whose
 /// root is the identity and for [`ROOT_DROPPED`].
 pub fn load_clip_pelvis(game_dir: &Path) -> Option<Arc<BTreeMap<u16, ClipPose>>> {
-    load_clips(game_dir).map(|h| {
-        Arc::new(
-            h.iter()
-                .map(|(k, v)| {
-                    let pose = v.root_identity || ROOT_DROPPED.contains(k);
-                    let pelvis = if pose { v.pelvis.clone() } else { None };
-                    let root = if v.root_identity { None } else { v.root_pos.clone() };
-                    (*k, ClipPose { pelvis, root })
-                })
-                .collect(),
-        )
-    })
+    load_clip_pelvis_in(&DirInstall::new(game_dir))
+}
+
+/// [`load_clip_pelvis`] over any install.
+pub fn load_clip_pelvis_in(inst: &dyn Install) -> Option<Arc<BTreeMap<u16, ClipPose>>> {
+    load_clips_in(inst).map(|h| clip_pelvis_of(&h))
+}
+
+/// The poses out of already-loaded clip facts.
+pub(super) fn clip_pelvis_of(h: &BTreeMap<u16, ClipInfo>) -> Arc<BTreeMap<u16, ClipPose>> {
+    Arc::new(
+        h.iter()
+            .map(|(k, v)| {
+                let pose = v.root_identity || ROOT_DROPPED.contains(k);
+                let pelvis = if pose { v.pelvis.clone() } else { None };
+                let root = if v.root_identity { None } else { v.root_pos.clone() };
+                (*k, ClipPose { pelvis, root })
+            })
+            .collect(),
+    )
 }
 
 /// What the shipped data says about one clip.
@@ -312,42 +341,39 @@ pub(super) struct ClipInfo {
 }
 
 /// Clip id to its `.ANMX` facts, once per install.
+#[cfg(test)]
 pub(super) fn load_clips(game_dir: &Path) -> Option<Arc<BTreeMap<u16, ClipInfo>>> {
-    type Cache = Mutex<BTreeMap<PathBuf, Option<Arc<BTreeMap<u16, ClipInfo>>>>>;
+    load_clips_in(&DirInstall::new(game_dir))
+}
+
+/// [`load_clips`] over any install; cached by the install's id when it gives one.
+pub(super) fn load_clips_in(inst: &dyn Install) -> Option<Arc<BTreeMap<u16, ClipInfo>>> {
+    type Cache = Mutex<BTreeMap<u64, Option<Arc<BTreeMap<u16, ClipInfo>>>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
+    let Some(key) = inst.id() else {
+        return read_clips(inst).map(Arc::new);
+    };
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let key = game_dir.to_path_buf();
     if let Some(v) = cache.lock().ok()?.get(&key) {
         return v.clone();
     }
-    let v = read_clips(game_dir).map(Arc::new);
+    let v = read_clips(inst).map(Arc::new);
     cache.lock().ok()?.insert(key, v.clone());
     v
 }
 
-fn read_clips(game_dir: &Path) -> Option<BTreeMap<u16, ClipInfo>> {
-    let mut stashes = Vec::new();
+fn read_clips(inst: &dyn Install) -> Option<BTreeMap<u16, ClipInfo>> {
+    let mut stashes: Vec<PathBuf> = Vec::new();
     let mut rpl = None;
-    let mut stack = vec![game_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let path = e.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            let name = e.file_name().to_string_lossy().to_ascii_uppercase();
-            if name.ends_with(".ST2") {
-                stashes.push(path);
-            } else if name == "REPLAY8.RPL" {
-                rpl = Some(path);
-            }
+    for f in inst.files() {
+        let name = f.rsplit('/').next().unwrap_or(&f).to_ascii_uppercase();
+        if name.ends_with(".ST2") {
+            stashes.push(PathBuf::from(f));
+        } else if name == "REPLAY8.RPL" && rpl.is_none() {
+            rpl = Some(f);
         }
     }
-    let bytes = std::fs::read(rpl?).ok()?;
+    let bytes = inst.read(&rpl?)?;
     let replay = crate::replay::parse(&bytes).ok()?;
     let wanted: std::collections::BTreeSet<String> = (0..0x400u16)
         .filter_map(|id| replay.clip_name(id).map(str::to_ascii_uppercase))
@@ -355,7 +381,7 @@ fn read_clips(game_dir: &Path) -> Option<BTreeMap<u16, ClipInfo>> {
     stashes.sort();
     let mut infos: BTreeMap<String, ClipInfo> = BTreeMap::new();
     for path in &stashes {
-        let Ok(data) = std::fs::read(path) else {
+        let Some(data) = inst.read(&path.to_string_lossy()) else {
             continue;
         };
         let Ok(stash) = crate::st2::Stash::parse(&data) else {

@@ -41,6 +41,7 @@ use super::surface::{self, WaveSetup};
 use super::takeoff::{self, TAKEOFF_MARKERS};
 use super::timeline::{DT, Rolls, Timeline, w2};
 use crate::Result;
+use crate::install::{DirInstall, Install};
 
 /// Ticks a rider may spend in a state the step does not port before the
 /// session respawns it (two seconds).
@@ -62,6 +63,7 @@ const BODY_LEN: usize = 0x100;
 enum Reseed {
     /// From the system clock, as the game reseeds from
     /// `QueryPerformanceCounter` (`0x4da11b`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Clock,
     /// A fixed sequence: each reseed is the next draw of a generator
     /// seeded with the session's seed, so a run is reproducible.
@@ -103,20 +105,26 @@ pub struct Session {
     objects: super::objects::Play,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn clock_seed() -> u32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0x2545_f491, |d| d.as_nanos() as u32)
 }
 
-fn load_setups(game_dir: &Path, beach: &str) -> Result<Vec<WaveSetup>> {
-    // The score's constants, read once from the install (`points.rs`).
-    super::points::install(game_dir);
-    let first = WaveSetup::load(game_dir, beach, 0)?;
+/// There is no system clock to read on wasm32 and `Session::new` is not
+/// built there; only `Reseed::Clock` (never made there) names this.
+#[cfg(target_arch = "wasm32")]
+fn clock_seed() -> u32 {
+    0x2545_f491
+}
+
+fn load_setups(inst: &dyn Install, beach: &str) -> Result<Vec<WaveSetup>> {
+    let first = WaveSetup::load_in(inst, beach, 0)?;
     let n = first.beach_rows;
     let mut v = vec![first];
     for w in 1..n {
-        v.push(WaveSetup::load(game_dir, beach, w)?);
+        v.push(WaveSetup::load_in(inst, beach, w)?);
     }
     Ok(v)
 }
@@ -346,22 +354,30 @@ impl Session {
     /// A session at `beach` (the `.BEACH` stem, e.g. `SEBASTIAN`), its rolls
     /// seeded from the system clock as the game seeds them from
     /// `QueryPerformanceCounter`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(game_dir: &Path, beach: &str) -> Result<Session> {
-        Session::start(game_dir, beach, clock_seed(), Reseed::Clock)
+        Session::start(&DirInstall::new(game_dir), beach, clock_seed(), Reseed::Clock)
     }
 
     /// [`Session::new`] with a fixed seed: the rolls, and the reseed at each
     /// respawn, are reproducible.
     pub fn with_seed(game_dir: &Path, beach: &str, seed: u32) -> Result<Session> {
-        Session::start(game_dir, beach, seed, Reseed::Fixed(seed))
+        Session::from_install(&DirInstall::new(game_dir), beach, seed)
     }
 
-    fn start(game_dir: &Path, beach: &str, seed: u32, reseed: Reseed) -> Result<Session> {
-        Session::start_from(game_dir, beach, seed, reseed, fresh_rider())
+    /// [`Session::with_seed`] over any install (a directory, or files in
+    /// memory).
+    pub fn from_install(inst: &dyn Install, beach: &str, seed: u32) -> Result<Session> {
+        Session::start(inst, beach, seed, Reseed::Fixed(seed))
+    }
+
+    fn start(inst: &dyn Install, beach: &str, seed: u32, reseed: Reseed) -> Result<Session> {
+        Session::start_from_in(inst, beach, seed, reseed, fresh_rider())
     }
 
     /// The session start from a given pre-respawn rider (`fresh_rider`, or
     /// a perturbed one in the tests).
+    #[cfg(test)]
     fn start_from(
         game_dir: &Path,
         beach: &str,
@@ -369,7 +385,17 @@ impl Session {
         reseed: Reseed,
         rider: RiderState,
     ) -> Result<Session> {
-        let setups = load_setups(game_dir, beach)?;
+        Session::start_from_in(&DirInstall::new(game_dir), beach, seed, reseed, rider)
+    }
+
+    fn start_from_in(
+        inst: &dyn Install,
+        beach: &str,
+        seed: u32,
+        reseed: Reseed,
+        rider: RiderState,
+    ) -> Result<Session> {
+        let setups = load_setups(inst, beach)?;
         let refs: Vec<&WaveSetup> = setups.iter().collect();
         let mut timeline = Timeline::new(&refs, Rolls::Lcg(seed))?;
         let mut s = Session {
@@ -403,7 +429,7 @@ impl Session {
         timeline.start(0, None);
         s.setups = setups;
         s.timeline = timeline;
-        s.objects = super::objects::Play::load(game_dir, beach, s.timeline.remaining);
+        s.objects = super::objects::Play::load_in(inst, beach, s.timeline.remaining);
         let mut e = vec![0u8; w2::LEN];
         put_u(&mut e, W2_ITER_CAP, surface::ITER_CAP_START);
         s.wave.extra = Some(e);
@@ -428,12 +454,13 @@ impl Session {
         timers: Option<Vec<u8>>,
         seed: u32,
     ) -> Result<Session> {
-        let setups = load_setups(game_dir, beach)?;
+        let inst = DirInstall::new(game_dir);
+        let setups = load_setups(&inst, beach)?;
         let refs: Vec<&WaveSetup> = setups.iter().collect();
         let timeline = Timeline::from_wave(&refs, &frame.wave, Rolls::Lcg(seed))?;
         let mut wave = frame.wave.clone();
         timeline.write(&mut wave);
-        let objects = super::objects::Play::load(game_dir, beach, timeline.remaining);
+        let objects = super::objects::Play::load_in(&inst, beach, timeline.remaining);
         Ok(Session {
             setups,
             timeline,

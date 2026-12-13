@@ -52,7 +52,8 @@ use super::step::{Family, Handler};
 use super::surface::WaveSetup;
 use super::trick::TrickRow;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /// The states this module adds to the step (none: the score has no state).
 pub const STATES: [u32; 0] = [];
@@ -336,31 +337,34 @@ pub fn set_specials_unlocked(on: bool) {
     SPECIALS_UNLOCKED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-static TUNING: RwLock<Option<Arc<Tuning>>> = RwLock::new(None);
+/// The install's scoring constants (the start-up's `FUN_004f5f00`), by the
+/// install's id. They are read per install and carried by each
+/// [`WaveSetup`] (`WaveSetup::tuning`), so two sessions on different
+/// installs each score with their own; there is no process-wide slot.
+static TUNINGS: Mutex<BTreeMap<u64, Option<Arc<Tuning>>>> = Mutex::new(BTreeMap::new());
 
-/// Read the install's scoring table once (the start-up's `FUN_004f5f00`):
-/// the game keeps the values in globals, and so does the port. True when
-/// the table is (or already was) loaded.
-pub fn install(game_dir: &Path) -> bool {
-    if tuning().is_some() {
-        return true;
-    }
-    match crate::scoring::read_tuning(game_dir) {
-        Ok(table) => {
-            let t = Arc::new(Tuning::with_table(&table));
-            if let Ok(mut g) = TUNING.write() {
-                g.get_or_insert(t);
-            }
-            true
+/// The install's scoring constants; `None` when it has no scoring table
+/// (the score then does not run: a recording's step keeps the record's
+/// score words). Cached by the install's id when it has one.
+pub fn tuning_of(inst: &dyn crate::install::Install) -> Option<Arc<Tuning>> {
+    let id = inst.id();
+    if let Some(id) = id {
+        if let Some(t) = TUNINGS.lock().ok().and_then(|m| m.get(&id).cloned()) {
+            return t;
         }
-        Err(_) => false,
     }
+    let t = crate::scoring::read_tuning_in(inst)
+        .ok()
+        .map(|table| Arc::new(Tuning::with_table(&table)));
+    if let (Some(id), Ok(mut m)) = (id, TUNINGS.lock()) {
+        m.insert(id, t.clone());
+    }
+    t
 }
 
-/// The loaded constants; `None` before [`install`] (the score then does not
-/// run: a recording's step keeps the record's score words).
-pub fn tuning() -> Option<Arc<Tuning>> {
-    TUNING.read().ok().and_then(|g| g.clone())
+/// True when the install at `game_dir` has a scoring table.
+pub fn install(game_dir: &Path) -> bool {
+    tuning_of(&crate::install::DirInstall::new(game_dir)).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -1141,7 +1145,7 @@ fn running_trick(pl: &[u8]) -> i32 {
 /// and `setup`'s trick rows and wave letter. `None` (nothing runs) without
 /// the constants or the trick table.
 pub fn on_region<R>(pl: &mut [u8], setup: &WaveSetup, f: impl FnOnce(&mut Score) -> R) -> Option<R> {
-    let t = tuning()?;
+    let t = setup.tuning.clone()?;
     let rows = setup.tricks.clone()?;
     let cx = Ctx { t: &t, rows: &rows.rows, wave: letter_factor(&t, setup) };
     let mut s = Score::open(pl, cx);
@@ -1308,7 +1312,7 @@ impl Sim<'_> {
     /// wrote, the counts of tick N+1); without record N's wave, or with an
     /// end never drawn, `S+0x1e4` keeps its value.
     pub(super) fn mouth_band(&mut self) {
-        let (Some(setup), Some(prev), Some(t)) = (self.world.setup, self.world.prev_wave, tuning()) else {
+        let (Some(setup), Some(prev), Some(t)) = (self.world.setup, self.world.prev_wave, self.world.setup.and_then(|s| s.tuning.clone())) else {
             return;
         };
         let x = self.pos()[0];

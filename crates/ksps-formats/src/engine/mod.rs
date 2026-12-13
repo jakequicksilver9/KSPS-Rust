@@ -3,6 +3,7 @@
 
 pub mod air;
 pub mod duck;
+pub mod exe_tables;
 pub mod face;
 pub mod freerun;
 pub mod fturn;

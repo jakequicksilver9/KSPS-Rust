@@ -25,9 +25,11 @@
 //! each transition ([`Sim::trick_flush`], [`Sim::trick_clear`]).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::exe_tables::ExeTables;
+use crate::install::{DirInstall, Install};
 use super::ride::{Sim, note, rb, rf, ru, wb, wf, wu};
 use super::step::{Family, Handler};
 
@@ -181,11 +183,29 @@ fn exe_at(d: &[u8], va: u32, n: usize) -> Option<&[u8]> {
 /// each line parsed as `"%[^,], %[^,], %[^,], %d, %d, "` (`0x679034`), the
 /// names mapped by `FUN_00502680`.
 pub fn table_from(exe: &[u8], trickdata: &[u8]) -> Option<TrickTable> {
+    table_with(
+        |r| exe_at(exe, ROW0 + r as u32 * STRIDE, ROW_USED),
+        |s| exe_at(exe, LISTS + s as u32 * LIST_STRIDE, 4 * LIST_LEN),
+        trickdata,
+    )
+}
+
+/// The bytes of each row the table reads (`+0` .. `+0x1c`).
+pub(crate) const ROW_USED: usize = 0x1c;
+pub(crate) const LIST_BYTES: usize = 4 * LIST_LEN;
+pub(crate) const LISTS_MAX: usize = SURFERS;
+
+/// [`table_from`] over the row and list bytes, however they are held.
+fn table_with<'a>(
+    row_at: impl Fn(usize) -> Option<&'a [u8]>,
+    list_at: impl Fn(usize) -> Option<&'a [u8]>,
+    trickdata: &[u8],
+) -> Option<TrickTable> {
     let text = String::from_utf8_lossy(trickdata);
     let lines: Vec<&str> = text.split('\n').collect();
     let mut rows = Vec::with_capacity(ROWS);
     for r in 0..ROWS {
-        let b = exe_at(exe, ROW0 + r as u32 * STRIDE, 0x1c)?;
+        let b = row_at(r)?;
         let w = |i: usize| i32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
         let f: Vec<&str> = lines.get(r)?.split(',').map(str::trim).collect();
         if f.len() < 5 {
@@ -205,7 +225,7 @@ pub fn table_from(exe: &[u8], trickdata: &[u8]) -> Option<TrickTable> {
     }
     let mut lists = Vec::new();
     for s in 0..SURFERS {
-        let Some(b) = exe_at(exe, LISTS + s as u32 * LIST_STRIDE, 4 * LIST_LEN) else {
+        let Some(b) = list_at(s) else {
             break;
         };
         lists.push(
@@ -219,24 +239,11 @@ pub fn table_from(exe: &[u8], trickdata: &[u8]) -> Option<TrickTable> {
 
 /// `TRICKDATA.DAT` out of the install's `SYSTEM.ST2` (any `.ST2` under
 /// `game_dir`, `Data/SYSTEM.ST2` first).
-fn trickdata(game_dir: &Path) -> Option<Vec<u8>> {
-    let mut paths = vec![game_dir.join("Data").join("SYSTEM.ST2")];
-    let mut stack = vec![game_dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
-                paths.push(p);
-            }
-        }
-    }
+fn trickdata(inst: &dyn Install) -> Option<Vec<u8>> {
+    let mut paths = vec!["Data/SYSTEM.ST2".to_string()];
+    paths.extend(crate::install::st2_paths(inst));
     for path in &paths {
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(bytes) = inst.read(path) else {
             continue;
         };
         let Ok(stash) = crate::st2::Stash::parse(&bytes) else {
@@ -259,25 +266,33 @@ fn trickdata(game_dir: &Path) -> Option<Vec<u8>> {
 /// `ksps.exe`, of the expected build, in `game_dir`, its `Game` folder or
 /// its parent; `TRICKDATA.DAT` from its stashes). Read once per folder.
 pub fn load_table(game_dir: &Path) -> Option<Arc<TrickTable>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<TrickTable>>>>> = OnceLock::new();
+    load_table_in(&DirInstall::new(game_dir))
+}
+
+/// [`load_table`] over any install; cached by the install's id when it gives one.
+pub fn load_table_in(inst: &dyn Install) -> Option<Arc<TrickTable>> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<TrickTable>>>>> = OnceLock::new();
+    let Some(key) = inst.id() else {
+        return load_uncached(inst).map(Arc::new);
+    };
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(t) = cache.lock().ok()?.get(game_dir) {
+    if let Some(t) = cache.lock().ok()?.get(&key) {
         return t.clone();
     }
-    let t = load_uncached(game_dir).map(Arc::new);
+    let t = load_uncached(inst).map(Arc::new);
     if let Ok(mut c) = cache.lock() {
-        c.insert(game_dir.to_path_buf(), t.clone());
+        c.insert(key, t.clone());
     }
     t
 }
 
-fn load_uncached(game_dir: &Path) -> Option<TrickTable> {
-    let text = trickdata(game_dir)?;
-    table_from(&find_exe(game_dir)?, &text)
+fn load_uncached(inst: &dyn Install) -> Option<TrickTable> {
+    let text = trickdata(inst)?;
+    table_from_tables(inst.exe_tables().as_ref(), &text)
 }
 
-/// The install's executable of the expected build: `kspsOLD.exe`, else
-/// `ksps.exe`, in `game_dir`, its `Game` folder or its parent.
+/// The install's executable of the expected build, for the tests.
+#[cfg(test)]
 fn find_exe(game_dir: &Path) -> Option<Vec<u8>> {
     let mut dirs = vec![game_dir.to_path_buf(), game_dir.join("Game")];
     if let Some(parent) = game_dir.parent() {
@@ -295,6 +310,21 @@ fn find_exe(game_dir: &Path) -> Option<Vec<u8>> {
     }
     None
 }
+
+/// [`table_from`] over the install's executable tables.
+pub fn table_from_tables(tables: Option<&ExeTables>, trickdata: &[u8]) -> Option<TrickTable> {
+    let t = tables?;
+    table_with(|r| t.trick_row(r), |s| t.trick_list(s), trickdata)
+}
+
+/// The bytes at `va` of a PE image of the expected build.
+pub(crate) fn exe_bytes(exe: &[u8], va: u32, n: usize) -> Option<&[u8]> {
+    exe_at(exe, va, n)
+}
+
+/// Where the trick rows and lists sit in the image, and their strides.
+pub(crate) const ROW_TABLE: (u32, u32, usize) = (ROW0, STRIDE, ROWS);
+pub(crate) const LIST_TABLE: (u32, u32) = (LISTS, LIST_STRIDE);
 
 // ---------------------------------------------------------------------------
 // The matcher object T = P+0xe2c

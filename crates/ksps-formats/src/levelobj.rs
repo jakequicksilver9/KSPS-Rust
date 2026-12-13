@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::chunk::{Entity, parse_entity, tokenize, unquote};
+use crate::install::{DirInstall, Install, st2_paths};
 use crate::st2::Stash;
 use crate::{Error, Result};
 
@@ -282,25 +283,6 @@ pub struct LevelData {
     pub board: Option<TextMesh>,
 }
 
-fn st2_files(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
-                out.push(p);
-            }
-        }
-    }
-    out
-}
-
 fn text_of(stash: &Stash, name: &str) -> Option<String> {
     let e = stash.find(name)?;
     let b = stash.payload(e).ok()?;
@@ -325,8 +307,13 @@ impl LevelData {
     /// `wave` row's break script, the collide meshes of the spawned
     /// entities, and the board's collide mesh.
     pub fn load(game_dir: &Path, beach: &str) -> Result<LevelData> {
+        LevelData::load_in(&DirInstall::new(game_dir), beach)
+    }
+
+    /// [`LevelData::load`] over any install.
+    pub fn load_in(inst: &dyn Install, beach: &str) -> Result<LevelData> {
         let want = beach.to_ascii_uppercase().replace(' ', "");
-        let mut stashes = st2_files(game_dir);
+        let mut stashes: Vec<PathBuf> = st2_paths(inst).into_iter().map(PathBuf::from).collect();
         stashes.sort_by_key(|p| {
             let stem = p
                 .file_stem()
@@ -338,7 +325,7 @@ impl LevelData {
         let mut out = LevelData::default();
         let mut found = false;
         for path in &stashes {
-            let Ok(bytes) = std::fs::read(path) else {
+            let Some(bytes) = inst.read(&path.to_string_lossy()) else {
                 continue;
             };
             let Ok(stash) = Stash::parse(&bytes) else {
@@ -386,7 +373,7 @@ impl LevelData {
         }
         if !found {
             return Err(Error::Grammar {
-                detail: format!("no {want}.BEACH under {}", game_dir.display()),
+                detail: format!("no {want}.BEACH in the install"),
             });
         }
         Ok(out)

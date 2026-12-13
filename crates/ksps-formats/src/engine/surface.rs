@@ -17,6 +17,7 @@ use super::state::WaveGlobals;
 use crate::breakfile::{BreakScript, MODE_PARAMS, MULTIPLIERS};
 use crate::beachdata::Beach as BeachRow;
 use crate::wave::{BeachWave, Wave, DEFAULT_WAVE};
+use crate::install::{DirInstall, Install, st2_paths};
 use crate::{Error, Result};
 
 // ---------------------------------------------------------------------------
@@ -347,6 +348,9 @@ pub struct WaveSetup {
     /// The trick table (TRICK.md 3: the exe's columns and `TRICKDATA.DAT`
     /// from `SYSTEM.ST2`), read from the install by [`WaveSetup::load`].
     pub tricks: Option<std::sync::Arc<super::trick::TrickTable>>,
+    /// The score's constants from the install's scoring table (SCORE.md 3),
+    /// read by [`WaveSetup::load`]. `None` without a table.
+    pub tuning: Option<std::sync::Arc<super::points::Tuning>>,
     /// The row's whole `WAVEDATA.DAT` record, as the wave build copies it
     /// (`wave2 +0x68dc`, slot `i` at `+4i`): the timeline's speeds and grid
     /// scales (WAVE_TIMELINE.md section 2) and the words the rider reads.
@@ -373,8 +377,13 @@ impl WaveSetup {
     /// `game_dir` may be the install root or any directory under it that
     /// holds the `.ST2` stashes.
     pub fn load(game_dir: &Path, beach: &str, wave_slot: u32) -> Result<WaveSetup> {
+        WaveSetup::load_in(&DirInstall::new(game_dir), beach, wave_slot)
+    }
+
+    /// [`WaveSetup::load`] over any install.
+    pub fn load_in(inst: &dyn Install, beach: &str, wave_slot: u32) -> Result<WaveSetup> {
         let want = beach.to_ascii_uppercase().replace(' ', "");
-        let mut stashes = stashes_under(game_dir);
+        let mut stashes: Vec<PathBuf> = st2_paths(inst).into_iter().map(PathBuf::from).collect();
         // Visit the beach's own stash and the small top-level ones first.
         stashes.sort_by_key(|p| {
             let stem = p
@@ -391,7 +400,7 @@ impl WaveSetup {
         let mut beach_table: Option<Vec<BeachRow>> = None;
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         for path in &stashes {
-            let Ok(bytes) = std::fs::read(path) else {
+            let Some(bytes) = inst.read(&path.to_string_lossy()) else {
                 continue;
             };
             let Ok(stash) = crate::st2::Stash::parse(&bytes) else {
@@ -436,10 +445,10 @@ impl WaveSetup {
             .cloned();
         let beach_text = pick_beach_file(&beach_files, beach_table.as_deref(), &want)
             .ok_or_else(|| Error::Grammar {
-                detail: format!("no {want}{LEVEL_EXT} under {}", game_dir.display()),
+                detail: format!("no {want}{LEVEL_EXT} in the install"),
             })?;
         let wavedata_text = wavedata_text.ok_or_else(|| Error::Grammar {
-            detail: format!("no WAVEDATA.DAT under {}", game_dir.display()),
+            detail: "no WAVEDATA.DAT in the install".to_string(),
         })?;
         let mut rows = crate::wave::parse_beach(beach_text)?;
         // FUN_005bb0f0: a level file with no `wave` line (one shipped level
@@ -498,11 +507,13 @@ impl WaveSetup {
         setup.wave_file = wave_file;
         setup.wavedata = Some(rec.clone());
         setup.beach_rows = rows.len() as u32;
-        setup.crash_table = super::limits::load_crash_table(game_dir);
-        setup.clip_lengths = super::takeoff::load_clip_lengths(game_dir);
-        setup.clip_roots = super::takeoff::load_clip_roots(game_dir);
-        setup.clip_pelvis = super::takeoff::load_clip_pelvis(game_dir);
-        setup.tricks = super::trick::load_table(game_dir);
+        setup.crash_table = super::limits::load_crash_table(inst.exe_tables().as_ref());
+        let clips = super::takeoff::load_clips_in(inst);
+        setup.clip_lengths = clips.as_deref().map(super::takeoff::clip_lengths_of);
+        setup.clip_roots = clips.as_deref().map(super::takeoff::clip_roots_of);
+        setup.clip_pelvis = clips.as_deref().map(super::takeoff::clip_pelvis_of);
+        setup.tricks = super::trick::load_table_in(inst);
+        setup.tuning = super::points::tuning_of(inst);
         Ok(setup)
     }
 
@@ -623,6 +634,7 @@ impl WaveSetup {
             clip_roots: None,
             clip_pelvis: None,
             tricks: None,
+            tuning: None,
             wavedata: None,
             beach_rows: wave_slot + 1,
         }
@@ -729,25 +741,6 @@ fn default_beach_wave() -> BeachWave {
         life: 60.0,
         rest: Vec::new(),
     }
-}
-
-fn stashes_under(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
-                out.push(p);
-            }
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------
