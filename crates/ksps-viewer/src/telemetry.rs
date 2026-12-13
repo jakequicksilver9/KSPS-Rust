@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 
+use crate::engine_mode::TickRecord;
 use crate::pad;
 use crate::surf::{Rider, Surfer};
 use crate::wave::WaveSample;
@@ -1127,6 +1128,122 @@ pub fn seed_real(surfer: &mut Surfer, rider: &mut Rider, sample: &WaveSample, se
     }
 }
 
+// ---------------------------------------------------------------------------
+// Engine mode
+// ---------------------------------------------------------------------------
+
+/// `KSPS_TELEMETRY=<path>` in engine mode: one row per engine tick, the
+/// `SCHEMA.md` columns and nothing else, from the [`TickRecord`] the engine
+/// publishes after each tick (this is the CSV sink; the record is the
+/// engine's). `stick_y` is the engine's own control 3 (-1 for up, as the
+/// real-game files have it) and `buttons` its bits, so the file replays
+/// through `KSPS_INPUT_REPLAY` as it is. Position and velocity are the rider
+/// node's (`RiderState::pos`, `velocity`); `zone` is left empty, which the
+/// schema allows for a side that cannot supply it.
+#[derive(Resource)]
+pub struct EngineTelemetry {
+    out: BufWriter<File>,
+    path: PathBuf,
+    /// Rows written so far.
+    pub rows: u64,
+}
+
+/// The header of an engine-mode file, `beach` named in the first line.
+pub fn engine_header(beach: &str) -> Vec<String> {
+    let bits: Vec<String> = pad::REAL_BUTTONS
+        .iter()
+        .map(|b| format!("bit{}={}", b.bit, b.playstation.to_ascii_lowercase()))
+        .collect();
+    vec![
+        format!("# source: rebuild, beach: {beach}, fps: 60, step: fixed 1/60, driven by the ported engine"),
+        format!("# buttons: {}", bits.join(" ")),
+        "# position, velocity: the engine's rider node, after the tick".to_string(),
+        "# zone: empty, the session does not expose it".to_string(),
+        "# stick_x, stick_y: the engine's controls 2 and 3 as given, stick_y -1 for up".to_string(),
+        COLUMNS.to_string(),
+    ]
+}
+
+/// One row: the record of the tick just taken, `frame` counting from 0.
+pub fn engine_line(rec: &TickRecord) -> String {
+    let frame = rec.tick.saturating_sub(1);
+    let f = |v: f32| format!("{v:.5}");
+    format!(
+        "{:.9},{frame},{},{},{},{},{},{},{:x},,{},{},{},{:x}",
+        (frame + 1) as f64 / 60.0,
+        f(rec.pos[0]),
+        f(rec.pos[1]),
+        f(rec.pos[2]),
+        f(rec.velocity[0]),
+        f(rec.velocity[1]),
+        f(rec.velocity[2]),
+        rec.state,
+        u8::from(rec.airborne),
+        rec.stick_x,
+        rec.stick_y,
+        rec.buttons,
+    )
+}
+
+impl EngineTelemetry {
+    /// Open `KSPS_TELEMETRY`, if it is set, and write the header.
+    pub fn from_env(beach: &str) -> Option<EngineTelemetry> {
+        let path = PathBuf::from(std::env::var_os("KSPS_TELEMETRY")?);
+        Self::create(path, beach)
+    }
+
+    pub fn create(path: PathBuf, beach: &str) -> Option<EngineTelemetry> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut out = match File::create(&path) {
+            Ok(f) => BufWriter::new(f),
+            Err(e) => {
+                error!("KSPS_TELEMETRY: cannot create {}: {e}", path.display());
+                return None;
+            }
+        };
+        for line in engine_header(beach) {
+            if writeln!(out, "{line}").is_err() {
+                error!("KSPS_TELEMETRY: cannot write {}", path.display());
+                return None;
+            }
+        }
+        info!("telemetry: writing {} (engine mode)", path.display());
+        Some(EngineTelemetry { out, path, rows: 0 })
+    }
+
+    /// Write the row for the tick just taken.
+    pub fn write(&mut self, rec: &TickRecord) {
+        if writeln!(self.out, "{}", engine_line(rec)).is_err() {
+            error!("KSPS_TELEMETRY: write to {} failed", self.path.display());
+        }
+        self.rows += 1;
+        if self.rows % 60 == 0 {
+            let _ = self.out.flush();
+        }
+    }
+}
+
+/// The sink: one row for each tick the engine published.
+fn write_engine_row(rec: Res<TickRecord>, mut t: ResMut<EngineTelemetry>) {
+    if rec.tick > 0 {
+        t.write(&rec);
+    }
+}
+
+/// Engine mode's telemetry: open `KSPS_TELEMETRY` and write a row after each
+/// engine tick. Call after [`crate::engine_mode::install`].
+pub fn install_engine(app: &mut App, beach: &str) {
+    let Some(t) = EngineTelemetry::from_env(beach) else { return };
+    app.insert_resource(t).add_systems(
+        FixedUpdate,
+        write_engine_row
+            .after(crate::engine_mode::tick)
+            .run_if(resource_changed::<TickRecord>),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1306,5 +1423,53 @@ mod tests {
         for (b, _) in BUTTON_BITS {
             assert_eq!(map[b as usize], 1 << b);
         }
+    }
+
+    /// `KSPS_TELEMETRY` in engine mode: one row per tick, the schema's
+    /// columns, and two runs of the same script give the same bytes.
+    #[test]
+    fn engine_mode_writes_telemetry() {
+        use ksps_formats::engine::session::Session;
+        use ksps_formats::engine::state::Inputs;
+        let root = ksps_formats::engine::testdata::game()
+            .unwrap_or_default()
+            .join("Game/Data");
+        if Session::with_seed(&root, "SEBASTIAN", 1).is_err() {
+            ksps_formats::engine::testdata::skip("no game install");
+            return;
+        }
+        let run = |name: &str| -> String {
+            let path = std::env::temp_dir().join(format!("ksps_engine_telemetry_{name}.csv"));
+            let mut s = Session::with_seed(&root, "SEBASTIAN", 1).unwrap();
+            let mut t = EngineTelemetry::create(path.clone(), "SEBASTIAN").unwrap();
+            for i in 0..150u64 {
+                let inputs = Inputs {
+                    stick_x: if i > 90 { 1.0 } else { 0.0 },
+                    stick_y: -1.0,
+                    buttons: 0,
+                };
+                s.tick(inputs.clone());
+                t.write(&TickRecord::of(i + 1, s.rider(), &inputs));
+            }
+            drop(t);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            text
+        };
+        let a = run("a");
+        assert_eq!(a, run("b"), "two runs of one script write the same bytes");
+        let mut lines = a.lines().filter(|l| !l.starts_with('#'));
+        assert_eq!(lines.next(), Some(COLUMNS));
+        let rows: Vec<Vec<&str>> = lines.map(|l| l.split(',').collect()).collect();
+        assert_eq!(rows.len(), 150, "one row per tick");
+        for (i, r) in rows.iter().enumerate() {
+            assert_eq!(r.len(), 14, "row {i}: {r:?}");
+            assert_eq!(r[1], i.to_string());
+        }
+        assert!(rows[0][0].parse::<f64>().unwrap() > 0.0);
+        assert_eq!(rows[149][11], "1", "stick_x as given");
+        assert_eq!(rows[149][12], "-1", "stick_y -1 for up");
+        let t = |r: &Vec<&str>| r[0].parse::<f64>().unwrap();
+        assert!((t(&rows[149]) - t(&rows[0]) - 149.0 / 60.0).abs() < 1e-6);
     }
 }

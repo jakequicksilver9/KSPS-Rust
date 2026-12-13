@@ -29,6 +29,7 @@ mod mirror;
 mod pad;
 mod spray;
 mod surf;
+mod frame_log;
 mod telemetry;
 mod textures;
 mod underwater;
@@ -1327,6 +1328,56 @@ fn primary_window(title: String) -> Window {
 }
 
 #[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+
+    fn count(mut t: ResMut<engine_mode::TickRecord>) {
+        t.tick += 1;
+    }
+
+    /// With a scripted run the frames are taken every N engine ticks on a
+    /// manual clock, whatever the machine's frame rate, and the app exits
+    /// after the last.
+    #[test]
+    fn capture_is_by_tick() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        engine_mode::configure_fixed_step(&mut app);
+        let step = app.world().resource::<Time<Fixed>>().timestep();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+        app.init_resource::<engine_mode::TickRecord>();
+        app.insert_resource(Capture {
+            dir: std::env::temp_dir(),
+            every: 300.0,
+            count: 3,
+            taken: 0,
+            next: 300.0,
+            by_tick: true,
+        });
+        app.add_systems(FixedUpdate, count);
+        app.add_systems(Update, capture_frames);
+        let mut at = Vec::new();
+        let mut seen = 0;
+        let mut exited_at = None;
+        for _ in 0..2000 {
+            app.update();
+            let c = app.world().resource::<Capture>();
+            if c.taken > seen {
+                seen = c.taken;
+                at.push(app.world().resource::<engine_mode::TickRecord>().tick);
+            }
+            if app.should_exit().is_some() {
+                exited_at = Some(app.world().resource::<engine_mode::TickRecord>().tick);
+                break;
+            }
+        }
+        assert_eq!(at, [300, 600, 900], "one tick a frame, a capture every 300");
+        assert_eq!(exited_at, Some(1200));
+    }
+}
+
+#[cfg(test)]
 mod window_spec_tests {
     use super::*;
 
@@ -1668,7 +1719,9 @@ fn main() -> AppExit {
         app.insert_resource(stats);
     }
     if let Some(engine) = engine {
+        let beach = engine.beach.clone();
         engine_mode::install(&mut app, engine);
+        telemetry::install_engine(&mut app, &beach);
     }
     // `KSPS_WAVE_FIT=<real csv>`: fit the wave clock to a real recording and
     // exit. See `wavefit`.
@@ -1679,11 +1732,21 @@ fn main() -> AppExit {
             wavefit::run_wave_fit.run_if(resource_exists::<wavefit::WaveFit>),
         );
     }
+    frame_log::install(&mut app);
     if let Some(dir) = std::env::var_os("KSPS_CAPTURE") {
+        // With a scripted engine-mode run the capture counts engine ticks
+        // and the clock is manual, one fixed step a frame, so the run does
+        // not depend on how fast the machine renders (the drift guard).
+        let by_tick = std::env::var_os("KSPS_INPUT_REPLAY").is_some()
+            && app.world().contains_resource::<engine_mode::EngineMode>();
+        if by_tick {
+            let step = app.world().resource::<Time<Fixed>>().timestep();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(step));
+        }
         let every = std::env::var("KSPS_CAPTURE_EVERY")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(2.0f32);
+            .unwrap_or(if by_tick { 300.0 } else { 2.0f32 });
         let count = std::env::var("KSPS_CAPTURE_COUNT")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1701,7 +1764,8 @@ fn main() -> AppExit {
             every,
             count,
             taken: 0,
-            next: 1.5,
+            next: if by_tick { every } else { 1.5 },
+            by_tick,
         });
     }
     app.run()
@@ -3592,6 +3656,10 @@ fn load_oscillators(root: &std::path::Path, wanted: &str) -> wave::WaveOscillato
 /// `KSPS_CAPTURE_EVERY` seconds (default 2), then exit after
 /// `KSPS_CAPTURE_COUNT` (default 6). Without the variable this does nothing.
 ///
+/// With `KSPS_INPUT_REPLAY` in engine mode the clock is manual (one fixed
+/// step per frame) and `KSPS_CAPTURE_EVERY` counts engine ticks, default 300,
+/// so two runs of the same script take their frames on the same ticks.
+///
 /// This exists because offline renders of the same geometry kept disagreeing
 /// with what the viewer actually showed, and there is no way to settle that
 /// except by photographing the window.
@@ -3601,19 +3669,33 @@ struct Capture {
     every: f32,
     count: usize,
     taken: usize,
+    /// Seconds, or engine ticks when `by_tick`.
     next: f32,
+    by_tick: bool,
+}
+
+/// Where a capture's clock stands: engine ticks when it counts them, else
+/// seconds of the app's time.
+fn capture_now(by_tick: bool, ticks: u64, seconds: f32) -> f32 {
+    if by_tick { ticks as f32 } else { seconds }
 }
 
 fn capture_frames(
     mut commands: Commands,
     time: Res<Time>,
+    ticks: Option<Res<engine_mode::TickRecord>>,
     capture: Option<ResMut<Capture>>,
     mut writer: MessageWriter<AppExit>,
 ) {
     let Some(mut capture) = capture else {
         return;
     };
-    if time.elapsed_secs() < capture.next {
+    let now = capture_now(
+        capture.by_tick,
+        ticks.map_or(0, |t| t.tick),
+        time.elapsed_secs(),
+    );
+    if now < capture.next {
         return;
     }
     if capture.taken >= capture.count {
@@ -3626,7 +3708,7 @@ fn capture_frames(
         .observe(bevy::render::view::screenshot::save_to_disk(path.clone()));
     info!("captured {}", path.display());
     capture.taken += 1;
-    capture.next = time.elapsed_secs() + capture.every;
+    capture.next = now + capture.every;
 }
 
 /// Ride the board: read the keys, drive it, and place it on the wave.

@@ -232,10 +232,7 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
         }
     )];
     said.push(crate::pad::real_mapping_table());
-    for (var, why) in [
-        ("KSPS_RIDESTATS", "the old model's harness"),
-        ("KSPS_TELEMETRY", "written by the old model's ride"),
-    ] {
+    for (var, why) in [("KSPS_RIDESTATS", "the old model's harness")] {
         if std::env::var_os(var).is_some() {
             said.push(format!(
                 "{var} is ignored in engine mode ({why}); set KSPS_OLD_RIDER=1"
@@ -259,6 +256,7 @@ pub fn install(app: &mut App, engine: Engine) {
     app.insert_non_send(engine)
         .init_resource::<EngineMode>()
         .init_resource::<Live>()
+        .init_resource::<TickRecord>()
         .init_resource::<ClipView>()
         .init_resource::<crate::board_anim::BoardPose>()
         .init_resource::<crate::board_anim::BoardClips>()
@@ -321,9 +319,46 @@ fn say(mut engine: NonSendMut<Engine>) {
 // Inputs and the tick
 // ---------------------------------------------------------------------------
 
+/// What the last engine tick did, published for the sinks that record it
+/// (telemetry today; the web build's own later). Unlike [`Live`] it is never
+/// reset by a beach switch: `tick` counts engine ticks since the start.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct TickRecord {
+    /// Engine ticks taken, this one included; 0 before the first.
+    pub tick: u64,
+    pub state: u32,
+    pub airborne: bool,
+    pub pos: [f32; 3],
+    pub velocity: [f32; 3],
+    pub stick_x: f32,
+    pub stick_y: f32,
+    pub buttons: u32,
+}
+
+impl TickRecord {
+    /// The record of tick number `tick`: the rider after it and the inputs
+    /// it ran on.
+    pub fn of(
+        tick: u64,
+        rider: &ksps_formats::engine::state::RiderState,
+        inputs: &Inputs,
+    ) -> TickRecord {
+        TickRecord {
+            tick,
+            state: rider.state,
+            airborne: rider.airborne,
+            pos: rider.pos,
+            velocity: rider.velocity,
+            stick_x: inputs.stick_x,
+            stick_y: inputs.stick_y,
+            buttons: inputs.buttons,
+        }
+    }
+}
+
 /// What the last ticks did, for the overlay.
 #[derive(Resource, Default)]
-struct Live {
+pub(crate) struct Live {
     /// The inputs the last tick ran on.
     last: RealInput,
     /// Whether they came from the script.
@@ -455,12 +490,13 @@ pub fn parse_script(text: &str) -> Result<Vec<Inputs>, String> {
 
 /// One engine tick: the inputs (the script's row, else pad and keyboard),
 /// the session's step, and the bookkeeping the overlay shows.
-fn tick(
+pub(crate) fn tick(
     mut engine: NonSendMut<Engine>,
     mut live: ResMut<Live>,
     script: Option<ResMut<Script>>,
     pads: Query<&Gamepad>,
     keys: Res<ButtonInput<KeyCode>>,
+    mut record: ResMut<TickRecord>,
 ) {
     let scripted = script.and_then(|mut s| {
         let row = s.rows.get(s.cursor).cloned();
@@ -485,7 +521,9 @@ fn tick(
         },
         None => crate::pad::read_real(&pads, &keys),
     };
-    engine.session.tick(input.inputs());
+    let inputs = input.inputs();
+    engine.session.tick(inputs.clone());
+    *record = TickRecord::of(record.tick + 1, engine.session.rider(), &inputs);
     live.last = input;
     live.scripted = scripted.is_some();
     live.ticks += 1;

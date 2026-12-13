@@ -16,6 +16,7 @@
 //! only owners).
 
 pub mod menu;
+mod drift;
 mod measure;
 pub mod prefetch;
 pub mod prepare;
@@ -172,6 +173,14 @@ impl Plugin for BeachSwitchPlugin {
             First,
             switch_when_ready.run_if(crate::engine_mode::engine_model),
         );
+        if let Some(d) = drift::DriftSwitch::from_env() {
+            app.insert_resource(d).add_systems(
+                Update,
+                drift::run
+                    .before(menu_input)
+                    .run_if(crate::engine_mode::engine_model),
+            );
+        }
         if let Some(test) = SwitchTest::from_env() {
             app.insert_resource(test).add_systems(
                 Update,
