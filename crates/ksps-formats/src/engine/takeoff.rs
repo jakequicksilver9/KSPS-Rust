@@ -332,7 +332,7 @@ pub(super) fn clip_pelvis_of(h: &BTreeMap<u16, ClipInfo>) -> Arc<BTreeMap<u16, C
 
 /// What the shipped data says about one clip.
 #[derive(Debug, Clone)]
-pub(super) struct ClipInfo {
+pub(crate) struct ClipInfo {
     /// Header `+0xc`.
     pub root: f32,
     /// Header `+0x10`.
@@ -355,18 +355,29 @@ pub(super) fn load_clips_in(inst: &dyn Install) -> Option<Arc<BTreeMap<u16, Clip
     type Cache = Mutex<BTreeMap<u64, Option<Arc<BTreeMap<u16, ClipInfo>>>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let Some(key) = inst.id() else {
-        return read_clips(inst).map(Arc::new);
+        return clips_of(inst).map(Arc::new);
     };
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Some(v) = cache.lock().ok()?.get(&key) {
         return v.clone();
     }
-    let v = read_clips(inst).map(Arc::new);
+    let v = clips_of(inst).map(Arc::new);
     cache.lock().ok()?.insert(key, v.clone());
     v
 }
 
-fn read_clips(inst: &dyn Install) -> Option<BTreeMap<u16, ClipInfo>> {
+/// The clip facts: out of the install's derived tables when it has them
+/// (a browser holds one beach's stashes, not all of them), else by
+/// scanning every stash as the engine always did.
+fn clips_of(inst: &dyn Install) -> Option<BTreeMap<u16, ClipInfo>> {
+    inst.pack_tables()
+        .and_then(|t| t.clips())
+        .or_else(|| scan_clips(inst))
+}
+
+/// The scan: every stash of the install in sorted order, the first stem
+/// wins (see [`crate::engine::exe_tables::ExeTables::derive`]).
+pub(super) fn scan_clips(inst: &dyn Install) -> Option<BTreeMap<u16, ClipInfo>> {
     let mut stashes: Vec<PathBuf> = Vec::new();
     let mut rpl = None;
     for f in inst.files() {

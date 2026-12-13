@@ -63,6 +63,7 @@ fn bytes_are_versioned_and_extensible() {
     let t = valid();
     let mut b = t.to_bytes();
     assert_eq!(&b[..4], b"KXT1");
+    assert_eq!(b[4], 2);
     // Unknown section: kept across a round trip.
     b[8] += 1;
     b.extend_from_slice(b"ZZZZ");
@@ -81,7 +82,7 @@ fn bytes_are_versioned_and_extensible() {
     bad[0] = b'X';
     assert!(ExeTables::from_bytes(&bad).is_none());
     let mut bad = good.clone();
-    bad[4] = 2;
+    bad[4] = 3;
     assert!(ExeTables::from_bytes(&bad).is_none());
     assert!(ExeTables::from_bytes(&good[..good.len() - 1]).is_none());
     let mut bad = good.clone();
@@ -140,4 +141,23 @@ fn session_without_exe_uses_tables() {
     };
     assert!(crate::engine::trick::load_table_in(&bare).is_none());
     assert!(crate::engine::trick::load_table_in(&mem).is_some());
+}
+
+#[test]
+fn derived_tables_roundtrip() {
+    let Some(game) = testdata::game() else {
+        testdata::skip("no game install");
+        return;
+    };
+    let t = ExeTables::derive(&DirInstall::new(&game)).expect("derived");
+    assert!(!t.clips().expect("clips").is_empty());
+    for name in STASH_FILES {
+        assert!(t.stash_file(name).is_some(), "{name}");
+    }
+    assert!(!crate::levelobj::board_files(&DirInstall::new(&game)).is_empty());
+    let bytes = t.to_bytes();
+    assert_eq!(ExeTables::from_bytes(&bytes), Some(t));
+    eprintln!("TABLES.KXT v2: {} bytes", bytes.len());
+    // A truncated derived section is refused.
+    assert!(ExeTables::from_bytes(&bytes[..bytes.len() - 5]).is_none());
 }

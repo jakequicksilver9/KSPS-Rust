@@ -41,15 +41,15 @@ pub fn parse_tuning(text: &[u8]) -> BTreeMap<String, f32> {
     out
 }
 
+/// Whether `path` is the system stash (any folder, any case).
+pub(crate) fn is_system_stash(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|n| n.eq_ignore_ascii_case("SYSTEM.ST2"))
+}
+
 fn stashes_under(inst: &dyn Install) -> Vec<String> {
-    inst.files()
-        .into_iter()
-        .filter(|p| {
-            p.rsplit('/')
-                .next()
-                .is_some_and(|n| n.eq_ignore_ascii_case("SYSTEM.ST2"))
-        })
-        .collect()
+    inst.files().into_iter().filter(|p| is_system_stash(p)).collect()
 }
 
 /// The install's scoring table (`SCORING.DAT` in `SYSTEM.ST2`), parsed by
@@ -61,6 +61,9 @@ pub fn read_tuning(game_dir: &Path) -> crate::Result<BTreeMap<String, f32>> {
 
 /// [`read_tuning`] over any install.
 pub fn read_tuning_in(inst: &dyn Install) -> crate::Result<BTreeMap<String, f32>> {
+    if let Some(text) = inst.pack_tables().and_then(|t| t.scoring()) {
+        return Ok(parse_tuning(&text));
+    }
     for path in stashes_under(inst) {
         let Some(bytes) = inst.read(&path) else {
             continue;

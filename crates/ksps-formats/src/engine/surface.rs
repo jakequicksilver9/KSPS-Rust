@@ -396,8 +396,15 @@ impl WaveSetup {
         // Every level file seen, by upper-case base name: which one is this
         // level's needs the level table, which may come from a later stash.
         let mut beach_files: Vec<(String, Vec<u8>)> = Vec::new();
-        let mut wavedata_text: Option<Vec<u8>> = None;
-        let mut beach_table: Option<Vec<BeachRow>> = None;
+        // The derived tables carry the two system files, so a stash that
+        // holds one beach is enough; without them the stashes are scanned.
+        let packed = inst.pack_tables();
+        let mut wavedata_text: Option<Vec<u8>> = packed
+            .and_then(|t| t.wavedata())
+            .map(|b| b.to_vec());
+        let mut beach_table: Option<Vec<BeachRow>> = packed
+            .and_then(|t| t.beachdata())
+            .and_then(|b| crate::beachdata::parse(&b).ok());
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         for path in &stashes {
             let Some(bytes) = inst.read(&path.to_string_lossy()) else {

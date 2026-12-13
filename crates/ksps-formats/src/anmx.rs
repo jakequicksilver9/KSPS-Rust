@@ -108,6 +108,22 @@ impl Stream {
         })
     }
 
+    /// A stream from its parts (a stored copy of a parsed one): the offset
+    /// it had in its file, and its `(time, components)` keys.
+    pub fn from_parts(channel: Channel, offset: usize, keys: Vec<(f32, [f32; 4])>) -> Self {
+        Stream {
+            channel,
+            offset,
+            count: keys.len(),
+            keys,
+        }
+    }
+
+    /// The keys as stored: `(time, components)`, unused components zero.
+    pub fn raw_keys(&self) -> &[(f32, [f32; 4])] {
+        &self.keys
+    }
+
     /// Total bytes this stream occupies, header included.
     pub fn size(&self) -> usize {
         STREAM_HEADER + self.count * self.channel.key_size()

@@ -240,6 +240,9 @@ fn table_with<'a>(
 /// `TRICKDATA.DAT` out of the install's `SYSTEM.ST2` (any `.ST2` under
 /// `game_dir`, `Data/SYSTEM.ST2` first).
 fn trickdata(inst: &dyn Install) -> Option<Vec<u8>> {
+    if let Some(text) = inst.pack_tables().and_then(|t| t.trickdata()) {
+        return Some(text.to_vec());
+    }
     let mut paths = vec!["Data/SYSTEM.ST2".to_string()];
     paths.extend(crate::install::st2_paths(inst));
     for path in &paths {

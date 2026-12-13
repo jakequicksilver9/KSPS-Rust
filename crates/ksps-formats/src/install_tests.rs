@@ -219,3 +219,71 @@ fn two_installs_score_with_their_own_constants() {
     }
     assert_eq!(hash_of(&a), hash_of(&a2));
 }
+
+/// The path with everything up to and including its `Data/` folder dropped,
+/// as a pack names it.
+fn pack_path(p: &str) -> String {
+    match p.to_ascii_uppercase().rfind("DATA/") {
+        Some(i) => p[i + 5..].to_string(),
+        None => p.to_string(),
+    }
+}
+
+/// The surfer's stash the viewer pairs with every beach by default.
+const DEFAULT_SURFER: &str = "SURFERS/KELLYSLA.ST2";
+
+/// A session on shared files + one beach's files + the default surfer + the
+/// derived tables matches the full install, tick for tick, at every beach
+/// that starts. The files are named by the engine (`beach_files`).
+#[test]
+fn subset_matches_full_install() {
+    use crate::engine::exe_tables::{ExeTables, beach_files, beach_ids, shared_files};
+    let Some(game) = testdata::game() else {
+        testdata::skip("no game install");
+        return;
+    };
+    let dir = DirInstall::new(&game);
+    let tables = ExeTables::derive(&dir).expect("derived tables");
+    let ids = beach_ids(&dir);
+    assert_eq!(ids.len(), 25, "{ids:?}");
+    let shared = shared_files(&dir);
+    eprintln!("shared files: {shared:?}");
+    let mut started = 0;
+    for beach in &ids {
+        let Ok(mut full) = Session::with_seed(&game, beach, 7) else {
+            eprintln!("{beach}: does not start on the full install; skipped");
+            continue;
+        };
+        let mut m = MemInstall::new();
+        let mut names: Vec<String> = shared.clone();
+        names.extend(beach_files(&dir, beach));
+        names.extend(
+            dir.files()
+                .into_iter()
+                .filter(|f| f.to_ascii_uppercase().ends_with(&DEFAULT_SURFER.to_ascii_uppercase())),
+        );
+        for f in &names {
+            m.insert(&pack_path(f), dir.read(f).expect("file readable"));
+        }
+        assert!(
+            m.files().len() <= 3,
+            "{beach}: {} files in the subset: {:?}",
+            m.files().len(),
+            m.files()
+        );
+        m.set_tables(ExeTables::from_bytes(&tables.to_bytes()).expect("tables round trip"));
+        let mut sub = Session::from_install(&m, beach, 7).expect("subset session");
+        assert_eq!(setup_facts(&full), setup_facts(&sub), "{beach}: setup tables");
+        let mut chain = 0u64;
+        for (t, i) in stream().into_iter().take(1200).enumerate() {
+            full.tick(i.clone());
+            sub.tick(i);
+            assert_eq!(hash_of(&full), hash_of(&sub), "{beach}: state at tick {t}");
+            chain = chain.rotate_left(5) ^ hash_of(&full);
+        }
+        eprintln!("{beach}: {} files, chain {chain:016x}", m.files().len());
+        started += 1;
+    }
+    eprintln!("subset matches on {started}/{}", ids.len());
+    assert!(started >= 20, "only {started} beaches start");
+}

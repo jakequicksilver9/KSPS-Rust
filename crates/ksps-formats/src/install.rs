@@ -35,6 +35,13 @@ pub trait Install: Send + Sync {
     fn id(&self) -> Option<u64> {
         None
     }
+    /// The derived tables (`ExeTables::derive`: clip facts and the small
+    /// stash files) when the install carries them, as a pack does. The
+    /// session start reads them instead of scanning every stash. A
+    /// directory install has none and is scanned, as before.
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        None
+    }
 }
 
 /// The paths of the install's `.ST2` stashes (any case of the extension),
@@ -198,6 +205,10 @@ impl Install for MemInstall {
         self.tables.clone()
     }
 
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        self.tables.as_ref()
+    }
+
     fn id(&self) -> Option<u64> {
         Some(self.id)
     }
@@ -242,6 +253,10 @@ impl<I: Install> Install for RecordingInstall<I> {
 
     fn exe_tables(&self) -> Option<ExeTables> {
         self.inner.exe_tables()
+    }
+
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        self.inner.pack_tables()
     }
 }
 

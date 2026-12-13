@@ -289,11 +289,65 @@ fn text_of(stash: &Stash, name: &str) -> Option<String> {
     Some(String::from_utf8_lossy(b).into_owned())
 }
 
+/// The file name of entity `name` / of the mesh `mesh`.
+fn ent_file(name: &str) -> String {
+    format!("{name}.ENT")
+}
+fn mesh_file(mesh: &str) -> String {
+    format!("{}.TXTMESH", mesh.to_ascii_uppercase())
+}
+
 fn collide_of(stash: &Stash, ent_name: &str) -> Option<TextMesh> {
-    let ent = parse_entity(&text_of(stash, &format!("{ent_name}.ENT"))?).ok()?;
+    let ent = parse_entity(&text_of(stash, &ent_file(ent_name))?).ok()?;
     let mesh = collide_mesh_name(&ent)?;
-    let text = text_of(stash, &format!("{}.TXTMESH", mesh.to_ascii_uppercase()))?;
+    let text = text_of(stash, &mesh_file(&mesh))?;
     parse_text_mesh(&text).ok()
+}
+
+/// The board's collide mesh out of the install's derived tables, when they
+/// carry it (see [`board_files`]).
+fn board_from_tables(inst: &dyn Install) -> Option<TextMesh> {
+    let t = inst.pack_tables()?;
+    let ent = String::from_utf8_lossy(&t.stash_file(&ent_file(BOARD_ENTITY))?).into_owned();
+    let mesh = collide_mesh_name(&parse_entity(&ent).ok()?)?;
+    let text = t.stash_file(&mesh_file(&mesh))?;
+    parse_text_mesh(&String::from_utf8_lossy(&text)).ok()
+}
+
+/// The two files the board's collide mesh is read from (the entity and its
+/// mesh text), out of the first stash that has both, the stashes taken in
+/// the order a load without an own stash visits them. A load otherwise
+/// scans stashes until one has them.
+pub(crate) fn board_files(inst: &dyn Install) -> Vec<(String, std::sync::Arc<[u8]>)> {
+    let mut stashes: Vec<PathBuf> = st2_paths(inst).into_iter().map(PathBuf::from).collect();
+    stashes.sort_by_key(|p| (p.components().count(), p.clone()));
+    for path in &stashes {
+        let Some(bytes) = inst.read(&path.to_string_lossy()) else {
+            continue;
+        };
+        let Ok(stash) = Stash::parse(&bytes) else {
+            continue;
+        };
+        let ent_name = ent_file(BOARD_ENTITY);
+        let Some(ent) = text_of(&stash, &ent_name) else {
+            continue;
+        };
+        let Some(mesh) = parse_entity(&ent).ok().and_then(|e| collide_mesh_name(&e)) else {
+            continue;
+        };
+        let mesh_name = mesh_file(&mesh);
+        let Some(text) = text_of(&stash, &mesh_name) else {
+            continue;
+        };
+        if parse_text_mesh(&text).is_err() {
+            continue;
+        }
+        let bytes_of = |n: &str| stash.find(n).and_then(|e| stash.payload(e).ok()).map(<[u8]>::to_vec);
+        if let (Some(a), Some(b)) = (bytes_of(&ent_name), bytes_of(&mesh_name)) {
+            return vec![(ent_name.to_ascii_uppercase(), a.into()), (mesh_name, b.into())];
+        }
+    }
+    Vec::new()
 }
 
 /// The board entity every surfer's `BOARD` node shares the collide mesh of
@@ -323,6 +377,7 @@ impl LevelData {
             (!own, p.components().count(), p.clone())
         });
         let mut out = LevelData::default();
+        let table_board = board_from_tables(inst);
         let mut found = false;
         for path in &stashes {
             let Some(bytes) = inst.read(&path.to_string_lossy()) else {
@@ -367,9 +422,12 @@ impl LevelData {
             if out.board.is_none() {
                 out.board = collide_of(&stash, BOARD_ENTITY);
             }
-            if found && out.board.is_some() {
+            if found && (out.board.is_some() || table_board.is_some()) {
                 break;
             }
+        }
+        if out.board.is_none() {
+            out.board = table_board;
         }
         if !found {
             return Err(Error::Grammar {
