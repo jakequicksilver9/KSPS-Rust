@@ -24,6 +24,7 @@ tokens joined by '.', e.g. ride/J16.w6.r0x19.end
             otherwise a tap of --tap frames per key with --gap frames between
   R<id>     as r, but the last key set stays held until the rider is grounded or crashes
   k<K+K>x<n> hold keys K (X keysyms) n frames
+  H<id>x<n> hold all of row <id>'s keys together n frames (tube holds)
   end       no keys until --after stops after the first grounded or mode-3 stop
             (at most --frames stops in the trial)
 --trials takes a comma list; --reps repeats each over the kept starts of its kind.
@@ -149,8 +150,14 @@ ap.add_argument("--search12", default="", help="start kinds (e.g. full,ride) to 
                 "recipe (arrow k frames, then J jf frames) whose launch reaches 0x12 with 0x45d 1, "
                 "0x461 0, 0x460 0 (dry, not recorded); each hit gives a start of kind KIND12, and "
                 "a KIND12 trial runs the recipe, ?12, then its own plan")
+ap.add_argument("--searchtube", default="", help="start kinds (z9, z9full) to search for a "
+                "dry recipe that enters the tube (mode 7); hits give KIND12 starts as --search12")
 ap.add_argument("--on-tube", action="store_true", help="triggered mode: the trigger is the "
                 "first 0x4c stop (mode 7, zone 9) of a tube ride instead of a 0x12 launch")
+ap.add_argument("--on-z9", action="store_true", help="triggered mode: the trigger is the first "
+                "grounded riding stop in zone 9 (the curl) after a stop outside it")
+ap.add_argument("--z9-yaw", type=float, default=0.0, help="--on-z9: also need |yaw| >= this "
+                "(the trigger is the first riding zone-9 stop meeting it)")
 ap.add_argument("--tube-full", action="store_true", help="--on-tube: only with the meter full")
 ap.add_argument("--on12-any", action="store_true", help="any 0x12 launch qualifies")
 ap.add_argument("--ride", type=int, default=30000, help="triggered mode: frames to ride at most")
@@ -262,7 +269,8 @@ try:
     elif a.hunt:
         steer = coverage_real.FeedbackSteer(z_target=a.z_target, x_min=a.x_min, x_max=a.x_max)
         fill_rows = [int(x, 0) for x in a.fill_rows.split(",")]
-        cand = {k: [] for k in ("ride", "full", "hop", "lip", "lipok", "tube", "tubefull")}
+        cand = {k: [] for k in ("ride", "full", "hop", "lip", "lipok", "tube", "tubefull",
+                                "z9", "z9full")}
         hist, plan, fi, prev = [], [], 0, None
         mmax = 0.0
         for i in range(a.hunt):
@@ -314,6 +322,9 @@ try:
             s = hist[k]
             if riding(s) and common.speed(s) > a.vmin and all(riding(t) for t in hist[k + 1:k + 16]):
                 cand["full" if P(s)[0x1574] else "ride"].append(s)
+            if (riding(s) and common.fld(s, "zone") == 9 and k
+                    and hist[k - 1].regions is not None and common.fld(hist[k - 1], "zone") != 9):
+                cand["z9full" if P(s)[0x1574] else "z9"].append(s)
         log("hunt: meter max %.3f; candidates %s" % (mmax, {k: len(v) for k, v in cand.items()}))
         for kind, lst in cand.items():
             pick = []
@@ -411,7 +422,20 @@ try:
         for tok in toks:
             if not met:
                 break
-            if tok == "?12":
+            if tok in ("?tube", "?tubeD"):
+                met = False
+                for _ in range(60 if tok == "?tubeD" else 40):
+                    if lv.s.regions is not None and st_md(lv.s)[1] == 7:
+                        met = True
+                        log("    tube met at trial stop %d: state %#x meter %.3f full %d" % (
+                            T["n"], st_md(lv.s)[0], meter(lv.s), P(lv.s)[0x1574]))
+                        break
+                    if lv.s.regions is not None and st_md(lv.s)[1] == 3:
+                        break
+                    do(["Down"] if tok == "?tubeD" else [])
+                if not met:
+                    log("    NOTUBE")
+            elif tok == "?12":
                 met = False
                 for _ in range(90):
                     s = lv.s
@@ -438,6 +462,10 @@ try:
                     run(ks, cnt)
                 if tok[0] == "R":
                     run(steps[-1][0], a.frames, until_ground=True)
+            elif tok.startswith("H"):
+                rid, cnt = tok[1:].rsplit("x", 1)
+                ks, _ = rows()[int(rid, 0)]
+                run([k for c in ks for k in PAD_KEYS[c]], int(cnt))
             elif tok.startswith("k"):
                 ks, cnt = tok[1:].split("x")
                 run(ks.split("+"), int(cnt))
@@ -446,7 +474,7 @@ try:
                     s = lv.s
                     if after is None and s.regions is not None and (
                             not common.airborne(s) and st_md(s)[0] not in (1, 0x25, 0xC, 0xB, 0x12, 0x23)
-                            or st_md(s)[1] == 3):
+                            and st_md(s)[1] != 7 or st_md(s)[1] == 3):
                         after = T["n"]
                     if after is not None and T["n"] - after >= a.after:
                         break
@@ -465,7 +493,7 @@ try:
             log("    down", d)
         log("  RESULT %s rep %d recs %d-%d: %s%s%s" % (spec, rep, first, lv.rec.n - 1, " ".join(
             x if isinstance(x, str) else "%s@%d x%d" % tuple(x) for x in T["seq"]), hk,
-            "" if met else " ABORTED (no 0x12)"))
+            "" if met else " ABORTED (trigger not met)"))
         return met
 
     if a.trials or a.on12:
@@ -496,6 +524,18 @@ try:
                     if len(recipes.get(kind, [])) and recipes[kind][-1][0] is S:
                         break
         log("recipes", {k: len(v) for k, v in recipes.items()})
+    if a.searchtube:
+        for kind in a.searchtube.split(","):
+            for si, S in enumerate(starts.get(kind, [])):
+                for pre in ("?tubeD", "kRightx8.?tubeD", "kLeftx8.?tubeD", "kRightx16.?tubeD",
+                            "kLeftx16.?tubeD", "w8.?tubeD", "w16.?tubeD"):
+                    spec = "%s/%s" % (kind, pre)
+                    if trial(spec, 0, S, dry=True):
+                        recipes.setdefault(kind, []).append((S, pre))
+                        log("RECIPE %s start %d frame %d: %s" % (kind, si, S.frame, spec))
+                        break
+        log("recipes", {k: len(v) for k, v in recipes.items()})
+    if recipes:
         for kind, lst in recipes.items():
             for S, pre in lst:
                 starts.setdefault(kind + "12", []).append(S)
@@ -529,7 +569,14 @@ try:
             if s.regions is not None:
                 st = st_md(s)[0]
                 pst = st_md(prev)[0] if prev is not None and prev.regions is not None else None
-                if a.on_tube:
+                if a.on_z9:
+                    def z9ok(q):
+                        return (q is not None and q.regions is not None and riding(q)
+                                and common.fld(q, "zone") == 9
+                                and abs(common.yaw(q)) >= a.z9_yaw)
+                    hit = (z9ok(s) and prev is not None and prev.regions is not None
+                           and not z9ok(prev) and (P(s)[0x1574] or not a.tube_full))
+                elif a.on_tube:
                     hit = (st_md(s)[1] == 7 and st == 0x4C and common.fld(s, "zone") == 9
                            and pst != 0x4C and (P(s)[0x1574] or not a.tube_full))
                 else:
@@ -540,7 +587,7 @@ try:
                         lv.record(b)
                     buf = []
                     lv.record(s)
-                    trial(("tube/" if a.on_tube else "on12/") + plans[k12 % len(plans)], k12 // len(plans))
+                    trial(("z9/" if a.on_z9 else "tube/" if a.on_tube else "on12/") + plans[k12 % len(plans)], k12 // len(plans))
                     k12 += 1
                     prev, plan, climb_n = lv.s, [], 0
                     continue
