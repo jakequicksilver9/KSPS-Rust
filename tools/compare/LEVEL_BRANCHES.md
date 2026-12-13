@@ -1,0 +1,423 @@
+# Level branches: every read of the level word
+
+The level word is `[*0x71bff4 + 0x268]`, the `BEACHDATA.DAT` row of the beach
+being ridden (REAL_TAP.md, "Beach"). This account lists every instruction that
+reads it, says what each one decides, and whether the port does the same. Rows
+are named by number only.
+
+Plan 11 task 25 (B2-audit). Static reading of `kspsOLD.exe`; no live session.
+
+## 0. The answer
+
+- **147 reads and 2 writes** of the level word (measured: `reconcile.py`, below).
+- **96 reads are gameplay-visible** (physics, take-off, scoring, camera,
+  graphics). 51 are not: HUD and menus 16, tutorial-only 15, loaders 8,
+  career 7, audio 4, one dead store.
+- Of the 96, **13 branch on a row constant**. The other 83 index per-row data:
+  55 read column 7 (the break direction), 25 read other `BEACHDATA` columns,
+  and 3 form score-event ids from the row.
+- Of the 13 constant branches, 3 are ported and 10 are not. Two of the 10 can
+  never fire in a free-surf session (row 13's end-of-heat state needs a timed
+  session; the row-24 flag is on a row the map does not offer).
+- **Rows on the beach map:** 0-16, 18, 19, 21, 22, 23 (22 rows). Rows 17, 20
+  and 24 are not on the map (section 2). The port's beach menu lists every row
+  that has a stash, so it also offers these three.
+- **The unported branches, by player impact:**
+  1. Row 9: the pier-piece score events `0xab` and `0xaa` (`0x4abc48`).
+  2. Row 6: the duck-dive camera branch (`0x4e1902`).
+  3. Row 22: the wake's material blend (`0x5ae2c2`).
+  4. Row 0: a sky node's colour animation (`0x5b2d2a`).
+  5. Rows 0-13: which of two background-surfer models is used (`0x4ba5f7`,
+     `0x4ba702`). Background surfers are not ported at all.
+
+  Section 3.2 has the full ranking.
+
+### 0.1 How the reads were found
+
+The level word is reached three ways:
+
+- through `*0x71bff4`;
+- through `*(*0x71b80c + 0x10)`, the same object (`FUN_00573dd0` stores one
+  pointer in both places, `0x574166` and `0x574169`);
+- as `this` in methods of that object.
+
+Three passes cover these:
+
+- `checks/level_branches/scan.py` walks the Ghidra export. For each function
+  it tracks which registers and stack slots hold either pointer, merging the
+  state at forward jump targets. It follows methods that are called with ECX
+  holding the object.
+- `checks/level_branches/sweep.py` sweeps all of `.text` with capstone and
+  classifies each `[reg+0x268]` by walking back to the base register's load.
+  **The export has holes.** It has no `.asm` for `0x4e1620..0x4e2730` (the
+  BEACH_CAM update, CAMERA.md), nor for several camera and entity functions.
+  32 reads exist only in the sweep.
+- `checks/level_branches/reconcile.py` merges the two passes. It adds 7
+  accesses that it traces by hand; each one is argued in the script's
+  docstring. `0x483fa7` is reached through a jump merge. `0x50effd`,
+  `0x50f0aa`, `0x50f5fa` and `0x50f617` are in `FUN_0050e2b0`, whose `this`
+  is the session object: it hands its `ESI` to `FUN_00510800` (`0x50e5df`),
+  which sets the pause bit `+0xf6` that REAL_TAP.md reads at
+  `*(0x71bff4)+0xf6`. `0x50dfe0` (`FUN_0050dfc0`) and the write `0x50dd0e`
+  (`FUN_0050dd00`) receive the same `this` from their callers.
+
+Other `+0x268` accesses belong to other objects (36 in the export pass, 43 in
+the sweep; the two lists overlap). Examples: entity copies (`0x4b8b98`, `0x492ff3`), widgets
+(`0x461dd3`), and the `FUN_00493dbe` counter. They are listed as `other` in
+the scan output and are not counted.
+
+### 0.2 Which session the port is
+
+Two session words decide whether a branch can fire at all:
+
+- **The mode `[*0x71bff4 + 0xa0]`.** It is 1 in free surf (TUBE.md 13; SCORE.md
+  7).
+- **The infinite-time byte `0x71c084`.** TAKEOFF.md 3.5 read it as 1 live.
+
+`FUN_0050e2b0` (`0x50eb5d`) and `FUN_00514420` (`0x5145cb`) call
+`FUN_00577800(0)` for mode 1, so free surf has no session limit. Mode 0 at row
+12 does the same.
+
+The 15 row-12 tests marked "tutorial" also require mode 0, so free surf never
+takes them. The row-13 test lives in mode 8 (states `0x5a..0x5d`), which only
+`FUN_004cc1d0` enters, and both of its clock-out paths are skipped while
+`0x71c084` is set (`0x4cc245`, `0x4cc333`).
+
+## 1. Gameplay-visible branches on a row constant
+
+| read | function | test | rows | what it does | port |
+| --- | --- | --- | --- | --- | --- |
+| `0x4b525c` | `FUN_004b50e0` | `== 6` | 6 | uses range list 0 instead of 2, and the flag's start value (TAKEOFF.md 5.4) | **ported**: `engine/takeoff.rs:1264` (this base), `:1273` on lane/web-b |
+| `0x4cdc33` | `FUN_004cdc10` | `== 6` | 6 | doubles the take-off ratio's `v` (`FMUL [0x669f90]` = 2.0) | **ported on lane/web-b** (`635cdbe`): `engine/takeoff.rs:828`. Not on `aa98287` |
+| `0x51419d` | `FUN_00514160` | `== 0x18`, or the split-screen byte `[0x71bea8]+0x5c` | 24 | field of view 0.62 (`0x3f1eb852`), else 0.8 (`0x3f4ccccd`) | **ported** for every row on the map: `ksps-viewer/src/main.rs:1379` (0.8) |
+| `0x4e1723` (test at `0x4e1902`) | `FUN_004e1620` (export hole) | `!= 6` | 6 | lets the BEACH_CAM duck-dive branch run (states `0x47`/`0x48` with `P+0x1848 > 0.75`; CAMERA.md 11) | **not ported**: `ksps-viewer/src/engine_mode.rs:646` says the test is not applied, so the viewer takes the branch on row 6 too |
+| `0x4e5c7d` | function near `0x4e5c10` (export hole) | `== 6` | 6 | in the duck-dive states, clears that camera's duck flag `[esp+0x22]` | **not ported**; *inference*: it is one of the toggle cameras (`+0x1a20..+0x1a48`, CAMERA.md 1), none of which is ported |
+| `0x4abc42` (test at `0x4abc48`) | `FUN_004abc10` | `== 9` | 9 | per frame: a sphere-and-box test of the board against the pier pieces awards score event `0xab`; the second list `P+0x19e0..0x19ec` awards `0xaa` (OBJECTS.md 8, LANDING.md 6, SCORE.md 260) | **not ported**: `engine/points.rs:225` has the values (1000), and `engine/limits.rs:1042` zeroes the hit lists, but nothing fills them or raises `0xab`/`0xaa` |
+| `0x5ae2ba` (test at `0x5ae2c2`) | `FUN_005ae1f0` | `!= 0x16` | 22 | the wake's material field `+0x38` (the struct at `esp+0xd4`, passed to `FUN_005c68f0`) is 2 on row 22, else 3. *Inference*: the blend mode (VISUALS.md 3) | **not ported**: `ksps-viewer/src/look/spray.rs:213` draws the wake additive on every row |
+| `0x5b2d2a` | `FUN_005b2790` | `== EBP` (`EBP` = 0 from `0x5b2801`) | 0 | finds the scene node named at `0x684a0c` and animates its colour `+0x1cc` from the timers `0x683fd0` / `0x950ec4` (`0x5b2d36..0x5b2f4d`) | **not ported**: nothing in `crates/` reads `0x683fd0` or `0x950ec4` |
+| `0x4ba5f1`, `0x4ba6fc` | `FUN_004ba520` | switch `0..0xd` (`0x4bb290`, `0x4bb2c8`) | 0-13 | picks the model variant of the two background-surfer entities: rows 3, 4, 8-12 use base 0, rows 0-2, 5-7, 13 use base 1, plus a random pick. Rows above 13 skip the choice | **not ported**: no background-surfer entity in the port |
+| `0x4e4df8` | `FUN_004e4df0` | switch `0..0x18` (`0x4e509c`) | 0-24 | picks the level's flyby animation file (the intro cinematic, FLYBY_CAM) | **not ported** (no flyby). Cinematic, not ride |
+| `0x4d9dcf` | `FUN_004d9d80` | `== 0x18`, or the byte `[0x71bea8]+0x5c` | 24 | after the flyby: clears bit `0x10` of `0x6edb40` and calls `FUN_00458de0(0)` on the HUD | not needed: row 24 is not on the map |
+| `0x4d61c8` | `FUN_004d61a0` (mode 8) | `== 0xd` | 13 | at the end of a timed session, forces the state to `0x5c` unless it is `0x5d` | not needed: free surf never enters mode 8 (section 0.2) |
+
+## 2. Which rows the beach map offers
+
+The map object is built by `FUN_00465d90` and driven by `FUN_0046a410`
+(left/right) and `FUN_0046bc50` (first selectable).
+
+- **Each row's map location is `BEACHDATA` column 43.** The column sits at
+  record `+0x90`, read as `[0x6e99a0 + 0x214 r]` at `0x465f7b`. The loop runs
+  over all 25 rows (`0x465f60..0x46600a`). It stores the location in the row's
+  slot `+0x2dc` (`0x465f7f`).
+  - A location of 0 places nothing (`0x465f82`).
+  - Otherwise the first row with that location becomes the location's primary
+    (`+0x53c`). Up to two more rows become its variants (`+0x540`, `+0x544`).
+    Each variant is linked from the primary's slot (`+0x2e4`, `+0x2e8`) and
+    links back to it through its own `+0x2e0`.
+- **Navigation skips rows with location 0.** `0x46a520` (`cmp [slot+0x2dc], 0;
+  sete al`) sends the cursor on to the next slot. It also skips:
+  - variants, in the mode where they are chosen at their location
+    (`+0x2e0 != -1`, `0x46a507`);
+  - locked locations (byte `+0x54a`), unless the cheat bytes `[0x71bea8]+0x68`
+    or `+0x6a` are set (`FUN_0046c4f0`);
+  - row 24, by an explicit test at `0x46a4e7`.
+- **Career events cannot reach these rows either.** The 32 career events
+  (`0x668358`, stride `0xdc`) are attached to their row's location
+  (`0x466010..0x466077`), so an event on a location-0 row would also be
+  skipped. No event's row is 17, 20 or 24 (read from the image).
+
+Column 43 is 0 on rows 17, 20 and 24, and only on those
+(`checks/level_branches/rows.py 43`). So:
+
+- **On the map:** rows 0-16, 18, 19, 21, 22, 23.
+- **Sharing a location** (the later rows are variants of the first): 1 and 15;
+  3 and 16; 7 and 21; 10, 22 and 23; 18 and 19. Every other row on the map has
+  a location to itself.
+- **Not on the map:** 17, 20, 24. The owner's live observation of row 24 agrees.
+  Rows 17 and 20 are a static finding (LIVE_REQUEST in the report).
+
+The port's menu (`ksps-viewer/src/beach_switch/menu.rs:21`, `entries`) lists
+every row whose stash exists, in table order. To match the game it should
+drop rows whose column 43 is 0.
+
+## 3. What the port lacks
+
+### 3.1 Data-driven reads (the row indexes a column)
+
+The port reads these columns (each has a read in the appendix):
+
+| column | what | port |
+| --- | --- | --- |
+| 7 | break direction | `beachdata.rs` `breaks_right`; `engine/ride.rs:341`; `rider.rs:203`; `engine/air/flip.rs:249` |
+| 10-12, 14, 15 | the `0x4add40..0x4add85` handling copy | `ride.rs:341` |
+| 13 | gravity (`0x4b2829`) | `ride.rs:341` |
+| 35 | wave mesh | ported |
+| 40 | tube word | `engine/ride.rs:1176` |
+| 41 | the veto word | `engine/ride.rs:1870` |
+| 46-48 | lights | `ksps-viewer/src/main.rs:3324` |
+| 83, 84, 86 | ambient and light scale | `ksps-viewer/src/level.rs:265-266` |
+| 87 | tube | `engine/tube.rs:531` |
+
+The 55 column-7 reads sit in functions the port implements in part. The column
+is available to every one of them, but this audit did not check each function.
+
+Columns read through the level word that no port file reads:
+
+| column | reads | what (from the accounts) | impact |
+| --- | --- | --- | --- |
+| 20-34 | `0x5c2d4d` (`FUN_005c2d20`), `0x5b4a87` (cols 27, 29) | the wave's Dark/Underwater/High/Core/Trans values (WAVEMESH.md, open questions); not traced further | every row; *inference*: wave and underwater tint |
+| 36-38 | `0x50effd`, `0x53d285` | the lens-flare direction (VISUALS.md 4) | rows that have a flare |
+| 42 | `0x50e763`, `0x521e56`, `0x523bf5` | `FUN_00520bf0` takes another path when it is 0 (`0x521e6f`). That function loads the blob shadow mesh (VISUALS.md 5). *Inference*: column 42 picks the shadow kind | rows where it is 1 |
+| 39 | `0x4ab4ce`, `0x5777a1` | the session limit when mode is not 0 | none in free surf (section 0.2) |
+
+### 3.2 Unported branches ranked by player impact (map rows only)
+
+1. **Row 9, pier score events `0xab` and `0xaa`** (`0x4abc48`; 1000 points each
+   in the table `0x633300`). Row 9 is the plan's default beach. Riding near the pier never
+   scores in the port. Port task: fill the hit lists as `FUN_004cc580` does
+   (called from the board update at `0x4b2dd9`), then run `FUN_004abc10`'s
+   test from the objects update when the level is 9.
+2. **Row 6, BEACH_CAM duck-dive branch** (`0x4e1902`). On row 6 the game skips
+   the duck-dive camera, so the eye is not pinned and `off.z` is not clamped
+   to -0.25. The viewer applies the branch on every row. Every duck dive on
+   row 6 is framed differently. Port task: pass the level into `CamInputs` and
+   test `level != 6`.
+3. **Row 22, wake blend 2 instead of 3** (`0x5ae2c2`). The wake looks different
+   on one row. First confirm what blend values 2 and 3 mean (`FUN_005c68f0`).
+4. **Row 0, the sky node animation** (`0x5b2d2a..0x5b2f4d`). A colour/alpha
+   animation of one scene node. Purely visual, one row.
+5. **Rows 0-13, background-surfer model variant** (`0x4ba5f7`, `0x4ba702`).
+   This matters only once background surfers exist in the port.
+6. **Row 6, the toggle camera's duck flag** (`0x4e5c7d`). This matters only
+   once that camera is ported.
+7. **Flyby per row** (`0x4e4df8`). The intro cinematic, not riding.
+
+Higher than items 3-7, but not branches: columns 20-34 and 36-38
+(section 3.1), which change how every row looks.
+
+### 3.3 Per-row score-event ids (values do not depend on the row)
+
+| read | event | value | port |
+| --- | --- | --- | --- |
+| `0x4d0b99` | `0x5f + L` (`0x4d0ba9`) | 750 for every row | `engine/points.rs:1253` (stands in with level 0) |
+| `0x4d97b9` | `2L` and `2L + 1` (`0x4d98ef`, `0x4d98a8`) | 200 and 300 for every row | `engine/points.rs:1239` (stands in with level 0) |
+| `0x4cf5a5` (slot `[esp+0x48]`, read back at `0x4cfc4e`, `0x4cfc77`) | `0x91 + L` and `0x78 + L` (`0x4cfc5f`, `0x4cfc85`) | 750 and 500 for every row | the events are not ported (`engine/points.rs:40`). That is not a row difference |
+
+The id is compared only with the previous event's id. One session has one row,
+so the stand-in changes nothing.
+
+## 4. Not gameplay
+
+| group | reads |
+| --- | --- |
+| tutorial (mode 0 and row 12) | `0x44e8f4`, `0x45531e`, `0x456be4`, `0x47ed67`, `0x483fa7`, `0x484117`, `0x4cc482`, `0x4da23c`, `0x4db671`, `0x4f3ffc`, `0x4f437c`, `0x4f4a1a`, `0x50e587`, `0x50eb5d`, `0x5145cb` |
+| HUD and competition displays | `0x446506`, `0x44710f`, `0x44f8a9`, `0x453bb7`, `0x45644a`, `0x4567cc`, `0x45690c`, `0x4588b2`, `0x45a245`, `0x45a4c5`, `0x45a608`, `0x45a6b3`, `0x4695d2`, `0x481a8f`, `0x497623`, `0x4fe57d` |
+| career and profile | `0x46f756`, `0x493fc3`, `0x494031`, `0x494064`, `0x494245`, `0x4949c2`, `0x516b5c` |
+| loaders and names | `0x50df50`, `0x50dfe0`, `0x50f0aa`, `0x50f5fa`, `0x50f617`, `0x53cd15`, `0x5bbb1c`, `0x5bdc78` |
+| audio | `0x4f6e3d`, `0x4ffe2d`, `0x4fff2c`, `0x515905` |
+| dead store | `0x5bc3f0` |
+
+Three notes on the tutorial group:
+
+- `0x4cc482` resets the 180 s idle-pause timer when the mode is 1 **or** the
+  row is 12. Free surf therefore resets it on every row.
+- `0x4db671` swaps the tube constants (0.6 becomes 0.2; TUBE.md).
+- `0x50eb5d` and `0x5145cb` make the session unlimited.
+
+All of these are mode 0 only.
+
+The row-6 HUD reads show a heat score as the mean of two values (`× 0.5`,
+`0x62e3b4`) instead of three (`× 1/3`, `0x62fc24`), formatted with `%.1f`
+(`0x6606c4`). This is competition display, not free surf.
+
+## 5. Writes
+
+- `0x50dcea` (`FUN_0050dcd0`): row := the career event's row
+  (`[0x668358 + 0xdc i]`); `+0x264 := i`.
+- `0x50dd0e` (`FUN_0050dd00`): row := the argument; `+0x264 := 0x1f`.
+  `FUN_0050dd20` matches the row by name against column 1 (`0x6e9860`,
+  25 rows to `0x6ecc54`).
+
+## Appendix: every access
+
+Group key:
+
+- **B**: branch on a row constant (section 1)
+- **C7**: reads column 7
+- **DAT**: reads another column
+- **EV**: per-row score event
+- **HEAT**: the row-13 end-of-heat branch
+- **TUT**: tutorial
+- **UI**: HUD or menus
+- **CAR**: career and profile
+- **LD**: loaders and names
+- **AUD**: audio
+- **DEAD**: dead store
+- **W**: write
+
+"hole" marks code with no `.asm` in the export (found by the sweep).
+`FUN_004e1620`, `FUN_004e2770` and `FUN_004e0f60` are named in CAMERA.md.
+
+| address | function | group | note |
+| --- | --- | --- | --- |
+| `0x402181` | FUN_00401fc0 | C7 | col 7 stored into an object (+0x8) |
+| `0x40360c` | hole ~0x4035xx | C7 | col 7 with the break-effect list 0x90cd20 |
+| `0x4037c8` | hole ~0x4037xx | C7 | col 7 with the break-effect list 0x90cd20 |
+| `0x446506` | FUN_00445e30 | UI | col 40 != 0 or row 6: HUD counters zeroed |
+| `0x44710f` | FUN_00447100 | UI | rows 0, 6, 9, 11 (or tip 0/1): in-ride tip shown |
+| `0x44e8f4` | FUN_0044e050 | TUT | mode 0 and row 12: tutorial HUD object created |
+| `0x44f8a9` | FUN_0044e050 | UI | name col 3 formatted for HUD |
+| `0x453bb7` | FUN_00453670 | UI | col 7 to a HUD widget |
+| `0x45531e` | FUN_004551d0 | TUT | mode 0 and row 12: tutorial call |
+| `0x45644a` | FUN_004562b0 | UI | row 6: heat score shown as mean of 2, else of 3 |
+| `0x4567cc` | FUN_004562b0 | UI | row 6 -> label set 0, row 8 -> 1, else 2 |
+| `0x45690c` | FUN_004562b0 | UI | name col 3 |
+| `0x456be4` | FUN_004562b0 | TUT | mode 0 and row 12: tutorial call |
+| `0x4588b2` | hole ~0x4588xx | UI | row 6: two score widgets not drawn |
+| `0x45a245` | FUN_0045a1b0 | UI | row 6: mean of 2 vs 3 (score text) |
+| `0x45a4c5` | FUN_0045a4c0 | UI | row 6: mean of 2 vs 3 (score text) |
+| `0x45a608` | FUN_0045a590 | UI | row 6: mean of 2 vs 3 (score text) |
+| `0x45a6b3` | FUN_0045a670 | UI | row 6: mean of 2 vs 3 (score text) |
+| `0x4695d2` | hole ~0x4695xx | UI | map: cursor slot == current row starts the ride |
+| `0x46f756` | FUN_0046f720 | CAR | career goal thresholds (FUN_00561bb0(level, 9, ..)) |
+| `0x47ed67` | hole ~0x47edxx | TUT | row 12 and mode 0: tutorial text |
+| `0x481a8f` | FUN_00481a10 | UI | name col 3 |
+| `0x483fa7` | hole ~0x483fxx | TUT | row 12 and mode 0: tutorial HUD state |
+| `0x484117` | FUN_004840c0 | TUT | row 12 and mode 0: tutorial HUD state |
+| `0x493fc3` | FUN_00493f40 | CAR | per-row widget value |
+| `0x494031` | FUN_00494020 | CAR | career goal thresholds |
+| `0x494064` | FUN_00494020 | CAR | career goal thresholds |
+| `0x494245` | hole ~0x4942xx | CAR | per-row widget value |
+| `0x4949c2` | FUN_00494960 | CAR | career goal thresholds (mode 3) |
+| `0x497623` | FUN_004973a0 | UI | name col 3 |
+| `0x4ab4ce` | FUN_004ab480 | DAT | col 39 (session limit) when mode != 0; objects break gate |
+| `0x4abc42` | FUN_004abc10 | B | row 9: pier proximity test, event 0xab |
+| `0x4ac78e` | FUN_004ac4e0 | C7 | col 7 |
+| `0x4add2d` | FUN_004add10 | DAT | cols 10, 11, 12, 14, 15 to the handling globals |
+| `0x4ae178` | FUN_004ae080 | C7 | col 7: the camera axis hand (CAMERA.md) |
+| `0x4aefe6` | FUN_004aefb0 | C7 | col 7: steering sign |
+| `0x4b0121` | FUN_004b0110 | C7 | col 7: body x +-1 |
+| `0x4b18d1` | FUN_004b1830 | C7 | col 7 (landing) |
+| `0x4b1b37` | FUN_004b19e0 | C7 | col 7 (landing) |
+| `0x4b24eb` | FUN_004b2480 | DAT | col 13 (gravity) at 0x4b2829, via a stack copy |
+| `0x4b2a9e` | FUN_004b2480 | DAT | col 41 (board update) |
+| `0x4b3eaa` | FUN_004b2480 | C7 | col 7 (board update, tube) |
+| `0x4b525c` | FUN_004b50e0 | B | row 6: range list 0, else 2 |
+| `0x4b893c` | FUN_004b8900 | C7 | col 7 (static entity spawn) |
+| `0x4ba5f1` | FUN_004ba520 | B | rows 0..13: background-surfer variant A |
+| `0x4ba6fc` | FUN_004ba520 | B | rows 0..13: background-surfer variant B |
+| `0x4bb69e` | hole ~0x4bb6xx | C7 | col 7 (entity script) |
+| `0x4bca5d` | hole ~0x4bcaxx | C7 | col 7 (entity script) |
+| `0x4bd22c` | hole ~0x4bd2xx | C7 | col 7 (entity script) |
+| `0x4bd3c5` | hole ~0x4bd3xx | C7 | col 7 (entity script) |
+| `0x4bd5d6` | hole ~0x4bd5xx | C7 | col 7 (entity script) |
+| `0x4bdd25` | hole ~0x4bddxx | C7 | col 7 (entity script) |
+| `0x4be189` | hole ~0x4be1xx | C7 | col 7 (entity script) |
+| `0x4bfbdf` | hole ~0x4bfbxx | C7 | col 7 (entity script) |
+| `0x4c02e8` | hole ~0x4c02xx | C7 | col 7 (entity script) |
+| `0x4c048f` | hole ~0x4c04xx | C7 | col 7 (entity script) |
+| `0x4c0965` | hole ~0x4c09xx | C7 | col 7 (entity script) |
+| `0x4c1121` | hole ~0x4c11xx | C7 | col 7 (entity script) |
+| `0x4c12a5` | hole ~0x4c12xx | C7 | col 7 (entity script) |
+| `0x4cc482` | FUN_004cc400 | TUT | mode 1 or row 12: 180 s idle-pause timer reset |
+| `0x4cd2a8` | FUN_004cd2a0 | C7 | col 7 (carve family) |
+| `0x4cd35c` | FUN_004cd2a0 | DAT | col 40 to FUN_004f4570 (score) |
+| `0x4cdc33` | FUN_004cdc10 | B | row 6: take-off ratio v x 2.0 |
+| `0x4cf5a5` | FUN_004cf580 | EV | events 0x91+L (0x4cfc58), 0x78+L (0x4cfc81) |
+| `0x4d0199` | FUN_004cf580 | DAT | col 40 and col 7 |
+| `0x4d0b99` | FUN_004cf580 | EV | event 0x5f+L (0x4d0ba9) |
+| `0x4d0de0` | FUN_004cf580 | C7 | col 7 |
+| `0x4d0e30` | FUN_004cf580 | C7 | col 7 |
+| `0x4d19fd` | FUN_004cf580 | DAT | col 40 |
+| `0x4d1b5c` | FUN_004cf580 | DAT | col 40 |
+| `0x4d4aae` | FUN_004d48d0 | C7 | col 7 (air) |
+| `0x4d61c8` | FUN_004d61a0 | HEAT | row 13: mode-8 state forced to 0x5c |
+| `0x4d628c` | FUN_004d61a0 | C7 | col 7 (mode 8) |
+| `0x4d8b75` | FUN_004d8b20 | C7 | col 7 (duck dive) |
+| `0x4d97b9` | FUN_004d9790 | EV | events 2L (0x4d98ef), 2L+1 (0x4d98a8) |
+| `0x4d9996` | FUN_004d9940 | C7 | col 7 |
+| `0x4d9adc` | FUN_004d9ad0 | C7 | col 7 (range list) |
+| `0x4d9dcf` | FUN_004d9d80 | B | row 24: post-flyby HUD flag |
+| `0x4da23c` | FUN_004d9e40 | TUT | mode 0 and row 12: FUN_00570f00 skipped |
+| `0x4da40c` | FUN_004da400 | DAT | col 40 (tube) |
+| `0x4da64e` | FUN_004da5f0 | C7 | col 7 (tube) |
+| `0x4db39a` | FUN_004db360 | DAT | col 40 and col 7 |
+| `0x4db517` | FUN_004db4e0 | C7 | col 7 |
+| `0x4db671` | FUN_004db640 | TUT | mode 0 and row 12: tube constants 0.2 (else 0.6) |
+| `0x4db744` | FUN_004db640 | DAT | col 87 (tube) |
+| `0x4dc26f` | hole ~0x4dc2xx | C7 | col 7 |
+| `0x4dc6ff` | FUN_004dc520 | C7 | col 7 |
+| `0x4de5ff` | hole ~0x4de5xx | C7 | col 7 |
+| `0x4df7be` | hole ~0x4df7xx | C7 | col 7 (duck-dive states) |
+| `0x4e091a` | FUN_004e08f0 | C7 | col 7 (camera) |
+| `0x4e0f89` | FUN_004e0f60 (hole) | C7 | col 7: BEACH_CAM reset |
+| `0x4e10eb` | hole ~0x4e10xx | C7 | col 7 |
+| `0x4e1723` | FUN_004e1620 (hole) | B | row 6: duck-dive camera branch skipped (0x4e1902); col 7 (0x4e1979, 0x4e1cd3) |
+| `0x4e27d7` | FUN_004e2770 (hole) | C7 | col 7: BEACH_CAM offset (0x4e280d) |
+| `0x4e3612` | FUN_004e35e0 | C7 | col 7 (camera) |
+| `0x4e37b6` | hole ~0x4e37xx | C7 | col 7 (camera) |
+| `0x4e45b6` | FUN_004e4140 | C7 | col 7 (wipe-out camera) |
+| `0x4e4df8` | FUN_004e4df0 | B | rows 0..24: flyby animation file per row |
+| `0x4e524e` | hole ~0x4e51xx | C7 | alternative camera: col 7 (0x4e5788) |
+| `0x4e5c21` | hole ~0x4e5cxx | C7 | alternative camera: col 7 (0x4e5e50, 0x4e6291) |
+| `0x4e5c7d` | hole ~0x4e5cxx | B | row 6: alternative camera duck-dive flag cleared |
+| `0x4e68ce` | hole ~0x4e68xx | C7 | alternative camera: col 7 (0x4e6d16) |
+| `0x4e7792` | hole ~0x4e77xx | C7 | alternative camera: col 7 (0x4e7afa) |
+| `0x4ed166` | FUN_004ed150 | C7 | col 7 |
+| `0x4f3ffc` | FUN_004f3fc0 | TUT | mode 0 and row 12: tutorial score hook |
+| `0x4f437c` | FUN_004f4300 | TUT | mode 0 and row 12: tutorial score hook |
+| `0x4f4a1a` | FUN_004f4990 | TUT | mode 0 and row 12: tutorial score hook |
+| `0x4f6e3d` | FUN_004f6e30 | AUD | ambient track by col 43 group |
+| `0x4fb4ca` | FUN_004faa60 | C7 | col 7 |
+| `0x4fe57d` | FUN_004fe520 | UI | row 6: mean of 2 vs 3 (score) |
+| `0x4ffe2d` | FUN_004ffbd0 | AUD | row 22: an extra ambient sound |
+| `0x4fff2c` | FUN_004ffbd0 | AUD | rows 12, 13: no bird ambients |
+| `0x50dcea` | FUN_0050dcd0 | W | write: career event row |
+| `0x50dd0e` | FUN_0050dd00 | W | write: chosen row |
+| `0x50df50` | FUN_0050df30 | LD | name col 1 |
+| `0x50dfe0` | FUN_0050dfc0 | LD | name col 2 |
+| `0x50e587` | FUN_0050e2b0 | TUT | mode 0 and row 12: skips FUN_004fd860 |
+| `0x50e763` | FUN_0050e2b0 | DAT | col 42 |
+| `0x50eb5d` | FUN_0050e2b0 | TUT | mode 0 and row 12: unlimited session |
+| `0x50effd` | FUN_0050e2b0 | DAT | cols 36..38 (lens flare) |
+| `0x50f0aa` | FUN_0050e2b0 | LD | name col 1: level path |
+| `0x50f5fa` | FUN_0050e2b0 | LD | row kept as the previous level |
+| `0x50f617` | FUN_0050e2b0 | LD | row kept as the previous level |
+| `0x51419d` | FUN_00514160 | B | row 24: field of view 0.62 (else 0.8) |
+| `0x5145cb` | FUN_00514420 | TUT | mode 0 and row 12: unlimited session |
+| `0x5157f9` | FUN_005157f0 | C7 | col 7 |
+| `0x515905` | FUN_00515900 | AUD | col 43 group lookup |
+| `0x516b5c` | FUN_00516b00 | CAR | col 43 group to the profile |
+| `0x51d771` | FUN_0051cda0 | DAT | col 86 (light scale) |
+| `0x521e56` | FUN_00520bf0 | DAT | col 42 (rider setup; shadow mesh) |
+| `0x523bf5` | FUN_005228f0 | DAT | col 42 |
+| `0x53cd15` | FUN_0053ca80 | LD | name col 1 |
+| `0x53d285` | FUN_0053d220 | DAT | cols 36..38 (lens flare) |
+| `0x5454ea` | FUN_005454c0 | DAT | col 83 (underwater ambient) |
+| `0x55ccdf` | FUN_0055cc20 | DAT | col 84 (region ambient) |
+| `0x5777a1` | FUN_00577760 | DAT | col 39 (session limit) when mode != 0 |
+| `0x5ae2ba` | FUN_005ae1f0 | B | row 22: wake material blend 2 (else 3) |
+| `0x5b0664` | FUN_005b0640 | C7 | col 7 (effects init) |
+| `0x5b2d2a` | FUN_005b2790 | B | row 0: a sky node colour animation |
+| `0x5b44d5` | FUN_005b4460 | C7 | col 7 (effect lists) |
+| `0x5b4a87` | FUN_005b46b0 | DAT | cols 27, 29 |
+| `0x5b4f9a` | FUN_005b4f70 | DAT | col 83 (lip spray tint) and col 7 |
+| `0x5bafda` | FUN_005bafd0 | C7 | col 7: the wave mirror flag |
+| `0x5bbb1c` | FUN_005bb870 | LD | names cols 5, 6 (FUN_005b58c0) |
+| `0x5bbf92` | FUN_005bbf80 | DAT | col 35 (wave mesh) |
+| `0x5bc3f0` | FUN_005bc3e0 | DEAD | stored, no use found |
+| `0x5bdc78` | FUN_005bdbc0 | LD | name col 0 (WAVEDATA lookup) |
+| `0x5c2d4d` | FUN_005c2d20 | DAT | cols 20..34 (wave and underwater colours) |
+| `0x5c4db5` | FUN_005c4b10 | DAT | cols 46..48+ (lights, environment) |
+
+## Verification
+
+| figure | from record N | from record N+1 | reproduced by |
+| --- | --- | --- | --- |
+| 147 reads, 2 writes | none (static) | none | `scan.py`, `sweep.py`, `reconcile.py` in `tools/compare/checks/level_branches/` |
+| 96 gameplay-visible / 51 not; 13 constant branches, 3 ported | none | none | the appendix groups, from `reconcile.py`'s union and the reads cited above |
+| rows on the map: 0-16, 18, 19, 21, 22, 23 | none | none | `rows.py 43` (column 43 nonzero) and the code at `0x465f7b`, `0x46a520` |
+| career-event rows exclude 17, 20, 24 | none | none | `pe.py u32` on `0x668358 + 0xdc i`, i < 32 |
+| constants 2.0, 0.5, 1/3, 0.62, 0.8, -1 | none | none | `pe.py f32 0x669f90 0x62e3b4 0x62fc24 0x62e2a0`, and immediates in the code |
+
+No figure here is fitted or ORACLE-FED; no recording was used.
