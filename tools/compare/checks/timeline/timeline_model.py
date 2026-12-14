@@ -202,6 +202,21 @@ def possible_outcomes(weights, scale=ROLL_SCALE):
     return out
 
 
+def beachdata_rows(game_dir):
+    """BEACHDATA.DAT as rows of comma-split, stripped columns (column 0 the
+    beach id, column 1 the level name; comment lines skipped)."""
+    text = next(iter(_stash_files(game_dir, ["BEACHDATA.DAT"]).values()), None)
+    if text is None:
+        raise ValueError("no BEACHDATA.DAT under %s" % game_dir)
+    rows = []
+    for line in text.splitlines():
+        line = line.split("//")[0]
+        cols = [c.strip() for c in line.split(",")]
+        if len(cols) > 1 and cols[0]:
+            rows.append(cols)
+    return rows
+
+
 def beach_files(game_dir, beach):
     """(lives, keyframes [(time, weights)]) per .BEACH wave row."""
     b = _stash_files(game_dir, [beach + ".BEACH"]).get(beach.upper() + ".BEACH")

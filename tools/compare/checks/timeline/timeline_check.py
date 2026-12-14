@@ -1,7 +1,7 @@
 """Check the wave timeline model (timeline_model.py, WAVE_TIMELINE.md)
 against snapshot recordings.
 
-    python3 tools/compare/checks/timeline/timeline_check.py [--game DIR]
+    python3 tools/compare/checks/timeline/timeline_check.py [--game DIR]   (the Game folder or the folder holding it)
         [--no-render] [--example K] FILE.snap ...
 
 For each file, two checks:
@@ -55,7 +55,6 @@ TOL = 1e-6
 _FIX = struct.Struct("<IffIffI")
 _W = struct.Struct("<fIffffffIIfII")   # the 13 wave words (SNAPSHOT.md order)
 
-BEACH = {"sebastian": "SEBASTIAN", "trestles": "TRESTLES", "wavehouse": "INDOOR"}
 INT_WORDS = {"wphase", "wave", "stage", "mode", "flip"}
 
 # wave2 offsets (SNAPSHOT.md)
@@ -169,19 +168,27 @@ class Snap:
         return tm.Dist(rd(px, n), rd(pw, n - 1), rd(pv, n - 1))
 
 
-def beach_of(path):
-    b = os.path.basename(path).lower()
-    for k, v in BEACH.items():
-        if k in b:
-            return v
-    raise ValueError("%s: cannot tell the beach from the file name" % path)
+def beach_of(snap, game):
+    """The `.BEACH` file stem for a recording: the beach id from the snap
+    header, looked up in BEACHDATA.DAT (column 0 = id, column 1 = the level
+    name the engine loads `<name>.BEACH` by, as WaveSetup::load does)."""
+    key = lambda x: x.replace(" ", "").replace("-", "").upper()   # noqa: E731
+    want = key(snap.header["beach"])
+    rows = tm.beachdata_rows(game)
+    for cols in rows:
+        if key(cols[0]) == want:
+            return cols[1].strip().upper()
+    for cols in rows:     # find_beach_row's second try: the level name
+        if len(cols) > 1 and key(cols[1]) == want:
+            return cols[1].strip().upper()
+    raise ValueError("%s: beach %r is not in BEACHDATA.DAT" % (snap.path, snap.header["beach"]))
 
 
 class File:
     def __init__(self, path, game, image):
         self.s = Snap(path)
         self.img = image
-        lives, kfs = tm.beach_files(game, beach_of(path))
+        lives, kfs = tm.beach_files(game, beach_of(self.s, game))
         k0 = next(k for k in range(len(self.s)) if self.s.has(k))
         wi = self.s.wave_index(k0)
         # Wave table rows (0x90e420 + 20w; wave2 +0x150 starts at row 0 +8):
@@ -503,6 +510,9 @@ def main(argv=None):
     ap.add_argument("--no-render", action="store_true", help="skip the render columns")
     ap.add_argument("--example", type=int, help="print the tick into record K of the first file")
     a = ap.parse_args(argv)
+    if not os.path.exists(os.path.join(a.game, "kspsOLD.exe")) and \
+            os.path.exists(os.path.join(a.game, "Game", "kspsOLD.exe")):
+        a.game = os.path.join(a.game, "Game")      # --game given the install root
     image = tm.Image(os.path.join(a.game, "kspsOLD.exe"))
     if a.example is not None:
         example(a.files[0], a.game, image, a.example)
