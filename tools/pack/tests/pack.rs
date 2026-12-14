@@ -92,6 +92,8 @@ fn subset_session_matches_install() {
     // The same files as the directory, listed once (a directory install walks
     // the tree on every case-miss, which is slow for 25 session starts).
     let full = Listed::new(&game);
+    // The full install with no tables: the viewer's scan.
+    let scan: Arc<dyn ksps_game::data::GameData> = Arc::new(Listed::new(&game));
     let beaches = pack_beaches(&dir).unwrap();
     assert!(beaches.len() >= 20, "{} beaches", beaches.len());
     for beach in &beaches {
@@ -119,9 +121,25 @@ fn subset_session_matches_install() {
         let mut b = Session::from_install(&sub, beach, 7).unwrap();
         same_frames(&mut a, &mut b, beach, 600);
         let n = sub.files().len();
-        // The viewer's load of the beach from the same files.
-        ksps_game::assets::load_beach(Arc::new(sub), &stash).unwrap_or_else(|e| panic!("{beach}: {e}"));
-        eprintln!("{beach}: {n} files, 600 ticks equal, beach loads ({:?})", t0.elapsed());
+        // The game's load of the beach, rider and board included, from the
+        // same files: every texture it decodes is the full install's.
+        let s = load_with_rider(Arc::new(sub), &stash).unwrap_or_else(|e| panic!("{beach}: {e}"));
+        let f = load_with_rider(scan.clone(), &stash).unwrap_or_else(|e| panic!("{beach} full: {e}"));
+        let images = |r: &ksps_game::assets::LoadedBeach| {
+            let mut v: Vec<(String, Option<Vec<u8>>)> =
+                r.record.images.iter().map(|(k, i)| (k.clone(), i.data.clone())).collect();
+            v.sort();
+            v
+        };
+        let (si, fi) = (images(&s), images(&f));
+        assert_eq!(
+            si.iter().map(|x| &x.0).collect::<Vec<_>>(),
+            fi.iter().map(|x| &x.0).collect::<Vec<_>>(),
+            "{beach}: decoded textures differ"
+        );
+        assert!(si == fi, "{beach}: texture bytes differ");
+        assert!(s.index.cached_bytes() > 0);
+        eprintln!("{beach}: {n} files, 600 ticks equal, beach and rider load, {} textures ({:?})", si.len(), t0.elapsed());
     }
 }
 

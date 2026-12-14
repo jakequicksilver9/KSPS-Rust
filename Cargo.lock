@@ -3527,6 +3527,7 @@ dependencies = [
 name = "ksps-pack"
 version = "0.1.0"
 dependencies = [
+ "bevy",
  "brotli",
  "ksps-formats",
  "ksps-game",

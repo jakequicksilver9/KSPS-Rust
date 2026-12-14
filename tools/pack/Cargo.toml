@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 ksps-formats = { path = "../../crates/ksps-formats" }
 ksps-game = { path = "../../crates/ksps-game" }
+# The beach load's App (features come from ksps-game).
+bevy = { version = "0.20.0", default-features = false }
 brotli = "8"
 sha2 = "0.10"
 serde_json = "1"

@@ -58,6 +58,38 @@ fn empty_required_sections_are_rejected() {
 }
 
 #[test]
+fn texture_index_and_demo_map_roundtrip() {
+    let mut t = valid();
+    assert_eq!(t.texture_index(), None);
+    assert_eq!(t.demo_map(), None);
+    let idx = vec![
+        TextureEntry { key: "A.DDS".into(), stash: "B/C.ST2".into(), offset: 0x1_0000_0010, size: 7 },
+        TextureEntry { key: "D.IFL".into(), stash: "E.ST2".into(), offset: 3, size: u32::MAX },
+    ];
+    let demos = vec![("ONE".to_string(), "DEMOS/X.rpl".to_string())];
+    t.set_texture_index(&idx);
+    t.set_demo_map(&demos);
+    let back = ExeTables::from_bytes(&t.to_bytes()).unwrap();
+    assert_eq!(back.texture_index(), Some(idx));
+    assert_eq!(back.demo_map(), Some(demos));
+    assert_eq!(back, t);
+    // Derived but empty is a zero count, not "not derived".
+    let mut e = valid();
+    e.set_texture_index(&[]);
+    e.set_demo_map(&[]);
+    let back = ExeTables::from_bytes(&e.to_bytes()).unwrap();
+    assert_eq!(back.texture_index(), Some(Vec::new()));
+    assert_eq!(back.demo_map(), Some(Vec::new()));
+    // A truncated section does not parse.
+    let mut bad = t.to_bytes();
+    let at = bad.windows(4).position(|w| w == b"TIDX").unwrap();
+    let len = u32::from_le_bytes(bad[at + 4..at + 8].try_into().unwrap());
+    bad[at + 4..at + 8].copy_from_slice(&(len - 1).to_le_bytes());
+    bad.remove(at + 8 + len as usize - 1);
+    assert!(ExeTables::from_bytes(&bad).is_none());
+}
+
+#[test]
 fn bytes_are_versioned_and_extensible() {
     assert!(ExeTables::from_exe(&[0u8; 100]).is_none());
     let t = valid();

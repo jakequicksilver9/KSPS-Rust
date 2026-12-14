@@ -67,17 +67,23 @@ impl TextureIndex {
     /// its first stash in path order, which is the prebuilt entry because
     /// `preferred` does not hold that name. So a pack holding a few stashes
     /// resolves every name to the same payload as the full install.
+    ///
+    /// That needs `preferred`'s own index. When `preferred` is not ready or
+    /// its index does not read, the scan skips it and a name it first holds
+    /// falls to the next stash that holds it, which the prebuilt index (one
+    /// holder per name) cannot say; so then this scans, as an install
+    /// without the prebuilt index does.
     pub fn build(data: &std::sync::Arc<dyn GameData>, preferred: &str) -> Self {
         let mut index = TextureIndex { data: Some(data.clone()), ..TextureIndex::default() };
         let data: &dyn GameData = &**data;
-        let ready = data.ready(preferred);
-        if ready {
-            index.add_stash(data, preferred);
+        let own = if data.ready(preferred) { read_index(data, preferred).ok() } else { None };
+        let have_own = own.is_some();
+        for (key, location) in own.into_iter().flatten() {
+            index.by_key.entry(key).or_insert(location);
         }
-        if let Some(prebuilt) = data.pack_tables().and_then(|t| t.texture_index()) {
+        if have_own && let Some(prebuilt) = data.pack_tables().and_then(|t| t.texture_index()) {
             for e in prebuilt {
-                // As the scan: `preferred` is never indexed in its path-order
-                // turn, ready or not.
+                // Every name `preferred` holds is in already.
                 if e.stash.eq_ignore_ascii_case(preferred) {
                     continue;
                 }

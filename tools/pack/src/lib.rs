@@ -148,14 +148,30 @@ pub fn beach_stash(inst: &dyn Install, tables: &ExeTables, id: &str) -> Result<S
         .ok_or_else(|| format!("{id}: no {want}"))
 }
 
-/// The viewer's files for a start at `beach`: what `assets::load_beach`
-/// opens on `install` with `tables` laid over it, as paths of
-/// `install.files()`. With the tables' texture index and demo map that is
-/// the beach's stash and the payloads' stashes, not every stash.
+/// The beach in `stash` loaded as the game loads it: the level and the
+/// rider with his board (`RideHooks::game`), through `data` alone.
+pub fn load_with_rider(data: Arc<dyn GameData>, stash: &str) -> Result<ksps_game::assets::LoadedBeach> {
+    use ksps_game::assets::{LoadError, RideHooks, load_beach_in};
+    if !data.ready(stash) {
+        return Err(LoadError::Missing(stash.to_string()).to_string());
+    }
+    let mut app = bevy::app::App::new();
+    app.add_plugins((
+        bevy::app::TaskPoolPlugin::default(),
+        bevy::asset::AssetPlugin::default(),
+    ));
+    let index = ksps_game::textures::TextureIndex::build(&data, stash);
+    load_beach_in(&mut app, data, stash, Some(RideHooks::game()), index).map_err(|e| e.to_string())
+}
+
+/// The game's files for a start at `beach`: what [`load_with_rider`] opens
+/// on `install` with `tables` laid over it, as paths of `install.files()`.
+/// With the tables' texture index and demo map that is the beach's stash,
+/// the rider's and the payloads' stashes, not every stash.
 pub fn asset_files(install: Arc<dyn Install>, tables: &ExeTables, beach: &str) -> Result<Vec<String>> {
     let stash = beach_stash(&*install, tables, beach)?;
     let rec = Arc::new(RecordingInstall::new(Tabled::new(install, tables.clone())));
-    ksps_game::assets::load_beach(rec.clone() as Arc<dyn GameData>, &stash).map_err(|e| format!("{beach}: {e}"))?;
+    load_with_rider(rec.clone() as Arc<dyn GameData>, &stash).map_err(|e| format!("{beach}: {e}"))?;
     Ok(rec.opened())
 }
 

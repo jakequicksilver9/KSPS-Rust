@@ -224,6 +224,36 @@ mod pack_load_tests {
         assert_eq!(full.index.locations(), sub.index.locations());
     }
 
+    /// For every beach, the index laid over the prebuilt one names the same
+    /// payload for every key as the full install's scan. Headers only.
+    #[test]
+    fn every_beach_indexes_as_the_full_install() {
+        use crate::textures::TextureIndex;
+        let Some(game) = testdata::game() else {
+            return testdata::skip("the game folder");
+        };
+        let root = game.join("Game/Data");
+        let full: Arc<dyn GameData> = Arc::new(DirData::new(&root));
+        let tables = pack_tables_for(&*full).expect("tables");
+        let tabled: Arc<dyn GameData> = Arc::new(Tabled::new(Arc::new(DirData::new(&root)), tables.clone()));
+        let beaches = list_in(&*full, "BEACHES", "st2");
+        assert!(beaches.len() >= 25, "{beaches:?}");
+        for b in &beaches {
+            let a = TextureIndex::build(&full, b).locations();
+            assert!(a.iter().any(|l| l.1 == *b), "{b}: owns nothing");
+            assert!(a == TextureIndex::build(&tabled, b).locations(), "{b}: indexes differ");
+        }
+        // A preferred stash that is not there: the scan of what is there,
+        // not the prebuilt entries minus that stash's names.
+        let mut mem = MemInstall::new();
+        mem.insert("SYSTEM.ST2", full.read("SYSTEM.ST2").expect("SYSTEM.ST2"));
+        mem.set_tables(tables);
+        let mem: Arc<dyn GameData> = Arc::new(mem);
+        let idx = TextureIndex::build(&mem, "BEACHES/SEBASTIA.ST2").locations();
+        assert!(!idx.is_empty());
+        assert!(idx.iter().all(|l| l.1 == "SYSTEM.ST2"), "a name resolved outside the install");
+    }
+
     /// The scan cache keeps a few installs, not one per in-memory insert.
     #[test]
     fn beachdata_cache_is_bounded() {
