@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use ksps_formats::engine::objects::{EVENT_OVER, EVENT_UNDER, Level, PIER_PIECE, Play};
+use ksps_formats::engine::objects::{EVENT_OVER, EVENT_UNDER, Level, PIER, PIER_PIECE, Play, take_hit};
 use ksps_formats::engine::points::{Chain, Combo};
 use ksps_formats::engine::{Frame, Inputs, Session, frame_from, testdata};
 
@@ -135,7 +135,7 @@ fn piece(game: &Path, levels: &[census_carve::Level]) -> Level {
 
 /// `lv`'s piece with its collide box centred on the rider's body in x and
 /// z and its top at body y + `top`, held there (`dont_move`) and spawned
-/// by the next tick (the clock past the script's time). Its collide
+/// by the next tick (the clock past the script's time), and so active. Its collide
 /// triangles are dropped: the pier tests read only the vertices' box and
 /// the sphere, and the crash test's FITTED mesh stand-in (objects.rs) puts
 /// the board on a post anywhere inside a piece's box.
@@ -311,4 +311,63 @@ fn over_recorded(game: &Path, levels: &[census_carve::Level], lv: &Level) {
     if !done {
         testdata::skip("no recorded flight on row 9 that seeds and lands");
     }
+}
+
+/// Row 9 free surf as measured live (`captures/compare/b6-pier-bit18.md`,
+/// LEVEL_BRANCHES.md 6.5): no input for 80 s, so the rider lies prone,
+/// wipes out and respawns, and the session moves 0 -> 1 -> 2 -> 0 through
+/// the wave slots (the break index `mgr+0x2a0`). The eleven pier pieces
+/// spawn once (`+0x10` 0 -> 1) on the tick the session clock passes 25 s,
+/// all active (bit 18 clear), and despawn at the next break change
+/// (`FUN_004ab480`), bit 9 cleared and `+0x10` kept, so no later life
+/// spawns them again; piece 0 is left where the live log reads it. No
+/// pier event is scored and no object is hit (the prone rider is not near
+/// the pier).
+#[test]
+fn row_9_free_surf_pier_once() {
+    let Some(game) = testdata::game() else {
+        testdata::skip("no game install for row 9 free surf");
+        return;
+    };
+    let levels = level_table(&game).expect("the level table");
+    let mut s = Session::with_seed(&game, &levels[PIER_ROW].id, 7).expect("row 9");
+    let lv = s.objects_mut().level().expect("row 9's list");
+    let pieces = lv.entries.iter().filter(|e| e.name.contains(PIER)).count();
+    assert_eq!(pieces, 11, "row 9's pier pieces");
+    let _ = take_hit();
+    let mut log = Vec::new();
+    let mut prev = (0usize, 0usize, s.timeline().wave, s.objects_mut().clock());
+    for t in 0..4800 {
+        s.tick(NONE);
+        let v = seen(&s);
+        assert_eq!((v.a, v.b, v.over.0, v.under.0), (0, 0, 0, 0), "tick {t}: {v:?}");
+        assert!(take_hit().is_none(), "tick {t}: an object was hit");
+        let wave = s.timeline().wave;
+        let clock = s.objects_mut().clock();
+        let lv = s.objects_mut().level().expect("row 9's list");
+        let now = (lv.spawned(), lv.active(), wave, clock);
+        assert_eq!(now.0, now.1, "tick {t}: active is spawned (bit 18 clear)");
+        assert!(lv.entries.iter().all(|e| e.times_spawned <= 1), "tick {t}: once per load");
+        if now.0 != prev.0 || now.2 != prev.2 {
+            eprintln!("tick {t}: spawned {} -> {} wave {} -> {} clock {:.3} -> {:.3} state {:#x} at {:?}",
+                prev.0, now.0, prev.2, now.2, prev.3, now.3, v.state, lv.entries[0].at);
+            log.push((t, prev, now));
+        }
+        prev = now;
+    }
+    let spawns: Vec<_> = log.iter().filter(|(_, a, b)| a.0 == 0 && b.0 > 0).collect();
+    let despawns: Vec<_> = log.iter().filter(|(_, a, b)| a.0 > 0 && b.0 == 0).collect();
+    assert_eq!(spawns.len(), 1, "one spawn per load: {log:?}");
+    let (_, a, b) = spawns[0];
+    assert_eq!(b.0, 11);
+    assert!(a.3 <= 25.0 && b.3 > 25.0, "the spawn on the tick the clock passes 25 s: {a:?} -> {b:?}");
+    assert_eq!(despawns.len(), 1, "one despawn: {log:?}");
+    let (_, a, b) = despawns[0];
+    assert_ne!(a.2, b.2, "the despawn on the break change's tick: {a:?} -> {b:?}");
+    // Live piece 0 (the list's first entry) stays at (-28.13, 0, -230.12)
+    // after the despawn: its script position plus about 4 s of drift. One
+    // live frame (~25 fps) drifts about 0.22.
+    let at = s.objects_mut().level().unwrap().entries[0].at;
+    let live = [-28.13f32, 0.0, -230.12];
+    assert!(at.iter().zip(&live).all(|(x, y)| (x - y).abs() < 0.25), "piece 0 at {at:?}, live {live:?}");
 }

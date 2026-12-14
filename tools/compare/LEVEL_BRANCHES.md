@@ -248,6 +248,42 @@ check reads both lists and raises the events on row 9 only. Event table
 `0x633300`: `0xab` and `0xaa` are 1000 points each. Every address below is
 checked by `tools/compare/checks/pier/pier_reads.py`.
 
+**The pier is testable only about 4 s per load.** All three tests below
+(6.1 query, 6.2 check, and the crash test OBJECTS.md 4) skip an object
+whose scene bit 9 ("active") is clear (6.0). Live, the eleven pier pieces
+spawn once per load, when the session clock passes 25 s (in free surf
+usually by the +10 at a wipe-out), are active until the next break change
+(the next respawn), and never spawn again until a reload (6.6).
+
+### 6.0 The scene object's active bit (bit 9 of `obj+0x70`)
+
+- Getter `vtbl+0xa8` (vtable `0x62e6c8`) = `0x41b020`: `[ecx+0x70] >> 9 & 1`.
+  The three gates call it: `0x4abdfa` (`FUN_004abc10`, 6.2), `0x4ac1f5`
+  (`FUN_004ac180`, 6.1) and `0x4ab8df` (`FUN_004ab790`, the crash test).
+- Setter `vtbl+0xac` = `0x425360(on)`. Nothing when the bit already equals
+  `on`. With `on` = 1 it sets the bit (`or ah,2` at `0x425388`, stored at
+  `0x42538d`) **only if bit 18 of `obj+0x18c` is clear**
+  (`0x42537a..0x425386`); with bit 18 set it leaves the bit clear. With
+  `on` = 0 it clears the bit (`and ah,0xfd` at `0x425399`) whatever bit 18
+  is.
+- Calls with 1: the static spawn (`0x4b89e3` in `FUN_004b8900`; entry
+  vtables `0x633700` and `0x633770`) and `0x4b7b7d`. Calls with 0: the
+  spawn parser (`0x4b8264`), the despawn (`0x4b8b16`) and `0x4b7c9a`. No
+  level-file flag reaches it.
+- Bit 18 of `obj+0x18c` is written, as a bit, only by the debug
+  object-visibility menu: `FUN_00576010` (reached only through the menu
+  vtable at `0x63a880`) walks the table `0x71b708` (filled by the menu page
+  builder at `0x575c98` from the scene's object list) and, for each object
+  whose checkbox (`0x71beb0`) differs from its active bit, sets bit 18
+  (`or eax,0x40000`, `0x576050`) when it switches an active object off,
+  clears it (`and eax,0xfffbffff`, `0x576057`) when it switches one on, then
+  calls the setter. So bit 18 means "kept off by the menu", and a later
+  spawn does not undo it. The 0x18c word is also stored whole at about 30
+  sites (`0x40962f`..`0x4255b2`) and through the mask setter `vtbl+0x58` =
+  `0x41ae30`; **measured** (6.6): on the pier pieces bit 18 is 0 before,
+  during and after the spawn (the word reads `0x400` or 0), and the menu's
+  table is never filled. Play therefore never sees bit 18 set.
+
 ### 6.1 The board update: what the rider is over (list A)
 
 `0x4b2d95..0x4b2dd9`, in the board update (`M = P+0x36c`), on every row:
@@ -257,9 +293,12 @@ checked by `tools/compare/checks/pier/pier_reads.py`.
 2. The point is the world translation (`node+0x4c` then `+0x30`) of the
    model `[M+0x9bc]` = `P+0xd28`. The radius is 1.0 (`PUSH` at `0x4b2daf`).
    The query is `FUN_004ac180(x, y, z, r)` on the object manager
-   `*0x6e8d60`.
+   `*0x6e8d60`. **Measured** (6.5): `P+0xd28 == P+0xe1c` on every live
+   record, and its world translation is the recorded `node2` (board node)
+   translation, not the `P+8` node (the recorded `node`, the rider's
+   position): it sits `0.6192` below it along the `P+8` node's row 1.
 3. `FUN_004ac180` walks the entries in list order. It keeps entries that are
-   live (`+0x16`), collidable (`+0x18`) and active (scene bit 9). It tests the
+   live (`+0x16`), collidable (`+0x18`) and active (scene bit 9, 6.0). It tests the
    point against the object's circle in x and z:
    `(pz-oz)² + (px-ox)² <= (r_o + r)²`, where `o` is the object's translation
    and `r_o` is `vtbl+0x68` (with the fallback under **The radius** below).
@@ -330,7 +369,10 @@ the level word `[*0x71bff4+0x268]` is 9 (`0x4abc48`). The score object is
    tail-chain test stops the repeats.
 2. **Under: the board against the pieces.** It takes the `"BOARD"` node of
    the model `*(P+0xe1c)` (`FUN_0056f750`): its world translation `b` and
-   its radius `r_b` (`vtbl+0x68`). It then tests each live, collidable,
+   its radius `r_b` (`vtbl+0x68`). **Measured** (6.5): `b` equals the
+   model's translation (6.1) within 0.001 in the riding states `4a`, `1c`,
+   `32`, `3d`, `24`; in `2`, `4`, `5` and `6` the clip poses it up to 0.665
+   away. It then tests each live, collidable,
    active entry whose name holds `"sebastian_pier_"`:
    - a 3D sphere test, `|b - o|² <= (r_o + r_b)²`;
    - the same box (`0x4abf4e..`), with strict bounds: `by < maxY` and
@@ -365,8 +407,11 @@ The goal text "JUMP THE PIER" belongs to `0xab`.
 | `FUN_004abc10` | `Play::pier_frame` (`engine/objects.rs`) and `points::pier_frame` (`engine/points.rs`), called by `Session::pier_check` after the rider's step (also on the unported-state path) | rule exact |
 | the box | `objects::pier_box`, over `Shape::verts` | *inference*: the records are the collide mesh's vertices. The loader `FUN_00552b10` writes the same record into both vectors |
 | `r_o` (`vtbl+0x68`) | `Shape::radius`, the collide mesh's centred bound | FITTED: the game reads the drawn mesh, which the port does not load. The two fallbacks below 0.01 are not modelled |
-| the model's node (6.1) | record N's rider node (`Sim::now_node`) | *inference*: that node is the model's world translation |
-| the `"BOARD"` node and `r_b` (6.2) | the board node the node mirror leaves for the stepped body (`ride::board_node_t`, the rule `ride_step_timers` starts from), and the radius of the level's board shape | *inference* (node), FITTED (radius) |
+| the active bit (6.0) | `Entry::active`, set by `Entry::set_active` (`0x425360`) at the spawn unless `Entry::kept_off` (bit 18), cleared by the parser, the despawn, the reset and the break change; `Level::over`, `Level::under` and `Level::test` check it | rule exact |
+| bit 18 of `obj+0x18c` | `Entry::kept_off`, false at load and never set (only the debug menu writes it) | measured 0 on the pier (6.6) |
+| the break change's despawn (`FUN_005bdd80` -> `FUN_004ab480`) | `Play::change_break`, called by `Session::next_wave` on the frame the session moves to the next wave slot; `Play::tick` catches other changes a frame later | rule exact; same frame as live (6.6) |
+| the model's translation (6.1) | `ride::model_t(now_node, now_rot)`: record N's rider node less `RIDER_NODE_UP` along its row 1 (the inverse of the rule that builds the rider node from the board node) | FITTED offset 0.61922 (`RIDER_NODE_UP`); 6.5 refits 0.61921 on the live log, and on 60 recordings the rule gives the recorded `node2` translation exactly on every airborne, not wiped record |
+| the `"BOARD"` node and `r_b` (6.2) | the board node the node mirror leaves for the stepped body (`ride::board_node_t`, the rule `ride_step_timers` starts from), and the radius of the level's board shape | measured equal to the recorded `node2` translation on every not-wiped record of 60 recordings; the BOARD node's clip pose in states 2, 4, 5, 6 (up to 0.665, 6.5) is not modelled. FITTED (radius) |
 | list entries (pointers) | entry index + 1 | representation |
 | sound `0x34` | note `unmodelled:pier sound 0x34` | not modelled |
 | `+0x19` was-hit | `Entry::was_hit` | rule exact |
@@ -385,13 +430,21 @@ uses the collide triangles as a FITTED stand-in for the game's test. A
 middle piece's collide mesh has posts every 2 units along z, so a board
 inside the box in the port nearly always touches a post and crashes. In the
 port, `0xaa` is therefore rarely reachable at a middle piece. The test
-`row_9_pier_scores` removes the piece's triangles to check the rule.
-Whether the game lets a rider pass under the pier is LIVE_REQUEST 6.4.
+`row_9_pier_scores` removes the piece's triangles to check the rule. Live (6.5), with bit 9 forced on, the rider wiped at piece
+10 on the path that passes through it with bit 9 clear.
+
+**Row 9 free surf in the port** (`row_9_free_surf_pier_once`, no input,
+80 s): the pieces spawn on tick 837, the wipe-out entry of the second life
+(break 1) where the clock goes 19.967 -> 29.967; they despawn on tick 1075,
+the respawn into break 2; piece 0 is left at (-28.18, 0, -230.17); nothing
+spawns again. Live (6.6): the same life, clock 19.41..19.79 -> 30.03..30.08,
+despawn at the break 1 -> 2 respawn, piece 0 at (-28.13, 0, -230.12). Port
+and game agree on the trigger; no port change to the spawn rule was needed.
 
 **The record step** has no lent list, so `prop_over` does nothing there,
 and the pier check runs in play only.
 
-### 6.4 LIVE_REQUEST
+### 6.4 LIVE_REQUEST (answered: 6.5)
 
 Row 9, free surf, after the clock passes 25 s (the pieces spawn then).
 The frame order is settled statically (6.3). Two trials:
@@ -409,6 +462,58 @@ Log every frame:
 The trials answer:
 - (a) whether `0xaa` can be earned at a middle piece;
 - (c) whether the two nodes match the port's stand-ins.
+
+### 6.5 The live answer (`captures/compare/b4-pier-live.md`)
+
+Row 9 free surf, clock `0x71c07c` 300..950 s, logs
+`captures/compare/live/b4-pier/*.csv` (12 700 records) and the recordings
+`plan11_b4_pier_{a1,p1,f1}.snap`.
+- The eleven list entries named `sebastian_pier*`: `+0x16` = 1, `+0x18` =
+  1, `obj+0x70` = `0x20010103` (bit 9 clear) throughout. Their world
+  translation never changed. No record had list A or list B non-empty; no
+  `0xab`/`0xaa` was scored. The rider rode through piece 10's footprint (x
+  -31.2, z ~8.5) without a hit. With bit 9 written on (trial f1) the same
+  path wiped out at piece 10 (`+0x19` set on that frame).
+- The world translation of piece 0 read (-28.13, 0, -230.12); its script
+  position is (-50, 0, -250). The difference (21.87, 0, 19.88) is about 4 s
+  of drift at (5.5, 0, 5.0)/s: the pieces had spawned and drifted, then
+  despawned, before these trials began (6.6).
+- (a) `0xaa` at a middle piece: not reachable in these trials (pieces
+  despawned, bit 9 clear).
+- (c) the nodes: `P+0xe1c == P+0xd28` on every record; `P+8` is another
+  node. In body terms the model's translation is the body position plus
+  (0, 0.1, 0.2) along the body rows (the port's `body_node_t`) on every
+  not-wiped record; against the `P+8` node it is `-0.61921` (mean; every
+  record within 0.0007, the CSV prints 3 decimals) along the `P+8` node's
+  row 1, the port's `RIDER_NODE_UP` (0.61922). The BOARD node equals it in
+  the riding states and is posed away by the clip in states 2, 4, 5, 6 (row
+  1 offsets -0.745, -1.088, -0.720, -0.720 against the `P+8` node).
+- Offline (`tools/compare/checks/pier/node_fit.py`, which also refits the
+  offset above; 60 recordings with a `node2` region): the
+  recorded `node2` translation equals `board_node_t` (body rule) on every
+  not-wiped record (max 0.0000), and equals the `P+8` node less 0.61922
+  along its row 1 on every airborne record.
+
+### 6.6 The spawn, live (`captures/compare/b6-pier-bit18.md`)
+
+Row 9 free surf from the load, three loads, no input (the rider lies prone,
+wipes out about 15 s after each respawn); logs
+`captures/compare/live/b6-pier/load{1,2,3}.csv`.
+- Bit 18 of `obj+0x18c` is 0 on all eleven pieces in every row (the word
+  reads `0x400` on pieces 0, 1, 3..7 and 0 on 2, 8, 9, 10). The debug table
+  `0x71b708` is never filled (its count reads -2).
+- The spawn runs once per load: on the frame the rider enters `0x54` in
+  break 1 (the break index `mgr+0x2a0` goes 0 -> 1 -> 2 -> 0 at each
+  respawn), when the clock jumps from about 19 to 30 (the +10 at the
+  wipe-out). `+0x10` and `+0x14` go 0 -> 1 and bit 9 is set on all eleven
+  on that frame (`obj+0x70` `0x20010103` -> `0x20014303`).
+- The despawn comes 95..102 frames later, on the frame the break index goes
+  1 -> 2: `+0x14` -> 0, bit 9 -> 0, `+0x10` stays 1. A later life in break
+  1 does not spawn them again (`+0x10` is the spawn count and the beach
+  script's spawn needs it 0). A reload resets `+0x10` and the clock to 0.
+- The port's rule (OBJECTS.md 3: beach-script spawn on `time < clock` with
+  count 0; the break change's despawn keeping the count) gives the same
+  frames (6.3, "Row 9 free surf in the port").
 
 ## Appendix: every access
 

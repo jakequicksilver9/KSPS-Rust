@@ -1100,8 +1100,9 @@ impl Sim<'_> {
 
     /// The board update's `0x4b2d95..0x4b2dd9` (LEVEL_BRANCHES.md 6.1):
     /// when not wiped and airborne, `FUN_004ac180` asks the level list
-    /// which object the rider node (record N's, the node mirror runs
-    /// later) is over, and `FUN_004cc580` notes it: the entry's `+0x19`
+    /// which object the model's world translation (record N's: the node
+    /// mirror runs later; [`super::ride::model_t`] of the rider node) is
+    /// over, and `FUN_004cc580` notes it: the entry's `+0x19`
     /// set (unless it is list A's last id), then appended to list A. On a
     /// pier piece the game also starts sound `0x34` (not modelled). With
     /// no list lent (the record step) nothing is asked.
@@ -1109,9 +1110,8 @@ impl Sim<'_> {
         if self.wiped() || !self.airborne() {
             return;
         }
-        let Some((i, pier)) =
-            super::objects::over_lent(self.now_node, super::objects::OVER_RADIUS)
-        else {
+        let at = super::ride::model_t(self.now_node, &self.now_rot);
+        let Some((i, pier)) = super::objects::over_lent(at, super::objects::OVER_RADIUS) else {
             return;
         };
         let id = i as u32 + 1;

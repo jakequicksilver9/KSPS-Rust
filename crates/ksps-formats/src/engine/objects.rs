@@ -15,7 +15,7 @@
 //!   by their own controller and are not listed (OBJECTS.md 7.1 item 6);
 //!   billboards are not collidable; events carry no object.
 //! - **The test** ([`test`], OBJECTS.md 4): the board sphere against each
-//!   live, spawned, collidable object's sphere, then the mesh test. The mesh
+//!   live, active, collidable object's sphere, then the mesh test. The mesh
 //!   test `FUN_0052afb0` is unread as a whole: its stand-in is **FITTED**
 //!   (the board sphere against the object's collide triangles).
 //! - **Response**: a trigger (`smashable`) records the hit and does not
@@ -28,6 +28,16 @@
 //!   on level 9 the manager update ([`Play::pier_frame`], `FUN_004abc10`)
 //!   scores list A as event `0xab` once grounded, keeps list B of the pier
 //!   pieces the board is under, and scores `0xaa` when it leaves them.
+//! - **The active bit** (bit 9 of `obj+0x70`, LEVEL_BRANCHES.md 6.0): all
+//!   three tests keep only active entries. The spawn activates an entry
+//!   (`0x425360(1)`) unless bit 18 of `obj+0x18c` keeps it off
+//!   ([`Entry::kept_off`]); the parser, the despawn, the reset and the
+//!   break change clear it. Bit 18 is written only by the debug
+//!   object-visibility menu (`FUN_00576010`); live it is 0 on every pier
+//!   piece (`captures/compare/b6-pier-bit18.md`), so play never sets it.
+//!   Live on row 9 the pier is active only from its one spawn per load
+//!   (the clock past 25 s, usually by the +10 at a wipe-out) to the next
+//!   break change, about 4 s (LEVEL_BRANCHES.md 6.6).
 //!
 //! **ORACLE-FED** (`object_hit`, OBJECTS.md 7.2 rule 2): a recording does not
 //! hold the list, the session clock or the resets, so with record N+1 at
@@ -176,8 +186,15 @@ pub struct Entry {
     pub shape: Option<Shape>,
     /// `+0x10`.
     pub times_spawned: i32,
-    /// `+0x14`, and the scene object's bit 9.
+    /// `+0x14`.
     pub spawned: bool,
+    /// The scene object's bit 9 of `obj+0x70` (`vtbl+0xa8` = `0x41b020`):
+    /// what the three tests check (LEVEL_BRANCHES.md 6.0).
+    pub active: bool,
+    /// Bit 18 of `obj+0x18c`: while set the setter `0x425360` refuses to
+    /// activate ([`Entry::set_active`]). Only the debug visibility menu
+    /// (`FUN_00576010`) writes it; 0 live on every pier piece.
+    pub kept_off: bool,
     /// `+0x16`.
     pub live: bool,
     /// `+0x19`.
@@ -205,10 +222,25 @@ impl Entry {
             shape,
             times_spawned: 0,
             spawned: false,
+            // The spawn parser's `vtbl+0xac(0)` (`0x4b8264`).
+            active: false,
+            kept_off: false,
             live: false,
             was_hit: false,
             alpha: 0.0,
             at: position,
+        }
+    }
+
+    /// `0x425360` (`vtbl+0xac`): on sets bit 9 only while bit 18 of
+    /// `obj+0x18c` is clear (`0x42537a..0x425386`); off clears it always.
+    pub fn set_active(&mut self, on: bool) {
+        if on {
+            if !self.kept_off {
+                self.active = true;
+            }
+        } else {
+            self.active = false;
         }
     }
 
@@ -218,9 +250,18 @@ impl Entry {
             return;
         }
         self.alpha = 1.0;
+        // `0x4b89e3`: `vtbl+0xac(1)`.
+        self.set_active(true);
         self.at = self.position;
         self.spawned = true;
         self.times_spawned += 1;
+    }
+
+    /// The despawn (`vtbl+8`): `+0x14 := 0` and `vtbl+0xac(0)`
+    /// (`0x4b8b16`).
+    fn despawn(&mut self) {
+        self.spawned = false;
+        self.set_active(false);
     }
 
     /// `FUN_004b99d0` then the fade `FUN_004b8810`: false to despawn.
@@ -310,7 +351,9 @@ impl Level {
     pub fn reset(&mut self) {
         let cur = self.current_break;
         for e in &mut self.entries {
-            e.spawned = false;
+            if e.spawned {
+                e.despawn();
+            }
             e.times_spawned = 0;
             e.live = e.break_index == cur || e.break_index == -1;
         }
@@ -322,7 +365,7 @@ impl Level {
         self.current_break = brk;
         for e in &mut self.entries {
             if e.spawned && !e.never_despawn {
-                e.spawned = false;
+                e.despawn();
             }
             e.live = e.break_index == brk || e.break_index == -1;
         }
@@ -348,7 +391,7 @@ impl Level {
                 }
             } else if !e.update(dt, rate, c, zhi) {
                 e.live = false;
-                e.spawned = false;
+                e.despawn();
             }
         }
     }
@@ -360,7 +403,7 @@ impl Level {
         let cb = to_world(board.centre, t, rows);
         let rb = board.radius.max(MIN_RADIUS);
         for (i, e) in self.entries.iter_mut().enumerate() {
-            if !(e.live && e.collidable && e.spawned) {
+            if !(e.live && e.collidable && e.active) {
                 continue;
             }
             let Some(sh) = e.shape.as_ref() else {
@@ -411,8 +454,13 @@ impl Level {
         self.entries.iter().filter(|e| e.spawned).count()
     }
 
+    /// Entries active now (bit 9).
+    pub fn active(&self) -> usize {
+        self.entries.iter().filter(|e| e.active).count()
+    }
+
     /// `FUN_004ac180(p, r)` (LEVEL_BRANCHES.md 6.1): the first entry, in
-    /// list order, that is live, collidable and spawned with the point
+    /// list order, that is live, collidable and active with the point
     /// `p` within `r` of its sphere in x and z. An entry named like a pier
     /// piece answers only when `p` is also over its box: `p.y` at or above
     /// the top, `p.x` and `p.z` inside (inclusive). An entry whose name
@@ -420,7 +468,7 @@ impl Level {
     /// other entry answers on the circle alone.
     pub fn over(&self, p: V, r: f32) -> Option<usize> {
         for (i, e) in self.entries.iter().enumerate() {
-            if !(e.live && e.collidable && e.spawned) {
+            if !(e.live && e.collidable && e.active) {
                 continue;
             }
             // Not ported: an entry with no collide mesh (its radius is
@@ -454,7 +502,7 @@ impl Level {
     pub fn under(&self, b: V, rb: f32) -> Vec<usize> {
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
-            if !(e.live && e.collidable && e.spawned) || !e.name.contains(PIER_PIECE) {
+            if !(e.live && e.collidable && e.active) || !e.name.contains(PIER_PIECE) {
                 continue;
             }
             let Some(sh) = e.shape.as_ref() else {
@@ -600,6 +648,20 @@ impl Play {
             lv.change_break(brk);
         }
         lv.update(self.clock, t.clock - t.ls, dt, t.rate, t.c, zhi);
+    }
+
+    /// `FUN_004ab480` from the break change (`FUN_005bdd80`), on the frame
+    /// the session moves to wave slot `brk` (the respawn's wave restart,
+    /// inside the player update): despawn what is not `never_despawn`.
+    /// Live the pier despawns on the frame the break index changes
+    /// (`captures/compare/b6-pier-bit18.md`). [`Play::tick`] catches any
+    /// other change a frame later.
+    pub fn change_break(&mut self, brk: i32) {
+        if let Some(lv) = self.level.as_mut() {
+            if brk != lv.current_break {
+                lv.change_break(brk);
+            }
+        }
     }
 
     /// Lends the list to the step (see [`test`]).

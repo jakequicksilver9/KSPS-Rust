@@ -575,6 +575,9 @@ impl Session {
     fn next_wave(&mut self, body_x: f32) {
         self.table_row = None;
         self.timeline.next_wave(Some(body_x));
+        // `FUN_005bdd80` -> `FUN_004ab480`: the level objects' break change,
+        // this frame (objects.rs).
+        self.objects.change_break(self.timeline.wave as i32);
         let seed = match &mut self.reseed {
             Reseed::Clock => clock_seed(),
             Reseed::Fixed(s) => {

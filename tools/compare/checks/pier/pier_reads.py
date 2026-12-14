@@ -103,6 +103,35 @@ fact('0x4ac393 [EDI+0x20], 0x4ac39e [EDI+0x24], 0x4ac3a1 /0x24 magic, 0x4ac3bc [
      raw(0x4ac393, 3) == bytes.fromhex('8b5f20') and raw(0x4ac39e, 3) == bytes.fromhex('8b4f24')
      and imm32(0x4ac3a1, 1) == 0x38e38e39 and raw(0x4ac3bc, 3) == bytes.fromhex('8b5710'))
 
+# The active bit (6.0): getter, setter with the bit-18 condition, the three
+# gates, and the setter's callers.
+fact('0x41b020 getter: MOV EAX,[ECX+0x70]; SHR EAX,9; AND AL,1; RET',
+     raw(0x41b020, 9) == bytes.fromhex('8b4170c1e8092401c3'))
+fact('scene object vtbl+0xac = 0x425360 (setter)', p.u32(vt + 0xac) == 0x425360)
+fact('0x42537a..0x425386: bit 18 of [ESI+0x18c] set -> no activation',
+     raw(0x42537a, 14) == bytes.fromhex('8b8e8c010000c1e912f6c1017517'))
+fact('0x425388 OR AH,2; 0x42538d store [ESI+0x70]; 0x425399 AND AH,0xFD',
+     raw(0x425388, 3) == bytes.fromhex('80cc02') and raw(0x42538d, 3) == bytes.fromhex('894670')
+     and raw(0x425399, 3) == bytes.fromhex('80e4fd'))
+fact('gates 0x4abdfa, 0x4ac1f5, 0x4ab8df: CALL [EAX+0xa8]',
+     all(raw(a, 6) == bytes.fromhex('ff90a8000000') for a in (0x4abdfa, 0x4ac1f5, 0x4ab8df)))
+fact('setter(1): spawn 0x4b89df PUSH 1 / 0x4b89e3, and 0x4b7b79 / 0x4b7b7d',
+     raw(0x4b89df, 10) == bytes.fromhex('6a018b11ff92ac000000') and raw(0x4b7b79, 10) == bytes.fromhex('6a018b11ff92ac000000'))
+fact('setter(0): parser 0x4b8261 PUSH EBX(=0) / 0x4b8264, despawn 0x4b8b03 PUSH 0 / 0x4b8b16, 0x4b7c93 / 0x4b7c9a',
+     raw(0x4b825f, 11) == bytes.fromhex('33db538bcdff92ac000000') and raw(0x4b8b03, 2) == bytes.fromhex('6a00')
+     and raw(0x4b8b16, 6) == bytes.fromhex('ff92ac000000') and raw(0x4b7c93, 2) == bytes.fromhex('6a00')
+     and raw(0x4b7c9a, 6) == bytes.fromhex('ff90ac000000'))
+# Bit 18's writer: the debug visibility menu.
+fact('0x576050 OR EAX,0x40000; 0x576057 AND EAX,0xfffbffff; 0x57605c store [ECX+0x18c]',
+     raw(0x576050, 5) == bytes.fromhex('0d00000400') and raw(0x576057, 5) == bytes.fromhex('25fffffbff')
+     and raw(0x57605c, 6) == bytes.fromhex('89818c010000'))
+fact('FUN_00576010 is reached only through the menu vtable 0x63a880',
+     p.u32(0x63a880) == 0x576010)
+fact('0x575c98 fills the table 0x71b708 (menu page builder)', raw(0x575c98, 6) == bytes.fromhex('89b308b77100'))
+# The spawn's count test (+0x10 != +0x20): once per reset.
+fact('0x4b8906 MOV EAX,[ESI+0x10]; CMP EAX,[ESI+0x20] (spawn count)',
+     raw(0x4b8906, 8) == bytes.fromhex('8b46108b4e203bc1'))
+
 bad = [f for f in facts if not f[1]]
 for name, ok, got in facts:
     print(('ok   ' if ok else 'FAIL ') + name + (f'  {got}' if got != '' and not ok else ''))

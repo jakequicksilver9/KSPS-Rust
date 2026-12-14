@@ -27,6 +27,9 @@ the code at the address given), or *inference*.
   `(-rate, 0, -c) * dt` (`FUN_004b99d0`, `0x4b9a1d`): rate `0x948cc8` and the
   across-wave speed `c` `0x948cac`, about (5.5, 0, 5.0) per second on
   Sebastian. The wave grid is the fixed frame; the world scrolls through it.
+  Live on row 9 the pier spawns once per load and is despawned by the next
+  break change (the next respawn), so it drifts for only about 4 s
+  (LEVEL_BRANCHES.md 6.6).
   An object appears at its scripted position when the **session clock**
   `0x71c07c` passes its scripted time, and disappears when it has drifted
   `48.75` past the grid's far z edge. **read**
@@ -124,9 +127,19 @@ region's word 8). `mgr+0x2a8` is the last trigger hit.
 
 `vtbl+0xa8` of the scene object (`0x41b020`) returns bit 9 of `obj+0x70`;
 `vtbl+0xac(on)` (`0x425360`) sets or clears it. The spawn parser creates every
-entity **inactive** (`0x4b8264`, `vtbl+0xac(0)`), the spawn activates it
-(`0x4b89e3`, `vtbl+0xac(1)`), the despawn clears it again (`0x4b8b16`). So
-bit 9 means "spawned and in the scene". **read**
+entity **inactive** (`0x4b8264`, `vtbl+0xac(0)`), the spawn asks to activate
+it (`0x4b89e3`, `vtbl+0xac(1)`), the despawn clears it again (`0x4b8b16`).
+**read**
+
+The setter sets the bit **only when bit 18 of `obj+0x18c` is clear**
+(`0x42537a..0x425386`); clearing ignores bit 18. So bit 9 means "spawned
+and not kept off". The one writer of bit 18 as a bit is the debug
+object-visibility menu (`FUN_00576010`, `0x576050`/`0x576057`); other
+whole-word writers of `obj+0x18c` exist (LEVEL_BRANCHES.md 6.0). **read**.
+Live on row 9 bit 18 is 0 on every pier piece and the menu's table is
+never filled, so the spawn activates them; they are active from their one
+spawn per load to the next break change, about 4 s (LEVEL_BRANCHES.md
+6.6). **measured**
 
 ## 3. Per frame: spawn, drift, fade, reset
 
@@ -304,6 +317,11 @@ recorded.
    its loops over both collide meshes, and `FUN_00552510`), so whatever
    replaces it (board sphere against the collide mesh's triangles or box)
    is **FITTED** and must carry `// FITTED:` with the margin used.
+4a. Every test (this one, and the pier tests of LEVEL_BRANCHES.md 6) keeps
+   only **active** entries (2.3): active is set at the spawn unless bit 18
+   of `obj+0x18c` is set (never in play, LEVEL_BRANCHES.md 6.6), and
+   cleared by the parser and the despawn. The break change's despawn runs
+   on the frame the session changes wave slot (`Play::change_break`).
 5. On a hit: the direction code, `momentum *= -1`, then code `0xc` through the
    existing wipe-out entry; a trigger sets `+0x19` and no crash.
 6. Surfing entities (Trestles' windsurfers) are triggers; their motion is a
@@ -439,8 +457,15 @@ sweep past; (c) replay `plan7_slide_seb_0xf` trials S1 `d6_noJ_Up` and S2
   pieces' bit 9 is clear because they had not spawned: entities are created
   inactive (`0x4b8264`, `vtbl+0xac(0)`) and activated only at spawn
   (`0x4b89e3`), which waits for the session clock to pass the scripted time
-  (`0x4ab659`). After that the pieces collide and drift through the grid
-  (`0x4b9a1d`). The "0 airborne `0xc`" count still holds (section 5).
+  (`0x4ab659`). The "0 airborne `0xc`" count still holds (section 5).
+  *Correction (plan 11 B6)*: this erratum went on "after that the pieces
+  collide and drift through the grid (`0x4b9a1d`)". Live that holds only
+  for a short window: the pier spawns once per load (the spawn count
+  `+0x10` is zeroed only by a reset), and the next break change, the next
+  respawn in free surf, despawns it without zeroing the count. So the
+  pieces are active and drifting for about 4 s per load and inactive after
+  (LEVEL_BRANCHES.md 6.6). The activation also needs bit 18 of `obj+0x18c`
+  clear (2.3); it is clear live.
 - **AIRFIX.md (c), "`FUN_004aa5f0` sets `+0x16`".** Also `FUN_004ab480`
   (`0x4ab480`), and the manager update clears it on a despawn (`0x4ab700`).
 - **LEFTOVER.md 13, "Inference, not checked against the objects".** The
@@ -453,3 +478,6 @@ sweep past; (c) replay `plan7_slide_seb_0xf` trials S1 `d6_noJ_Up` and S2
   whole grid once per spawn (about 20 s to cross at 5.5/s), so any ride long
   enough after the session clock passes its time meets it (*inference*
   from the drift rate and the grid's x span; not run in play).
+  *Withdrawn (plan 11 B6)*: the pier sweeps the grid only in its one
+  window per load (about 4 s live, until the next break change), so the
+  comment's "rarely" stands on Sebastian.

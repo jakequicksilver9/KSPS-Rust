@@ -287,7 +287,11 @@ const BACKWARD_TURN: f32 = 0.65;
 // value is in neither the executable nor the update's code). Measured: the
 // `node` region against `node2` on every riding record of
 // `query_sebastian_1`, 6038 of 6056; the other 18 read 0.6152, which
-// suggests an animation-driven pose.
+// suggests an animation-driven pose. Refit (plan 11 B6) on the live pier
+// logs `captures/compare/live/b4-pier/{a1,p1,f1}.csv` against their
+// recordings: the model's world translation `*(P+0xe1c)+0x4c -> +0x30` sits
+// -0.61921 (mean) along the `P+8` node's row 1, every not-wiped record
+// within 0.0007 (the CSV's 3 decimals); `tools/compare/checks/pier/node_fit.py`.
 pub(super) const RIDER_NODE_UP: f32 = 0.61922;
 /// The board node's offset in the body frame, from the binary: `(0, 0.1, 0)`
 /// built on the stack at `0x4b24ca..0x4b24e0` and `(0, 0, 0.2)` in the
@@ -403,9 +407,24 @@ pub fn rider_node_deviation(r: &RiderState) -> f32 {
     let (sn, cs) = (crate::math::sinf(l), crate::math::cosf(l));
     let up = add(mul(rows[0], sn), mul(rows[1], cs));
     let t = body_node_t(rv(bd, b::POSITION), &rows);
-    let n = add(t, mul(up, RIDER_NODE_UP));
+    let n = rider_node_t(t, up);
     let d = sub(r.pos, n);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// The rider node (`P+8`, the recorded `node`) from the board node's
+/// translation `t` and the up row: [`RIDER_NODE_UP`] along it (FITTED).
+pub(super) fn rider_node_t(t: V, up: V) -> V {
+    add(t, mul(up, RIDER_NODE_UP))
+}
+
+/// The inverse of [`rider_node_t`]: the model's world translation
+/// (`*(P+0xe1c)+0x4c -> +0x30`, the recorded `node2`) from the rider node
+/// `pos` and its rows `rot` (row 1 is the board node's up row). Exact on
+/// the recordings' airborne records; the query of `0x4b2d95..0x4b2dd9`
+/// reads this point (LEVEL_BRANCHES.md 6.1, 6.5).
+pub(super) fn model_t(pos: V, rot: &[V; 3]) -> V {
+    sub(pos, mul(rot[1], RIDER_NODE_UP))
 }
 
 /// The board node's translation from the body ([`Sim::node_from_body`]):
@@ -2415,7 +2434,7 @@ impl Sim<'_> {
                 self.node_t = self.pos();
             }
             let br = self.node_rows;
-            let t = add(self.node_t, mul(br[1], RIDER_NODE_UP));
+            let t = rider_node_t(self.node_t, br[1]);
             (t, [mul(br[2], -1.0), br[1], br[0]])
         };
         RiderState {

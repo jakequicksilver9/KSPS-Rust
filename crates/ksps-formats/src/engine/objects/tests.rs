@@ -274,7 +274,7 @@ fn list_lifecycle() {
 
 /// A pier test list: a piece named like a pier piece spanning x -1..1,
 /// y -2..4, z -5..5 at `at`, a pier entity without the trailing `_`, and
-/// another object, all spawned; the board a 1-unit sphere.
+/// another object, all spawned and active; the board a 1-unit sphere.
 fn pier_level(at: V) -> Level {
     let verts = vec![[-1.0, -2.0, -5.0], [1.0, 4.0, 5.0], [1.0, -2.0, -5.0], [-1.0, 4.0, 5.0]];
     let shape = |verts: Vec<V>| Shape { tris: Vec::new(), verts, centre: [0.0, 1.0, 0.0], radius: 6.0 };
@@ -283,6 +283,7 @@ fn pier_level(at: V) -> Level {
         let mut e = Entry::new(at, 0.0, Some(shape(verts.clone())));
         e.name = name.to_string();
         e.spawned = true;
+        e.active = true;
         e.live = true;
         entries.push(e);
     }
@@ -355,9 +356,61 @@ fn pier_frame_gates() {
     assert!(play.pier_frame(Some(PIER_LEVEL), &mut pl, outside).is_empty());
 }
 
+/// LEVEL_BRANCHES.md 6.0: the active bit. The parser leaves an entry
+/// inactive; the spawn activates it (`0x425360(1)`) unless bit 18 keeps it
+/// off; the despawn (fade), the reset and the break change clear it. The
+/// three tests (over, under, the crash test) skip an inactive entry even
+/// when it is spawned.
+#[test]
+fn active_gate() {
+    let mut lv = Level {
+        entries: vec![Entry::new([0.0; 3], 1.0, None)],
+        board: None,
+        current_break: 0,
+    };
+    assert!(!lv.entries[0].active, "the parser's vtbl+0xac(0)");
+    lv.reset();
+    lv.update(2.0, 0.0, 0.0, 0.0, 0.0, 10.0);
+    assert!(lv.entries[0].spawned && lv.entries[0].active, "the spawn activates");
+    lv.reset();
+    assert!(!lv.entries[0].spawned && !lv.entries[0].active, "the reset despawns");
+    lv.entries[0].kept_off = true;
+    lv.update(2.0, 0.0, 0.0, 0.0, 0.0, 10.0);
+    assert!(lv.entries[0].spawned && !lv.entries[0].active, "bit 18 refuses the activation");
+    lv.entries[0].kept_off = false;
+    lv.entries[0].set_active(true);
+    assert!(lv.entries[0].active);
+    lv.entries[0].kept_off = true;
+    lv.entries[0].set_active(false);
+    assert!(!lv.entries[0].active, "clearing ignores bit 18");
+    lv.entries[0].set_active(true);
+    lv.entries[0].at[2] = 10.0 + 48.8;
+    lv.update(3.0, 0.0, 0.0, 0.0, 0.0, 10.0);
+    assert!(!lv.entries[0].spawned && !lv.entries[0].active, "the fade's despawn");
+    lv.reset();
+    lv.entries[0].kept_off = false;
+    lv.update(2.0, 0.0, 0.0, 0.0, 0.0, 10.0);
+    lv.entries[0].break_index = 1;
+    lv.change_break(2);
+    assert!(!lv.entries[0].active, "the break change's despawn");
+
+    // The tests: spawned but inactive answers nothing.
+    let mut lv = pier_level([0.0; 3]);
+    for e in &mut lv.entries {
+        e.active = false;
+    }
+    assert_eq!(lv.over([1.0, 4.0, 5.0], OVER_RADIUS), None);
+    assert!(lv.under([0.0, -3.0, 0.0], 1.0).is_empty());
+    lv.entries[0].shape = Some(Shape::boxed([-1.0, -2.0, -5.0], [1.0, 4.0, 5.0]));
+    assert!(lv.test([0.0, 0.0, 0.0], &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]).is_none());
+    lv.entries[0].active = true;
+    assert!(lv.test([0.0, 0.0, 0.0], &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]).is_some());
+}
+
 /// The beach's own list from its scripts: the eleven pier pieces of the
 /// recorded beach, each with a collide mesh, pushed front; none spawned
-/// before the clock passes 25 s, all after, then drifting with the wave.
+/// before the clock passes 25 s, all after (and active: bit 18 is clear,
+/// LEVEL_BRANCHES.md 6.5), then drifting with the wave.
 #[test]
 fn session_spawns_the_scripted_pier() {
     let Some(game) = install() else {
@@ -373,6 +426,7 @@ fn session_spawns_the_scripted_pier() {
     assert!(lv.board.is_some(), "the board's collide mesh");
     assert!(lv.entries.iter().all(|e| e.shape.is_some() && e.time == 25.0));
     assert_eq!(lv.entries[0].position, [-50.0, 0.0, -250.0], "push front");
+    assert!(lv.entries.iter().all(|e| !e.kept_off && !e.active), "the parser leaves them inactive");
     let none = Inputs {
         stick_x: 0.0,
         stick_y: 0.0,
@@ -389,6 +443,7 @@ fn session_spawns_the_scripted_pier() {
     assert!(clock > 25.0, "clock {clock}");
     let a = s.objects_mut().level().unwrap().clone();
     assert_eq!(a.spawned(), 11);
+    assert_eq!(a.active(), 11, "the spawn activates");
     s.tick(none.clone());
     let (rate, c) = (s.timeline().rate, s.timeline().c);
     let b = s.objects_mut().level().unwrap().clone();
