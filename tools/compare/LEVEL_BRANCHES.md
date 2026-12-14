@@ -282,13 +282,18 @@ usually by the +10 at a wipe-out), are active until the next break change
   about 30 sites (`0x40962f`..`0x4255b2`), and the mask setters
   `vtbl+0x58` OR in or clear a caller's mask (`0x41ae30` on the scene
   object vtable `0x62e6c8`; `0x570c30` on vtable `0x63a4c8`, which also
-  passes the mask to each child at `+0x1f0..+0x1f4`); their callers pass
-  masks in registers, not audited. `FUN_004206b0` (callers `0x41eb66`,
+  passes the mask to each child at `+0x1f0..+0x1f4`). `0x41ae30` reads its
+  mask from the stack (`[esp+4]`, `0x41ae38`); the callers push register
+  values there, not immediates, so which masks reach it is not audited and
+  no caller has been shown to pass `0x40000`. `FUN_004206b0` (callers `0x41eb66`,
   `0x56eaf9`) copies `+0x18c` from a source object except the bits
   `0xc0f00` (`and edx,0xfff3f0ff` `0x4206e2`, `or eax,0xc0f00` `0x4206f8`),
   so it keeps its own bit 18; but it copies bits `0x20080300` of `+0x70`
   (`0x4206bb`), bit 9 included, from the source, a way to the active bit
-  that skips the setter's bit-18 test. **read**. **Measured** (6.6): on the
+  that skips the setter's bit-18 test. Its tail: if bit 20 of the new
+  `+0x18c` is set it tail-calls `vtbl+0x9c(1)` (`shr eax,0x14` / `test al,1`
+  `0x420706..0x42070b`, `jmp [eax+0x9c]` with 1 stored as the argument
+  `0x42070d..0x420717`). **read**. **Measured** (6.6): on the
   pier pieces bit 18 is 0 before, during and after the spawn (the word
   reads `0x400` or 0), and the menu's table is never filled; the port
   keeps bit 18 clear.

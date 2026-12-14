@@ -135,8 +135,9 @@ The setter sets the bit **only when bit 18 of `obj+0x18c` is clear**
 (`0x42537a..0x425386`); clearing ignores bit 18. So bit 9 means "spawned
 and not kept off". Bit 18 is set as a named bit by the debug
 object-visibility menu (`FUN_00576010`, `0x576050`/`0x576057`), but it is
-not debug-only: whole-word writers of `obj+0x18c` and the `vtbl+0x58` mask
-setters (`0x41ae30`, `0x570c30`) can also write it (LEVEL_BRANCHES.md 6.0).
+not shown to be debug-only: whole-word writers of `obj+0x18c` and the
+`vtbl+0x58` mask setters (`0x41ae30`, `0x570c30`) could also write it, though
+no caller has been shown to pass `0x40000` (LEVEL_BRANCHES.md 6.0).
 **read**.
 Live on row 9 bit 18 is 0 on every pier piece and the menu's table is
 never filled, so the spawn activates them; they are active from their one

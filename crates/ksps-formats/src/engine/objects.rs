@@ -36,7 +36,8 @@
 //!   object-visibility menu (`FUN_00576010`), and the mask setters
 //!   `vtbl+0x58` (`0x41ae30`; `0x570c30`, which also walks the children)
 //!   can set or clear it with their callers' masks (not audited), so it is
-//!   not debug-only (LEVEL_BRANCHES.md 6.0). Live it is 0 on every pier
+//!   not shown to be debug-only, though no caller has been shown to pass
+//!   `0x40000` (LEVEL_BRANCHES.md 6.0). Live it is 0 on every pier
 //!   piece (`captures/compare/b6-pier-bit18.md`); the port keeps it clear.
 //!   Live on row 9 the pier is active only from its one spawn per load
 //!   (the clock past 25 s, usually by the +10 at a wipe-out) to the next

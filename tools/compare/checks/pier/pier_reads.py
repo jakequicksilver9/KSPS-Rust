@@ -121,7 +121,7 @@ fact('setter(0): parser 0x4b8261 PUSH EBX(=0) / 0x4b8264, despawn 0x4b8b03 PUSH 
      raw(0x4b825f, 11) == bytes.fromhex('33db538bcdff92ac000000') and raw(0x4b8b03, 2) == bytes.fromhex('6a00')
      and raw(0x4b8b16, 6) == bytes.fromhex('ff92ac000000') and raw(0x4b7c93, 2) == bytes.fromhex('6a00')
      and raw(0x4b7c9a, 6) == bytes.fromhex('ff90ac000000'))
-# Bit 18's writers: the debug visibility menu, and (not debug-only) the
+# Bit 18's writers: the debug visibility menu, and (not shown to be debug-only) the
 # vtbl+0x58 mask setters; FUN_004206b0 keeps bits 0xc0f00 of +0x18c.
 fact('0x576050 OR EAX,0x40000; 0x576057 AND EAX,0xfffbffff; 0x57605c store [ECX+0x18c]',
      raw(0x576050, 5) == bytes.fromhex('0d00000400') and raw(0x576057, 5) == bytes.fromhex('25fffffbff')
