@@ -320,6 +320,14 @@ fn board_from_tables(inst: &dyn Install) -> Option<TextMesh> {
 /// scans stashes until one has them.
 pub(crate) fn board_files(inst: &dyn Install) -> Vec<(String, std::sync::Arc<[u8]>)> {
     let mut stashes: Vec<PathBuf> = st2_paths(inst).into_iter().map(PathBuf::from).collect();
+    // Sorted by (depth, path) with no own-stash-first key, unlike `load_in`,
+    // which visits the beach's own stash first and takes the board from it if
+    // the stash has it. This function has no beach, so it cannot know the own
+    // stash; it picks one stash for every beach. That matches native only if
+    // the board mesh is the same in every stash that carries it (the
+    // inference at `BOARD_ENTITY`); `install_tests` compares `LevelData`,
+    // board included, between the full install and the pack subset on four
+    // beaches, which would fail if the stashes disagreed.
     stashes.sort_by_key(|p| (p.components().count(), p.clone()));
     for path in &stashes {
         let Some(bytes) = inst.read(&path.to_string_lossy()) else {
