@@ -272,6 +272,89 @@ fn list_lifecycle() {
     assert!(lv.entries[0].live);
 }
 
+/// A pier test list: a piece named like a pier piece spanning x -1..1,
+/// y -2..4, z -5..5 at `at`, a pier entity without the trailing `_`, and
+/// another object, all spawned; the board a 1-unit sphere.
+fn pier_level(at: V) -> Level {
+    let verts = vec![[-1.0, -2.0, -5.0], [1.0, 4.0, 5.0], [1.0, -2.0, -5.0], [-1.0, 4.0, 5.0]];
+    let shape = |verts: Vec<V>| Shape { tris: Vec::new(), verts, centre: [0.0, 1.0, 0.0], radius: 6.0 };
+    let mut entries = Vec::new();
+    for name in ["sebastian_pier_middle", "sebastian_pier", "rock"] {
+        let mut e = Entry::new(at, 0.0, Some(shape(verts.clone())));
+        e.name = name.to_string();
+        e.spawned = true;
+        e.live = true;
+        entries.push(e);
+    }
+    Level {
+        entries,
+        board: Some(Shape { tris: Vec::new(), verts: Vec::new(), centre: [0.0; 3], radius: 1.0 }),
+        current_break: 0,
+    }
+}
+
+/// LEVEL_BRANCHES.md 6: the box quirk, the two box tests' bounds, the
+/// names each answers, and the manager check's gates on level, airborne
+/// and wiped.
+#[test]
+fn pier_frame_gates() {
+    use crate::engine::limits::q;
+    // The maxima start at FLT_MIN: a piece wholly at negative x reads as
+    // reaching 0 in x.
+    let lv = pier_level([-10.0, 0.0, 20.0]);
+    let (lo, hi) = pier_box(lv.entries[0].shape.as_ref().unwrap(), lv.entries[0].at);
+    assert_eq!((lo[0], hi[0]), (-11.0, f32::MIN_POSITIVE));
+    assert_eq!((lo[2], hi[2]), (15.0, 25.0));
+
+    let mut lv = pier_level([0.0; 3]);
+    // Over: inclusive at the top and the sides; the piece answers first.
+    assert_eq!(lv.over([1.0, 4.0, 5.0], OVER_RADIUS), Some(0));
+    assert_eq!(lv.over([0.0, 3.9, 0.0], OVER_RADIUS), Some(2), "below the top: the other object");
+    lv.entries[2].live = false;
+    assert_eq!(lv.over([0.0, 3.9, 0.0], OVER_RADIUS), None, "the bare pier name never answers");
+    lv.entries[2].live = true;
+    // Under: strict at the sides, below the top, no bottom.
+    assert_eq!(lv.under([0.0, -3.0, 0.0], 1.0), vec![0]);
+    assert!(lv.under([1.0, 0.0, 0.0], 1.0).is_empty());
+    assert!(lv.under([0.0, 4.0, 0.0], 1.0).is_empty());
+
+    let id = |pl: &[u8], at: usize| u32::from_le_bytes(pl[at..at + 4].try_into().unwrap());
+    let set = |pl: &mut [u8], at: usize, v: u32| pl[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let mut play = Play::with_level(Some(pier_level([0.0; 3])), 0.0);
+    let mut pl = vec![0u8; 0x2000];
+    let inside = [0.0, 0.0, 0.0];
+    let outside = [0.0, 0.0, 30.0];
+    // Another level: nothing.
+    set(&mut pl, q::LIST_A, 1);
+    set(&mut pl, q::LIST_A + q::LIST_COUNT, 1);
+    assert!(play.pier_frame(Some(0), &mut pl, inside).is_empty());
+    assert_eq!(id(&pl, q::LIST_B + q::LIST_COUNT), 0);
+    // Airborne: list A is kept and scores nothing; the board under the
+    // piece enters list B.
+    pl[0x454] = 1;
+    assert!(play.pier_frame(Some(PIER_LEVEL), &mut pl, inside).is_empty());
+    assert_eq!((id(&pl, q::LIST_B), id(&pl, q::LIST_B + q::LIST_COUNT)), (1, 1));
+    // Grounded: each named id of list A scores, every frame (the caller's
+    // tail-chain test stops the repeats); list A is not cleared here.
+    pl[0x454] = 0;
+    assert_eq!(play.pier_frame(Some(PIER_LEVEL), &mut pl, inside), vec![EVENT_OVER]);
+    assert_eq!(id(&pl, q::LIST_A + q::LIST_COUNT), 1);
+    set(&mut pl, q::LIST_A, 3);
+    assert!(play.pier_frame(Some(PIER_LEVEL), &mut pl, inside).is_empty(), "an unnamed id");
+    set(&mut pl, q::LIST_A + q::LIST_COUNT, 0);
+    // Leaving the pieces: list B empties and scores once.
+    assert_eq!(play.pier_frame(Some(PIER_LEVEL), &mut pl, outside), vec![EVENT_UNDER]);
+    assert_eq!(id(&pl, q::LIST_B + q::LIST_COUNT), 0);
+    assert!(play.pier_frame(Some(PIER_LEVEL), &mut pl, outside).is_empty());
+    // Wiped: list B is emptied without a score.
+    assert!(play.pier_frame(Some(PIER_LEVEL), &mut pl, inside).is_empty());
+    pl[0xd74] = 1;
+    assert!(play.pier_frame(Some(PIER_LEVEL), &mut pl, inside).is_empty());
+    assert_eq!(id(&pl, q::LIST_B + q::LIST_COUNT), 0);
+    pl[0xd74] = 0;
+    assert!(play.pier_frame(Some(PIER_LEVEL), &mut pl, outside).is_empty());
+}
+
 /// The beach's own list from its scripts: the eleven pier pieces of the
 /// recorded beach, each with a collide mesh, pushed front; none spawned
 /// before the clock passes 25 s, all after, then drifting with the wave.

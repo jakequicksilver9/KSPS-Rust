@@ -408,6 +408,25 @@ pub fn rider_node_deviation(r: &RiderState) -> f32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
+/// The board node's translation a frame starts from, as [`Sim::new`] and
+/// [`ride_step_timers`] set `node_t` (the previous frame's mirror; the body
+/// position in the flight and the grounded jump). For the manager update
+/// (objects.rs, `FUN_004abc10`). `None` when the regions are short.
+pub(super) fn board_node_t(r: &RiderState) -> Option<V> {
+    let (bd, pl) = (&r.raw_body, &r.raw_player);
+    if bd.len() < b::ORIENTATION + 48 || pl.len() < p::WIPED + 1 {
+        return None;
+    }
+    let pos = rv(bd, b::POSITION);
+    let steer = ru(pl, p::STEER_MODE);
+    if steer == 8 || (steer == 2 && rb(pl, p::AIRBORNE) == 0) {
+        return Some(pos);
+    }
+    let o = b::ORIENTATION;
+    let rows = [rv(bd, o), rv(bd, o + 16), rv(bd, o + 32)];
+    Some(add(add(pos, mul(rows[1], NODE_UP)), mul(rows[2], NODE_FORWARD)))
+}
+
 pub(super) fn rf(b: &[u8], o: usize) -> f32 {
     b.get(o..o + 4)
         .map_or(0.0, |s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
@@ -1602,6 +1621,10 @@ impl Sim<'_> {
                 }
             }
         }
+
+        // `0x4b2d95..0x4b2dd9`: the object the airborne rider is over, into
+        // list A (limits.rs, LEVEL_BRANCHES.md 6.1).
+        self.prop_over();
 
         // Lift and landing.
         let n = rv(&self.pl, p::NORMAL);

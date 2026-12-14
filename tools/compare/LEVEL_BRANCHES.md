@@ -24,6 +24,7 @@ Plan 11 task 25 (B2-audit). Static reading of `kspsOLD.exe`; no live session.
   that has a stash, so it also offers these three.
 - **The unported branches, by player impact:**
   1. Row 9: the pier-piece score events `0xab` and `0xaa` (`0x4abc48`).
+     Ported (section 6).
   2. Row 6: the duck-dive camera branch (`0x4e1902`).
   3. Row 22: the wake's material blend (`0x5ae2c2`).
   4. Row 0: a sky node's colour animation (`0x5b2d2a`).
@@ -92,7 +93,7 @@ takes them. The row-13 test lives in mode 8 (states `0x5a..0x5d`), which only
 | `0x51419d` | `FUN_00514160` | `== 0x18`, or the split-screen byte `[0x71bea8]+0x5c` | 24 | field of view 0.62 (`0x3f1eb852`), else 0.8 (`0x3f4ccccd`) | **ported** for every row on the map: `ksps-viewer/src/main.rs:1379` (0.8) |
 | `0x4e1723` (test at `0x4e1902`) | `FUN_004e1620` (export hole) | `!= 6` | 6 | lets the BEACH_CAM duck-dive branch run (states `0x47`/`0x48` with `P+0x1848 > 0.75`; CAMERA.md 11) | **not ported**: `ksps-viewer/src/engine_mode.rs:646` says the test is not applied, so the viewer takes the branch on row 6 too |
 | `0x4e5c7d` | function near `0x4e5c10` (export hole) | `== 6` | 6 | in the duck-dive states, clears that camera's duck flag `[esp+0x22]` | **not ported**; *inference*: it is one of the toggle cameras (`+0x1a20..+0x1a48`, CAMERA.md 1), none of which is ported |
-| `0x4abc42` (test at `0x4abc48`) | `FUN_004abc10` | `== 9` | 9 | per frame: a sphere-and-box test of the board against the pier pieces awards score event `0xab`; the second list `P+0x19e0..0x19ec` awards `0xaa` (OBJECTS.md 8, LANDING.md 6, SCORE.md 260) | **not ported**: `engine/points.rs:225` has the values (1000), and `engine/limits.rs:1042` zeroes the hit lists, but nothing fills them or raises `0xab`/`0xaa` |
+| `0x4abc42` (test at `0x4abc48`) | `FUN_004abc10` | `== 9` | 9 | per frame: a sphere-and-box test of the board against the pier pieces awards score event `0xab`; the second list `P+0x19e0..0x19ec` awards `0xaa` (OBJECTS.md 8, LANDING.md 6, SCORE.md 260) | **ported** (section 6): `Sim::prop_over` fills list A, and `Play::pier_frame` fills list B and raises `0xab`/`0xaa` |
 | `0x5ae2ba` (test at `0x5ae2c2`) | `FUN_005ae1f0` | `!= 0x16` | 22 | the wake's material field `+0x38` (the struct at `esp+0xd4`, passed to `FUN_005c68f0`) is 2 on row 22, else 3. *Inference*: the blend mode (VISUALS.md 3) | **not ported**: `ksps-viewer/src/look/spray.rs:213` draws the wake additive on every row |
 | `0x5b2d2a` | `FUN_005b2790` | `== EBP` (`EBP` = 0 from `0x5b2801`) | 0 | finds the scene node named at `0x684a0c` and animates its colour `+0x1cc` from the timers `0x683fd0` / `0x950ec4` (`0x5b2d36..0x5b2f4d`) | **not ported**: nothing in `crates/` reads `0x683fd0` or `0x950ec4` |
 | `0x4ba5f1`, `0x4ba6fc` | `FUN_004ba520` | switch `0..0xd` (`0x4bb290`, `0x4bb2c8`) | 0-13 | picks the model variant of the two background-surfer entities: rows 3, 4, 8-12 use base 0, rows 0-2, 5-7, 13 use base 1, plus a random pick. Rows above 13 skip the choice | **not ported**: no background-surfer entity in the port |
@@ -173,8 +174,8 @@ Columns read through the level word that no port file reads:
 ### 3.2 Unported branches ranked by player impact (map rows only)
 
 1. **Row 9, pier score events `0xab` and `0xaa`** (`0x4abc48`; 1000 points each
-   in the table `0x633300`). Row 9 is the plan's default beach. Riding near the pier never
-   scores in the port. Port task: fill the hit lists as `FUN_004cc580` does
+   in the table `0x633300`). Row 9 is the plan's default beach. **Ported**; section 6
+   has the account. The original port task was: fill the hit lists as `FUN_004cc580` does
    (called from the board update at `0x4b2dd9`), then run `FUN_004abc10`'s
    test from the objects update when the level is 9.
 2. **Row 6, BEACH_CAM duck-dive branch** (`0x4e1902`). On row 6 the game skips
@@ -238,6 +239,159 @@ The row-6 HUD reads show a heat score as the mean of two values (`× 0.5`,
   `FUN_0050dd20` matches the row by name against column 1 (`0x6e9860`,
   25 rows to `0x6ecc54`).
 
+## 6. Row 9: the pier score events (ported)
+
+Two hit lists in the player, three object pointers and a count each:
+list A `P+0x19d0..0x19d8` (count `0x19dc`) and list B `P+0x19e0..0x19e8`
+(count `0x19ec`). The board update fills list A on every row. The manager
+check reads both lists and raises the events on row 9 only. Event table
+`0x633300`: `0xab` and `0xaa` are 1000 points each. Every address below is
+checked by `tools/compare/checks/pier/pier_reads.py`.
+
+### 6.1 The board update: what the rider is over (list A)
+
+`0x4b2d95..0x4b2dd9`, in the board update (`M = P+0x36c`), on every row:
+
+1. Skip when wiped (byte `M+0xa08` = `P+0xd74`) or grounded (byte
+   `M+0xe8` = `P+0x454`).
+2. The point is the world translation (`node+0x4c` then `+0x30`) of the
+   model `[M+0x9bc]` = `P+0xd28`. The radius is 1.0 (`PUSH` at `0x4b2daf`).
+   The query is `FUN_004ac180(x, y, z, r)` on the object manager
+   `*0x6e8d60`.
+3. `FUN_004ac180` walks the entries in list order. It keeps entries that are
+   live (`+0x16`), collidable (`+0x18`) and active (scene bit 9). It tests the
+   point against the object's circle in x and z:
+   `(pz-oz)² + (px-ox)² <= (r_o + r)²`, where `o` is the object's translation
+   and `r_o` is `vtbl+0x68`. Each entry that passes is then judged by name
+   (`obj+0x7c`):
+   - no `"sebastian_pier"` (`0x670744`) in the name: returned at once;
+   - `"sebastian_pier"` but no `"sebastian_pier_"` (`0x670734`): never
+     returned;
+   - a pier piece: returned when the point is over its box. The test is
+     `maxY <= py` and `minX <= px <= maxX` and `minZ <= pz <= maxZ`, all
+     inclusive.
+4. `FUN_004cc580(P, obj)`. If the object is not list A's last pointer (or
+   the list is empty), it finds the object's entry (`FUN_004ab770`) and
+   calls `entry vtbl+0x1c` (`0x4b74e0`: sets `+0x19`, was-hit). Then, if the
+   count is below 3 (`0x4cc5df`), it appends the object unless it is
+   already listed. If the name holds `"sebastian_pier"`, it starts sound
+   `0x34` (`FUN_0058b230(0x34, obj, 0)`).
+
+So list A records the objects the airborne rider passed over, up to three.
+It is emptied only by the existing zeroing sites (`limits.rs` `P19D0`): the
+crash, `FUN_004b14e0`, and the trick request.
+
+**Names.** The spawn parser stores the spawn line's entity name at
+`obj+0x7c` (`0x4b827c`) and lower-cases it in place (`0x4b8291` calls
+`0x59f100`). The test `FUN_0059efd0` is a case-sensitive find; `-1`
+(`0x682608`) means not found.
+
+**The box.** It is built from the collide object's (`obj+0x13c`,
+`vtbl+0xd8`) records: 0x24 bytes each, positions at `+0x10`, plus the
+object's translation. The minima start at `FLT_MAX`. The maxima start at
+`FLT_MIN` (`0x00800000`, at `0x4ac355` and `0x4abf54`), not at `-FLT_MAX`.
+A piece wholly at negative x (or z) therefore gets a box whose maximum on
+that axis is about 0.
+
+**The radius** `vtbl+0x68` is `0x41aee0`, `FLD [ECX+0x88]`. `obj+0x88` is
+set at `0x41cffc` from the drawn mesh (`obj+0x11c`) `vtbl+0x20`, which is
+mesh `+0x90`. `0x5506c0` computes that value as the distance from the
+drawn mesh's box centre to its farthest vertex.
+
+### 6.2 The manager check: the events
+
+`FUN_004abc10(P)` runs at the start of the object manager's update
+(`0x4ab6b0`), before the list's spawn, drift and fade loop. It returns
+unless the level word `[*0x71bff4+0x268]` is 9 (`0x4abc48`). The score
+object is `S = P+0x1008`.
+
+1. **Over (`0xab`).** When grounded (byte `P+0x454` = 0): for each list-A
+   object whose name holds `"sebastian_pier"`,
+   `if !FUN_004f4550(0xab) FUN_004f4300(0xab)` (`0x4abcbc..0x4abcd7`).
+   List A is not cleared here. The add repeats every grounded frame, and the
+   tail-chain test stops the repeats.
+2. **Under: the board against the pieces.** It takes the `"BOARD"` node of
+   the model `*(P+0xe1c)` (`FUN_0056f750`): its world translation `b` and
+   its radius `r_b` (`vtbl+0x68`). It then tests each live, collidable,
+   active entry whose name holds `"sebastian_pier_"`:
+   - a 3D sphere test, `|b - o|² <= (r_o + r_b)²`;
+   - the same box (`0x4abf4e..`), with strict bounds: `by < maxY` and
+     `minX < bx < maxX` and `minZ < bz < maxZ`. There is no test against
+     `minY`.
+
+   A pass appends the object to list B (`FUN_004cc680`: max 3, no repeat)
+   and sets this frame's hit flag.
+3. **Leaving.** If wiped (byte `P+0xd74`), list B := 0. Otherwise, if no
+   piece was met this frame and list B's count is above 0: list B := 0, and
+   `0xaa` is added with the same tail-chain test (`0x4ac139..0x4ac168`).
+
+`FUN_004f4550(id)` asks whether the tail chain holds an event entry (kind 1)
+with that id: `[S+0x1c0]` is the chain list; its `+4` is the last chain,
+whose `+8` is passed to `FUN_004f57c0`. `FUN_004f4300` is the ordinary event
+add (SCORE.md).
+
+What this means for play on row 9:
+- `0xab`: land after flying over a pier piece's deck. It is scored once per
+  chain.
+- `0xaa`: ride with the board under a pier piece's deck, then come out the
+  other side without wiping out.
+
+The goal text "JUMP THE PIER" belongs to `0xab`.
+
+### 6.3 The port
+
+| game | port | label |
+| --- | --- | --- |
+| `0x4b2d95..0x4b2dd9`, `FUN_004cc580` | `Sim::prop_over` (`engine/limits.rs`), called by `board_update` (`engine/ride.rs`) before lift and landing | rule exact |
+| `FUN_004ac180` | `Level::over` (`engine/objects.rs`) | rule exact |
+| `FUN_004abc10` | `Play::pier_frame` (`engine/objects.rs`) and `points::pier_frame` (`engine/points.rs`), called first in `Session::tick` | rule exact |
+| the box | `objects::pier_box`, over `Shape::verts` | *inference*: the records are the collide mesh's vertices. The loader `FUN_00552b10` writes the same record into both vectors |
+| `r_o` (`vtbl+0x68`) | `Shape::radius`, the collide mesh's centred bound | FITTED: the game reads the drawn mesh, which the port does not load |
+| the model's node (6.1) | record N's rider node (`Sim::now_node`) | *inference*: that node is the model's world translation |
+| the `"BOARD"` node and `r_b` (6.2) | the board node the frame starts from (`ride::board_node_t`), and the radius of the level's board shape | *inference* (node), FITTED (radius) |
+| list entries (pointers) | entry index + 1 | representation |
+| sound `0x34` | note `unmodelled:pier sound 0x34` | not modelled |
+| `+0x19` was-hit | `Entry::was_hit` | rule exact |
+
+**Order (inference).** The port runs the manager check at the start of
+`Session::tick`, before the objects' frame and the rider's step, on the
+rider state the previous step left. `0xab` is therefore added on the tick
+after the touchdown, and `0xaa` on the tick after the board leaves the box.
+The game calls `FUN_004abc10` at the start of the manager update. Whether
+the manager update runs before or after the player update is not settled.
+If it runs after, both events come one frame earlier.
+
+**The mesh test.** The port's object collision (`Level::test`, OBJECTS.md)
+uses the collide triangles as a FITTED stand-in for the game's test. A
+middle piece's collide mesh has posts every 2 units along z, so a board
+inside the box in the port nearly always touches a post and crashes. In the
+port, `0xaa` is therefore rarely reachable at a middle piece. The test
+`row_9_pier_scores` removes the piece's triangles to check the rule.
+Whether the game lets a rider pass under the pier is LIVE_REQUEST 6.4.
+
+**The record step** has no lent list, so `prop_over` does nothing there,
+and the pier check runs in play only.
+
+### 6.4 LIVE_REQUEST
+
+Row 9, free surf, after the clock passes 25 s (the pieces spawn then).
+Two trials:
+- jump over the pier and land past it;
+- ride under the pier and out the other side.
+
+Log every frame:
+- `P+0x19d0..0x19ec`;
+- bytes `P+0x454` and `P+0xd74`;
+- `P+8` and `P+0xe1c` (equal or not);
+- the world translations of `*(P+0xe1c)`'s node `+0x4c` and of its
+  `"BOARD"` node;
+- the score object's tail-chain event ids (or the running score).
+
+The trials answer:
+- (a) whether `0xaa` can be earned at a middle piece;
+- (b) the frame on which `0xab` lands relative to touchdown;
+- (c) whether the two nodes match the port's stand-ins.
+
 ## Appendix: every access
 
 Group key:
@@ -291,7 +445,7 @@ Group key:
 | `0x4949c2` | FUN_00494960 | CAR | career goal thresholds (mode 3) |
 | `0x497623` | FUN_004973a0 | UI | name col 3 |
 | `0x4ab4ce` | FUN_004ab480 | DAT | col 39 (session limit) when mode != 0; objects break gate |
-| `0x4abc42` | FUN_004abc10 | B | row 9: pier proximity test, event 0xab |
+| `0x4abc42` | FUN_004abc10 | B | row 9: pier tests, events 0xab and 0xaa (section 6) |
 | `0x4ac78e` | FUN_004ac4e0 | C7 | col 7 |
 | `0x4add2d` | FUN_004add10 | DAT | cols 10, 11, 12, 14, 15 to the handling globals |
 | `0x4ae178` | FUN_004ae080 | C7 | col 7: the camera axis hand (CAMERA.md) |
@@ -420,4 +574,8 @@ Group key:
 | career-event rows exclude 17, 20, 24 | none | none | `pe.py u32` on `0x668358 + 0xdc i`, i < 32 |
 | constants 2.0, 0.5, 1/3, 0.62, 0.8, -1 | none | none | `pe.py f32 0x669f90 0x62e3b4 0x62fc24 0x62e2a0`, and immediates in the code |
 
-No figure here is fitted or ORACLE-FED; no recording was used.
+| section 6: the 21 addresses, constants and strings of the pier check | none (static) | none | `tools/compare/checks/pier/pier_reads.py` |
+| section 6: 0xab once after a flight over a piece; 0xaa once on leaving list B; none on row 0 or while wiped | none (the port, seeded from a recorded record N for the flight) | none | `cargo test -p ksps-formats --test pier_scores`, `pier_frame_gates` |
+
+No figure here is fitted or ORACLE-FED. Sections 0-5 used no recording.
+Section 6's FITTED parts are the port's radii (6.3).

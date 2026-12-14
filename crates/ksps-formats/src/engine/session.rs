@@ -605,6 +605,11 @@ impl Session {
         self.timeline.tick(DT, Some(self.rider.body_pos[0]));
         self.timeline.write(&mut self.wave);
         self.notes.append(&mut self.timeline.notes);
+        // The manager update starts with the pier check (`FUN_004abc10`,
+        // level 9 only; LEVEL_BRANCHES.md 6.2), before the list's frame.
+        let w = self.table_row.unwrap_or(self.timeline.wave as usize);
+        let setup = &self.setups[w.min(self.setups.len() - 1)];
+        super::points::pier_frame(&mut self.objects, &mut self.rider, setup);
         // The level objects' frame (objects.rs, OBJECTS.md 7.1).
         let zhi = self.setup().zhi;
         self.objects.tick(&self.timeline, zhi, mode, DT);

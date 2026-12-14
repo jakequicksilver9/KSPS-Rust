@@ -857,6 +857,21 @@ impl<'p, 'c> Score<'p, 'c> {
         self.meter_add(d);
     }
 
+    /// `FUN_004f4550(id)` (`FUN_004f57c0` on the tail chain): an event
+    /// entry `id` is already in the tail chain.
+    pub fn tail_has_event(&mut self, id: i32) -> bool {
+        self.combo.tail().entries.iter().any(|e| e.kind == 1 && e.id == id)
+    }
+
+    /// The level objects' adds (`FUN_004abc10`, `0x4abcbc..0x4abcd7`,
+    /// `0x4ac156..0x4ac168`): `FUN_004f4300(id)` unless the tail chain
+    /// holds `id` already.
+    pub fn pier_event(&mut self, id: i32) {
+        if !self.tail_has_event(id) {
+            self.event(id);
+        }
+    }
+
     /// `FUN_004f4570(case, v, mask)`: the last entry of the newest
     /// non-empty chain, a trick whose row has all of `mask`.
     pub fn entry_word(&mut self, case: u32, v: f32, mask: u32) {
@@ -1158,6 +1173,25 @@ pub fn on_region<R>(pl: &mut [u8], setup: &WaveSetup, f: impl FnOnce(&mut Score)
 pub(super) fn with<R>(sim: &mut Sim, f: impl FnOnce(&mut Score) -> R) -> Option<R> {
     let setup = sim.world.setup?;
     on_region(&mut sim.pl, setup, f)
+}
+
+/// The manager update's pier check on the rider before its step
+/// (`FUN_004abc10`, LEVEL_BRANCHES.md 6.2; [`super::objects::Play::pier_frame`]),
+/// then its events on the score object. Nothing on another level, with no
+/// list, or without the score constants.
+pub fn pier_frame(play: &mut super::objects::Play, rider: &mut RiderState, setup: &WaveSetup) {
+    let Some(board) = super::ride::board_node_t(rider) else {
+        return;
+    };
+    let ev = play.pier_frame(setup.level, &mut rider.raw_player, board);
+    if ev.is_empty() {
+        return;
+    }
+    on_region(&mut rider.raw_player, setup, |s| {
+        for id in ev {
+            s.pier_event(id);
+        }
+    });
 }
 
 /// The score's part of a frame that the step does not run, on the rider

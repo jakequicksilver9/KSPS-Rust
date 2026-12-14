@@ -22,6 +22,12 @@
 //!   crash; otherwise the direction code 0..3 from the board's rows, the
 //!   body momentum negated, and code `0xc` through the wipe-out entry,
 //!   **once** (the session clock's +10 applied once, OBJECTS.md 11).
+//! - **The pier lists** (LEVEL_BRANCHES.md 6): while airborne the board
+//!   update asks [`Level::over`] which object the rider is over
+//!   (`FUN_004ac180`) and appends it to list A (`FUN_004cc580`, limits.rs);
+//!   on level 9 the manager update ([`Play::pier_frame`], `FUN_004abc10`)
+//!   scores list A as event `0xab` once grounded, keeps list B of the pier
+//!   pieces the board is under, and scores `0xaa` when it leaves them.
 //!
 //! **ORACLE-FED** (`object_hit`, OBJECTS.md 7.2 rule 2): a recording does not
 //! hold the list, the session clock or the resets, so with record N+1 at
@@ -77,6 +83,10 @@ pub const HIT_CODE: u32 = 0xc;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
     pub tris: Vec<[V; 3]>,
+    /// The collide mesh's vertices. *Inference*: the records the pier box
+    /// reads (`*(obj+0x13c)+0x10`, 0x24 bytes each, LEVEL_BRANCHES.md 6.2)
+    /// hold these positions in the entity's frame.
+    pub verts: Vec<V>,
     /// FITTED: the bound (`vtbl+0x68`, not read) is taken as the sphere
     /// round the collide mesh's box centre through its farthest vertex.
     pub centre: V,
@@ -100,6 +110,7 @@ impl Shape {
             .collect();
         Some(Shape {
             tris,
+            verts: m.verts.clone(),
             centre,
             radius,
         })
@@ -139,6 +150,9 @@ impl Shape {
 /// fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
+    /// The scene object's name `obj+0x7c`: the spawn line's entity name in
+    /// lower case (`0x4b827c..0x4b8291`). Empty when not from a script.
+    pub name: String,
     /// `+0x8`.
     pub time: f32,
     /// `+0xc`: -1 for the beach script.
@@ -178,6 +192,7 @@ impl Entry {
     /// A static entity as the spawn parser leaves it (inactive).
     pub fn new(position: V, time: f32, shape: Option<Shape>) -> Entry {
         Entry {
+            name: String::new(),
             time,
             break_index: -1,
             spawn_count: -1,
@@ -272,6 +287,7 @@ impl Level {
                 .filter(|_| plain)
                 .and_then(Shape::from_mesh);
             let mut e = Entry::new(l.position.unwrap_or([0.0; 3]), l.time, shape);
+            e.name = l.name.to_ascii_lowercase();
             e.break_index = l.break_index;
             e.spawn_count = l.spawn_count;
             e.smashable = l.smashable;
@@ -394,6 +410,106 @@ impl Level {
     pub fn spawned(&self) -> usize {
         self.entries.iter().filter(|e| e.spawned).count()
     }
+
+    /// `FUN_004ac180(p, r)` (LEVEL_BRANCHES.md 6.1): the first entry, in
+    /// list order, that is live, collidable and spawned with the point
+    /// `p` within `r` of its sphere in x and z. An entry named like a pier
+    /// piece answers only when `p` is also over its box: `p.y` at or above
+    /// the top, `p.x` and `p.z` inside (inclusive). An entry whose name
+    /// holds the pier prefix without the trailing `_` never answers; any
+    /// other entry answers on the circle alone.
+    pub fn over(&self, p: V, r: f32) -> Option<usize> {
+        for (i, e) in self.entries.iter().enumerate() {
+            if !(e.live && e.collidable && e.spawned) {
+                continue;
+            }
+            // Not ported: an entry with no collide mesh (its radius is
+            // the drawn mesh's, which the port does not load).
+            let Some(sh) = e.shape.as_ref() else {
+                continue;
+            };
+            let (dx, dz) = (p[0] - e.at[0], p[2] - e.at[2]);
+            let s = sh.radius + r;
+            if dx * dx + dz * dz > s * s {
+                continue;
+            }
+            if !e.name.contains(PIER) {
+                return Some(i);
+            }
+            if !e.name.contains(PIER_PIECE) {
+                continue;
+            }
+            let (lo, hi) = pier_box(sh, e.at);
+            if hi[1] <= p[1] && lo[0] <= p[0] && p[0] <= hi[0] && lo[2] <= p[2] && p[2] <= hi[2] {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// `FUN_004abc10`'s second loop (`0x4abdd9..0x4ac0e2`): the entries
+    /// named like a pier piece whose sphere meets the board's (`b`, radius
+    /// `rb`) with the board's centre inside the box: below the top, strictly
+    /// inside in x and z (no test against the bottom).
+    pub fn under(&self, b: V, rb: f32) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            if !(e.live && e.collidable && e.spawned) || !e.name.contains(PIER_PIECE) {
+                continue;
+            }
+            let Some(sh) = e.shape.as_ref() else {
+                continue;
+            };
+            let d = sub(b, e.at);
+            let s = sh.radius + rb;
+            if dot(d, d) > s * s {
+                continue;
+            }
+            let (lo, hi) = pier_box(sh, e.at);
+            if b[1] < hi[1] && lo[0] < b[0] && b[0] < hi[0] && lo[2] < b[2] && b[2] < hi[2] {
+                out.push(i);
+            }
+        }
+        out
+    }
+}
+
+/// `0x670744`: the name test of the score events (a find, case kept).
+pub const PIER: &str = "sebastian_pier";
+/// `0x670734`: the pier-piece test of the two box tests.
+pub const PIER_PIECE: &str = "sebastian_pier_";
+/// The level of `0x4abc48` (`CMP EAX,9`).
+pub const PIER_LEVEL: u32 = 9;
+/// `0x4b2daf`: the radius the board update passes to the query.
+pub const OVER_RADIUS: f32 = 1.0;
+/// `0x4abcc0`: the event for an object of list A once grounded.
+pub const EVENT_OVER: i32 = 0xab;
+/// `0x4ac13f`: the event when the board leaves the pier pieces.
+pub const EVENT_UNDER: i32 = 0xaa;
+/// `FLT_MIN` (`0x00800000`), the maxima's start value (`0x4ac36d`,
+/// `0x4abf6c`).
+const BOX_MAX_START: f32 = f32::MIN_POSITIVE;
+
+/// The pier box (`0x4ac34f..0x4ac46b`, `0x4abf4e..0x4ac06a`): the collide
+/// vertices moved by the object's translation. The minima start at
+/// `FLT_MAX`, the maxima at `FLT_MIN` (`0x00800000`), not `-FLT_MAX`, so a
+/// maximum below 0 reads as `FLT_MIN`: a piece at negative x or z has its
+/// box stretched to that axis's 0.
+pub fn pier_box(sh: &Shape, at: V) -> (V, V) {
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [BOX_MAX_START; 3];
+    for v in &sh.verts {
+        let w = add(*v, at);
+        for k in 0..3 {
+            if w[k] < lo[k] {
+                lo[k] = w[k];
+            }
+            if hi[k] < w[k] {
+                hi[k] = w[k];
+            }
+        }
+    }
+    (lo, hi)
 }
 
 /// `0x4abab8..0x4abb2a`: `s = -(d . R0)`; 0 ahead, 1 behind, else 2 or 3 by
@@ -508,6 +624,86 @@ thread_local! {
 /// call.
 pub fn take_hit() -> Option<Hit> {
     LAST_HIT.with(|c| c.borrow_mut().take())
+}
+
+/// [`Level::over`] on the list the session lent the step: the entry and
+/// whether its name holds the pier prefix. `None` with no list lent.
+pub(super) fn over_lent(p: V, r: f32) -> Option<(usize, bool)> {
+    LEVEL.with(|c| {
+        let c = c.borrow();
+        let lv = c.as_ref()?;
+        let i = lv.over(p, r)?;
+        Some((i, lv.entries[i].name.contains(PIER)))
+    })
+}
+
+/// The entry's `+0x19` := 1 (`vtbl+0x1c`, `0x4b74e0`) on the lent list.
+pub(super) fn mark_hit_lent(i: usize) {
+    LEVEL.with(|c| {
+        if let Some(e) = c.borrow_mut().as_mut().and_then(|lv| lv.entries.get_mut(i)) {
+            e.was_hit = true;
+        }
+    });
+}
+
+impl Play {
+    /// `FUN_004abc10` (LEVEL_BRANCHES.md 6.2), at the start of the manager
+    /// update, on the rider before its step (record N). Only on level
+    /// [`PIER_LEVEL`] and with a list:
+    ///
+    /// 1. grounded (`P+0x454` clear): each list-A entry whose name holds
+    ///    the pier prefix gives [`EVENT_OVER`];
+    /// 2. the board node (`board`, its translation) against the pier
+    ///    pieces ([`Level::under`]): each is appended to list B
+    ///    (`FUN_004cc680`);
+    /// 3. wiped (`P+0xd74`): list B := 0. Else, with no piece met this
+    ///    frame and list B not empty: list B := 0 and [`EVENT_UNDER`].
+    ///
+    /// Returns the events in order; the caller adds each unless the tail
+    /// chain holds it already (`FUN_004f4550`, [`super::points::pier_event`]).
+    /// The board's radius is the FITTED collide sphere of [`Level::board`]
+    /// (the game reads the `BOARD` node's drawn mesh, `node+0x88`); with no
+    /// board shape no piece is met.
+    pub fn pier_frame(&mut self, level: Option<u32>, pl: &mut [u8], board: V) -> Vec<i32> {
+        use super::limits::{prop_list, prop_list_add, prop_list_clear, q};
+        let mut ev = Vec::new();
+        if level != Some(PIER_LEVEL) {
+            return ev;
+        }
+        let Some(lv) = self.level.as_ref() else {
+            return ev;
+        };
+        if pl.len() < super::ride::p::WIPED + 1 {
+            return ev;
+        }
+        let named = |id: u32| {
+            (id as usize)
+                .checked_sub(1)
+                .and_then(|i| lv.entries.get(i))
+                .is_some_and(|e| e.name.contains(PIER))
+        };
+        if pl[super::ride::p::AIRBORNE] == 0 {
+            for id in prop_list(pl, q::LIST_A) {
+                if named(id) {
+                    ev.push(EVENT_OVER);
+                }
+            }
+        }
+        let met = match lv.board.as_ref() {
+            Some(bs) => lv.under(board, bs.radius),
+            None => Vec::new(),
+        };
+        for i in &met {
+            prop_list_add(pl, q::LIST_B, *i as u32 + 1);
+        }
+        if pl[super::ride::p::WIPED] != 0 {
+            prop_list_clear(pl, q::LIST_B);
+        } else if met.is_empty() && (ru(pl, q::LIST_B + q::LIST_COUNT) as i32) > 0 {
+            prop_list_clear(pl, q::LIST_B);
+            ev.push(EVENT_UNDER);
+        }
+        ev
+    }
 }
 
 /// `FUN_004ab790` and its callers' response, from the crash test and the

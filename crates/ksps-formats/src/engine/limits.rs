@@ -153,6 +153,59 @@ pub(super) mod q {
     /// crash. `0x19f0` (the end) is the input object pointer.
     pub const P19D0: usize = 0x19d0;
     pub const P19F0: usize = 0x19f0;
+    /// List A (`0x19d0..0x19d8`, count `0x19dc`) and list B (`0x19e0..
+    /// 0x19e8`, count `0x19ec`), LEVEL_BRANCHES.md 6. The game stores scene
+    /// object pointers; the port stores the entry's index in the level
+    /// list plus 1 (0: none).
+    pub const LIST_A: usize = 0x19d0;
+    pub const LIST_B: usize = 0x19e0;
+    /// The count's offset from its list, and the lists' room.
+    pub const LIST_COUNT: usize = 0xc;
+    pub const LIST_ROOM: u32 = 3;
+}
+
+/// The ids and count of the hit list at `base` ([`q::LIST_A`] or
+/// [`q::LIST_B`]) of a player region; an empty list when the region is
+/// short or the count is out of range (a recording's values).
+pub(in crate::engine) fn prop_list(pl: &[u8], base: usize) -> Vec<u32> {
+    if pl.len() < base + q::LIST_COUNT + 4 {
+        return Vec::new();
+    }
+    let n = ru(pl, base + q::LIST_COUNT);
+    if n > q::LIST_ROOM {
+        return Vec::new();
+    }
+    (0..n as usize).map(|k| ru(pl, base + 4 * k)).collect()
+}
+
+/// `FUN_004cc580` (list A) and `FUN_004cc680` (list B) without the
+/// notification: `id` is appended unless it is 0, equals the last id,
+/// the list is full, or it is already listed. True when appended.
+pub(in crate::engine) fn prop_list_add(pl: &mut [u8], base: usize, id: u32) -> bool {
+    if id == 0 || pl.len() < base + q::LIST_COUNT + 4 {
+        return false;
+    }
+    let n = ru(pl, base + q::LIST_COUNT);
+    if n >= 1 && n <= q::LIST_ROOM && ru(pl, base + 4 * (n as usize - 1)) == id {
+        return false;
+    }
+    if n >= q::LIST_ROOM {
+        return false;
+    }
+    if (0..n as usize).any(|k| ru(pl, base + 4 * k) == id) {
+        return false;
+    }
+    wu(pl, base + 4 * n as usize, id);
+    wu(pl, base + q::LIST_COUNT, n + 1);
+    true
+}
+
+/// A hit list's four dwords := 0 (`0x4ac0f7..0x4ac109`, `0x4ac139..
+/// 0x4ac150`).
+pub(in crate::engine) fn prop_list_clear(pl: &mut [u8], base: usize) {
+    if let Some(s) = pl.get_mut(base..base + q::LIST_COUNT + 4) {
+        s.fill(0);
+    }
 }
 
 /// The `wavedata` entry of the `wave2` region (SNAPSHOT.md): the current
@@ -1042,6 +1095,33 @@ impl Sim<'_> {
     pub(in crate::engine) fn zero_prop_hits(&mut self) {
         if let Some(s) = self.pl.get_mut(q::P19D0..q::P19F0) {
             s.fill(0);
+        }
+    }
+
+    /// The board update's `0x4b2d95..0x4b2dd9` (LEVEL_BRANCHES.md 6.1):
+    /// when not wiped and airborne, `FUN_004ac180` asks the level list
+    /// which object the rider node (record N's, the node mirror runs
+    /// later) is over, and `FUN_004cc580` notes it: the entry's `+0x19`
+    /// set (unless it is list A's last id), then appended to list A. On a
+    /// pier piece the game also starts sound `0x34` (not modelled). With
+    /// no list lent (the record step) nothing is asked.
+    pub(super) fn prop_over(&mut self) {
+        if self.wiped() || !self.airborne() {
+            return;
+        }
+        let Some((i, pier)) =
+            super::objects::over_lent(self.now_node, super::objects::OVER_RADIUS)
+        else {
+            return;
+        };
+        let id = i as u32 + 1;
+        let n = ru(&self.pl, q::LIST_A + q::LIST_COUNT);
+        if n >= 1 && n <= q::LIST_ROOM && ru(&self.pl, q::LIST_A + 4 * (n as usize - 1)) == id {
+            return;
+        }
+        super::objects::mark_hit_lent(i);
+        if prop_list_add(&mut self.pl, q::LIST_A, id) && pier {
+            note("unmodelled:pier sound 0x34");
         }
     }
 
