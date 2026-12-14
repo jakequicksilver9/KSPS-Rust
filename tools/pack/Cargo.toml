@@ -1,0 +1,12 @@
+[package]
+name = "ksps-pack"
+description = "Builds the browser asset pack from a game install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ksps-formats = { path = "../../crates/ksps-formats" }
+brotli = "8"
+sha2 = "0.10"
+serde_json = "1"
