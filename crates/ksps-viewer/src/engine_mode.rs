@@ -1340,8 +1340,13 @@ mod tests {
         }
         let pipe = load(&root, &root.join("BEACHES/PIPELINE.ST2")).expect("PIPELINE session");
         assert_eq!(pipe.beach, "PIPELINE");
-        assert!(!pipe.checked);
-        assert!(pipe.said[0].contains("timeline UNCHECKED on this beach"));
+        // Whether PIPELINE is checked moves with `CHECKED_BEACHES`; the flag
+        // and the said line must agree with it.
+        let listed = ksps_formats::engine::timeline::CHECKED_BEACHES.contains(&"PIPELINE");
+        assert_eq!(pipe.checked, listed);
+        if !listed {
+            assert!(pipe.said[0].contains("timeline UNCHECKED on this beach"));
+        }
         let seb = load(&root, &root.join("BEACHES/SEBASTIA.ST2")).expect("SEBASTIAN session");
         assert_eq!(seb.beach, "SEBASTIAN");
         assert!(seb.checked);
