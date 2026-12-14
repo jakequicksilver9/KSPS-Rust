@@ -256,6 +256,8 @@ pub struct Loader {
     queued: Vec<Want>,
     /// Upper-cased path to state; absent is Missing.
     states: HashMap<String, FileState>,
+    /// Beaches asked for that the manifest does not have.
+    bad_beaches: Vec<String>,
     outbox: Vec<Request>,
     delivered: Vec<(String, Vec<u8>)>,
 }
@@ -268,6 +270,7 @@ impl Loader {
             boot: FileState::Ready,
             queued: Vec::new(),
             states: HashMap::new(),
+            bad_beaches: Vec::new(),
             outbox: Vec::new(),
             delivered: Vec::new(),
         }
@@ -281,6 +284,7 @@ impl Loader {
             boot: FileState::Fetching,
             queued: Vec::new(),
             states: HashMap::new(),
+            bad_beaches: Vec::new(),
             outbox: vec![Request { path: MANIFEST.to_string(), url: MANIFEST.to_string() }],
             delivered: Vec::new(),
         }
@@ -315,7 +319,9 @@ impl Loader {
     }
 
     /// Ask for every file of a start at `beach` ([`Manifest::beach_files`]).
-    /// False when the manifest is in and has no such beach.
+    /// False when the manifest is in and has no such beach; that beach then
+    /// fails ([`Loader::beach_error`], [`Loader::error`]), and so does one
+    /// asked for before the manifest arrived once it does.
     pub fn want_beach(&mut self, beach: &str) -> bool {
         let Some(m) = &self.manifest else {
             if self.boot == FileState::Fetching {
@@ -324,12 +330,31 @@ impl Loader {
             return true;
         };
         let Some(files) = m.beach_files(beach) else {
+            if !self.bad_beaches.iter().any(|b| b.eq_ignore_ascii_case(beach)) {
+                self.bad_beaches.push(beach.to_string());
+            }
             return false;
         };
         for f in &files {
             self.want(f);
         }
         true
+    }
+
+    /// Why a start at `beach` cannot be had: the manifest's failure, the
+    /// beach not being in the pack, or the first of its files that failed.
+    pub fn beach_error(&self, beach: &str) -> Option<FetchError> {
+        if let FileState::Failed(e) = &self.boot {
+            return Some(e.clone());
+        }
+        if self.bad_beaches.iter().any(|b| b.eq_ignore_ascii_case(beach)) {
+            return Some(FetchError::NotInPack(beach.to_string()));
+        }
+        let files = self.manifest.as_ref()?.beach_files(beach)?;
+        files.iter().find_map(|f| match self.state(f) {
+            FileState::Failed(e) => Some(e),
+            _ => None,
+        })
     }
 
     /// Every file of a start at `beach` is ready.
@@ -363,8 +388,8 @@ impl Loader {
                     }
                 }
                 Err(e) => {
+                    // The queued wants stay, for a retry.
                     self.boot = FileState::Failed(e);
-                    self.queued.clear();
                 }
             }
             return;
@@ -396,6 +421,24 @@ impl Loader {
             Err(err) => {
                 self.states.insert(k, FileState::Failed(err));
             }
+        }
+    }
+
+    /// Ask again for a path that failed ([`MANIFEST`] included; shared files
+    /// too): it goes back to Missing and is wanted again. A transient
+    /// network error then needs no reload. A path not failed is left alone.
+    pub fn retry(&mut self, path: &str) {
+        if path == MANIFEST {
+            if self.manifest.is_none() && matches!(self.boot, FileState::Failed(_)) {
+                self.boot = FileState::Fetching;
+                self.outbox.push(Request { path: MANIFEST.to_string(), url: MANIFEST.to_string() });
+            }
+            return;
+        }
+        let k = key(path);
+        if matches!(self.states.get(&k), Some(FileState::Failed(_))) {
+            self.states.remove(&k);
+            self.want(path);
         }
     }
 
@@ -460,7 +503,10 @@ impl Loader {
             })
             .collect();
         failed.sort_by(|a, b| a.0.cmp(b.0));
-        failed.first().map(|(_, e)| e.message())
+        failed
+            .first()
+            .map(|(_, e)| e.message())
+            .or_else(|| self.bad_beaches.first().map(|b| FetchError::NotInPack(b.clone()).message()))
     }
 
     /// The fetches to start, each once.
@@ -594,6 +640,53 @@ pub(crate) mod tests {
         l.on_fetched(MANIFEST, Ok(m));
         let paths: Vec<String> = l.take_requests().into_iter().map(|r| r.path).collect();
         assert_eq!(paths, vec!["SYSTEM.ST2", "BEACHES/X.ST2"]);
+    }
+
+    #[test]
+    fn retry_after_a_passing_failure() {
+        let m = manifest_of(&[("SYSTEM.ST2", A), ("BEACHES/X.ST2", B)], 1);
+        // The manifest: a network error, then a retry that gets it, and the
+        // beach asked for before it is fetched.
+        let mut l = Loader::awaiting_manifest();
+        l.take_requests();
+        l.want_beach("B");
+        l.on_fetched(MANIFEST, Err(FetchError::Unreachable("offline".into())));
+        assert!(l.error().is_some());
+        l.retry(MANIFEST);
+        assert_eq!(l.state(MANIFEST), FileState::Fetching);
+        assert_eq!(l.take_requests(), vec![Request { path: MANIFEST.into(), url: MANIFEST.into() }]);
+        l.on_fetched(MANIFEST, Ok(m));
+        assert_eq!(l.error(), None);
+        assert_eq!(l.take_requests().len(), 2);
+        // A shared file: fails, is retried, arrives.
+        l.on_fetched("SYSTEM.ST2", Err(FetchError::Status(503)));
+        l.on_fetched("BEACHES/X.ST2", Ok(B.to_vec()));
+        assert!(matches!(l.state("SYSTEM.ST2"), FileState::Failed(_)));
+        assert_eq!(l.beach_error("B"), Some(FetchError::Status(503)));
+        l.retry("system.st2");
+        assert_eq!(l.state("SYSTEM.ST2"), FileState::Fetching);
+        assert_eq!(l.take_requests().len(), 1);
+        l.on_fetched("SYSTEM.ST2", Ok(A.to_vec()));
+        assert!(l.beach_ready("B"));
+        assert_eq!(l.beach_error("B"), None);
+        // Retrying a path that did not fail does nothing.
+        l.retry("SYSTEM.ST2");
+        assert_eq!(l.state("SYSTEM.ST2"), FileState::Ready);
+        assert!(l.take_requests().is_empty());
+    }
+
+    #[test]
+    fn unknown_beach_before_the_manifest_fails_visibly() {
+        let m = manifest_of(&[("SYSTEM.ST2", A), ("BEACHES/X.ST2", B)], 1);
+        let mut l = Loader::awaiting_manifest();
+        l.take_requests();
+        assert!(l.want_beach("NOWHERE"));
+        assert_eq!(l.beach_error("NOWHERE"), None);
+        l.on_fetched(MANIFEST, Ok(m));
+        assert!(!l.beach_ready("NOWHERE"));
+        assert_eq!(l.beach_error("NOWHERE"), Some(FetchError::NotInPack("NOWHERE".into())));
+        assert_eq!(l.error().as_deref(), Some("NOWHERE is not in the game data"));
+        assert_eq!(l.beach_error("B"), None);
     }
 
     #[test]

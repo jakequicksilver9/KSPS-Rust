@@ -9,6 +9,7 @@
 //! The fetching itself is behind [`Fetch`]: [`BrowserFetch`] (web-sys
 //! `fetch`) in the browser, a file reader in the native tests.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use ksps_formats::engine::exe_tables::ExeTables;
@@ -83,8 +84,11 @@ struct Shared {
     inner: Mutex<Inner>,
     /// The pack's tables, once delivered: kept outside the lock so
     /// [`Install::pack_tables`] can lend them. Shared files are never
-    /// evicted, so they are set once.
+    /// evicted, so they are set once (the manifest names one tables file).
     tables: OnceLock<ExeTables>,
+    /// The tables are this install's: delivered and not handed away by
+    /// [`WebData::take_install`].
+    tables_held: AtomicBool,
 }
 
 impl Shared {
@@ -113,6 +117,7 @@ impl Shared {
                     match ExeTables::from_bytes(&bytes) {
                         Some(t) => {
                             let _ = self.tables.set(t.clone());
+                            self.tables_held.store(true, Ordering::SeqCst);
                             mem.set_tables(t);
                         }
                         None => loader.fail(&p, FetchError::Integrity(format!("{p}: does not parse"))),
@@ -148,6 +153,7 @@ impl WebData {
             fetch,
             inner: Mutex::new(Inner { loader, mem: MemInstall::new() }),
             tables: OnceLock::new(),
+            tables_held: AtomicBool::new(false),
         });
         s.pump();
         WebData(s)
@@ -175,6 +181,18 @@ impl WebData {
         let ok = self.0.lock().loader.want_beach(beach);
         self.0.pump();
         ok
+    }
+
+    /// Why a start at beach id `beach` cannot be had ([`Loader::beach_error`]).
+    pub fn beach_error(&self, beach: &str) -> Option<FetchError> {
+        self.0.lock().loader.beach_error(beach)
+    }
+
+    /// Fetch a failed path again ([`MANIFEST`] and shared files included),
+    /// so a passing network error needs no reload ([`Loader::retry`]).
+    pub fn retry(&self, path: &str) {
+        self.0.lock().loader.retry(path);
+        self.0.pump();
     }
 
     /// Every file of a start at beach id `beach` is ready.
@@ -217,9 +235,39 @@ impl WebData {
         g.mem = mem;
     }
 
-    /// The files fetched so far as an install, leaving this one empty.
+    /// Leaving beach id `from` for `to`: evict `from`'s files that `to`
+    /// does not need (shared and surfer files never go; a stash both lists
+    /// hold, as ANTARCTI.ST2 is, stays).
+    pub fn evict_for_switch(&self, from_beach: &str, to_beach: &str) {
+        let drop: Vec<String> = {
+            let g = self.0.lock();
+            let Some(m) = g.loader.manifest() else { return };
+            let keep: Vec<String> = m.beach_files(to_beach).unwrap_or_default();
+            m.beach_files(from_beach)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|f| !m.is_base(f) && !keep.iter().any(|k| k.eq_ignore_ascii_case(f)))
+                .collect()
+        };
+        for f in &drop {
+            self.evict(f);
+        }
+    }
+
+    /// The files fetched so far, with the tables, as an install, leaving
+    /// this one empty: nothing ready, no tables, the manifest kept (files
+    /// asked for again are fetched again).
     pub fn take_install(&self) -> MemInstall {
-        std::mem::take(&mut self.0.lock().mem)
+        let mut g = self.0.lock();
+        if let Some(m) = g.loader.manifest().cloned() {
+            g.loader = Loader::new(m);
+        }
+        self.0.tables_held.store(false, Ordering::SeqCst);
+        std::mem::take(&mut g.mem)
+    }
+
+    fn tables(&self) -> Option<&ExeTables> {
+        self.0.tables_held.load(Ordering::SeqCst).then(|| self.0.tables.get()).flatten()
     }
 }
 
@@ -232,10 +280,10 @@ impl Install for WebData {
         self.0.lock().mem.read(path)
     }
     fn exe_tables(&self) -> Option<ExeTables> {
-        self.0.tables.get().cloned()
+        self.tables().cloned()
     }
     fn pack_tables(&self) -> Option<&ExeTables> {
-        self.0.tables.get()
+        self.tables()
     }
     fn id(&self) -> Option<u64> {
         self.0.lock().mem.id()
@@ -247,8 +295,11 @@ impl GameData for WebData {
         self.0.lock().loader.want(path);
         self.0.pump();
     }
+    /// `read()` has the bytes, as for `MemInstall` and `DirData`: the
+    /// tables file is never ready as a file (it is the install's tables;
+    /// [`WebData::state`] and [`WebData::beach_ready`] count it).
     fn ready(&self, path: &str) -> bool {
-        self.state(path) == FileState::Ready
+        self.0.lock().mem.read(path).is_some()
     }
     fn failed(&self, path: &str) -> bool {
         matches!(self.state(path), FileState::Failed(_))
@@ -366,6 +417,44 @@ mod tests {
         assert_eq!(wd2.error().as_deref(), Some(crate::loader::UNREACHABLE));
     }
 
+    #[test]
+    fn switch_keeps_what_the_next_beach_needs() {
+        use serde_json::json;
+        use crate::loader::hash_of;
+        let files: [(&str, &[u8]); 5] = [
+            ("SYSTEM.ST2", b"sys"),
+            ("SURFERS/KELLYSLA.ST2", b"kelly"),
+            ("BEACHES/ANTARCTI.ST2", b"antarctica"),
+            ("BEACHES/JAWS.ST2", b"jaws"),
+            ("BEACHES/PIPELINE.ST2", b"pipe"),
+        ];
+        let mut f = serde_json::Map::new();
+        let mut answers = Vec::new();
+        for (p, b) in files {
+            f.insert(p.into(), json!({ "hash": hash_of(b), "size": b.len(), "br": 1 }));
+            answers.push((format!("f/{}.br", hash_of(b)), b.to_vec()));
+        }
+        let m = json!({
+            "version": 1,
+            "files": f,
+            "shared": ["SYSTEM.ST2"],
+            "beaches": {
+                "JAWS": ["BEACHES/ANTARCTI.ST2", "BEACHES/JAWS.ST2", "SURFERS/KELLYSLA.ST2"],
+                "PIPELINE": ["BEACHES/ANTARCTI.ST2", "BEACHES/PIPELINE.ST2", "SURFERS/KELLYSLA.ST2"],
+            },
+            "surfers": ["SURFERS/KELLYSLA.ST2"],
+        });
+        answers.push(("manifest.json".into(), serde_json::to_vec(&m).unwrap()));
+        let wd = WebData::boot("mem://p", Arc::new(MapFetch(answers)));
+        assert!(wd.want_beach("JAWS") && wd.beach_ready("JAWS"));
+        wd.evict_for_switch("JAWS", "PIPELINE");
+        assert!(!wd.ready("BEACHES/JAWS.ST2"));
+        assert!(wd.ready("BEACHES/ANTARCTI.ST2"), "both beaches list it");
+        assert!(wd.ready("SYSTEM.ST2") && wd.ready("SURFERS/KELLYSLA.ST2"));
+        assert!(wd.want_beach("PIPELINE") && wd.beach_ready("PIPELINE"));
+        assert_eq!(wd.progress(), (3 + 5 + 10 + 4, 3 + 5 + 10 + 4));
+    }
+
     fn pack_dir() -> Option<PathBuf> {
         use ksps_formats::engine::testdata;
         let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/pack");
@@ -405,8 +494,14 @@ mod tests {
         for f in files.iter().filter(|f| !f.eq_ignore_ascii_case(TABLES)) {
             assert!(wd.read(f).is_some(), "{f}");
         }
+        assert!(wd.ready("SYSTEM.ST2"));
+        assert!(!wd.ready(TABLES), "ready means read() has bytes");
+        assert_eq!(wd.state(TABLES), FileState::Ready);
         let mem = wd.take_install();
         assert!(mem.pack_tables().is_some());
+        assert!(wd.pack_tables().is_none() && wd.exe_tables().is_none());
+        assert!(!wd.ready("SYSTEM.ST2") && wd.files().is_empty());
+        assert_eq!(wd.state("SYSTEM.ST2"), FileState::Missing);
         ksps_game::assets::load_beach(Arc::new(mem), "BEACHES/SEBASTIA.ST2").expect("loads from the fetched files");
     }
 }
