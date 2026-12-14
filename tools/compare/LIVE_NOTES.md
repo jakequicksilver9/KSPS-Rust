@@ -644,3 +644,9 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - Stage 0 can last ~95 s (row 7 wave 1: sk 0.947 at record 5400 of a 200 MB file): a ride through stage 5 can need
   ~7200 records; use `--max-mb 290` (still under 300 MB). Break schedule live: `0x90d850 + 0x10c*b`, count
   `[0x90e6fc]`, keyframes (mode u32, time f32) from +0xc, 32 bytes each.
+- Long rides that held through stage 5 (index `captures/compare/b3-long.md`): lefts at the shoulder, window from about
+  the spawn x to spawn + 35 (row 7 60..95, 23 75..110, 3/16 68..100, 8 58..93, 10 62..96); Bells (row 1) 10..47
+  with `--fb-z-target -24`. Windows below the spawn x let the rider run back into zone 9 and wipe in stage 3.
+  Row 2 (CORTESBANK) has no break keyframes: stage 0 for the whole 131 s life.
+- 290 MB files wrote at ~3-4 min each late in the session, ~25 min early on (same command): budget for the slow case.
+- Batch 4 (rows 18, 19, 21, 22): all four map loads and RETURN TO BOAT clean with `--unpin` first.
