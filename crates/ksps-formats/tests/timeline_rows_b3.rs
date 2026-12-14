@@ -1,5 +1,5 @@
 //! Plan 11 Task 6 (B3): the wave timeline on the beach rows recorded live in
-//! b3-batch1/b3-batch2 (`captures/compare/plan11_b3_row*.snap`). The full
+//! b3-batch1/2/3 (`captures/compare/plan11_b3_row*.snap`). The full
 //! check is `timelinecheck` (single and free runs, rolls ORACLE-FED); this
 //! test keeps the single steps, from each record's own words
 //! (WAVE_TIMELINE.md 7 "Starting from a record"), bit-exact on every row
@@ -12,24 +12,33 @@ use ksps_formats::engine::timeline::{CHECKED_BEACHES, Rolls, Timeline, w2};
 use ksps_formats::engine::{WaveSetup, frame_from};
 use ksps_formats::snapshot;
 
-/// (level-table row, the level id the recording's header names, files).
-const ROWS: &[(u32, &str, &[&str])] = &[
-    (0, "ANTARCTICA", &["a", "b"]),
-    (1, "BELLS", &["a", "b"]),
-    (2, "CORTESBANK", &["a", "b"]),
-    (3, "GLAND", &["a", "b"]),
-    (4, "JAWS", &["a", "b"]),
-    (5, "JEFFERSONBAY", &["a", "b"]),
-    (6, "MAVERICKS", &["a", "c"]),
-    (7, "MUNDAKA", &["a", "b"]),
-    (23, "TEAEVE", &["a", "b"]),
+/// (level-table row, the level id the recording's header names, files, the
+/// highest break stage the files reach: the stage-coverage note on
+/// `CHECKED_BEACHES`).
+const ROWS: &[(u32, &str, &[&str], u32)] = &[
+    (0, "ANTARCTICA", &["a", "b"], 5),
+    (1, "BELLS", &["a", "b"], 1),
+    (2, "CORTESBANK", &["a", "b"], 0),
+    (3, "GLAND", &["a", "b"], 1),
+    (4, "JAWS", &["a", "b"], 5),
+    (5, "JEFFERSONBAY", &["a", "b"], 3),
+    (6, "MAVERICKS", &["a", "c"], 5),
+    (7, "MUNDAKA", &["a", "b"], 0),
+    (23, "TEAEVE", &["a", "b"], 0),
+    (8, "PIPELINE", &["a", "b"], 0),
+    (10, "TEAHUPOO", &["a", "b"], 0),
+    (13, "COSMOS", &["a", "b"], 5),
+    (14, "CURRENSPOINT", &["a", "b"], 5),
+    (15, "BELLSNIGHT", &["a", "b"], 1),
+    (16, "GLAND2", &["a", "b"], 0),
 ];
 
-fn check_file(game: &std::path::Path, id: &str, file: &str) -> usize {
+/// (single steps checked, highest stage recorded).
+fn check_file(game: &std::path::Path, id: &str, file: &str) -> (usize, u32) {
     let snap = testdata::captures().join("compare").join(file);
     let Ok((header, records)) = snapshot::open(&snap) else {
         testdata::skip(&format!("no recording {file}"));
-        return usize::MAX;
+        return (usize::MAX, 0);
     };
     assert_eq!(header.beach.to_ascii_uppercase(), id, "{file}");
     let first = WaveSetup::load(game, id, 0).unwrap();
@@ -40,6 +49,7 @@ fn check_file(game: &std::path::Path, id: &str, file: &str) -> usize {
     let refs: Vec<&WaveSetup> = setups.iter().collect();
     let frames: Vec<_> = records.map(|r| frame_from(&header, &r)).collect();
     let mut checked = 0;
+    let top = frames.iter().flatten().map(|f| f.wave.stage).max().unwrap_or(0);
     for pair in frames.windows(2) {
         let (Some(a), Some(b)) = (&pair[0], &pair[1]) else {
             continue;
@@ -66,7 +76,7 @@ fn check_file(game: &std::path::Path, id: &str, file: &str) -> usize {
         );
         checked += 1;
     }
-    checked
+    (checked, top)
 }
 
 #[test]
@@ -75,15 +85,18 @@ fn b3_rows_single_steps_match_their_recordings() {
         testdata::skip("no game install");
         return;
     };
-    for &(row, id, files) in ROWS {
+    for &(row, id, files, stage) in ROWS {
         assert!(CHECKED_BEACHES.contains(&id), "row {row} {id} not in CHECKED_BEACHES");
+        let mut top = 0;
         for s in files {
             let file = format!("plan11_b3_row{row}_{s}.snap");
-            let n = check_file(&game, id, &file);
+            let (n, t) = check_file(&game, id, &file);
             if n == usize::MAX {
                 return;
             }
             assert!(n > 500, "{file}: only {n} single steps checked");
+            top = top.max(t);
         }
+        assert_eq!(top, stage, "row {row} {id}: highest stage recorded");
     }
 }
