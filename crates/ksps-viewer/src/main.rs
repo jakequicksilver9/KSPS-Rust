@@ -16,12 +16,12 @@
 //! `KSPS_DATA` overrides where `Game/Data` is found.
 
 pub use ksps_game::viewer_types::*;
+pub use ksps_game::game_types::{RiderAnchor, RiderClips};
 pub use ksps_game::{
-    anim, assets, chase_cam, data, demo, dev_env, fall, frame_log, game_types, level, mirror, pad, pause, sink, spray,
+    anim, assets, board_anim, chase_cam, data, demo, dev_env, fall, frame_log, game_types, level, mirror, pad, pause, sink, spray,
     textures, underwater, wave,
 };
 mod beach_switch;
-mod board_anim;
 #[cfg(test)]
 mod chase_cam_replay;
 pub use assets::{load_mesh, section_mesh};
@@ -32,41 +32,14 @@ mod surf;
 mod telemetry;
 mod wavefit;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashSet;
 use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
 
-use bevy::asset::RenderAssetUsages;
-use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::text::FontSize;
 use bevy::prelude::*;
 
-use ksps_formats::{anmx, chunk, scene, st2, surferdata, xbmesh};
+use ksps_formats::anmx;
 
-/// The clips the free ride picks between, named for whoever is riding.
-///
-/// The names come from the game's own scheme — `{II}_BAS_STAND_n` and
-/// `{II}_TRN_CARVE_{L,R}_n`, with the shared `ALL_W_1_{L,R}_GOB` stance as a
-/// fallback for surfers who ship no aux stash. **Which clip the engine plays
-/// in which state is not recovered**; this reads the naming, not the state
-/// machine, and a recording is always preferred to it.
-#[derive(Resource)]
-struct RiderClips {
-    stand: String,
-    carve_left: String,
-    carve_right: String,
-    paddle: String,
-    take_off: String,
-    tube: String,
-    floater: String,
-    aerial: String,
-    snap_left: String,
-    snap_right: String,
-    slide_left: String,
-    slide_right: String,
-    falling: String,
-}
 
 
 /// Pose the player's own ride from the turn rate.
@@ -169,405 +142,7 @@ fn rider_clip(
     }
 }
 
-/// What the rider's bones hang from, so the whole rig follows the board.
-///
-/// Translation and rotation only. The board is a generated stand-in drawn at
-/// `surf::BOARD_SCALE`, and inheriting that would scale the surfer with it.
-///
-/// The value is how far to lift him along the board's up axis so that he
-/// stands on it, and it corrects itself: the mesh's origin is at his pelvis
-/// rather than his feet, and how far below it they are depends entirely on
-/// what he is doing. Standing, lying down paddling and carving each put his
-/// lowest point somewhere different, so the lift follows the lowest bone
-/// instead of assuming a pose.
-#[derive(Component)]
-struct RiderAnchor(f32);
 
-
-/// The clip the rider holds while surfing.
-///
-/// `ALL_W_1_R_GOB` is what the Bells recording plays at rest -- W for wave, R
-/// for right, GOB for goofy-on-backside -- so it is the game's own choice of
-/// pose for this situation rather than one picked by eye.
-const RIDING_CLIP: &str = "ALL_W_1_R_GOB.ANMX";
-
-/// Hang the board's mesh off the board entity, with its rider's graphics.
-///
-/// `BOARD.XBMESH` names its textures by bare stems -- `brdtop`, `brdbot`,
-/// `fnbld`, `fnbl`, `fnwhd` -- and nothing in the data is called that. Each
-/// surfer's own stash holds them prefixed with his initials, which is the
-/// runtime prefixing this viewer already suspected for board and fin names.
-/// So the prefix is tried first and the bare stem second.
-///
-/// Returns false when the mesh cannot be reached, so the caller can fall back
-/// to the generated outline.
-fn spawn_board_mesh(
-    board: Entity,
-    initials: &str,
-    index: &mut textures::TextureIndex,
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
-) -> bool {
-    const MESH: &str = "BOARD.XBMESH";
-    let Some(bytes) = index.exact(MESH) else {
-        return false;
-    };
-    let Ok(file) = xbmesh::MeshFile::parse(&bytes) else {
-        return false;
-    };
-    let Some(mesh) = file.meshes.first() else {
-        return false;
-    };
-
-    let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
-    let mut spawned = 0usize;
-    let mut unresolved: BTreeSet<String> = BTreeSet::new();
-    // Which way the model's nose points. The board is drawn by mapping its
-    // local +Z to the direction of travel, and a rider reports the rail
-    // leading instead of the nose, so the model's long axis is worth knowing
-    // rather than assuming.
-    {
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for section in &mesh.sections {
-            if let Some(m) = section_mesh(&file, mesh, section) {
-                if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(ps)) =
-                    m.attribute(Mesh::ATTRIBUTE_POSITION)
-                {
-                    for v in ps {
-                        for k in 0..3 {
-                            lo[k] = lo[k].min(v[k]);
-                            hi[k] = hi[k].max(v[k]);
-                        }
-                    }
-                }
-            }
-        }
-        let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-        let long = if span[0] >= span[1] && span[0] >= span[2] {
-            "X"
-        } else if span[2] >= span[1] {
-            "Z"
-        } else {
-            "Y"
-        };
-        info!(
-            "BOARD.XBMESH extents: x {:.2}..{:.2} y {:.2}..{:.2} z {:.2}..{:.2}  spans {:.2},{:.2},{:.2}  long axis {long}",
-            lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], span[0], span[1], span[2]
-        );
-    }
-    for section in &mesh.sections {
-        let Some(converted) = section_mesh(&file, mesh, section) else {
-            continue;
-        };
-        let texture = file
-            .material(section)
-            .ok()
-            .and_then(|m| m.used().next().map(|t| t.name.clone()))
-            .unwrap_or_default();
-        let material = cache
-            .entry(texture.clone())
-            .or_insert_with(|| {
-                let prefixed = format!("{initials}_{texture}");
-                let image = index
-                    .resolve(&prefixed)
-                    .or_else(|| index.resolve(&texture))
-                    .and_then(|(bytes, label)| textures::decode(&bytes, &label))
-                    .map(|image| images.add(image));
-                if image.is_none() && !texture.is_empty() {
-                    unresolved.insert(texture.clone());
-                }
-                materials.add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    base_color_texture: image,
-                    perceptual_roughness: 0.6,
-                    reflectance: 0.05,
-                    // The board is a thin shell, so it is drawn from both
-                    // sides rather than vanishing when seen from underneath.
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                })
-            })
-            .clone();
-        let piece = commands
-            .spawn((
-                Mesh3d(meshes.add(converted)),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-            ))
-            .id();
-        commands.entity(piece).insert(ChildOf(board));
-        spawned += 1;
-    }
-    if spawned == 0 {
-        return false;
-    }
-    info!(
-        "board: {MESH}, {spawned} section(s), textures prefixed {initials}_{}",
-        if unresolved.is_empty() {
-            String::new()
-        } else {
-            format!(" ({} unresolved: {})", unresolved.len(), unresolved
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", "))
-        }
-    );
-    true
-}
-
-/// Load the surfer and hang him off an anchor that follows the board.
-///
-/// Returns nothing: failure here leaves the level perfectly usable, so every
-/// step warns and gives up rather than taking the viewer down with it.
-#[allow(clippy::too_many_arguments)]
-fn spawn_rider(
-    surfer_id: Option<usize>,
-    board: Option<Entity>,
-    assets: &AssetServer,
-    index: &mut textures::TextureIndex,
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
-    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
-) {
-    // The roster says which files a surfer is drawn from. Without it, or
-    // without an id, the title character rides.
-    let roster = index
-        .exact("SURFERDATA.DAT")
-        .and_then(|b| surferdata::parse(&b).inspect_err(|err| warn!("{err}")).ok())
-        .unwrap_or_default();
-    let who = surfer_id
-        .and_then(|id| surferdata::by_id(&roster, id).cloned())
-        .or_else(|| surferdata::find(&roster, "KellySlater").cloned());
-    let (mesh_name, entity_name, who_name) = match &who {
-        Some(s) => (s.mesh_file(), s.entity_file(), s.display_name().to_string()),
-        None => (
-            "KELLYSLATER.XBMESH".to_string(),
-            "KELLYSLATER.ENT".to_string(),
-            "Kelly Slater".to_string(),
-        ),
-    };
-
-    let Some(bytes) = index.exact(&mesh_name) else {
-        return warn!("{mesh_name} not found; riding with no surfer");
-    };
-    let file = match xbmesh::MeshFile::parse(&bytes) {
-        Ok(f) => f,
-        Err(err) => return warn!("{mesh_name}: {err}"),
-    };
-    let Some(mesh) = file.meshes.first() else {
-        return warn!("{mesh_name} has no meshes");
-    };
-
-    let entity = index.exact(&entity_name).and_then(|b| {
-        chunk::parse_entity(&String::from_utf8_lossy(&b))
-            .inspect_err(|err| warn!("{entity_name}: {err}"))
-            .ok()
-    });
-    let clip = index.exact(RIDING_CLIP).and_then(|b| {
-        anmx::Animation::parse(&b)
-            .inspect_err(|err| warn!("{RIDING_CLIP}: {err}"))
-            .ok()
-    });
-    let Some((rig, inverse)) = anim::build(
-        &file,
-        mesh,
-        entity.as_ref(),
-        clip,
-        RIDING_CLIP.to_string(),
-        commands,
-    ) else {
-        return warn!("{mesh_name} is not skinned; riding with no surfer");
-    };
-
-    // The anchor, and the rig's roots hung from it.
-    // Where his feet are, by the mesh's own bounds.
-    let lift = mesh.bounds.radius - mesh.bounds.center[1];
-    let anchor = commands
-        .spawn((
-            RiderAnchor(lift),
-            Transform::IDENTITY,
-            Visibility::default(),
-        ))
-        .id();
-    let mut roots = 0usize;
-    for (bone, &joint) in rig.bones.iter().zip(&rig.joints) {
-        if bone.parent.is_none() {
-            commands.entity(joint).insert(ChildOf(anchor));
-            roots += 1;
-        }
-    }
-    info!("rider: {roots} root bone(s) hung from the anchor, lifted {lift:.2} to start");
-
-    let skin = SkinnedMesh {
-        inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(inverse)),
-        joints: rig.joints.clone(),
-    };
-    let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
-    let mut sections = 0usize;
-    for section in &mesh.sections {
-        let Some(converted) = section_mesh(&file, mesh, section) else {
-            continue;
-        };
-        sections += 1;
-        let texture = file
-            .material(section)
-            .ok()
-            .and_then(|m| m.used().next().map(|t| t.name.clone()))
-            .unwrap_or_default();
-        let material = cache
-            .entry(texture.clone())
-            .or_insert_with(|| {
-                let image = index
-                    .resolve(&texture)
-                    .and_then(|(bytes, label)| textures::decode(&bytes, &label))
-                    .map(|image| images.add(image));
-                materials.add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    base_color_texture: image,
-                    perceptual_roughness: 0.8,
-                    reflectance: 0.05,
-                    ..default()
-                })
-            })
-            .clone();
-        commands.spawn((
-            Mesh3d(meshes.add(converted)),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            skin.clone(),
-            // A skinned mesh keeps the bounding box of its bind pose, so once
-            // the joints are carried out to the board the renderer culls it
-            // against a box that is no longer where the vertices are.
-            bevy::camera::visibility::NoFrustumCulling,
-        ));
-    }
-
-    // What this surfer's own clips are called, falling back to the shared
-    // ones where an aux stash is missing.
-    let initials = who
-        .as_ref()
-        .map(|s| s.initials().to_ascii_uppercase())
-        .unwrap_or_default();
-    let mut pick = |named: String, shared: &str| -> String {
-        if !initials.is_empty() && index.exact(&named).is_some() {
-            named
-        } else {
-            shared.to_string()
-        }
-    };
-    let clips = RiderClips {
-        paddle: "ALL_LIE_PADDEL.ANMX".to_string(),
-        take_off: "ALL_TAKE_OFF_REG_1.ANMX".to_string(),
-        // The shared clips the recordings play in these states.
-        // What the recordings hold most of their tube time in.
-        tube: "ALL_TRK_TUBE_FS_1.ANMX".to_string(),
-        // The clips the recordings hold these states in.
-        floater: "ALL_TRK_FLOAT_L_C_1.ANMX".to_string(),
-        aerial: "ALL_TRK_AERIAL_HOP_DOWN.ANMX".to_string(),
-        snap_left: "ALL_TRN_SNAP_L_1.ANMX".to_string(),
-        snap_right: "ALL_TRN_SNAP_R_1.ANMX".to_string(),
-        slide_left: "ALL_TRN_L_TAILSLIDE_1.ANMX".to_string(),
-        slide_right: "ALL_TRN_R_TAILSLIDE_1.ANMX".to_string(),
-        falling: "ALL_BAS_FREEFALL_1.ANMX".to_string(),
-        stand: pick(
-            format!("{initials}_BAS_STAND_1.ANMX"),
-            "ALL_W_1_R_GOB.ANMX",
-        ),
-        carve_left: pick(
-            format!("{initials}_TRN_CARVE_L_1.ANMX"),
-            "ALL_W_1_L_GOB.ANMX",
-        ),
-        carve_right: pick(
-            format!("{initials}_TRN_CARVE_R_1.ANMX"),
-            "ALL_W_1_R_GOB.ANMX",
-        ),
-    };
-    // The board wears this rider's graphics, so it is built here rather than
-    // with the wave, which happens before anyone is cast.
-    if let Some(board) = board
-        && !spawn_board_mesh(board, &initials, index, commands, meshes, materials, images)
-    {
-        // No BOARD.XBMESH: the generated outline, which is what the viewer
-        // rode on before the real one could be reached.
-        let stand_in = commands
-            .spawn((
-                Mesh3d(meshes.add(surf::board_mesh())),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.98, 0.78, 0.16),
-                    unlit: true,
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                })),
-                Transform::IDENTITY,
-            ))
-            .id();
-        commands.entity(stand_in).insert(ChildOf(board));
-    }
-
-    // The trick table, which lives in SYSTEM with the rest of the data
-    // tables and is reachable now that .DAT files are indexed.
-    match index
-        .exact("TRICKDATA.DAT")
-        .and_then(|b| ksps_formats::trickdata::parse(&b).ok())
-    {
-        Some(table) => {
-            info!("tricks: {} rows", table.len());
-            commands.insert_resource(Tricks {
-                table,
-                combo: ksps_formats::scoring::Combo::new(),
-                score: 0,
-                last: None,
-            });
-        }
-        None => warn!("TRICKDATA.DAT not found; no scoring"),
-    }
-
-    // The ride's sound. The files sit loose under SOUNDS/english rather than
-    // in a stash, so they load through Bevy's asset server by path.
-    {
-        let wav = |name: &str| assets.load(format!("SOUNDS/english/{name}.wav"));
-        let sounds = Sounds {
-            face: wav("WAVE_face01"),
-            tube: wav("WAVE_tube01"),
-            splash: (1..=5)
-                .map(|i| wav(&format!("hitwater_splash0{i}")))
-                .collect(),
-        };
-        info!("sound: WAVE_face01 riding, WAVE_tube01 in the barrel, 5 splashes");
-        commands.insert_resource(sounds);
-    }
-
-    info!(
-        "rider poses: paddle {} / stand {} / carve {} {} / snap {} {} / slide {} {}",
-        clips.paddle,
-        clips.stand,
-        clips.carve_left,
-        clips.carve_right,
-        clips.snap_left,
-        clips.snap_right,
-        clips.slide_left,
-        clips.slide_right,
-    );
-    commands.insert_resource(clips);
-
-    info!(
-        "rider: {who_name} from {mesh_name}, {} bones over {sections} section(s), holding {}; bounds r={:.2} about ({:.2} {:.2} {:.2})",
-        rig.bones.len(),
-        rig.clip_name,
-        mesh.bounds.radius,
-        mesh.bounds.center[0],
-        mesh.bounds.center[1],
-        mesh.bounds.center[2],
-    );
-    commands.insert_resource(rig);
-}
 
 /// Carry the rider with the board.
 ///
@@ -1492,7 +1067,7 @@ fn main() -> AppExit {
             (
                 input,
                 engine_mode::pin_wave_view.run_if(engine_mode::engine_model),
-                orbit.in_set(ViewSystems::Orbit),
+                (ksps_game::camera::chase_camera, orbit).chain().in_set(ViewSystems::Orbit),
                 isolate,
                 wave_view.in_set(ViewSystems::WaveView),
                 // The old rider model's systems; engine mode replaces them.
@@ -1855,109 +1430,25 @@ fn isolate(mut view: ResMut<View>, mut pieces: Query<(&Piece, &mut Visibility)>)
 }
 
 /// Slowly orbit the model, so its silhouette can be read from every side.
-#[allow(clippy::too_many_arguments)]
+/// While the view chases a board the game's chase camera
+/// (`ksps_game::camera::chase_camera`, run just before) places the camera.
 fn orbit(
     time: Res<Time>,
     framing: Option<Res<Framing>>,
     board: Query<&Transform, (With<surf::Board>, Without<Orbit>)>,
-    demo: Option<Res<demo::Demo>>,
     pads: Query<&bevy::input::gamepad::Gamepad>,
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
-    engine: Option<NonSend<engine_mode::Engine>>,
     mut camera: Query<&mut Transform, With<Orbit>>,
-    bones: Option<Res<underwater::UnderBones>>,
-    fixed: Res<Time<Fixed>>,
-    mut stepped: Local<chase_cam::Lockstep>,
 ) {
     // The right stick swings the camera, the same way dragging does.
     let controls = pad::read(&pads, &keys);
-    if controls.look != Vec2::ZERO {
+    if controls.look != Vec2::ZERO && !view.chase {
         let dt = time.delta_secs();
-        if view.chase {
-            view.chase_look = chase_cam::free_look(
-                view.chase_look,
-                Vec2::new(controls.look.x * 2.5 * dt, controls.look.y * 1.5 * dt),
-            );
-        } else {
-            view.yaw += controls.look.x * 2.5 * dt;
-            view.pitch = (view.pitch + controls.look.y * 1.5 * dt).clamp(-1.2, 1.4);
-        }
+        view.yaw += controls.look.x * ksps_game::camera::LOOK_RATE.x * dt;
+        view.pitch = (view.pitch + controls.look.y * ksps_game::camera::LOOK_RATE.y * dt).clamp(-1.2, 1.4);
     }
-    // Chase the board when there is one. Dragging still steers the camera:
-    // yaw and pitch swing it around the rider rather than around the wave.
-    if view.chase && let Ok(target) = board.single() {
-        // **The engine's player camera** (`tools/compare/CAMERA.md`):
-        // BEACH_CAM (`FUN_004e1620` / `FUN_004e2770`) while riding, with its
-        // default branch (a world bearing, -125 deg on a right, eased as a
-        // 3-D unit offset with its length eased apart), the curl branch near
-        // the break at speed, the prone branch, the spring `FUN_004df3e0`;
-        // WIPEOUT_CAM_2 from the crash to the respawn, then a snapped
-        // BEACH_CAM. Cinematic cameras (fly-by, buoy, photo) never drive it.
-        //
-        // In engine mode the camera follows the rider node, as the game's
-        // does (`C+0x1f8`), and reads the player's mode, zone, `P+0xe00`,
-        // board node and wipe-out phase and the wave markers from the
-        // session. Otherwise (the old model, a demo) it follows the board
-        // with the default branch only.
-        let engine = engine.filter(|_| !demo.as_ref().is_some_and(|d| d.playing));
-        let mut inp = match &engine {
-            Some(e) => engine_mode::cam_inputs(e),
-            None => chase_cam::CamInputs::riding(target.translation),
-        };
-        // WIPEOUT_CAM_2 aims at the `BIP01 PELVIS` bone (UNDERWATER.md 2).
-        if engine.is_some()
-            && let Some(p) = bones.as_ref().and_then(|b| b.pelvis)
-        {
-            inp.pelvis = p;
-        }
-        let (scale, rate) = view.cam_columns;
-        let beach = chase_cam::CamBeach { right: view.cam_breaks_right, scale, rate };
-        // The player's step is clamped at 0.1 s; the camera gets the same.
-        let h = time.delta_secs().min(0.1);
-        let look_free = view.chase_look;
-        let rider_at = inp.rider;
-        // In engine mode the camera steps once per engine tick, at the
-        // game's own 1/60 (CAMERA.md 3: `h` was 1/60 on every record), not
-        // once per rendered frame at the frame's length: the rider moves in
-        // whole ticks, so a frame that ran two ticks (or none) while the
-        // camera took the frame's own `h` made the spring's lag, which is
-        // rider speed times a time, wobble from frame to frame.
-        let steps = engine
-            .is_some()
-            .then(|| stepped.steps((fixed.elapsed().as_secs_f64() * engine_mode::TICK_HZ).round() as u64));
-        let h = if steps.is_some() { (1.0 / engine_mode::TICK_HZ) as f32 } else { h };
-        let mut step = |h: f32| {
-            view.cam.frame(
-                &inp,
-                h,
-                &beach,
-                // The camera's own water: the session's cold query at the eye,
-                // 0 off the wave (UNDERWATER.md 1.1, WIPEBODY.md 4).
-                |p| engine.as_ref().map_or(0.0, |e| underwater::query_water(e, p)),
-                // The player's own free look applies on top (zero unless dragged
-                // or the right stick is used).
-                |t| chase_cam::eye_want(rider_at, t - rider_at, look_free),
-            )
-        };
-        let mut placed = None;
-        for _ in 0..steps.unwrap_or(1) {
-            placed = Some(step(h));
-        }
-        // No tick this frame: the eye stays where the last tick put it.
-        let (eye, look) = match (placed, stepped.last) {
-            (Some(p), _) | (None, Some(p)) => p,
-            (None, None) => step(h),
-        };
-        if steps.is_some() {
-            stepped.last = Some((eye, look));
-        }
-        for mut transform in &mut camera {
-            transform.translation = eye;
-            transform.look_at(look, Vec3::Y);
-            chase_cam::log(time.elapsed_secs(), rider_at, eye, look);
-            chase_cam::trace(time.elapsed_secs(), h, steps.unwrap_or(9), view.cam.beach.last_branch(), rider_at, eye);
-        }
+    if view.chase && board.single().is_ok() {
         return;
     }
     let Some(framing) = framing else { return };
@@ -2470,18 +1961,55 @@ fn ride_hooks() -> assets::RideHooks {
             commands.insert_resource(surf::Surfer::new(start_x, rows));
         },
         spawn_rider: |a| {
-            spawn_rider(
+            ksps_game::rider::spawn_rider(
                 a.surfer_id,
                 a.board,
-                a.assets,
-                a.index,
-                a.commands,
+                &mut *a.index,
+                &mut *a.commands,
                 a.meshes,
                 a.materials,
                 a.images,
                 a.bindposes,
             );
+            rider_extras(a.assets, a.index, a.commands);
         },
+    }
+}
+
+/// The viewer's part of casting the rider: the old model's trick scoring
+/// and the ride's sounds (the web build has neither).
+fn rider_extras(assets: &AssetServer, index: &mut textures::TextureIndex, commands: &mut Commands) {
+    // The trick table, which lives in SYSTEM with the rest of the data
+    // tables and is reachable now that .DAT files are indexed.
+    match index
+        .exact("TRICKDATA.DAT")
+        .and_then(|b| ksps_formats::trickdata::parse(&b).ok())
+    {
+        Some(table) => {
+            info!("tricks: {} rows", table.len());
+            commands.insert_resource(Tricks {
+                table,
+                combo: ksps_formats::scoring::Combo::new(),
+                score: 0,
+                last: None,
+            });
+        }
+        None => warn!("TRICKDATA.DAT not found; no scoring"),
+    }
+
+    // The ride's sound. The files sit loose under SOUNDS/english rather than
+    // in a stash, so they load through Bevy's asset server by path.
+    {
+        let wav = |name: &str| assets.load(format!("SOUNDS/english/{name}.wav"));
+        let sounds = Sounds {
+            face: wav("WAVE_face01"),
+            tube: wav("WAVE_tube01"),
+            splash: (1..=5)
+                .map(|i| wav(&format!("hitwater_splash0{i}")))
+                .collect(),
+        };
+        info!("sound: WAVE_face01 riding, WAVE_tube01 in the barrel, 5 splashes");
+        commands.insert_resource(sounds);
     }
 }
 

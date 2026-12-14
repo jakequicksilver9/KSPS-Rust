@@ -1,6 +1,8 @@
 //! Game code shared by the native viewer and the browser build.
 pub mod anim;
 pub mod assets;
+pub mod board_anim;
+pub mod camera;
 pub mod chase_cam;
 pub mod data;
 pub mod demo;
@@ -17,6 +19,8 @@ pub mod pad;
 pub mod pause;
 pub mod prefetch;
 pub mod prepare;
+pub mod ride;
+pub mod rider;
 pub mod sink;
 pub mod spray;
 pub mod textures;

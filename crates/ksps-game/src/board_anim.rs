@@ -14,7 +14,9 @@ use bevy::prelude::*;
 use ksps_formats::anmx;
 use std::collections::HashMap;
 
-use crate::{AssetIndex, anim, engine_mode::Engine};
+use crate::anim;
+use crate::engine_res::Engine;
+use crate::viewer_types::AssetIndex;
 
 /// The `BOARD` bone's pose in the rider's clip frame: the board mesh's
 /// local frame, relative to the board node.
@@ -132,7 +134,7 @@ mod tests {
             testdata::skip_with(require, "no game install");
             return;
         };
-        let (_, board) = crate::engine_mode::clip_names(&game.join("Game/Data"));
+        let (_, board) = crate::ride::clip_names(&ksps_formats::install::DirInstall::new(&game.join("Game/Data")));
         if board.is_empty() {
             testdata::skip_with(require, "no REPLAY8.RPL");
             return;

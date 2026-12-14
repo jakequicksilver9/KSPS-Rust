@@ -54,6 +54,8 @@ pub struct DevFlags {
     pub orbit: bool,
     /// `KSPS_NO_OVERLAY=1`: hide the timeline text panel.
     pub no_overlay: bool,
+    /// `KSPS_WAVELOG`: log the wave phase and deepest fold twice a second.
+    pub wavelog: bool,
 }
 
 impl DevFlags {
@@ -69,6 +71,7 @@ impl DevFlags {
             no_section_clamp: one("KSPS_NO_SECTION_CLAMP"),
             orbit: var_os("KSPS_ORBIT").is_some(),
             no_overlay: one("KSPS_NO_OVERLAY"),
+            wavelog: var_os("KSPS_WAVELOG").is_some(),
         }
     }
 }

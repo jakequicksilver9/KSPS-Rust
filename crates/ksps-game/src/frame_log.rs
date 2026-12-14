@@ -3,7 +3,7 @@
 //! guard's performance baseline (`tools/drift/perf.py`); nothing happens
 //! without the variable.
 
-use std::time::Instant;
+use bevy::platform::time::Instant;
 
 use bevy::prelude::*;
 

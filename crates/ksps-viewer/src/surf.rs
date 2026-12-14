@@ -17,28 +17,7 @@
 use bevy::prelude::*;
 
 use crate::wave::WaveSample;
-pub use crate::game_types::{BOARD_SCALE, Board, Rider, TAKE_OFF_SECONDS, TAKE_OFF_SPEED};
-
-/// How much larger than life to draw the board.
-///
-/// A board is about 2 units long against a wave 210 units wide, which is the
-/// true ratio and nearly invisible. Drawn oversized until the camera work
-/// makes true scale readable.
-/// Which way `BOARD.XBMESH` points, and where its origin sits.
-///
-/// Measured from the shipped mesh: `x -1.39..0.58`, `y -0.14..0.10`,
-/// `z -0.25..0.25`. So the board's **length is its local X** (1.97 units), its
-/// width is Z (0.49) and its thickness Y (0.25) -- and the origin is a long
-/// way off the middle, 1.39 towards one end and 0.58 towards the other.
-///
-/// Both facts were wrong in the transform. It mapped the direction of travel
-/// to the model's **+Z**, which is the width, so the board rode rail-first;
-/// and it seated the model at the rider's point, which with an origin that
-/// far off centre put his feet off the middle of the deck.
-///
-/// The nose is taken to be -X, the longer side of the origin, since the rider
-/// stands behind the middle of a surfboard.
-pub const BOARD_NOSE_IS_MINUS_X: bool = true;
+pub use crate::game_types::{BOARD_NOSE_IS_MINUS_X, BOARD_SCALE, Board, Rider, TAKE_OFF_SECONDS, TAKE_OFF_SPEED};
 
 /// Half the model's length along X, for seating it on its middle.
 pub const BOARD_CENTRE_X: f32 = (-1.39 + 0.58) * 0.5;
@@ -1305,52 +1284,6 @@ impl Surfer {
             up: Vec3::Y,
         }
     }
-}
-
-/// Build a simple board: a pointed, slightly rockered outline.
-///
-/// Generated rather than loaded, so a playable prototype does not wait on the
-/// surfer and board meshes being wired up. It is a stand-in and looks like
-/// one.
-pub fn board_mesh() -> Mesh {
-    use bevy::asset::RenderAssetUsages;
-    use bevy::mesh::{Indices, PrimitiveTopology};
-
-    const LEN: f32 = 2.1;
-    const WIDE: f32 = 0.52;
-    const SEGS: usize = 14;
-
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-
-    // Outline: widest just behind the middle, pointed at both ends, with a
-    // little rocker lifting nose and tail.
-    for i in 0..=SEGS {
-        let t = i as f32 / SEGS as f32;
-        let along = (t - 0.5) * LEN;
-        let taper = (1.0 - (2.0 * (t - 0.45)).abs().powf(1.7)).max(0.0);
-        let half = WIDE * 0.5 * taper;
-        let rocker = ((t - 0.5) * 2.0).powi(2) * 0.10;
-        for side in [-1.0f32, 1.0] {
-            positions.push([side * half, rocker, along]);
-            normals.push([0.0, 1.0, 0.0]);
-        }
-    }
-    for i in 0..SEGS {
-        let a = (i * 2) as u32;
-        indices.extend_from_slice(&[a, a + 1, a + 3, a, a + 3, a + 2]);
-        // and the underside, so it reads from below too
-        indices.extend_from_slice(&[a, a + 3, a + 1, a, a + 2, a + 3]);
-    }
-
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_indices(Indices::U32(indices))
 }
 
 /// Advance the board the way the engine does.

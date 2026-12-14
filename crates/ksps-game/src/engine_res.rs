@@ -1,5 +1,5 @@
 //! The session resource and the water-surface queries the look code shares with the ride.
-//! The ride itself (`engine_mode`) stays in the viewer.
+//! The ride that drives it is `ride`.
 
 use std::collections::BTreeMap;
 

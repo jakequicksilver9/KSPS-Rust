@@ -22,8 +22,9 @@ use crate::{anim, demo, level, prepare, spray, textures, wave};
 #[derive(Resource, Default)]
 pub struct ProvidedIndex(pub Option<textures::TextureIndex>);
 
-/// What a loader needs to put the rider on the beach: the ride's own pieces,
-/// which live in the viewer. Without the resource a beach loads with no rider.
+/// What a loader needs to put the rider on the beach: the rider
+/// ([`RideHooks::game`]), and the viewer's old-model pieces beside it.
+/// Without the resource a beach loads with no rider.
 #[derive(Resource, Clone, Copy)]
 pub struct RideHooks {
     /// Insert the beach's per-beach ride resources (the handling), given the
@@ -33,6 +34,30 @@ pub struct RideHooks {
     pub surfer_start: fn(&mut Commands, f32, f32),
     /// Draw the rider and the board.
     pub spawn_rider: fn(RiderSpawn<'_, '_, '_>),
+}
+
+impl RideHooks {
+    /// The game's own hooks: the rider and his board
+    /// ([`crate::rider::spawn_rider`]), and none of the viewer's old-model
+    /// resources or sounds.
+    pub fn game() -> RideHooks {
+        RideHooks {
+            beach: |_, _, _, _| {},
+            surfer_start: |_, _, _| {},
+            spawn_rider: |a| {
+                crate::rider::spawn_rider(
+                    a.surfer_id,
+                    a.board,
+                    a.index,
+                    a.commands,
+                    a.meshes,
+                    a.materials,
+                    a.images,
+                    a.bindposes,
+                )
+            },
+        }
+    }
 }
 
 /// What [`RideHooks::spawn_rider`] is handed.
