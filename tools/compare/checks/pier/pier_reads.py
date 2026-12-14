@@ -80,6 +80,29 @@ fact('entry vtbl 0x633770 +0x1c -> MOV byte [ECX+0x19],1',
 # The "already in the tail chain" test.
 fact('0x4f4550: [ECX+0x1c0]->+4 +8, then 0x4f57c0', raw(0x4f4550, 12) == bytes.fromhex('8b81c00100008b40048d4808'))
 
+# Frame order: the world update's player loop, then the manager update,
+# whose pier check follows the drift sums and FUN_004ace80.
+def call_to(va):
+    b = raw(va, 5)
+    return b[0] == 0xe8 and va + 5 + struct.unpack('<i', b[1:])[0]
+
+
+fact('0x52832e CALL [EDX+4] (player loop), then 0x528349 CALL 0x4ab5e0',
+     raw(0x52832e, 3) == bytes.fromhex('ff5204') and call_to(0x528349) == 0x4ab5e0)
+fact('0x4ab690 CALL 0x4ace80 (when [+0xa0] == 0), then 0x4ab6b0 CALL 0x4abc10',
+     call_to(0x4ab690) == 0x4ace80 and raw(0x4ab671, 6) == bytes.fromhex('8b88a0000000') and call_to(0x4ab6b0) == 0x4abc10)
+# Radius fallback below 0.01: the collide object's +0x18, then vtbl+0x138.
+fact('0x62e2cc = 0.01 (radius fallback threshold)', abs(p.f32(0x62e2cc) - 0.01) < 1e-6)
+fact('0x4ac20e/0x4ac242 FCOMP [0x62e2cc]; 0x4ac237 CALL [EDX+0x18]; 0x4ac253 CALL [EAX+0x138]',
+     raw(0x4ac20e, 6) == bytes.fromhex('d81dcce26200') and raw(0x4ac242, 6) == bytes.fromhex('d81dcce26200')
+     and raw(0x4ac237, 3) == bytes.fromhex('ff5218') and raw(0x4ac253, 6) == bytes.fromhex('ff9038010000'))
+fact('0x4abd4a/0x4abe71 FCOMP [0x62e2cc] (object and board in the check)',
+     raw(0x4abd4a, 6) == bytes.fromhex('d81dcce26200') and raw(0x4abe71, 6) == bytes.fromhex('d81dcce26200'))
+# The box records: pointer at collide+0x10, count (+0x24 - +0x20) / 0x24.
+fact('0x4ac393 [EDI+0x20], 0x4ac39e [EDI+0x24], 0x4ac3a1 /0x24 magic, 0x4ac3bc [EDI+0x10]',
+     raw(0x4ac393, 3) == bytes.fromhex('8b5f20') and raw(0x4ac39e, 3) == bytes.fromhex('8b4f24')
+     and imm32(0x4ac3a1, 1) == 0x38e38e39 and raw(0x4ac3bc, 3) == bytes.fromhex('8b5710'))
+
 bad = [f for f in facts if not f[1]]
 for name, ok, got in facts:
     print(('ok   ' if ok else 'FAIL ') + name + (f'  {got}' if got != '' and not ok else ''))

@@ -647,8 +647,8 @@ pub(super) fn mark_hit_lent(i: usize) {
 }
 
 impl Play {
-    /// `FUN_004abc10` (LEVEL_BRANCHES.md 6.2), at the start of the manager
-    /// update, on the rider before its step (record N). Only on level
+    /// `FUN_004abc10` (LEVEL_BRANCHES.md 6.2), from the manager update after
+    /// the player update, on the stepped rider (record N+1). Only on level
     /// [`PIER_LEVEL`] and with a list:
     ///
     /// 1. grounded (`P+0x454` clear): each list-A entry whose name holds

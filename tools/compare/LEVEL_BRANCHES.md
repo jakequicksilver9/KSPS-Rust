@@ -262,8 +262,8 @@ checked by `tools/compare/checks/pier/pier_reads.py`.
    live (`+0x16`), collidable (`+0x18`) and active (scene bit 9). It tests the
    point against the object's circle in x and z:
    `(pz-oz)² + (px-ox)² <= (r_o + r)²`, where `o` is the object's translation
-   and `r_o` is `vtbl+0x68`. Each entry that passes is then judged by name
-   (`obj+0x7c`):
+   and `r_o` is `vtbl+0x68` (with the fallback under **The radius** below).
+   Each entry that passes is then judged by name (`obj+0x7c`):
    - no `"sebastian_pier"` (`0x670744`) in the name: returned at once;
    - `"sebastian_pier"` but no `"sebastian_pier_"` (`0x670734`): never
      returned;
@@ -287,23 +287,41 @@ crash, `FUN_004b14e0`, and the trick request.
 (`0x682608`) means not found.
 
 **The box.** It is built from the collide object's (`obj+0x13c`,
-`vtbl+0xd8`) records: 0x24 bytes each, positions at `+0x10`, plus the
-object's translation. The minima start at `FLT_MAX`. The maxima start at
-`FLT_MIN` (`0x00800000`, at `0x4ac355` and `0x4abf54`), not at `-FLT_MAX`.
-A piece wholly at negative x (or z) therefore gets a box whose maximum on
-that axis is about 0.
+`vtbl+0xd8`) records, each moved by the object's world translation
+(`obj+0x4c`, `+0x30`). The records are 0x24 bytes each, starting at the
+pointer `collide+0x10` (`0x4ac3bc`). Their count comes from the other
+vector: `(collide+0x24 - collide+0x20) / 0x24` (`0x4ac393..0x4ac3b2`). A
+record's position is its first three floats. The minima start at
+`FLT_MAX`. All three maxima, y included, start at `FLT_MIN` (`0x00800000`,
+at `0x4ac355` and `0x4abf54`), not at `-FLT_MAX`. A piece wholly below 0
+on an axis (x, y or z) therefore gets a box whose maximum on that axis is
+about 0.
 
 **The radius** `vtbl+0x68` is `0x41aee0`, `FLD [ECX+0x88]`. `obj+0x88` is
 set at `0x41cffc` from the drawn mesh (`obj+0x11c`) `vtbl+0x20`, which is
 mesh `+0x90`. `0x5506c0` computes that value as the distance from the
 drawn mesh's box centre to its farthest vertex.
 
+The radius has two fallbacks, in both functions and for both the object
+and the board (`0x4ac20e`, `0x4abd4a`, `0x4abe71`):
+1. If the radius is below 0.01 (`0x62e2cc`) and a collide object exists,
+   the radius is the collide object's `vtbl+0x18` (`0x4ac237`).
+2. If the radius is still below 0.01 and `vtbl+0x138` is not null
+   (`0x4ac253`), that object's `+0x30` and `+0x38` are added to the
+   centre's x and z, and its `+0x40` becomes the radius.
+
 ### 6.2 The manager check: the events
 
-`FUN_004abc10(P)` runs at the start of the object manager's update
-(`0x4ab6b0`), before the list's spawn, drift and fade loop. It returns
-unless the level word `[*0x71bff4+0x268]` is 9 (`0x4abc48`). The score
-object is `S = P+0x1008`.
+The world update runs the player loop (`0x52832e`, `CALL [EDX+4]` on each
+player) and then the object manager's update `FUN_004ab5e0` (`0x528349`).
+`FUN_004abc10(P)` therefore sees the rider the player update just left.
+
+Inside the manager update, two things come first: the drift sums
+(`+0x290..0x298`) and `FUN_004ace80` (`0x4ab690`, only when
+`[*0x71bff4+0xa0]` is 0). Then the call to `FUN_004abc10` (`0x4ab6b0`),
+then the list's spawn, drift and fade loop. `FUN_004abc10` returns unless
+the level word `[*0x71bff4+0x268]` is 9 (`0x4abc48`). The score object is
+`S = P+0x1008`.
 
 1. **Over (`0xab`).** When grounded (byte `P+0x454` = 0): for each list-A
    object whose name holds `"sebastian_pier"`,
@@ -344,22 +362,23 @@ The goal text "JUMP THE PIER" belongs to `0xab`.
 | --- | --- | --- |
 | `0x4b2d95..0x4b2dd9`, `FUN_004cc580` | `Sim::prop_over` (`engine/limits.rs`), called by `board_update` (`engine/ride.rs`) before lift and landing | rule exact |
 | `FUN_004ac180` | `Level::over` (`engine/objects.rs`) | rule exact |
-| `FUN_004abc10` | `Play::pier_frame` (`engine/objects.rs`) and `points::pier_frame` (`engine/points.rs`), called first in `Session::tick` | rule exact |
+| `FUN_004abc10` | `Play::pier_frame` (`engine/objects.rs`) and `points::pier_frame` (`engine/points.rs`), called by `Session::pier_check` after the rider's step (also on the unported-state path) | rule exact |
 | the box | `objects::pier_box`, over `Shape::verts` | *inference*: the records are the collide mesh's vertices. The loader `FUN_00552b10` writes the same record into both vectors |
-| `r_o` (`vtbl+0x68`) | `Shape::radius`, the collide mesh's centred bound | FITTED: the game reads the drawn mesh, which the port does not load |
+| `r_o` (`vtbl+0x68`) | `Shape::radius`, the collide mesh's centred bound | FITTED: the game reads the drawn mesh, which the port does not load. The two fallbacks below 0.01 are not modelled |
 | the model's node (6.1) | record N's rider node (`Sim::now_node`) | *inference*: that node is the model's world translation |
-| the `"BOARD"` node and `r_b` (6.2) | the board node the frame starts from (`ride::board_node_t`), and the radius of the level's board shape | *inference* (node), FITTED (radius) |
+| the `"BOARD"` node and `r_b` (6.2) | the board node the node mirror leaves for the stepped body (`ride::board_node_t`, the rule `ride_step_timers` starts from), and the radius of the level's board shape | *inference* (node), FITTED (radius) |
 | list entries (pointers) | entry index + 1 | representation |
 | sound `0x34` | note `unmodelled:pier sound 0x34` | not modelled |
 | `+0x19` was-hit | `Entry::was_hit` | rule exact |
 
-**Order (inference).** The port runs the manager check at the start of
-`Session::tick`, before the objects' frame and the rider's step, on the
-rider state the previous step left. `0xab` is therefore added on the tick
-after the touchdown, and `0xaa` on the tick after the board leaves the box.
-The game calls `FUN_004abc10` at the start of the manager update. Whether
-the manager update runs before or after the player update is not settled.
-If it runs after, both events come one frame earlier.
+**Order.** The player loop (`0x52832e`) runs before the manager update
+(`0x528349`). The port therefore runs the check after the rider's step, on
+the stepped rider, at the end of `Session::tick`. `0xab` is added on the
+touchdown frame, and `0xaa` on the frame the board leaves the box.
+
+Where `Play::tick` (the list's spawn, drift and fade) sits relative to the
+step is OBJECTS.md 7.1's question, and it is not traced here. The port
+keeps that frame before the step, so the check sees this frame's drift.
 
 **The mesh test.** The port's object collision (`Level::test`, OBJECTS.md)
 uses the collide triangles as a FITTED stand-in for the game's test. A
@@ -375,7 +394,7 @@ and the pier check runs in play only.
 ### 6.4 LIVE_REQUEST
 
 Row 9, free surf, after the clock passes 25 s (the pieces spawn then).
-Two trials:
+The frame order is settled statically (6.3). Two trials:
 - jump over the pier and land past it;
 - ride under the pier and out the other side.
 
@@ -389,7 +408,6 @@ Log every frame:
 
 The trials answer:
 - (a) whether `0xaa` can be earned at a middle piece;
-- (b) the frame on which `0xab` lands relative to touchdown;
 - (c) whether the two nodes match the port's stand-ins.
 
 ## Appendix: every access
@@ -574,8 +592,8 @@ Group key:
 | career-event rows exclude 17, 20, 24 | none | none | `pe.py u32` on `0x668358 + 0xdc i`, i < 32 |
 | constants 2.0, 0.5, 1/3, 0.62, 0.8, -1 | none | none | `pe.py f32 0x669f90 0x62e3b4 0x62fc24 0x62e2a0`, and immediates in the code |
 
-| section 6: the 21 addresses, constants and strings of the pier check | none (static) | none | `tools/compare/checks/pier/pier_reads.py` |
-| section 6: 0xab once after a flight over a piece; 0xaa once on leaving list B; none on row 0 or while wiped | none (the port, seeded from a recorded record N for the flight) | none | `cargo test -p ksps-formats --test pier_scores`, `pier_frame_gates` |
+| section 6: the 27 addresses, constants and strings of the pier check | none (static) | none | `tools/compare/checks/pier/pier_reads.py` |
+| section 6: 0xab once, on the touchdown frame after a flight over a piece; 0xaa once on leaving list B; none on row 0 or while wiped | none (the port, seeded from a recorded record N for the flight) | none | `cargo test -p ksps-formats --test pier_scores`, `pier_frame_gates` |
 
 No figure here is fitted or ORACLE-FED. Sections 0-5 used no recording.
 Section 6's FITTED parts are the port's radii (6.3).

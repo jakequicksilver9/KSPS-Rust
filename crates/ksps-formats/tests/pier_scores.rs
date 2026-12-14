@@ -275,9 +275,10 @@ fn row_9_pier_scores() {
 /// 9 (the first candidate that seeds and whose free run touches down
 /// without a crash), fed the recorded inputs, over a piece centred under
 /// the rider with its top 3 below the water (y 0): in flight the board
-/// update lists the piece (list A); the manager update of the frame after
-/// the touchdown (it reads the rider before the step) adds one `0xab`; the
-/// landing state's exit empties list A and no second `0xab` is added.
+/// update lists the piece (list A); the manager update of the touchdown
+/// frame (after the player update, `0x52832e` then `0x528349`) adds one
+/// `0xab`; the landing state's exit empties list A and no second `0xab`
+/// is added.
 fn over_recorded(game: &Path, levels: &[census_carve::Level], lv: &Level) {
     let mut done = false;
     recorded_flights(levels, |beach, v| {
@@ -300,8 +301,7 @@ fn over_recorded(game: &Path, levels: &[census_carve::Level], lv: &Level) {
         }
         assert!(seen_v[..land].iter().all(|x| x.over.0 == 0), "no 0xab while airborne");
         assert_eq!(seen_v[land - 1].a, 1, "list A holds the piece in flight");
-        assert_eq!(seen_v[land].over.0, 0, "the touchdown frame's manager update saw the rider airborne");
-        assert_eq!(seen_v[land + 1].over, (1, 1), "0xab the frame after the touchdown");
+        assert_eq!(seen_v[land].over, (1, 1), "0xab on the touchdown frame");
         let adds = seen_v.windows(2).filter(|w| w[1].over.0 > w[0].over.0).count();
         assert_eq!(adds, 1, "one 0xab");
         assert!(seen_v[land..].iter().any(|x| x.a == 0), "the landing exit empties list A");

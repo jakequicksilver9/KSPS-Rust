@@ -605,11 +605,6 @@ impl Session {
         self.timeline.tick(DT, Some(self.rider.body_pos[0]));
         self.timeline.write(&mut self.wave);
         self.notes.append(&mut self.timeline.notes);
-        // The manager update starts with the pier check (`FUN_004abc10`,
-        // level 9 only; LEVEL_BRANCHES.md 6.2), before the list's frame.
-        let w = self.table_row.unwrap_or(self.timeline.wave as usize);
-        let setup = &self.setups[w.min(self.setups.len() - 1)];
-        super::points::pier_frame(&mut self.objects, &mut self.rider, setup);
         // The level objects' frame (objects.rs, OBJECTS.md 7.1).
         let zhi = self.setup().zhi;
         self.objects.tick(&self.timeline, zhi, mode, DT);
@@ -633,6 +628,7 @@ impl Session {
                     .recompute_columns(Some(self.rider.body_pos[0]));
                 self.timeline.write(&mut self.wave);
             }
+            self.pier_check();
             self.prev_buttons = inputs.buttons;
             return;
         }
@@ -674,9 +670,20 @@ impl Session {
         super::points::frame_end(&now, &mut next, DT, self.setup());
         self.rider = next;
         self.timers = timers;
+        self.pier_check();
         self.collect_counts();
         self.store_iter_cap();
         self.prev_buttons = inputs.buttons;
+    }
+
+    /// The manager update's pier check (`FUN_004abc10`, level 9 only;
+    /// LEVEL_BRANCHES.md 6.2) on the rider the player update left: the
+    /// world update runs the player loop (`0x52832e`) before the manager
+    /// update (`0x528349`), which calls the check (`0x4ab6b0`).
+    fn pier_check(&mut self) {
+        let w = self.table_row.unwrap_or(self.timeline.wave as usize);
+        let setup = &self.setups[w.min(self.setups.len() - 1)];
+        super::points::pier_frame(&mut self.objects, &mut self.rider, setup);
     }
 
     fn step(

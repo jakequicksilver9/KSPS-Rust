@@ -402,29 +402,41 @@ pub fn rider_node_deviation(r: &RiderState) -> f32 {
     let l = rf(pl, p::LEAN);
     let (sn, cs) = (crate::math::sinf(l), crate::math::cosf(l));
     let up = add(mul(rows[0], sn), mul(rows[1], cs));
-    let t = add(add(rv(bd, b::POSITION), mul(rows[1], NODE_UP)), mul(rows[2], NODE_FORWARD));
+    let t = body_node_t(rv(bd, b::POSITION), &rows);
     let n = add(t, mul(up, RIDER_NODE_UP));
     let d = sub(r.pos, n);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-/// The board node's translation a frame starts from, as [`Sim::new`] and
-/// [`ride_step_timers`] set `node_t` (the previous frame's mirror; the body
-/// position in the flight and the grounded jump). For the manager update
-/// (objects.rs, `FUN_004abc10`). `None` when the regions are short.
+/// The board node's translation from the body ([`Sim::node_from_body`]):
+/// the position plus [`NODE_UP`] along row 1 and [`NODE_FORWARD`] along
+/// row 2 (the lean turns rows 0 and 1 about row 2, so neither moves).
+pub(super) fn body_node_t(pos: V, rows: &[V; 3]) -> V {
+    add(add(pos, mul(rows[1], NODE_UP)), mul(rows[2], NODE_FORWARD))
+}
+
+/// The flight (`FUN_004b58f0`, steer 8) and the grounded jump
+/// (`FUN_004b50e0`, steer 2) leave the board node at the body position,
+/// with no offset (LIMITS.md section 3.2 item 6; TAKEOFF.md 5.4).
+pub(super) fn node_at_body(steer: u32, airborne: bool) -> bool {
+    steer == 8 || (steer == 2 && !airborne)
+}
+
+/// The board node's translation as the node mirror leaves it for `r`'s
+/// body: what [`ride_step_timers`] starts the next step from. After the
+/// player update this is the node the manager update reads (objects.rs,
+/// `FUN_004abc10`). `None` when the regions are short.
 pub(super) fn board_node_t(r: &RiderState) -> Option<V> {
     let (bd, pl) = (&r.raw_body, &r.raw_player);
     if bd.len() < b::ORIENTATION + 48 || pl.len() < p::WIPED + 1 {
         return None;
     }
     let pos = rv(bd, b::POSITION);
-    let steer = ru(pl, p::STEER_MODE);
-    if steer == 8 || (steer == 2 && rb(pl, p::AIRBORNE) == 0) {
+    if node_at_body(ru(pl, p::STEER_MODE), rb(pl, p::AIRBORNE) != 0) {
         return Some(pos);
     }
     let o = b::ORIENTATION;
-    let rows = [rv(bd, o), rv(bd, o + 16), rv(bd, o + 32)];
-    Some(add(add(pos, mul(rows[1], NODE_UP)), mul(rows[2], NODE_FORWARD)))
+    Some(body_node_t(pos, &[rv(bd, o), rv(bd, o + 16), rv(bd, o + 32)]))
 }
 
 pub(super) fn rf(b: &[u8], o: usize) -> f32 {
@@ -610,11 +622,7 @@ pub(crate) fn ride_step_timers(
     world: &World,
 ) -> Option<(RiderState, Option<Vec<u8>>)> {
     let mut s = Sim::new(now, inputs, h, world)?;
-    let steer = s.u(p::STEER_MODE);
-    if steer == 8 || (steer == 2 && !s.airborne()) {
-        // The flight (`FUN_004b58f0`) and the jump (`FUN_004b50e0`) leave
-        // the board node at the body position, with no offset (LIMITS.md
-        // section 3.2 item 6; TAKEOFF.md 5.4).
+    if node_at_body(s.u(p::STEER_MODE), s.airborne()) {
         s.node_t = s.pos();
     }
     s.frame();
@@ -771,7 +779,7 @@ impl Sim<'_> {
             add(mul(r[0], sn), mul(r[1], cs)),
             r[2],
         ];
-        self.node_t = add(add(self.pos(), mul(r[1], NODE_UP)), mul(r[2], NODE_FORWARD));
+        self.node_t = body_node_t(self.pos(), &r);
     }
 
     fn frame(&mut self) {

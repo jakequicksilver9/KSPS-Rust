@@ -1175,7 +1175,7 @@ pub(super) fn with<R>(sim: &mut Sim, f: impl FnOnce(&mut Score) -> R) -> Option<
     on_region(&mut sim.pl, setup, f)
 }
 
-/// The manager update's pier check on the rider before its step
+/// The manager update's pier check on the rider the player update left
 /// (`FUN_004abc10`, LEVEL_BRANCHES.md 6.2; [`super::objects::Play::pier_frame`]),
 /// then its events on the score object. Nothing on another level, with no
 /// list, or without the score constants.
