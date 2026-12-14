@@ -1,0 +1,412 @@
+//! The game's data in the browser: [`GameData`] over a [`Loader`] and the
+//! [`MemInstall`] the fetched files land in.
+//!
+//! Each file is fetched from `<pack>/f/<hash>.br`; the host sends it with
+//! `Content-Encoding: br`, so the browser decodes it and the loader checks
+//! the bytes as delivered against the manifest. `shared/TABLES.KXT` goes to
+//! the install's tables (`MemInstall::set_tables`), never in as a file.
+//!
+//! The fetching itself is behind [`Fetch`]: [`BrowserFetch`] (web-sys
+//! `fetch`) in the browser, a file reader in the native tests.
+
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use ksps_formats::engine::exe_tables::ExeTables;
+use ksps_formats::install::{Install, MemInstall};
+use ksps_game::data::GameData;
+
+use crate::loader::{FetchError, FileState, Loader, MANIFEST, Manifest, TABLES};
+
+/// The build's `web.toml`.
+pub const WEB_TOML: &str = include_str!("../web.toml");
+
+/// Called once with a fetch's result.
+pub type Done = Box<dyn FnOnce(Result<Vec<u8>, FetchError>) + Send>;
+
+/// Starts a fetch of `url` and calls `done` with the body (as delivered,
+/// content encoding decoded) or why there is none. `done` may be called
+/// before `fetch` returns.
+pub trait Fetch: Send + Sync {
+    fn fetch(&self, url: String, done: Done);
+}
+
+/// The pack's URL: `?pack=<url>` in the page's query (`search`, with or
+/// without the leading `?`) when given, else `web.toml`'s `pack_url`.
+/// No trailing slash.
+pub fn pack_url(web_toml: &str, search: &str) -> String {
+    let from_query = search.trim_start_matches('?').split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == "pack" && !v.is_empty()).then(|| percent_decode(v))
+    });
+    let url = from_query.unwrap_or_else(|| {
+        web_toml
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == "pack_url")
+            .map(|(_, v)| v.trim().trim_matches('"').to_string())
+            .unwrap_or_default()
+    });
+    url.trim_end_matches('/').to_string()
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        match b[i] {
+            b'%' if i + 2 < b.len() => match (hex(b[i + 1]), hex(b[i + 2])) {
+                (Some(h), Some(l)) => {
+                    out.push(h * 16 + l);
+                    i += 3;
+                    continue;
+                }
+                _ => out.push(b'%'),
+            },
+            b'+' => out.push(b' '),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+struct Inner {
+    loader: Loader,
+    mem: MemInstall,
+}
+
+struct Shared {
+    pack: String,
+    fetch: Arc<dyn Fetch>,
+    inner: Mutex<Inner>,
+    /// The pack's tables, once delivered: kept outside the lock so
+    /// [`Install::pack_tables`] can lend them. Shared files are never
+    /// evicted, so they are set once.
+    tables: OnceLock<ExeTables>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Start the fetches the loader asks for. Never called with the lock held:
+    /// a fetch may complete at once.
+    fn pump(self: &Arc<Self>) {
+        let reqs = self.lock().loader.take_requests();
+        for r in reqs {
+            let me = self.clone();
+            let path = r.path;
+            self.fetch.fetch(format!("{}/{}", self.pack, r.url), Box::new(move |res| me.deliver(&path, res)));
+        }
+    }
+
+    fn deliver(self: &Arc<Self>, path: &str, result: Result<Vec<u8>, FetchError>) {
+        {
+            let mut g = self.lock();
+            let Inner { loader, mem } = &mut *g;
+            loader.on_fetched(path, result);
+            for (p, bytes) in loader.take_delivered() {
+                if p.eq_ignore_ascii_case(TABLES) {
+                    match ExeTables::from_bytes(&bytes) {
+                        Some(t) => {
+                            let _ = self.tables.set(t.clone());
+                            mem.set_tables(t);
+                        }
+                        None => loader.fail(&p, FetchError::Integrity(format!("{p}: does not parse"))),
+                    }
+                } else {
+                    mem.insert(&p, Arc::from(bytes));
+                }
+            }
+        }
+        // The manifest's arrival makes the wants queued before it.
+        self.pump();
+    }
+}
+
+/// [`GameData`] over the pack at a URL.
+#[derive(Clone)]
+pub struct WebData(Arc<Shared>);
+
+impl WebData {
+    /// Start fetching the manifest at `<pack>/manifest.json`.
+    pub fn boot(pack: &str, fetch: Arc<dyn Fetch>) -> WebData {
+        WebData::start(pack, fetch, Loader::awaiting_manifest())
+    }
+
+    /// Over a manifest already in hand.
+    pub fn with_manifest(pack: &str, manifest: Manifest, fetch: Arc<dyn Fetch>) -> WebData {
+        WebData::start(pack, fetch, Loader::new(manifest))
+    }
+
+    fn start(pack: &str, fetch: Arc<dyn Fetch>, loader: Loader) -> WebData {
+        let s = Arc::new(Shared {
+            pack: pack.trim_end_matches('/').to_string(),
+            fetch,
+            inner: Mutex::new(Inner { loader, mem: MemInstall::new() }),
+            tables: OnceLock::new(),
+        });
+        s.pump();
+        WebData(s)
+    }
+
+    /// Where `path` stands ([`MANIFEST`] for the manifest).
+    pub fn state(&self, path: &str) -> FileState {
+        self.0.lock().loader.state(path)
+    }
+
+    /// The manifest is in.
+    pub fn manifest_ready(&self) -> bool {
+        self.state(MANIFEST) == FileState::Ready
+    }
+
+    /// The first failure's text for the page ([`Loader::error`]).
+    pub fn error(&self) -> Option<String> {
+        self.0.lock().loader.error()
+    }
+
+    /// Fetch every file of a start at beach id `beach`: the manifest's list
+    /// for it (shared, surfers, and the beach's own, which may hold other
+    /// beaches' stashes). False when the manifest is in and lacks the beach.
+    pub fn want_beach(&self, beach: &str) -> bool {
+        let ok = self.0.lock().loader.want_beach(beach);
+        self.0.pump();
+        ok
+    }
+
+    /// Every file of a start at beach id `beach` is ready.
+    pub fn beach_ready(&self, beach: &str) -> bool {
+        self.0.lock().loader.beach_ready(beach)
+    }
+
+    /// The files a load of `stash` needs: the manifest's list for the beach
+    /// whose stash it is ([`Manifest::beach_of_stash`]), else just the stash.
+    /// (`GameData::beach_files` once that trait method lands.)
+    pub fn beach_files(&self, stash: &str) -> Vec<String> {
+        let g = self.0.lock();
+        g.loader
+            .manifest()
+            .and_then(|m| m.beach_files(m.beach_of_stash(stash)?))
+            .unwrap_or_else(|| vec![stash.to_string()])
+    }
+
+    /// Drop `path`'s bytes and return it to Missing. Shared and surfer files
+    /// are never dropped. (`GameData::evict` once that trait method lands.)
+    pub fn evict(&self, path: &str) {
+        let mut g = self.0.lock();
+        if !g.loader.evict(path) {
+            return;
+        }
+        // MemInstall has no remove: rebuild it without the path (the bytes
+        // are shared `Arc`s, so this copies no file).
+        let old = std::mem::take(&mut g.mem);
+        let mut mem = MemInstall::new();
+        for f in old.files() {
+            if !f.eq_ignore_ascii_case(&path.replace('\\', "/")) {
+                if let Some(b) = old.read(&f) {
+                    mem.insert(&f, b);
+                }
+            }
+        }
+        if let Some(t) = old.pack_tables() {
+            mem.set_tables(t.clone());
+        }
+        g.mem = mem;
+    }
+
+    /// The files fetched so far as an install, leaving this one empty.
+    pub fn take_install(&self) -> MemInstall {
+        std::mem::take(&mut self.0.lock().mem)
+    }
+}
+
+impl Install for WebData {
+    /// The files fetched so far, not the whole pack.
+    fn files(&self) -> Vec<String> {
+        self.0.lock().mem.files()
+    }
+    fn read(&self, path: &str) -> Option<Arc<[u8]>> {
+        self.0.lock().mem.read(path)
+    }
+    fn exe_tables(&self) -> Option<ExeTables> {
+        self.0.tables.get().cloned()
+    }
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        self.0.tables.get()
+    }
+    fn id(&self) -> Option<u64> {
+        self.0.lock().mem.id()
+    }
+}
+
+impl GameData for WebData {
+    fn request(&self, path: &str) {
+        self.0.lock().loader.want(path);
+        self.0.pump();
+    }
+    fn ready(&self, path: &str) -> bool {
+        self.state(path) == FileState::Ready
+    }
+    fn failed(&self, path: &str) -> bool {
+        matches!(self.state(path), FileState::Failed(_))
+    }
+    fn progress(&self) -> (u64, u64) {
+        self.0.lock().loader.progress()
+    }
+}
+
+/// Fetches with the page's `fetch`.
+#[cfg(target_arch = "wasm32")]
+pub struct BrowserFetch;
+
+#[cfg(target_arch = "wasm32")]
+impl Fetch for BrowserFetch {
+    fn fetch(&self, url: String, done: Done) {
+        wasm_bindgen_futures::spawn_local(async move { done(browser_fetch(&url).await) });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn browser_fetch(url: &str) -> Result<Vec<u8>, FetchError> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let unreachable = |e: wasm_bindgen::JsValue| FetchError::Unreachable(format!("{e:?}"));
+    let window = web_sys::window().ok_or_else(|| FetchError::Unreachable("no window".into()))?;
+    let resp = JsFuture::from(window.fetch_with_str(url)).await.map_err(unreachable)?;
+    let resp: web_sys::Response = resp.dyn_into().map_err(unreachable)?;
+    if !resp.ok() {
+        return Err(FetchError::Status(resp.status()));
+    }
+    let buf = JsFuture::from(resp.array_buffer().map_err(unreachable)?).await.map_err(unreachable)?;
+    Ok(js_sys::Uint8Array::new(&buf).to_vec())
+}
+
+/// The pack's URL for this page ([`pack_url`] over [`WEB_TOML`] and the
+/// page's query).
+#[cfg(target_arch = "wasm32")]
+pub fn page_pack_url() -> String {
+    let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
+    pack_url(WEB_TOML, &search)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::loader::tests::manifest_of;
+
+    /// Reads `file://<dir>/...`, decoding a `.br` as the browser does for a
+    /// `Content-Encoding: br` answer; a missing file is a 404.
+    struct FileFetch;
+
+    impl Fetch for FileFetch {
+        fn fetch(&self, url: String, done: Done) {
+            let path = PathBuf::from(url.strip_prefix("file://").expect("a file:// url"));
+            let res = match std::fs::read(&path) {
+                Err(_) => Err(FetchError::Status(404)),
+                Ok(c) if path.extension().is_some_and(|x| x == "br") => {
+                    let mut raw = Vec::new();
+                    brotli::BrotliDecompress(&mut &c[..], &mut raw)
+                        .map(|_| raw)
+                        .map_err(|e| FetchError::Unreachable(e.to_string()))
+                }
+                Ok(c) => Ok(c),
+            };
+            done(res);
+        }
+    }
+
+    /// Answers from a map of url suffix to body.
+    struct MapFetch(Vec<(String, Vec<u8>)>);
+
+    impl Fetch for MapFetch {
+        fn fetch(&self, url: String, done: Done) {
+            let hit = self.0.iter().find(|(k, _)| url.ends_with(k.as_str())).map(|(_, b)| b.clone());
+            done(hit.ok_or(FetchError::Status(404)));
+        }
+    }
+
+    #[test]
+    fn pack_url_from_toml_or_query() {
+        assert_eq!(pack_url(WEB_TOML, ""), "https://PACK-DOMAIN.example/v1");
+        assert_eq!(pack_url(WEB_TOML, "?x=1&pack=http%3A%2F%2F127.0.0.1%3A8787%2F"), "http://127.0.0.1:8787");
+        assert_eq!(pack_url(WEB_TOML, "?pack=http://h/p"), "http://h/p");
+        assert_eq!(pack_url(WEB_TOML, "?pack="), "https://PACK-DOMAIN.example/v1");
+    }
+
+    #[test]
+    fn evict_drops_beach_files_not_shared() {
+        let (a, b) = (b"aaaa".to_vec(), b"bbbbbb".to_vec());
+        let m = manifest_of(&[("SYSTEM.ST2", &a), ("BEACHES/X.ST2", &b)], 1);
+        let lh = |x: &[u8]| format!("f/{}.br", crate::loader::hash_of(x));
+        let f = MapFetch(vec![("manifest.json".into(), m), (lh(&a), a.clone()), (lh(&b), b.clone())]);
+        let wd = WebData::boot("mem://pack/", Arc::new(f));
+        assert!(wd.manifest_ready());
+        assert_eq!(wd.beach_files("beaches/x.st2"), vec!["SYSTEM.ST2", "BEACHES/X.ST2"]);
+        assert_eq!(wd.beach_files("BEACHES/NONE.ST2"), vec!["BEACHES/NONE.ST2"]);
+        assert!(wd.want_beach("B"));
+        assert!(wd.beach_ready("B"));
+        assert_eq!(wd.progress(), (10, 10));
+        assert_eq!(&*wd.read("beaches/x.st2").unwrap(), &b[..]);
+        wd.evict("SYSTEM.ST2");
+        assert!(wd.ready("SYSTEM.ST2"));
+        wd.evict("BEACHES/X.ST2");
+        assert!(!wd.ready("BEACHES/X.ST2"));
+        assert!(wd.read("BEACHES/X.ST2").is_none());
+        assert!(wd.read("SYSTEM.ST2").is_some());
+        // Asked again, it is fetched again.
+        wd.request("BEACHES/X.ST2");
+        assert!(wd.ready("BEACHES/X.ST2"));
+        // No manifest: the one message.
+        let wd2 = WebData::boot("mem://none", Arc::new(MapFetch(vec![])));
+        assert_eq!(wd2.error().as_deref(), Some(crate::loader::UNREACHABLE));
+    }
+
+    fn pack_dir() -> Option<PathBuf> {
+        use ksps_formats::engine::testdata;
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/pack");
+        if out.join("manifest.json").exists() {
+            return Some(out);
+        }
+        let Some(game) = testdata::game() else {
+            testdata::skip("the game folder (to build target/pack)");
+            return None;
+        };
+        let data = Some(game.join("Game").join("Data")).filter(|p| p.exists()).unwrap_or(game);
+        ksps_pack::build_pack(&data, &out).expect("build pack");
+        Some(out)
+    }
+
+    fn file_url(p: &Path) -> String {
+        format!("file://{}", p.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// The real pack's manifest, shared + SEBASTIAN fetched through the
+    /// loader with file reads, and the beach loads from what arrived.
+    #[test]
+    fn sebastian_loads_from_the_fetched_pack() {
+        let Some(dir) = pack_dir() else { return };
+        let wd = WebData::boot(&file_url(&dir), Arc::new(FileFetch));
+        assert!(wd.manifest_ready(), "{:?}", wd.error());
+        assert!(wd.want_beach("SEBASTIAN"));
+        assert!(wd.beach_ready("SEBASTIAN"), "{:?}", wd.error());
+        assert_eq!(wd.error(), None);
+        let (done, total) = wd.progress();
+        assert!(done == total && total > 1_000_000, "{done}/{total}");
+        assert!(wd.pack_tables().is_some_and(|t| t.texture_index().is_some()));
+        assert!(wd.read(TABLES).is_none(), "the tables are not a file");
+        let files = wd.beach_files("BEACHES/SEBASTIA.ST2");
+        assert!(files.iter().any(|f| f.eq_ignore_ascii_case("SYSTEM.ST2")), "{files:?}");
+        assert!(files.iter().any(|f| f.eq_ignore_ascii_case(TABLES)), "{files:?}");
+        for f in files.iter().filter(|f| !f.eq_ignore_ascii_case(TABLES)) {
+            assert!(wd.read(f).is_some(), "{f}");
+        }
+        let mem = wd.take_install();
+        assert!(mem.pack_tables().is_some());
+        ksps_game::assets::load_beach(Arc::new(mem), "BEACHES/SEBASTIA.ST2").expect("loads from the fetched files");
+    }
+}

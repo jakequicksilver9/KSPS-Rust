@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ksps-formats", "crates/ksps-game", "crates/ksps-viewer", "tools/pack"]
+members = ["crates/ksps-formats", "crates/ksps-game", "crates/ksps-viewer", "crates/ksps-web", "tools/pack"]
 
 [workspace.package]
 version = "0.1.0"

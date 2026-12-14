@@ -1,0 +1,5 @@
+# Where the browser build fetches the asset pack from (`manifest.json` and
+# `f/<hash>.br`). One constant; the owner sets it. A page URL with
+# `?pack=<url>` overrides it (e.g. `?pack=http://127.0.0.1:8787` with
+# tools/deploy/serve_pack.py).
+pack_url = "https://PACK-DOMAIN.example/v1"

@@ -3545,6 +3545,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ksps-web"
+version = "0.1.0"
+dependencies = [
+ "brotli",
+ "js-sys",
+ "ksps-formats",
+ "ksps-game",
+ "ksps-pack",
+ "serde_json",
+ "sha2",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "ktx2"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
