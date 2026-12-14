@@ -650,3 +650,15 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
   Row 2 (CORTESBANK) has no break keyframes: stage 0 for the whole 131 s life.
 - 290 MB files wrote at ~3-4 min each late in the session, ~25 min early on (same command): budget for the slow case.
 - Batch 4 (rows 18, 19, 21, 22): all four map loads and RETURN TO BOAT clean with `--unpin` first.
+
+## Plan 11 B6 pier spawn (2026-12-14, lease owner live-pier2, read-only)
+
+- `live/pierspawn.py --out DIR --tag T`: no ptrace, polls /proc/PID/mem (~20 ms); start it, then load the beach. Logs per
+  `sebastian_pier*` entry +0x10 (spawn counter, FUN_004b8900 adds 1), +0x14 (spawned), +0x15..+0x20, obj+0x70/+0x18c,
+  break mgr+0x2a0/2a4/2a8, rider state, the 0x71b708 debug table. Play timer starts on a new list or a clock reset.
+- Row 9: the pier spawns once per load, at the first 0x54 entry in break 1 (second life with no input), bit 9 set for
+  ~100 frames, despawned at the respawn; bit 18 of obj+0x18c never set. Index `captures/compare/b6-pier-bit18.md`.
+- Break index mgr+0x2a0 advances 0 -> 1 -> 2 -> 0 at each respawn at Sebastian (mgr+0x2a4 = 3).
+- `--to-freesurf` from a session needs the clock 0x71c07c moving: it holds during a wipe-out (0x54) and while paused,
+  and then the tool takes the title/demo route and sends Return x12 ("never reached the boat menu"). Retry after the
+  respawn. A reload of the same beach keeps the level-object list and resets the clock and the spawn counters.
