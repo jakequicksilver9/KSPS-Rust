@@ -197,6 +197,8 @@ pub enum LoadError {
     Missing(String),
     /// The stash is there but is not a beach (or could not be read as one).
     NotABeach(String),
+    /// A beach whose session cannot start: the beach id and why.
+    NoSession(String, String),
 }
 
 impl std::fmt::Display for LoadError {
@@ -204,6 +206,7 @@ impl std::fmt::Display for LoadError {
         match self {
             LoadError::Missing(p) => write!(f, "{p}: not in the install"),
             LoadError::NotABeach(p) => write!(f, "{p}: not a beach the loader can read"),
+            LoadError::NoSession(b, why) => write!(f, "no session on {b}: {why}"),
         }
     }
 }
@@ -516,17 +519,18 @@ if let Some(h) = hooks.as_deref() {
                     );
                     spawn_timeline_overlay(&mut commands, &timeline);
                     commands.insert_resource(timeline);
-                    commands.insert_resource(prepare::memo_take("oscillators", || {
-                        load_oscillators(
-                            &*data,
-                            loaded.wave.as_ref().map_or("", |w| w.wavedata.as_str()),
-                        )
-                    }));
+                    // Keyed by what they are read for, so a prepared value
+                    // for another wave or beach is never taken.
+                    let wavedata = loaded.wave.as_ref().map_or("", |w| w.wavedata.as_str());
+                    commands.insert_resource(prepare::memo_take(
+                        &oscillators_key(wavedata),
+                        || load_oscillators(&*data, wavedata),
+                    ));
                     // A shipped demo for this beach, if there is one. It is
                     // the only ride in the project that is not invented.
                     let beach = loaded.wave.as_ref().map_or("", |w| w.beach.as_str());
                     if let Some(d) =
-                        prepare::memo_take("demo", || demo::load_for(&*data, beach))
+                        prepare::memo_take(&demo_key(beach), || demo::load_for(&*data, beach))
                     {
                         recorded_surfer = Some(d.replay.surfer as usize);
                         commands.insert_resource(d);
@@ -1085,6 +1089,17 @@ pub fn beach_breaks_right(data: &dyn Install, stash_path: &str) -> bool {
 ///
 /// The table lives in `SYSTEM.ST2`, not in the beach's own stash, which is
 /// why this is done by the caller rather than inside the level loader.
+/// The record key of [`load_oscillators`]'s answer for `wavedata`.
+pub fn oscillators_key(wavedata: &str) -> String {
+    format!("oscillators/{wavedata}")
+}
+
+/// The record key of [`demo::load_for`]'s answer for the `.BEACH` entry
+/// `beach`.
+pub fn demo_key(beach: &str) -> String {
+    format!("demo/{beach}")
+}
+
 pub fn load_oscillators(data: &dyn Install, wanted: &str) -> wave::WaveOscillators {
     use ksps_formats::wavemode::Oscillators;
     if wanted.is_empty() {

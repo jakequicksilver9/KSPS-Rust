@@ -81,19 +81,18 @@ pub fn game_seed() -> GameSeed {
     }
 }
 
-/// The viewer's session over an install: a seed asked for gives the fixed,
+/// The viewer's session from its parts: a seed asked for gives the fixed,
 /// reproducible reseed chain; none gives the clock at the start and again at
 /// every respawn, as the game reseeds from the performance counter there
-/// (0x4da124), which only the data-root start offers.
+/// (0x4da124).
 pub fn make_session(
-    inst: &dyn ksps_formats::install::Install,
-    beach: &str,
+    parts: ksps_formats::engine::session::SessionParts,
     seed: GameSeed,
 ) -> ksps_formats::Result<ksps_formats::engine::session::Session> {
     if seed.fixed {
-        ksps_game::ride::fixed_session(inst, beach, seed)
+        ksps_game::ride::fixed_session(parts, seed)
     } else {
-        ksps_formats::engine::session::Session::new(&crate::data_root(), beach)
+        ksps_formats::engine::session::Session::from_parts_clock(parts)
     }
 }
 
@@ -114,14 +113,7 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
     // A seed asked for: the fixed, reproducible reseed chain. None: the
     // clock at the start and again at every respawn, as the game reseeds
     // from the performance counter there (0x4da124).
-    let make = |inst: &dyn ksps_formats::install::Install, beach: &str, seed: GameSeed| {
-        if seed.fixed {
-            ksps_game::ride::fixed_session(inst, beach, seed)
-        } else {
-            ksps_formats::engine::session::Session::new(root, beach)
-        }
-    };
-    let mut engine = match ksps_game::ride::start_with(&DirInstall::new(root), &beach, game_seed(), make) {
+    let mut engine = match ksps_game::ride::start_with(&DirInstall::new(root), &beach, game_seed(), make_session) {
         Ok(e) => e,
         Err(e) => {
             if is_beach {

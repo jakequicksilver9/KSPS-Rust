@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bevy::prelude::*;
 use ksps_formats::anmx;
 use ksps_formats::engine::limits::Track;
-use ksps_formats::engine::session::Session;
+use ksps_formats::engine::session::{Session, SessionParts};
 use ksps_formats::engine::state::{Inputs, WaveGlobals};
 use ksps_formats::engine::step::ported;
 use ksps_formats::engine::surface::{Globals, WaveSetup};
@@ -71,19 +71,23 @@ pub fn clip_names(inst: &dyn Install) -> (BTreeMap<u16, String>, BTreeMap<u16, S
     (BTreeMap::new(), BTreeMap::new())
 }
 
-/// How a session is built from an install, a beach id and a seed. The
-/// game's default is [`fixed_session`]; a platform passes its own to
-/// [`start_with`] where it can reseed from a clock at every respawn, as the
-/// game does (the viewer: `Session::new` when no seed was asked for).
-pub type MakeSession = fn(&dyn Install, &str, GameSeed) -> ksps_formats::Result<Session>;
+/// How a session is built from its parts ([`SessionParts`], read from the
+/// install, off the main thread when a beach is prepared) and a seed. Reads
+/// nothing. The game's default is [`fixed_session`]; a platform passes its
+/// own where it can reseed from a clock at every respawn, as the game does
+/// (the viewer: `Session::from_parts_clock` when no seed was asked for).
+pub type MakeSession = fn(SessionParts, GameSeed) -> ksps_formats::Result<Session>;
+
+/// The rider and board clip names ([`clip_names`]).
+pub type ClipNames = (BTreeMap<u16, String>, BTreeMap<u16, String>);
 
 /// The session on a fixed reseed chain from `seed.seed`
-/// (`Session::from_install`): reproducible, so right for a seed that was
-/// asked for. Unseeded play wants a fresh clock seed at every respawn
-/// instead (the game reads the clock there); `ksps_formats` has no such
-/// start over an [`Install`] yet, so an unseeded web build needs one added.
-pub fn fixed_session(inst: &dyn Install, beach: &str, seed: GameSeed) -> ksps_formats::Result<Session> {
-    Session::from_install(inst, beach, seed.seed)
+/// (`Session::from_parts`): reproducible, so right for a seed that was asked
+/// for. Unseeded play wants a fresh seed at every respawn instead (the game
+/// reads the clock there): natively `Session::from_parts_clock`, on the web
+/// `Session::from_parts_reseeded`.
+pub fn fixed_session(parts: SessionParts, seed: GameSeed) -> ksps_formats::Result<Session> {
+    Session::from_parts(parts, seed.seed)
 }
 
 /// Start a session on `beach` (the `.BEACH` id) with [`fixed_session`].
@@ -92,14 +96,29 @@ pub fn start(inst: &dyn Install, beach: &str, seed: GameSeed) -> Result<Engine, 
     start_with(inst, beach, seed, fixed_session)
 }
 
-/// [`start`] with the session built by `make`.
+/// [`start`] with the session built by `make`: reads the parts and the clip
+/// names from `inst`, then [`start_from_parts`].
 pub fn start_with(
     inst: &dyn Install,
     beach: &str,
     seed: GameSeed,
-    make: impl FnOnce(&dyn Install, &str, GameSeed) -> ksps_formats::Result<Session>,
+    make: impl FnOnce(SessionParts, GameSeed) -> ksps_formats::Result<Session>,
 ) -> Result<Engine, String> {
-    let mut session = make(inst, beach, seed).map_err(|e| e.to_string())?;
+    let parts = SessionParts::load_in(inst, beach).map_err(|e| e.to_string())?;
+    start_from_parts(parts, clip_names(inst), seed, make)
+}
+
+/// The engine from parts read ahead (a prepared beach): builds the session
+/// with `make` and reads nothing, so it is cheap on the main thread.
+pub fn start_from_parts(
+    parts: SessionParts,
+    clip_names: ClipNames,
+    seed: GameSeed,
+    make: impl FnOnce(SessionParts, GameSeed) -> ksps_formats::Result<Session>,
+) -> Result<Engine, String> {
+    let beach = parts.beach().to_string();
+    let beach = beach.as_str();
+    let mut session = make(parts, seed).map_err(|e| e.to_string())?;
     // No balance meter on screen yet, so the tube balance does not crash
     // the rider in play (owner's call, 2026-12-11); other falls stay.
     session.set_balance_falls(false);
@@ -108,7 +127,7 @@ pub fn start_with(
     // is skipped, TRICK.md 12.3).
     session.set_meter_gate(false);
     let seed = seed.fixed.then_some(seed.seed);
-    let (clip_names, board_clip_names) = clip_names(inst);
+    let (clip_names, board_clip_names) = clip_names;
     let checked = CHECKED_BEACHES.contains(&beach);
     let said = vec![
         format!(

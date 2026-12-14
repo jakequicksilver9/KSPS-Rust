@@ -30,6 +30,16 @@ pub trait GameData: Install {
         let start = usize::try_from(offset).ok()?;
         all.get(start..start.checked_add(len)?).map(<[u8]>::to_vec)
     }
+    /// Drop `path`'s bytes from memory; a later `request` fetches it again.
+    /// No-op where nothing is held (a directory install).
+    fn evict(&self, _path: &str) {}
+    /// Every file a beach needs beyond the shared files and the surfers: its
+    /// stash, and any other beach stash its textures or demo are read from.
+    /// The default is the stash alone; the browser's answers from its
+    /// manifest.
+    fn beach_files(&self, stash: &str) -> Vec<String> {
+        vec![stash.to_string()]
+    }
 }
 
 impl GameData for ksps_formats::install::MemInstall {

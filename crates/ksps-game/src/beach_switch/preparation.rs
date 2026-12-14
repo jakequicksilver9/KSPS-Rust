@@ -13,22 +13,31 @@
 //! record, anything not prepared is computed as usual, so a missed item
 //! costs time, never correctness.
 //!
-//! The steps, in order: wait for the stash to download ([`GameData::ready`];
-//! natively at once), read it, build the texture index, then one stash
-//! entry per step (a texture, an `.IFL` sequence's frames, or an `.XBMESH`
-//! file's sections and the textures its materials name), then the default
-//! rider's mesh and textures, one per step. The session ([`crate::ride`]) is
-//! not built here: it is a non-send value, started on the main thread at
-//! the switch.
+//! The steps, in order: wait for the beach's files to download
+//! ([`GameData::beach_files`], [`GameData::ready`]; natively at once), read
+//! the stash, build the texture index, read the session's parts (one wave
+//! row a step, then the level objects and the clip names; [`SessionParts`]),
+//! the demo and the wave oscillators (one a step, put in the record under
+//! the loader's keys), then one stash entry per step (a texture, an `.IFL`
+//! sequence's frames, or an `.XBMESH` file's sections and the textures its
+//! materials name), then the rider's mesh and textures (the demo's surfer,
+//! else the title character). Only the session itself, a non-send value, is
+//! built on the main thread at the switch, from the parts
+//! ([`crate::ride::start_from_parts`]), which reads nothing.
+//!
+//! Not prepared (measured, left for later): the wave's warped mesh and
+//! surface (`warped/*`, `surface/*`), which need the loader's water palette.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::platform::time::Instant;
+use ksps_formats::engine::session::SessionParts;
 use ksps_formats::{st2, surferdata, xbmesh};
 
 use crate::assets::LoadError;
+use crate::ride::ClipNames;
 use crate::data::GameData;
 use crate::prepare::{self, Record};
 use crate::textures::{self, TextureIndex};
@@ -53,6 +62,8 @@ pub struct Timings {
     pub read: Duration,
     /// The texture index.
     pub index: Duration,
+    /// The session's parts, the demo and the oscillators.
+    pub session: Duration,
     /// The stash's entries and the rider: decoding and converting.
     pub items: Duration,
     /// How many steps (calls to [`Preparation::step`]) it took.
@@ -67,6 +78,9 @@ pub struct Prepared {
     pub beach: String,
     pub index: TextureIndex,
     pub record: Record,
+    /// What the session starts from, read.
+    pub parts: SessionParts,
+    pub clip_names: ClipNames,
     pub timings: Timings,
 }
 
@@ -82,16 +96,28 @@ enum Stage {
     Fetch,
     Read,
     Index,
+    Session,
+    Extras,
     Items,
     Finished,
 }
 
 /// One thing to prepare.
+#[derive(Clone)]
 enum Item {
     /// A stash entry: its name, and where its payload lies in the stash.
     Entry(String, usize, usize),
-    /// The default rider's mesh, by its file name.
-    RiderMesh,
+    /// A rider's mesh and textures: the surfer id a demo names, or `None`
+    /// for the title character.
+    Rider(Option<usize>),
+}
+
+/// A loader value read ahead, put in the record under its key.
+enum Extra {
+    /// The demo for a `.BEACH` entry (`demo::load_for`).
+    Demo(String),
+    /// The oscillators of a `WAVEDATA.DAT` record (`assets::load_oscillators`).
+    Oscillators(String),
 }
 
 /// A beach being prepared; see the module documentation.
@@ -99,8 +125,15 @@ pub struct Preparation {
     data: Arc<dyn GameData>,
     stash: String,
     beach: String,
+    /// The stash and any other file the beach is read from.
+    files: Vec<String>,
     stage: Stage,
     bytes: Option<Arc<[u8]>>,
+    parts: Option<SessionParts>,
+    clip_names: Option<ClipNames>,
+    extras: Vec<Extra>,
+    /// Surfer ids the demos name.
+    surfers: Vec<usize>,
     index: Option<TextureIndex>,
     items: Vec<Item>,
     next: usize,
@@ -113,9 +146,15 @@ pub struct Preparation {
 
 impl Preparation {
     /// Start preparing the beach whose stash is `stash` (an install path,
-    /// `BEACHES/SEBASTIA.ST2`). Asks `data` for the stash at once.
+    /// `BEACHES/SEBASTIA.ST2`). Asks `data` for the beach's files at once.
     pub fn new(data: Arc<dyn GameData>, stash: &str) -> Preparation {
-        data.request(stash);
+        let mut files = data.beach_files(stash);
+        if !files.iter().any(|f| f.eq_ignore_ascii_case(stash)) {
+            files.insert(0, stash.to_string());
+        }
+        for f in &files {
+            data.request(f);
+        }
         let stem = std::path::Path::new(stash)
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().to_ascii_uppercase());
@@ -123,8 +162,13 @@ impl Preparation {
             data,
             stash: stash.to_string(),
             beach: stem,
+            files,
             stage: Stage::Fetch,
             bytes: None,
+            parts: None,
+            clip_names: None,
+            extras: Vec::new(),
+            surfers: Vec::new(),
             index: None,
             items: Vec::new(),
             next: 0,
@@ -140,9 +184,20 @@ impl Preparation {
         &self.stash
     }
 
-    /// Whether it is waiting for the stash to download (no work to do yet).
+    /// The files it waits for: the stash and the others
+    /// [`GameData::beach_files`] names.
+    pub fn files(&self) -> &[String] {
+        &self.files
+    }
+
+    /// The first file not downloaded yet, if any.
+    pub fn not_ready(&self) -> Option<&str> {
+        self.files.iter().find(|f| !self.data.ready(f)).map(String::as_str)
+    }
+
+    /// Whether it is waiting for a file to download (no work to do yet).
     pub fn waiting(&self) -> bool {
-        matches!(self.stage, Stage::Fetch) && !self.data.ready(&self.stash)
+        matches!(self.stage, Stage::Fetch) && !self.files.iter().all(|f| self.data.ready(f))
     }
 
     /// Do work until `budget` has passed (at least one item when there is
@@ -191,6 +246,8 @@ impl Preparation {
             beach: std::mem::take(&mut self.beach),
             index: self.index.take()?,
             record: std::mem::take(&mut self.record),
+            parts: self.parts.take()?,
+            clip_names: self.clip_names.take()?,
             timings: self.timings,
         })
     }
@@ -201,10 +258,10 @@ impl Preparation {
         let t = Instant::now();
         match self.stage {
             Stage::Fetch => {
-                if self.data.failed(&self.stash) {
-                    return Err(LoadError::Missing(self.stash.clone()));
+                if let Some(f) = self.files.iter().find(|f| self.data.failed(f)) {
+                    return Err(LoadError::Missing(f.clone()));
                 }
-                if !self.data.ready(&self.stash) {
+                if !self.files.iter().all(|f| self.data.ready(f)) {
                     return Ok(false);
                 }
                 self.timings.fetch = self.started.elapsed();
@@ -228,6 +285,21 @@ impl Preparation {
                 self.beach = id;
                 for e in &stash.entries {
                     let Ok(name) = e.name() else { continue };
+                    if name.ends_with(".BEACH") {
+                        self.extras.push(Extra::Demo(name.clone()));
+                        // Every row's record: which one the loader draws is
+                        // its choice; a value not asked for costs a little.
+                        let rows = stash
+                            .payload(e)
+                            .ok()
+                            .and_then(|p| ksps_formats::wave::parse_beach(p).ok())
+                            .unwrap_or_default();
+                        for r in rows {
+                            if !self.extras.iter().any(|x| matches!(x, Extra::Oscillators(w) if *w == r.wavedata)) {
+                                self.extras.push(Extra::Oscillators(r.wavedata));
+                            }
+                        }
+                    }
                     let (offset, size) = e.payload_range(&stash.header);
                     if name.ends_with(".XBMESH")
                         || name.ends_with(".DDS")
@@ -237,7 +309,6 @@ impl Preparation {
                         self.items.push(Item::Entry(name, offset as usize, size));
                     }
                 }
-                self.items.push(Item::RiderMesh);
                 // The loader's first ask (`load_mesh`'s "stash").
                 self.record.put("stash", Some(bytes.clone()));
                 self.bytes = Some(bytes);
@@ -247,14 +318,54 @@ impl Preparation {
             Stage::Index => {
                 self.index = Some(TextureIndex::build(&self.data, &self.stash));
                 self.timings.index = t.elapsed();
-                self.stage = Stage::Items;
+                self.stage = Stage::Session;
+            }
+            Stage::Session => {
+                let no_session = |e: ksps_formats::Error| LoadError::NoSession(self.beach.clone(), e.to_string());
+                match self.parts.as_mut() {
+                    None => {
+                        let parts = SessionParts::begin(&*self.data, &self.beach).map_err(no_session)?;
+                        self.parts = Some(parts);
+                    }
+                    Some(p) if p.rows_left() > 0 => p.load_row(&*self.data).map_err(no_session)?,
+                    Some(p) if !p.complete() => p.load_level(&*self.data),
+                    Some(_) => {
+                        self.clip_names = Some(crate::ride::clip_names(&*self.data));
+                        self.stage = Stage::Extras;
+                    }
+                }
+                self.timings.session += t.elapsed();
+            }
+            Stage::Extras => {
+                match self.extras.pop() {
+                    Some(Extra::Demo(beach)) => {
+                        let demo = crate::demo::load_for(&*self.data, &beach);
+                        if let Some(d) = &demo
+                            && !self.surfers.contains(&(d.replay.surfer as usize))
+                        {
+                            self.surfers.push(d.replay.surfer as usize);
+                        }
+                        self.record.put(&crate::assets::demo_key(&beach), demo);
+                    }
+                    Some(Extra::Oscillators(wavedata)) => {
+                        let o = crate::assets::load_oscillators(&*self.data, &wavedata);
+                        self.record.put(&crate::assets::oscillators_key(&wavedata), o);
+                    }
+                    None => {
+                        // Who rides: the demo's surfer, else the title character.
+                        if self.surfers.is_empty() {
+                            self.items.push(Item::Rider(None));
+                        }
+                        for s in &self.surfers {
+                            self.items.push(Item::Rider(Some(*s)));
+                        }
+                        self.stage = Stage::Items;
+                    }
+                }
+                self.timings.session += t.elapsed();
             }
             Stage::Items => {
-                if let Some(item) = self.items.get(self.next) {
-                    let item = match item {
-                        Item::Entry(n, o, s) => Item::Entry(n.clone(), *o, *s),
-                        Item::RiderMesh => Item::RiderMesh,
-                    };
+                if let Some(item) = self.items.get(self.next).cloned() {
                     self.next += 1;
                     let kept = prepare::with_record(|| self.prepare_item(&item));
                     self.record.merge(kept);
@@ -291,14 +402,16 @@ impl Preparation {
                     _ => {}
                 }
             }
-            Item::RiderMesh => {
-                // The title character, who rides unless a demo names another
-                // (`rider::spawn_rider`'s default).
+            Item::Rider(id) => {
+                // As `rider::spawn_rider` picks: the id's surfer, else the
+                // title character.
                 let roster = index
                     .exact("SURFERDATA.DAT")
                     .and_then(|b| surferdata::parse(&b).ok())
                     .unwrap_or_default();
-                let name = surferdata::find(&roster, "KellySlater")
+                let name = id
+                    .and_then(|id| surferdata::by_id(&roster, id))
+                    .or_else(|| surferdata::find(&roster, "KellySlater"))
                     .map_or_else(|| "KELLYSLATER.XBMESH".to_string(), |s| s.mesh_file());
                 if let Some(bytes) = index.exact(&name) {
                     convert(&bytes, index, &mut self.done);

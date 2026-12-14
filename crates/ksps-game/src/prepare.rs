@@ -65,6 +65,19 @@ thread_local! {
     /// This thread's record or replay. Thread-local, so a worker recording
     /// one beach never answers the main thread's calls, or the reverse.
     static MODE: RefCell<Mode> = const { RefCell::new(Mode::Off) };
+    /// The keys a replay was asked for and did not hold (computed instead).
+    static MISSES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn missed(kind: &str, key: &str) {
+    MISSES.with(|m| m.borrow_mut().push(format!("{kind}:{key}")));
+}
+
+/// The keys this thread's replays missed since the last call, as
+/// `image:<label>`, `mesh:<key>` or `value:<key>`. A miss costs time (the
+/// loader computes it), never correctness.
+pub fn take_misses() -> Vec<String> {
+    MISSES.with(|m| std::mem::take(&mut *m.borrow_mut()))
 }
 
 /// Whether this thread is recording a beach for later: the loader's global
@@ -77,7 +90,13 @@ pub fn recording() -> bool {
 /// holds it.
 pub fn replayed_image(label: &str) -> Option<Image> {
     MODE.with(|m| match &*m.borrow() {
-        Mode::Replay(r) => r.images.get(label).cloned(),
+        Mode::Replay(r) => {
+            let hit = r.images.get(label).cloned();
+            if hit.is_none() {
+                missed("image", label);
+            }
+            hit
+        }
         _ => None,
     })
 }
@@ -110,7 +129,13 @@ pub fn mesh_key(
 /// The replayed section mesh for `key`, if any.
 pub fn replayed_mesh(key: &str) -> Option<Mesh> {
     MODE.with(|m| match &*m.borrow() {
-        Mode::Replay(r) => r.meshes.get(key).cloned(),
+        Mode::Replay(r) => {
+            let hit = r.meshes.get(key).cloned();
+            if hit.is_none() {
+                missed("mesh", key);
+            }
+            hit
+        }
         _ => None,
     })
 }
@@ -139,6 +164,9 @@ pub fn memo<T: Clone + Send + 'static>(key: &str, f: impl FnOnce() -> T) -> T {
     if let Some(v) = hit {
         return v;
     }
+    if !recording() {
+        missed("value", key);
+    }
     let v = f();
     MODE.with(|m| {
         if let Mode::Record(r) = &mut *m.borrow_mut() {
@@ -166,6 +194,9 @@ pub fn memo_take<T: Send + 'static>(key: &str, f: impl Fn() -> T) -> T {
     if let Some(v) = hit {
         return v;
     }
+    if !recording() {
+        missed("value", key);
+    }
     if recording() {
         let kept = f();
         MODE.with(|m| {
@@ -184,7 +215,9 @@ pub fn active() -> bool {
 }
 
 /// Run `f` with this thread replaying `record`; the record is dropped after.
+/// The misses of an earlier replay are forgotten ([`take_misses`]).
 pub fn with_replay<R>(record: Record, f: impl FnOnce() -> R) -> R {
+    MISSES.with(|m| m.borrow_mut().clear());
     MODE.with(|m| *m.borrow_mut() = Mode::Replay(record));
     let out = f();
     MODE.with(|m| *m.borrow_mut() = Mode::Off);
@@ -200,4 +233,4 @@ pub fn with_record(f: impl FnOnce()) -> Record {
         _ => Record::default(),
     })
 }
-
+

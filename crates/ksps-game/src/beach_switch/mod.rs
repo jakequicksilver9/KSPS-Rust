@@ -13,8 +13,9 @@
 //! highlighted row and its neighbours (at most [`prefetch::CAP`]) while it is
 //! open. In the browser ([`SwitchConfig::budget`]) they run on the main
 //! thread a few milliseconds a frame, and the menu only asks for the
-//! neighbours' files. The session is started on the main thread at the
-//! switch, from the install ([`SwitchConfig::make_session`]).
+//! neighbours' files. The session's parts are read while preparing; the
+//! session itself is built from them on the main thread at the switch
+//! ([`SwitchConfig::make_session`]), which reads nothing.
 //!
 //! The latest choice wins: choosing a row drops every other preparation, so
 //! two beaches never load at once. Selecting a prepared beach swaps it in at
@@ -22,7 +23,8 @@
 //! ready. If it fails, the beach on screen stays. Resuming or switching drops
 //! every preparation not chosen, and the old beach's entities, resources and
 //! session go with the switch, which frees their assets (the handles are the
-//! only owners); its stash leaves the install's memory ([`Eviction`]).
+//! only owners); the files no beach on screen needs leave the install's
+//! memory ([`GameData::evict`], [`evict_unneeded`]).
 
 pub mod drift;
 pub mod preparation;
@@ -94,12 +96,6 @@ impl Default for SwitchConfig {
         }
     }
 }
-
-/// How a stash's bytes leave the install's memory once no beach needs them.
-/// The browser's install holds every downloaded file; a directory install
-/// holds nothing, and needs none.
-#[derive(Resource, Clone)]
-pub struct Eviction(pub Arc<dyn Fn(&str) + Send + Sync>);
 
 /// What the host removes when a beach is forgotten, for resources only it
 /// knows about.
@@ -314,7 +310,6 @@ fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     data: Option<Res<Data>>,
-    eviction: Option<Res<Eviction>>,
 ) {
     let paused = time.is_paused();
     if paused != sw.open {
@@ -325,7 +320,9 @@ fn menu_input(
             // Resumed: nothing prepared is kept.
             sw.chosen = None;
             sw.drop_all();
-            evict_others(&sw, data.as_deref(), eviction.as_deref());
+            if let Some(data) = data.as_deref() {
+                evict_unneeded(&sw, &*data.0);
+            }
         }
     }
     if !sw.open {
@@ -355,6 +352,12 @@ fn start_preparing(data: &Arc<dyn GameData>, stash: &str, budget: Option<Duratio
     let task = AsyncComputeTaskPool::get().spawn(async move {
         loop {
             match prep.step(Duration::from_millis(20)) {
+                // Natively a file is there or it is not: one that is not
+                // ready never will be (as `Preparation::run`).
+                Step::Working if prep.waiting() => {
+                    let missing = prep.not_ready().unwrap_or(prep.stash()).to_string();
+                    return Err(LoadError::Missing(missing));
+                }
                 Step::Working => bevy::tasks::futures_lite::future::yield_now().await,
                 Step::Done(p) => return Ok(p),
                 Step::Failed(e) => return Err(e),
@@ -479,13 +482,35 @@ fn drive(mut sw: NonSendMut<BeachSwitch>, cfg: Res<SwitchConfig>) {
     }
 }
 
-/// Ask the install to drop every menu beach's stash but the one on screen.
-fn evict_others(sw: &BeachSwitch, data: Option<&Data>, eviction: Option<&Eviction>) {
-    let (Some(_), Some(eviction)) = (data, eviction) else { return };
-    for (i, e) in sw.menu.entries.iter().enumerate() {
-        if Some(i) != sw.menu.current {
-            (eviction.0)(&e.stash.to_string_lossy().replace('\\', "/"));
-        }
+/// The files to drop from memory when only the beach on screen is needed:
+/// every menu beach's files ([`GameData::beach_files`]) but the current
+/// beach's, and never a surfer's (`SURFERS/`). What no beach names (the
+/// shared files) is never a candidate. Sorted, without repeats.
+pub fn unneeded_files(sw: &BeachSwitch, data: &dyn GameData) -> Vec<String> {
+    let norm = |p: &str| p.replace('\\', "/");
+    let key = |p: &str| norm(p).to_ascii_uppercase();
+    let stash = |i: usize| sw.menu.entries.get(i).map(|e| norm(&e.stash.to_string_lossy()));
+    let keep: HashSet<String> = sw
+        .menu
+        .current
+        .and_then(stash)
+        .map(|s| data.beach_files(&s).iter().map(|f| key(f)).collect())
+        .unwrap_or_default();
+    let mut out: Vec<String> = (0..sw.menu.entries.len())
+        .filter_map(stash)
+        .flat_map(|s| data.beach_files(&s))
+        .filter(|f| !keep.contains(&key(f)) && !key(f).starts_with("SURFERS/"))
+        .map(|f| norm(&f))
+        .collect();
+    out.sort_by_key(|f| key(f));
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    out
+}
+
+/// Ask the install to drop [`unneeded_files`].
+pub fn evict_unneeded(sw: &BeachSwitch, data: &dyn GameData) {
+    for f in unneeded_files(sw, data) {
+        data.evict(&f);
     }
 }
 
@@ -518,14 +543,22 @@ fn switch_when_ready(world: &mut World) {
         // The session first: a beach without one cannot be ridden, and the
         // beach on screen stays.
         let cfg = world.get_resource::<SwitchConfig>().cloned().unwrap_or_default();
-        let Some(data) = world.get_resource::<Data>().map(|d| d.0.clone()) else { return };
         let t = Instant::now();
-        let engine = crate::ride::start_with(&*data, &prepared.beach, (cfg.seed)(), cfg.make_session);
+        let Prepared {
+            stash,
+            beach,
+            index,
+            record,
+            parts,
+            clip_names,
+            ..
+        } = *prepared;
+        let engine = crate::ride::start_from_parts(parts, clip_names, (cfg.seed)(), cfg.make_session);
         let session = t.elapsed();
         let engine = match engine {
             Ok(e) => e,
             Err(e) => {
-                warn!("beach switch: no session on {} ({e}); staying", prepared.beach);
+                warn!("beach switch: no session on {beach} ({e}); staying");
                 if let Some(mut sw) = world.get_non_send_mut::<BeachSwitch>() {
                     sw.failed.insert(row);
                     sw.chosen = None;
@@ -534,7 +567,7 @@ fn switch_when_ready(world: &mut World) {
             }
         };
         let t = Instant::now();
-        swap_in(world, *prepared, engine, cfg.window_title);
+        swap_in(world, stash, index, record, engine, cfg.window_title);
         let took = t.elapsed();
         if let Some(mut sw) = world.get_non_send_mut::<BeachSwitch>() {
             sw.menu.current = Some(row);
@@ -560,9 +593,8 @@ fn resume(world: &mut World) {
         sw.open = false;
     }
     let data = world.get_resource::<Data>().cloned();
-    let eviction = world.get_resource::<Eviction>().cloned();
-    if let Some(sw) = world.get_non_send::<BeachSwitch>() {
-        evict_others(sw, data.as_ref(), eviction.as_ref());
+    if let (Some(sw), Some(data)) = (world.get_non_send::<BeachSwitch>(), data) {
+        evict_unneeded(sw, &*data.0);
     }
     if let Some(mut time) = world.get_resource_mut::<Time<Virtual>>() {
         time.unpause();
@@ -574,7 +606,14 @@ fn resume(world: &mut World) {
 }
 
 /// Take the old beach away and put the prepared one in its place.
-fn swap_in(world: &mut World, prepared: Prepared, engine: Engine, title: Option<&str>) {
+fn swap_in(
+    world: &mut World,
+    stash: String,
+    index: crate::textures::TextureIndex,
+    record: crate::prepare::Record,
+    engine: Engine,
+    title: Option<&str>,
+) {
     // The 3D camera stays (the mirror renders it to its image); the new load
     // spawns its own, whose projection it takes.
     let old_cams: Vec<Entity> = world
@@ -591,12 +630,6 @@ fn swap_in(world: &mut World, prepared: Prepared, engine: Engine, title: Option<
         }
     }
     forget_beach_resources(world);
-    let Prepared {
-        stash,
-        index,
-        record,
-        ..
-    } = prepared;
     crate::ride::replace_engine(world, engine);
     if let Some(mut view) = world.get_resource_mut::<crate::viewer_types::View>() {
         view.cam = crate::chase_cam::ChaseCam::default();
@@ -608,6 +641,10 @@ fn swap_in(world: &mut World, prepared: Prepared, engine: Engine, title: Option<
     world.insert_resource(crate::assets::ProvidedIndex(Some(index)));
     crate::prepare::with_replay(record, || load_marked(world));
     world.remove_resource::<crate::assets::ProvidedIndex>();
+    let misses = crate::prepare::take_misses();
+    if !misses.is_empty() {
+        info!("beach switch: {} item(s) not prepared, computed at the swap", misses.len());
+    }
     // Keep the old camera; give it the new one's projection and place.
     let new_cams: Vec<Entity> = world
         .query_filtered::<Entity, With<Camera3d>>()

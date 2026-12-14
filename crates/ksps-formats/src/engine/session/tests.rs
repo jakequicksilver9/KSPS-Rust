@@ -829,3 +829,60 @@ fn reseed_source_seeds_each_respawn() {
     }
     assert_eq!(f.seeds(), &want[..]);
 }
+
+/// The parts are plain data a worker can build and send to the main thread.
+#[test]
+fn session_parts_are_send() {
+    fn send<T: Send + 'static>() {}
+    send::<SessionParts>();
+}
+
+/// A session from parts read a row at a time is the install start's, tick
+/// for tick, on every reseed kind; unfinished parts are refused.
+#[test]
+fn from_parts_matches_from_install() {
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    fn source() -> u32 {
+        0x77
+    }
+    let inst = crate::install::DirInstall::new(&game);
+    for beach in ["SEBASTIAN", "INDOOR"] {
+        let stepped = || {
+            let mut p = SessionParts::begin(&inst, beach).unwrap();
+            assert!(!p.complete());
+            while p.rows_left() > 0 {
+                p.load_row(&inst).unwrap();
+            }
+            p.load_level(&inst);
+            assert!(p.complete());
+            p
+        };
+        let unfinished = SessionParts::begin(&inst, beach).unwrap();
+        assert!(Session::from_parts(unfinished, 5).is_err());
+        let pairs = [
+            (Session::from_install(&inst, beach, 5).unwrap(), Session::from_parts(stepped(), 5).unwrap()),
+            (
+                Session::from_install_reseeded(&inst, beach, 5, source).unwrap(),
+                Session::from_parts_reseeded(stepped(), 5, source).unwrap(),
+            ),
+        ];
+        for (mut a, mut b) in pairs {
+            assert_eq!(a.objects.level(), b.objects.level());
+            for i in 0..900u32 {
+                let inputs = Inputs {
+                    stick_x: ((i / 40) % 3) as f32 - 1.0,
+                    stick_y: if i % 200 < 60 { 1.0 } else { 0.0 },
+                    buttons: if i % 97 < 5 { 1 } else { 0 },
+                };
+                a.tick(inputs.clone());
+                b.tick(inputs);
+                assert_eq!(a.rider(), b.rider(), "{beach} tick {i}");
+                assert_eq!(a.wave().raw, b.wave().raw, "{beach} tick {i}");
+            }
+            assert_eq!(a.seeds(), b.seeds());
+        }
+    }
+}

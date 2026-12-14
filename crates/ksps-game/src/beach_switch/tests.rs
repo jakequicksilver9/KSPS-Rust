@@ -1,16 +1,18 @@
 //! The switch driven frame by frame over the real install, behind a gate
-//! that says which stashes have "downloaded" (as the browser's install
-//! would), and remembers which are held in memory.
+//! that serves it as the browser's pack would: the derived tables laid over
+//! it, a beach's files arriving when the test says (whole reads and ranged
+//! reads alike), and which are held in memory.
 
-use std::collections::{BTreeSet, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 use ksps_formats::engine::exe_tables::ExeTables;
+use ksps_formats::engine::session::SessionParts;
 use ksps_formats::engine::testdata;
-use ksps_formats::install::Install;
+use ksps_formats::install::{Install, RecordingInstall};
 
 use super::*;
 use crate::data::DirData;
@@ -18,15 +20,106 @@ use crate::engine_res::EngineMode;
 use crate::ride::GameSeed;
 use crate::viewer_types::{Palette, Request, View};
 
+/// The pack's derived tables for the install, built once.
+fn tables(root: &std::path::Path) -> &'static ExeTables {
+    static TABLES: OnceLock<ExeTables> = OnceLock::new();
+    TABLES.get_or_init(|| crate::data::pack_tables_for(&DirData::new(root)).expect("derived tables"))
+}
+
+/// The install as a pack serves it: its files, the derived tables.
+struct Packed {
+    inner: DirData,
+    tables: &'static ExeTables,
+}
+
+impl Install for Packed {
+    fn files(&self) -> Vec<String> {
+        self.inner.files()
+    }
+    fn read(&self, path: &str) -> Option<Arc<[u8]>> {
+        self.inner.read(path)
+    }
+    fn exe_tables(&self) -> Option<ExeTables> {
+        Some(self.tables.clone())
+    }
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        Some(self.tables)
+    }
+}
+
+impl GameData for Packed {
+    fn request(&self, _path: &str) {}
+    fn ready(&self, path: &str) -> bool {
+        self.inner.ready(path)
+    }
+    fn failed(&self, _path: &str) -> bool {
+        false
+    }
+    fn progress(&self) -> (u64, u64) {
+        (0, 0)
+    }
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
+        self.inner.read_range(path, offset, len)
+    }
+}
+
+fn packed(root: &std::path::Path) -> Arc<Packed> {
+    Arc::new(Packed {
+        inner: DirData::new(root),
+        tables: tables(root),
+    })
+}
+
+/// The beach stashes a beach's load and session open (as the pack tool
+/// lists a beach's files): its own and any other its textures come from.
+fn opened_beach_stashes(root: &std::path::Path, stash: &str) -> Vec<String> {
+    let rec = Arc::new(RecordingInstall::new(Packed {
+        inner: DirData::new(root),
+        tables: tables(root),
+    }));
+    let data: Arc<dyn GameData> = rec.clone();
+    let mut app = App::new();
+    app.add_plugins((bevy::app::TaskPoolPlugin::default(), bevy::asset::AssetPlugin::default()));
+    let index = crate::textures::TextureIndex::build(&data, stash);
+    crate::assets::load_beach_in(&mut app, data.clone(), stash, Some(crate::assets::RideHooks::game()), index)
+        .expect("a beach");
+    let stem = std::path::Path::new(stash).file_stem().unwrap().to_string_lossy().to_ascii_uppercase();
+    let (beach, _) = crate::ride::beach_id(&*data, &stem);
+    SessionParts::load_in(&*data, &beach).expect("session parts");
+    crate::demo::load_for(&*data, &beach);
+    let mut v: Vec<String> = rec.opened().into_iter().filter(|f| is_beach(f)).collect();
+    v.sort_by_key(|f| key(f));
+    v.dedup_by(|a, b| key(a) == key(b));
+    // The stash itself first.
+    v.sort_by_key(|f| key(f) != key(stash));
+    v
+}
+
 /// An install whose beach stashes arrive when the test says.
 struct Gate {
-    inner: DirData,
+    root: std::path::PathBuf,
+    inner: Arc<Packed>,
     /// Not downloaded yet.
     held: Mutex<HashSet<String>>,
     /// The download gave up.
     failed: Mutex<HashSet<String>>,
-    /// Beach stashes in memory (asked for, not evicted).
-    resident: Mutex<BTreeSet<String>>,
+    /// Beach files asked for and not evicted (in memory once arrived).
+    requested: Mutex<BTreeSet<String>>,
+    /// Every file read, beach or not (the shared files and the surfers are
+    /// in memory once read, and never evicted).
+    read: Mutex<BTreeSet<String>>,
+    /// Every file evicted.
+    evicted: Mutex<BTreeSet<String>>,
+    /// Beach files read without being asked for.
+    unasked: Mutex<BTreeSet<String>>,
+}
+
+/// [`GameData::beach_files`] as the gate answers it, worked out once per
+/// stash for every test (a beach's load is a second's work).
+fn beach_set(root: &std::path::Path, stash: &str) -> Vec<String> {
+    static SETS: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::new());
+    let mut sets = SETS.lock().unwrap_or_else(|e| e.into_inner());
+    sets.entry(key(stash)).or_insert_with(|| opened_beach_stashes(root, stash)).clone()
 }
 
 fn key(path: &str) -> String {
@@ -40,14 +133,21 @@ fn is_beach(path: &str) -> bool {
 impl Gate {
     fn new(root: &std::path::Path) -> Arc<Gate> {
         Arc::new(Gate {
-            inner: DirData::new(root),
+            root: root.to_path_buf(),
+            inner: packed(root),
             held: Mutex::default(),
             failed: Mutex::default(),
-            resident: Mutex::default(),
+            requested: Mutex::default(),
+            read: Mutex::default(),
+            evicted: Mutex::default(),
+            unasked: Mutex::default(),
         })
     }
     fn hold(&self, path: &str) {
         self.held.lock().unwrap().insert(key(path));
+    }
+    fn release(&self, path: &str) {
+        self.held.lock().unwrap().remove(&key(path));
     }
     fn fail(&self, path: &str) {
         self.failed.lock().unwrap().insert(key(path));
@@ -56,11 +156,31 @@ impl Gate {
         let k = key(path);
         !self.held.lock().unwrap().contains(&k) && !self.failed.lock().unwrap().contains(&k)
     }
-    fn evict(&self, path: &str) {
-        self.resident.lock().unwrap().remove(&key(path));
+    /// Whether a read of `path` is answered: a beach file once asked for and
+    /// arrived; anything else (shared, surfers) always.
+    fn readable(&self, path: &str) -> bool {
+        if !is_beach(path) {
+            self.read.lock().unwrap().insert(key(path));
+            return true;
+        }
+        if !self.arrived(path) {
+            return false;
+        }
+        if !self.requested.lock().unwrap().contains(&key(path)) {
+            self.unasked.lock().unwrap().insert(key(path));
+        }
+        self.read.lock().unwrap().insert(key(path));
+        true
+    }
+    /// What is held in memory: the non-beach files read, and the beach
+    /// files asked for and not evicted.
+    fn resident(&self) -> BTreeSet<String> {
+        let read = self.read.lock().unwrap();
+        let asked = self.requested.lock().unwrap();
+        read.iter().filter(|f| !is_beach(f)).cloned().chain(asked.iter().cloned()).collect()
     }
     fn resident_beaches(&self) -> BTreeSet<String> {
-        self.resident.lock().unwrap().clone()
+        self.requested.lock().unwrap().clone()
     }
 }
 
@@ -69,10 +189,7 @@ impl Install for Gate {
         self.inner.files()
     }
     fn read(&self, path: &str) -> Option<Arc<[u8]>> {
-        // Today's loader still reads every stash whole for its tables
-        // (G3a), which the browser's pack will answer without a download;
-        // only what is asked for (`request`) counts as downloaded here.
-        if !self.arrived(path) {
+        if !self.readable(path) {
             return None;
         }
         self.inner.read(path)
@@ -80,15 +197,15 @@ impl Install for Gate {
     fn exe_tables(&self) -> Option<ExeTables> {
         self.inner.exe_tables()
     }
-    fn id(&self) -> Option<u64> {
-        self.inner.id()
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        self.inner.pack_tables()
     }
 }
 
 impl GameData for Gate {
     fn request(&self, path: &str) {
-        if is_beach(path) && self.arrived(path) {
-            self.resident.lock().unwrap().insert(key(path));
+        if is_beach(path) {
+            self.requested.lock().unwrap().insert(key(path));
         }
     }
     fn ready(&self, path: &str) -> bool {
@@ -101,8 +218,18 @@ impl GameData for Gate {
         (0, 0)
     }
     fn read_range(&self, path: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
-        // A stash's index and one payload: a ranged read, not a download.
+        // A stash's index and one payload, ranged: still only once arrived.
+        if !self.readable(path) {
+            return None;
+        }
         self.inner.read_range(path, offset, len)
+    }
+    fn evict(&self, path: &str) {
+        self.requested.lock().unwrap().remove(&key(path));
+        self.evicted.lock().unwrap().insert(key(path));
+    }
+    fn beach_files(&self, stash: &str) -> Vec<String> {
+        beach_set(&self.root, stash)
     }
 }
 
@@ -131,6 +258,10 @@ fn app(gate: &Arc<Gate>, cfg: SwitchConfig) -> App {
             .map(|e| e.stash.to_string_lossy().into_owned())
             .unwrap_or_else(|| panic!("{id} is not in the menu"))
     };
+    // The beach the app starts on was downloaded first.
+    for f in data.beach_files(&stash(A)) {
+        data.request(&f);
+    }
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
     app.init_asset::<Mesh>()
@@ -145,10 +276,6 @@ fn app(gate: &Arc<Gate>, cfg: SwitchConfig) -> App {
     })
     .insert_resource(Data(data))
     .insert_resource(crate::assets::RideHooks::game())
-    .insert_resource(Eviction(Arc::new({
-        let gate = gate.clone();
-        move |p: &str| gate.evict(p)
-    })))
     .insert_resource(cfg)
     .init_resource::<View>()
     .init_resource::<Palette>()
@@ -267,7 +394,7 @@ fn second_choice_while_downloading_wins() {
     assert_eq!(sw.held_rows(), vec![row(&app, C)], "B's preparation is dropped");
     run_until_switched(&mut app, 2000);
     assert_eq!(riding(&app), (c.to_ascii_uppercase(), C.to_string()));
-    assert!(!gate.resident_beaches().contains(&key(&b)), "B never loaded");
+    assert!(!gate.read.lock().unwrap().contains(&key(&b)), "B was never read");
 }
 
 #[test]
@@ -343,19 +470,158 @@ fn switch_evicts_previous_beach() {
         ..web()
     };
     let mut app = app(&gate, cfg);
-    let (a, c) = (stash_of(&app, A), stash_of(&app, C));
-    // The beach the app started on was downloaded first.
-    gate.request(&a);
-    assert_eq!(gate.resident_beaches(), BTreeSet::from([key(&a)]));
+    let (a, b, c) = (stash_of(&app, A), stash_of(&app, B), stash_of(&app, C));
+    let set = |s: &str| -> BTreeSet<String> { gate.beach_files(s).iter().map(|f| key(f)).collect() };
+    assert_eq!(gate.resident_beaches(), set(&a));
     for id in [B, C] {
         open_menu(&mut app);
         choose(&mut app, id);
         run_until_switched(&mut app, 50);
         assert_eq!(riding(&app).1, id);
     }
-    // Resident: the shared files, the surfer (neither is a beach stash) and C.
-    assert_eq!(gate.resident_beaches(), BTreeSet::from([key(&c)]));
+    // Resident: the shared files and the surfer (never evicted) and C's
+    // files, which may include another beach's stash; nothing of A or B
+    // that C does not read.
+    let shared_and_surfer: BTreeSet<String> = gate.resident().into_iter().filter(|f| !is_beach(f)).collect();
+    assert!(shared_and_surfer.iter().any(|f| f.starts_with("SURFERS/")), "{shared_and_surfer:?}");
+    let want: BTreeSet<String> = shared_and_surfer.iter().cloned().chain(set(&c)).collect();
+    assert_eq!(gate.resident(), want);
+    for f in set(&a).union(&set(&b)).filter(|f| !set(&c).contains(*f)) {
+        assert!(gate.evicted.lock().unwrap().contains(f), "{f} still held");
+    }
+    assert!(gate.evicted.lock().unwrap().iter().all(|f| is_beach(f)), "a shared file or surfer was evicted");
+    assert!(gate.unasked.lock().unwrap().is_empty(), "read without a request: {:?}", gate.unasked.lock().unwrap());
     let size = |p: &str| gate.inner.read(p).map_or(0, |b| b.len());
-    let held: usize = gate.resident_beaches().iter().map(|p| size(p)).sum();
-    assert_eq!(held, size(&c));
+    let held: usize = gate.resident().iter().map(|p| size(p)).sum();
+    let expect: usize = shared_and_surfer.iter().map(|p| size(p)).sum::<usize>() + set(&c).iter().map(|p| size(p)).sum::<usize>();
+    assert_eq!(held, expect);
+}
+
+/// A beach whose textures come from another beach's stash waits for that
+/// stash too: it does not load untextured while the other is downloading.
+#[test]
+fn beach_waits_for_every_file_it_reads() {
+    let Some(root) = data_root() else { return };
+    let gate = Gate::new(&root);
+    let mut app = app(&gate, web());
+    // The first menu beach that reads another beach's stash.
+    let entries = app.world().get_non_send::<BeachSwitch>().unwrap().menu.entries.clone();
+    let (id, files) = entries
+        .iter()
+        .filter(|e| !e.id.eq_ignore_ascii_case(A))
+        .map(|e| (e.id.clone(), gate.beach_files(&e.stash.to_string_lossy())))
+        .find(|(_, f)| f.len() > 1)
+        .expect("a beach reading another's stash");
+    let other = files[1].clone();
+    gate.hold(&other);
+    open_menu(&mut app);
+    choose(&mut app, &id);
+    for _ in 0..30 {
+        app.update();
+    }
+    assert!(paused(&app), "{id} switched in while {other} was downloading");
+    let sw = app.world().get_non_send::<BeachSwitch>().unwrap();
+    assert_eq!(sw.running_rows(), vec![row(&app, &id)], "{id} waits");
+    assert_eq!(riding(&app).1, A);
+    gate.release(&other);
+    run_until_switched(&mut app, 2000);
+    assert_eq!(riding(&app).1, id);
+}
+
+/// An app the loader runs in, as `assets::load_beach_in` sets it up, with
+/// the rider.
+fn loader_app(data: &Arc<dyn GameData>, stash: &str) -> App {
+    let mut app = App::new();
+    app.add_plugins((bevy::app::TaskPoolPlugin::default(), bevy::asset::AssetPlugin::default()));
+    app.init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<SkinnedMeshInverseBindposes>();
+    app.insert_resource(Request {
+        stash: stash.to_string(),
+        mesh: None,
+        clip: None,
+    })
+    .insert_resource(Data(data.clone()))
+    .insert_resource(crate::assets::RideHooks::game())
+    .init_resource::<View>()
+    .init_resource::<Palette>();
+    app
+}
+
+type ImageKey = (String, Option<Vec<u8>>);
+type MeshKey = (Vec<u8>, Option<Vec<usize>>);
+
+/// The images and meshes an app holds, as sorted multisets of their bytes.
+fn contents(app: &App) -> (Vec<ImageKey>, Vec<MeshKey>) {
+    let mut images: Vec<ImageKey> = app
+        .world()
+        .resource::<Assets<Image>>()
+        .iter()
+        .map(|(_, i)| (format!("{:?}", i.texture_descriptor), i.data.clone()))
+        .collect();
+    let mut meshes: Vec<MeshKey> = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .iter()
+        .map(|(_, m)| (m.create_packed_vertex_buffer_data(), m.indices().map(|i| i.iter().collect())))
+        .collect();
+    images.sort();
+    meshes.sort();
+    (images, meshes)
+}
+
+/// On every menu beach, preparing and then replaying puts the same images
+/// and meshes in the world as a plain load (so no record key answers for
+/// the wrong item: no mesh-key collision), with the demo and the
+/// oscillators always answered from the record. Reports the misses (items
+/// computed at the swap) and what a preparation holds.
+#[test]
+fn prepared_replay_matches_plain_load_on_every_beach() {
+    use bevy::ecs::system::RunSystemOnce;
+    let Some(root) = data_root() else { return };
+    let data: Arc<dyn GameData> = packed(&root);
+    let entries = beach_entries(&*data);
+    assert_eq!(entries.len(), 22);
+    let mut worst = 0usize;
+    for e in &entries {
+        let stash = e.stash.to_string_lossy().replace('\\', "/");
+        let mut plain = loader_app(&data, &stash);
+        plain.world_mut().run_system_once(crate::assets::load_mesh).expect("plain load");
+        let prepared = Preparation::new(data.clone(), &stash).run().expect("prepares");
+        let bytes = prepared.bytes();
+        worst = worst.max(bytes);
+        let mut replayed = loader_app(&data, &stash);
+        crate::assets::spawn_beach(
+            replayed.world_mut(),
+            crate::assets::LoadedBeach {
+                stash: stash.clone(),
+                index: prepared.index,
+                record: prepared.record,
+            },
+        );
+        let misses = crate::prepare::take_misses();
+        let count = |kind: &str| misses.iter().filter(|m| m.starts_with(kind)).count();
+        eprintln!(
+            "{}: holds {:.1} MB; misses: {} images, {} meshes, {} values {:?}",
+            e.id,
+            bytes as f64 / 1048576.0,
+            count("image:"),
+            count("mesh:"),
+            count("value:"),
+            misses.iter().filter(|m| m.starts_with("value:")).collect::<Vec<_>>()
+        );
+        assert!(
+            !misses.iter().any(|m| m.starts_with("value:demo/") || m.starts_with("value:oscillators/")),
+            "{}: {misses:?}",
+            e.id
+        );
+        assert_eq!(count("mesh:"), 0, "{}: {misses:?}", e.id);
+        let (pi, pm) = contents(&plain);
+        let (ri, rm) = contents(&replayed);
+        assert!(pi.len() > 10 && pm.len() > 10, "{}: a beach", e.id);
+        assert!(pi == ri, "{}: images differ ({} vs {})", e.id, pi.len(), ri.len());
+        assert!(pm == rm, "{}: meshes differ ({} vs {})", e.id, pm.len(), rm.len());
+    }
+    eprintln!("largest preparation {:.1} MB", worst as f64 / 1048576.0);
 }

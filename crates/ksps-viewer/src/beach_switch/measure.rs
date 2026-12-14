@@ -88,9 +88,9 @@ mod tests {
         let prep = ksps_game::beach_switch::Preparation::new(gdata.clone(), &rel).run().unwrap();
         let prep_t = t.elapsed();
         let t = Instant::now();
-        let engine = ksps_game::ride::start_with(
-            &*gdata,
-            &prep.beach,
+        let engine = ksps_game::ride::start_from_parts(
+            prep.parts.clone(),
+            prep.clip_names.clone(),
             ksps_game::ride::GameSeed { seed: 1, fixed: true },
             crate::engine_mode::make_session,
         );

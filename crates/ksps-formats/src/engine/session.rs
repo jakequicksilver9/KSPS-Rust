@@ -355,6 +355,79 @@ fn fresh_rider() -> RiderState {
     }
 }
 
+/// What a session start reads from the install: the wave setups (one per
+/// `.BEACH` row) and the level-object list. Plain data, so it can be built
+/// off the main thread (or a row at a time, [`SessionParts::begin`] and
+/// [`SessionParts::load_row`]) and handed to [`Session::from_parts`], which
+/// reads nothing.
+#[derive(Debug, Clone)]
+pub struct SessionParts {
+    beach: String,
+    setups: Vec<WaveSetup>,
+    /// `None` when the scripts cannot be read (`Play::load_in`'s rule).
+    level: Option<super::objects::Level>,
+    /// Whether the level list was read yet ([`SessionParts::load_level`]).
+    level_read: bool,
+}
+
+impl SessionParts {
+    /// Every part at once.
+    pub fn load_in(inst: &dyn Install, beach: &str) -> Result<SessionParts> {
+        let mut parts = SessionParts::begin(inst, beach)?;
+        while parts.rows_left() > 0 {
+            parts.load_row(inst)?;
+        }
+        parts.load_level(inst);
+        Ok(parts)
+    }
+
+    /// The first wave row's setup, which says how many rows there are.
+    pub fn begin(inst: &dyn Install, beach: &str) -> Result<SessionParts> {
+        let first = WaveSetup::load_in(inst, beach, 0)?;
+        Ok(SessionParts {
+            beach: beach.to_string(),
+            setups: vec![first],
+            level: None,
+            level_read: false,
+        })
+    }
+
+    /// Wave rows still to load.
+    pub fn rows_left(&self) -> usize {
+        let n = self.setups.first().map_or(0, |s| s.beach_rows as usize);
+        n.saturating_sub(self.setups.len())
+    }
+
+    /// Load the next wave row's setup (no-op when none is left).
+    pub fn load_row(&mut self, inst: &dyn Install) -> Result<()> {
+        if self.rows_left() > 0 {
+            let w = self.setups.len() as u32;
+            self.setups.push(WaveSetup::load_in(inst, &self.beach, w)?);
+        }
+        Ok(())
+    }
+
+    /// Read the level-object list (no-op once read).
+    pub fn load_level(&mut self, inst: &dyn Install) {
+        if !self.level_read {
+            self.level = crate::levelobj::LevelData::load_in(inst, &self.beach)
+                .ok()
+                .map(|d| super::objects::Level::from_data(&d));
+            self.level_read = true;
+        }
+    }
+
+    /// Whether every part is read.
+    pub fn complete(&self) -> bool {
+        self.rows_left() == 0 && self.level_read
+    }
+
+    /// The beach these parts are for.
+    pub fn beach(&self) -> &str {
+        &self.beach
+    }
+}
+
 impl Session {
     /// A session at `beach` (the `.BEACH` stem, e.g. `SEBASTIAN`), its rolls
     /// seeded from the system clock as the game seeds them from
@@ -362,6 +435,24 @@ impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(game_dir: &Path, beach: &str) -> Result<Session> {
         Session::start(&DirInstall::new(game_dir), beach, clock_seed(), Reseed::Clock)
+    }
+
+    /// [`Session::new`] from parts already read: the clock seeds the rolls
+    /// and every respawn's reseed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_parts_clock(parts: SessionParts) -> Result<Session> {
+        Session::from_parts_in(parts, clock_seed(), Reseed::Clock, fresh_rider())
+    }
+
+    /// [`Session::from_install`] from parts already read: the fixed,
+    /// reproducible reseed chain from `seed`. Reads nothing.
+    pub fn from_parts(parts: SessionParts, seed: u32) -> Result<Session> {
+        Session::from_parts_in(parts, seed, Reseed::Fixed(seed), fresh_rider())
+    }
+
+    /// [`Session::from_install_reseeded`] from parts already read.
+    pub fn from_parts_reseeded(parts: SessionParts, seed: u32, reseed: fn() -> u32) -> Result<Session> {
+        Session::from_parts_in(parts, seed, Reseed::Source(reseed), fresh_rider())
     }
 
     /// [`Session::new`] with a fixed seed: the rolls, and the reseed at each
@@ -415,7 +506,21 @@ impl Session {
         reseed: Reseed,
         rider: RiderState,
     ) -> Result<Session> {
-        let setups = load_setups(inst, beach)?;
+        Session::from_parts_in(SessionParts::load_in(inst, beach)?, seed, reseed, rider)
+    }
+
+    fn from_parts_in(
+        mut parts: SessionParts,
+        seed: u32,
+        reseed: Reseed,
+        rider: RiderState,
+    ) -> Result<Session> {
+        if !parts.complete() {
+            return Err(crate::Error::Grammar {
+                detail: format!("session parts for {} not fully read", parts.beach),
+            });
+        }
+        let setups = std::mem::take(&mut parts.setups);
         let refs: Vec<&WaveSetup> = setups.iter().collect();
         let mut timeline = Timeline::new(&refs, Rolls::Lcg(seed))?;
         let mut s = Session {
@@ -449,7 +554,7 @@ impl Session {
         timeline.start(0, None);
         s.setups = setups;
         s.timeline = timeline;
-        s.objects = super::objects::Play::load_in(inst, beach, s.timeline.remaining);
+        s.objects = super::objects::Play::with_level(parts.level.take(), s.timeline.remaining);
         let mut e = vec![0u8; w2::LEN];
         put_u(&mut e, W2_ITER_CAP, surface::ITER_CAP_START);
         s.wave.extra = Some(e);
