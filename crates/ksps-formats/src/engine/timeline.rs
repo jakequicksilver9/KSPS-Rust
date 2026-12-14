@@ -43,8 +43,23 @@ pub const DT: f32 = 1.0 / 60.0;
 /// The beaches the timeline port was checked on (the recorded ones:
 /// the level table's ids, upper case). A beach not listed still runs; the
 /// viewer and the web menu mark it unchecked. `beach_census` reports which
-/// rows are in this list.
-pub const CHECKED_BEACHES: &[&str] = &["SEBASTIAN", "TRESTLES", "INDOOR"];
+/// rows are in this list. Plan 11 Task 6 (B3) added rows 0-7 and 23 from
+/// `plan11_b3_row*.snap` (`timelinecheck`: single and free bit-exact;
+/// test `tests/timeline_rows_b3.rs`).
+pub const CHECKED_BEACHES: &[&str] = &[
+    "SEBASTIAN",
+    "TRESTLES",
+    "INDOOR",
+    "ANTARCTICA",
+    "BELLS",
+    "CORTESBANK",
+    "GLAND",
+    "JAWS",
+    "JEFFERSONBAY",
+    "MAVERICKS",
+    "MUNDAKA",
+    "TEAEVE",
+];
 
 /// Stage durations `D[mode][0..6]`, the tables each mode object's `+4`
 /// points at (`0x684358, 0x684390, 0x6843c8, 0x684400, 0x684468,
