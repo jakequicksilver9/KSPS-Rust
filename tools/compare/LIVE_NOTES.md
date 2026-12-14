@@ -607,3 +607,17 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - RETURN TO BOAT (`live/rtb.py`) after sessions with no `place()` ran clean three times,
   then `--to-freesurf --beach NAME` loaded the next row. `--stop-at-surfer` then one J
   was dropped at the surfer screen; a second J opened the map.
+- Beach map sweep (2026-12-13, batch 2): on the boat map J writes the level word
+  `[*0x71bff4+0x268]` at once (board select shows; nothing loads) and G goes back to the
+  map, so every map entry can be read in ~8 s: Right, J, read, G. 22 entries per Right cycle
+  (rows 0-16, 18, 19, 21-23). G from board select once landed on surfer select instead.
+- Menu J dropped after a recording (row 1 -> 2): pause menu on RETURN TO BOAT, arrows
+  (xtest) moved the highlight but J did nothing, sendevent or xtest, 0.3 or 0.8 s hold,
+  many tries; `drive_real.py probe` showed focus 0x0. Right after `coverage_real.py --unpin`
+  (nothing to undo, "36 threads released") J took, twice. Running `--unpin` before `rtb.py`
+  then went clean 4/4 (rows 3, 4, 5, 7).
+- P+0x16c (late) is a byte: the u32 there read 0x026EA400, 0xFFFFFF00/01, 0x32200000/01
+  depending on the beach. Read the low byte.
+- Git Bash: `wsl.exe -- bash /mnt/c/...` gets the path rewritten to C:/Program Files/Git/mnt/...;
+  use `wsl.exe -- bash -c 'bash /mnt/c/...'`. Do not rewrite a shell script while bash runs it
+  (bash reads it by offset: the rest of the script ran garbled).
