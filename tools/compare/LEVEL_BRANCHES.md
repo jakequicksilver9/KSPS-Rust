@@ -270,19 +270,28 @@ usually by the +10 at a wipe-out), are active until the next break change
   vtables `0x633700` and `0x633770`) and `0x4b7b7d`. Calls with 0: the
   spawn parser (`0x4b8264`), the despawn (`0x4b8b16`) and `0x4b7c9a`. No
   level-file flag reaches it.
-- Bit 18 of `obj+0x18c` is written, as a bit, only by the debug
+- Bit 18 of `obj+0x18c` is set, as a named bit, by the debug
   object-visibility menu: `FUN_00576010` (reached only through the menu
   vtable at `0x63a880`) walks the table `0x71b708` (filled by the menu page
   builder at `0x575c98` from the scene's object list) and, for each object
   whose checkbox (`0x71beb0`) differs from its active bit, sets bit 18
   (`or eax,0x40000`, `0x576050`) when it switches an active object off,
   clears it (`and eax,0xfffbffff`, `0x576057`) when it switches one on, then
-  calls the setter. So bit 18 means "kept off by the menu", and a later
-  spawn does not undo it. The 0x18c word is also stored whole at about 30
-  sites (`0x40962f`..`0x4255b2`) and through the mask setter `vtbl+0x58` =
-  `0x41ae30`; **measured** (6.6): on the pier pieces bit 18 is 0 before,
-  during and after the spawn (the word reads `0x400` or 0), and the menu's
-  table is never filled. Play therefore never sees bit 18 set.
+  calls the setter, so a later spawn does not undo the menu. The menu is
+  **not** the only possible writer: the 0x18c word is also stored whole at
+  about 30 sites (`0x40962f`..`0x4255b2`), and the mask setters
+  `vtbl+0x58` OR in or clear a caller's mask (`0x41ae30` on the scene
+  object vtable `0x62e6c8`; `0x570c30` on vtable `0x63a4c8`, which also
+  passes the mask to each child at `+0x1f0..+0x1f4`); their callers pass
+  masks in registers, not audited. `FUN_004206b0` (callers `0x41eb66`,
+  `0x56eaf9`) copies `+0x18c` from a source object except the bits
+  `0xc0f00` (`and edx,0xfff3f0ff` `0x4206e2`, `or eax,0xc0f00` `0x4206f8`),
+  so it keeps its own bit 18; but it copies bits `0x20080300` of `+0x70`
+  (`0x4206bb`), bit 9 included, from the source, a way to the active bit
+  that skips the setter's bit-18 test. **read**. **Measured** (6.6): on the
+  pier pieces bit 18 is 0 before, during and after the spawn (the word
+  reads `0x400` or 0), and the menu's table is never filled; the port
+  keeps bit 18 clear.
 
 ### 6.1 The board update: what the rider is over (list A)
 
@@ -408,7 +417,7 @@ The goal text "JUMP THE PIER" belongs to `0xab`.
 | the box | `objects::pier_box`, over `Shape::verts` | *inference*: the records are the collide mesh's vertices. The loader `FUN_00552b10` writes the same record into both vectors |
 | `r_o` (`vtbl+0x68`) | `Shape::radius`, the collide mesh's centred bound | FITTED: the game reads the drawn mesh, which the port does not load. The two fallbacks below 0.01 are not modelled |
 | the active bit (6.0) | `Entry::active`, set by `Entry::set_active` (`0x425360`) at the spawn unless `Entry::kept_off` (bit 18), cleared by the parser, the despawn, the reset and the break change; `Level::over`, `Level::under` and `Level::test` check it | rule exact |
-| bit 18 of `obj+0x18c` | `Entry::kept_off`, false at load and never set (only the debug menu writes it) | measured 0 on the pier (6.6) |
+| bit 18 of `obj+0x18c` | `Entry::kept_off`, false at load and never set (the debug menu and unaudited mask setters can write it, 6.0) | measured 0 on the pier (6.6) |
 | the break change's despawn (`FUN_005bdd80` -> `FUN_004ab480`) | `Play::change_break`, called by `Session::next_wave` on the frame the session moves to the next wave slot; `Play::tick` catches other changes a frame later | rule exact; same frame as live (6.6) |
 | the model's translation (6.1) | `ride::model_t(now_node, now_rot)`: record N's rider node less `RIDER_NODE_UP` along its row 1 (the inverse of the rule that builds the rider node from the board node) | FITTED offset 0.61922 (`RIDER_NODE_UP`); 6.5 refits 0.61921 on the live log, and on 60 recordings the rule gives the recorded `node2` translation exactly on every airborne, not wiped record |
 | the `"BOARD"` node and `r_b` (6.2) | the board node the node mirror leaves for the stepped body (`ride::board_node_t`, the rule `ride_step_timers` starts from), and the radius of the level's board shape | measured equal to the recorded `node2` translation on every not-wiped record of 60 recordings; the BOARD node's clip pose in states 2, 4, 5, 6 (up to 0.665, 6.5) is not modelled. FITTED (radius) |

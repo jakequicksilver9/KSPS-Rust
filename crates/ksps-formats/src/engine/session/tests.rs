@@ -793,3 +793,39 @@ fn mode6_state2_respawns_after_two_seconds() {
     s.tick(NONE);
     assert_eq!(s.rider().state, 5);
 }
+
+/// `from_install_reseeded`: each respawn's wave start takes the next value
+/// of the caller's source; the session's own seed is unchanged, and the
+/// fixed chain of `from_install` is not used.
+#[test]
+fn reseed_source_seeds_each_respawn() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0x1000);
+    fn counter() -> u32 {
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+    let Some(game) = install() else {
+        crate::engine::testdata::skip("no game install");
+        return;
+    };
+    let inst = crate::install::DirInstall::new(&game);
+    let mut s = Session::from_install_reseeded(&inst, "SEBASTIAN", 0x5eed, counter).unwrap();
+    let mut f = Session::from_install(&inst, "SEBASTIAN", 0x5eed).unwrap();
+    assert_eq!(s.seeds(), &[0x5eed]);
+    for _ in 0..3 {
+        let x = s.rider().body_pos[0];
+        s.next_wave(x);
+        let x = f.rider().body_pos[0];
+        f.next_wave(x);
+    }
+    assert_eq!(s.seeds(), &[0x5eed, 0x1000, 0x1001, 0x1002]);
+    // The fixed chain: each reseed the next LCG draw from the last.
+    let mut want = vec![0x5eedu32];
+    let mut g = crate::breakfile::Lcg::new(0x5eed);
+    for _ in 0..3 {
+        g.next_draw();
+        want.push(g.state);
+        g = crate::breakfile::Lcg::new(g.state);
+    }
+    assert_eq!(f.seeds(), &want[..]);
+}

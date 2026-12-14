@@ -68,6 +68,9 @@ enum Reseed {
     /// A fixed sequence: each reseed is the next draw of a generator
     /// seeded with the session's seed, so a run is reproducible.
     Fixed(u32),
+    /// From a caller-supplied source, called once per respawn: the web
+    /// build's stand-in for the clock (`Session::from_install_reseeded`).
+    Source(fn() -> u32),
 }
 
 pub struct Session {
@@ -113,7 +116,9 @@ fn clock_seed() -> u32 {
 }
 
 /// There is no system clock to read on wasm32 and `Session::new` is not
-/// built there; only `Reseed::Clock` (never made there) names this.
+/// built there; only `Reseed::Clock` (never made there) names this. The
+/// value is a constant, so a web build that wants a fresh seed at every
+/// respawn must use [`Session::from_install_reseeded`] with its own source.
 #[cfg(target_arch = "wasm32")]
 fn clock_seed() -> u32 {
     0x2545_f491
@@ -371,6 +376,21 @@ impl Session {
         Session::start(inst, beach, seed, Reseed::Fixed(seed))
     }
 
+    /// [`Session::from_install`] whose reseed at each respawn's wave start
+    /// is `reseed()` (one call per respawn) in place of the fixed chain: the
+    /// game reseeds there from the clock (`0x4da124` -> `FUN_004a33d0`,
+    /// `QueryPerformanceCounter`), which wasm32 cannot read, so the web
+    /// build passes its own source (e.g. `Math.random` or `performance.now`).
+    /// `seed` seeds the session start's rolls and the rider generator.
+    pub fn from_install_reseeded(
+        inst: &dyn Install,
+        beach: &str,
+        seed: u32,
+        reseed: fn() -> u32,
+    ) -> Result<Session> {
+        Session::start(inst, beach, seed, Reseed::Source(reseed))
+    }
+
     fn start(inst: &dyn Install, beach: &str, seed: u32, reseed: Reseed) -> Result<Session> {
         Session::start_from_in(inst, beach, seed, reseed, fresh_rider())
     }
@@ -580,6 +600,7 @@ impl Session {
         self.objects.change_break(self.timeline.wave as i32);
         let seed = match &mut self.reseed {
             Reseed::Clock => clock_seed(),
+            Reseed::Source(f) => f(),
             Reseed::Fixed(s) => {
                 let mut g = crate::breakfile::Lcg::new(*s);
                 g.next_draw();

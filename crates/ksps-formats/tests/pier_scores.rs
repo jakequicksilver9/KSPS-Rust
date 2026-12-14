@@ -351,18 +351,22 @@ fn row_9_free_surf_pier_once() {
         if now.0 != prev.0 || now.2 != prev.2 {
             eprintln!("tick {t}: spawned {} -> {} wave {} -> {} clock {:.3} -> {:.3} state {:#x} at {:?}",
                 prev.0, now.0, prev.2, now.2, prev.3, now.3, v.state, lv.entries[0].at);
-            log.push((t, prev, now));
+            log.push((t, prev, now, v.state));
         }
         prev = now;
     }
-    let spawns: Vec<_> = log.iter().filter(|(_, a, b)| a.0 == 0 && b.0 > 0).collect();
-    let despawns: Vec<_> = log.iter().filter(|(_, a, b)| a.0 > 0 && b.0 == 0).collect();
+    let spawns: Vec<_> = log.iter().filter(|(_, a, b, _)| a.0 == 0 && b.0 > 0).collect();
+    let despawns: Vec<_> = log.iter().filter(|(_, a, b, _)| a.0 > 0 && b.0 == 0).collect();
     assert_eq!(spawns.len(), 1, "one spawn per load: {log:?}");
-    let (_, a, b) = spawns[0];
+    let (_, a, b, state) = spawns[0];
     assert_eq!(b.0, 11);
     assert!(a.3 <= 25.0 && b.3 > 25.0, "the spawn on the tick the clock passes 25 s: {a:?} -> {b:?}");
+    // Live: the spawn comes in break 1 (`mgr+0x2a0`), on the frame the
+    // rider enters the wipe-out 0x54 (its +10 takes the clock past 25 s).
+    assert_eq!(b.2, 1, "the spawn in break 1: {a:?} -> {b:?}");
+    assert_eq!(*state, 0x54, "the rider's state at the spawn");
     assert_eq!(despawns.len(), 1, "one despawn: {log:?}");
-    let (_, a, b) = despawns[0];
+    let (_, a, b, _) = despawns[0];
     assert_ne!(a.2, b.2, "the despawn on the break change's tick: {a:?} -> {b:?}");
     // Live piece 0 (the list's first entry) stays at (-28.13, 0, -230.12)
     // after the despawn: its script position plus about 4 s of drift. One

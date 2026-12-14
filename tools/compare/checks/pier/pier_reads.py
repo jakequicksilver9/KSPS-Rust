@@ -121,13 +121,21 @@ fact('setter(0): parser 0x4b8261 PUSH EBX(=0) / 0x4b8264, despawn 0x4b8b03 PUSH 
      raw(0x4b825f, 11) == bytes.fromhex('33db538bcdff92ac000000') and raw(0x4b8b03, 2) == bytes.fromhex('6a00')
      and raw(0x4b8b16, 6) == bytes.fromhex('ff92ac000000') and raw(0x4b7c93, 2) == bytes.fromhex('6a00')
      and raw(0x4b7c9a, 6) == bytes.fromhex('ff90ac000000'))
-# Bit 18's writer: the debug visibility menu.
+# Bit 18's writers: the debug visibility menu, and (not debug-only) the
+# vtbl+0x58 mask setters; FUN_004206b0 keeps bits 0xc0f00 of +0x18c.
 fact('0x576050 OR EAX,0x40000; 0x576057 AND EAX,0xfffbffff; 0x57605c store [ECX+0x18c]',
      raw(0x576050, 5) == bytes.fromhex('0d00000400') and raw(0x576057, 5) == bytes.fromhex('25fffffbff')
      and raw(0x57605c, 6) == bytes.fromhex('89818c010000'))
 fact('FUN_00576010 is reached only through the menu vtable 0x63a880',
      p.u32(0x63a880) == 0x576010)
 fact('0x575c98 fills the table 0x71b708 (menu page builder)', raw(0x575c98, 6) == bytes.fromhex('89b308b77100'))
+fact('scene object vtbl+0x58 = 0x41ae30: OR [ECX+0x18c] with the caller mask',
+     p.u32(vt + 0x58) == 0x41ae30 and raw(0x41ae3c, 10) == bytes.fromhex('8b918c0100000bd08991'))
+fact('vtable 0x63a4c8 +0x58 = 0x570c30: OR [ECX+0x18c],EBP (0x570c40), then each child',
+     p.u32(0x63a4c8 + 0x58) == 0x570c30 and raw(0x570c40, 6) == bytes.fromhex('09a98c010000'))
+fact('FUN_004206b0 copies +0x18c except 0xc0f00 (0x4206e2, 0x4206f8), +0x70 bits 0x20080300 (0x4206bb)',
+     raw(0x4206e2, 6) == bytes.fromhex('81e2fff0f3ff') and raw(0x4206f8, 5) == bytes.fromhex('0d000f0c00')
+     and raw(0x4206bb, 6) == bytes.fromhex('81e200030820'))
 # The spawn's count test (+0x10 != +0x20): once per reset.
 fact('0x4b8906 MOV EAX,[ESI+0x10]; CMP EAX,[ESI+0x20] (spawn count)',
      raw(0x4b8906, 8) == bytes.fromhex('8b46108b4e203bc1'))

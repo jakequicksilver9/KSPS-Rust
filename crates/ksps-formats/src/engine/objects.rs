@@ -32,9 +32,12 @@
 //!   three tests keep only active entries. The spawn activates an entry
 //!   (`0x425360(1)`) unless bit 18 of `obj+0x18c` keeps it off
 //!   ([`Entry::kept_off`]); the parser, the despawn, the reset and the
-//!   break change clear it. Bit 18 is written only by the debug
-//!   object-visibility menu (`FUN_00576010`); live it is 0 on every pier
-//!   piece (`captures/compare/b6-pier-bit18.md`), so play never sets it.
+//!   break change clear it. Bit 18 is set as a bit by the debug
+//!   object-visibility menu (`FUN_00576010`), and the mask setters
+//!   `vtbl+0x58` (`0x41ae30`; `0x570c30`, which also walks the children)
+//!   can set or clear it with their callers' masks (not audited), so it is
+//!   not debug-only (LEVEL_BRANCHES.md 6.0). Live it is 0 on every pier
+//!   piece (`captures/compare/b6-pier-bit18.md`); the port keeps it clear.
 //!   Live on row 9 the pier is active only from its one spawn per load
 //!   (the clock past 25 s, usually by the +10 at a wipe-out) to the next
 //!   break change, about 4 s (LEVEL_BRANCHES.md 6.6).
@@ -192,8 +195,9 @@ pub struct Entry {
     /// what the three tests check (LEVEL_BRANCHES.md 6.0).
     pub active: bool,
     /// Bit 18 of `obj+0x18c`: while set the setter `0x425360` refuses to
-    /// activate ([`Entry::set_active`]). Only the debug visibility menu
-    /// (`FUN_00576010`) writes it; 0 live on every pier piece.
+    /// activate ([`Entry::set_active`]). Written by the debug visibility
+    /// menu (`FUN_00576010`) and possibly by the `vtbl+0x58` mask setters
+    /// (LEVEL_BRANCHES.md 6.0); 0 live on every pier piece, never set here.
     pub kept_off: bool,
     /// `+0x16`.
     pub live: bool,

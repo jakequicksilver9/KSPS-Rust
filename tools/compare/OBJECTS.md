@@ -133,9 +133,11 @@ it (`0x4b89e3`, `vtbl+0xac(1)`), the despawn clears it again (`0x4b8b16`).
 
 The setter sets the bit **only when bit 18 of `obj+0x18c` is clear**
 (`0x42537a..0x425386`); clearing ignores bit 18. So bit 9 means "spawned
-and not kept off". The one writer of bit 18 as a bit is the debug
-object-visibility menu (`FUN_00576010`, `0x576050`/`0x576057`); other
-whole-word writers of `obj+0x18c` exist (LEVEL_BRANCHES.md 6.0). **read**.
+and not kept off". Bit 18 is set as a named bit by the debug
+object-visibility menu (`FUN_00576010`, `0x576050`/`0x576057`), but it is
+not debug-only: whole-word writers of `obj+0x18c` and the `vtbl+0x58` mask
+setters (`0x41ae30`, `0x570c30`) can also write it (LEVEL_BRANCHES.md 6.0).
+**read**.
 Live on row 9 bit 18 is 0 on every pier piece and the menu's table is
 never filled, so the spawn activates them; they are active from their one
 spawn per load to the next break change, about 4 s (LEVEL_BRANCHES.md
