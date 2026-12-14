@@ -662,3 +662,12 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - `--to-freesurf` from a session needs the clock 0x71c07c moving: it holds during a wipe-out (0x54) and while paused,
   and then the tool takes the title/demo route and sends Return x12 ("never reached the boat menu"). Retry after the
   respawn. A reload of the same beach keeps the level-object list and resets the clock and the spawn counters.
+
+## B3 long rides batch 2 (2026-12-14, lease owner live-pier2)
+
+- Rows 21, 22 (lefts) held through stage 5 with spawn x .. spawn + 35 (56..91, 58..93); rows 15 and 5 with row 1's
+  window moved by the spawn x (10..47 and -39..-2, `--fb-z-target -24`). Index: `captures/compare/b3-long.md` batch 2.
+- Row 22 board-select J drop again: G, J, J (each its own `drive_real.py key` call, 3 s apart) loaded it.
+- The recorder prints its stage lines only at the end (stdout buffered to the .out file); watch the .snap size instead.
+- The host slept during the run (hours of wall time with the recorder in D state, WSL clock behind): the lease
+  expired while the recorder still ran; `renew` still worked. Renew before each row.
