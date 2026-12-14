@@ -1,0 +1,8 @@
+[
+  {
+    "AllowedOrigins": ["https://SITE-DOMAIN.example"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": ["*"],
+    "MaxAgeSeconds": 86400
+  }
+]
