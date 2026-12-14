@@ -3,7 +3,7 @@
 
 Each is 45 s at 60 Hz, 2700 rows, in SCHEMA.md's input columns
 (stick_x, stick_y, buttons) in the engine's own form: stick_y -1 is up
-(paddle), buttons is hex, bit i = REAL_BUTTONS[i] in crates/ksps-viewer/src/pad.rs.
+(paddle), buttons is hex, bit i = REAL_BUTTONS[i] in crates/ksps-game/src/input.rs.
 The scripts are synthetic, made up here from fixed rules, so they are ours.
 
     py tools/drift/gen_inputs.py
@@ -81,6 +81,28 @@ def wipeout():
     return rows
 
 
+def keys_carve():
+    """Key events for the key-level replay: W held to paddle in for 8 s, then
+    W held with D and A taken in turn every 2 s (down at 0, up at 1.6 s), and
+    Floater (Up arrow) tapped for half a second at 30 s. Returns
+    (tick, KeyCode name, down|up) rows."""
+    ev = [(0, "KeyW", "down")]
+    for k in range(int((TICKS / HZ - 8) // 2)):
+        key = "KeyD" if k % 2 == 0 else "KeyA"
+        ev.append((sec(8 + 2 * k), key, "down"))
+        ev.append((sec(8 + 2 * k + 1.6), key, "up"))
+    ev.append((sec(30), "ArrowUp", "down"))
+    ev.append((sec(30.5), "ArrowUp", "up"))
+    return sorted(ev, key=lambda e: e[0])
+
+
+def write_keys(path, events):
+    with open(path, "w", newline="\n") as f:
+        f.write("tick,key,dir\n")
+        for t, k, d in events:
+            f.write(f"{t},{k},{d}\n")
+
+
 def write(path, rows):
     with open(path, "w", newline="\n") as f:
         f.write("stick_x,stick_y,buttons\n")
@@ -96,6 +118,9 @@ def main():
         assert len(rows) == TICKS
         write(out / f"{name}.csv", rows)
         print(f"{name}.csv: {len(rows)} rows")
+    ev = keys_carve()
+    write_keys(out / "keys_carve.csv", ev)
+    print(f"keys_carve.csv: {len(ev)} events")
 
 
 if __name__ == "__main__":

@@ -279,7 +279,7 @@ fn app(gate: &Arc<Gate>, cfg: SwitchConfig) -> App {
     .insert_resource(cfg)
     .init_resource::<View>()
     .init_resource::<Palette>()
-    .init_resource::<ButtonInput<KeyCode>>()
+    .init_resource::<crate::input::PlayerInput>()
     .init_resource::<EngineMode>()
     .insert_non_send(engine)
     .add_plugins(BeachSwitchPlugin);

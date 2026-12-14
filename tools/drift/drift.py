@@ -4,6 +4,12 @@
     py tools/drift/drift.py record --out captures/drift/<name> [--viewer-bin P]
     py tools/drift/drift.py check  --base captures/drift/base  [--viewer-bin P]
     py tools/drift/drift.py check  --base A --new B      # compare two recordings
+    py tools/drift/drift.py record --keys --out captures/drift/base-keys   # key-level replay
+    ... --hide-guide                                      # KSPS_HIDE_GUIDE=1 (the controls guide off)
+
+The key-level replay (--keys) plays tools/drift/inputs/keys_carve.csv (key down/up
+events by engine tick, KSPS_KEY_REPLAY) through the viewer's keyboard system, on
+SEBASTIAN only, and has its own baseline.
 
 Runs the release viewer (engine mode, KSPS_NO_OVERLAY=1, 1280x720, seed 1) on
 each of three beaches with each of three scripted inputs (tools/drift/inputs,
@@ -66,7 +72,10 @@ def find_bin(arg):
     sys.exit("no release viewer found: build it (cargo build --release -p ksps-viewer) or pass --viewer-bin")
 
 
-def run_viewer(binary, stash, script, name, out, switch=None):
+HIDE_GUIDE = False
+
+
+def run_viewer(binary, stash, script, name, out, switch=None, keys=False):
     """One scripted run; returns the list of files written under out."""
     frames = out / f"{name}.frames"
     if frames.exists():
@@ -79,11 +88,13 @@ def run_viewer(binary, stash, script, name, out, switch=None):
         KSPS_WINDOW="1280x720",
         KSPS_SEED="1",
         KSPS_TELEMETRY=str(out / f"{name}.telemetry.csv"),
-        KSPS_INPUT_REPLAY=str(HERE / "inputs" / f"{script}.csv"),
         KSPS_CAPTURE=str(frames),
         KSPS_CAPTURE_EVERY=str(EVERY),
         KSPS_CAPTURE_COUNT=str(SWITCH_COUNT if switch else COUNT),
     )
+    env["KSPS_KEY_REPLAY" if keys else "KSPS_INPUT_REPLAY"] = str(HERE / "inputs" / f"{script}.csv")
+    if HIDE_GUIDE:
+        env["KSPS_HIDE_GUIDE"] = "1"
     root = data_root()
     if root:
         env["KSPS_DATA"] = root
@@ -107,8 +118,12 @@ def run_viewer(binary, stash, script, name, out, switch=None):
         sys.exit(f"{name}: {n} frames, wanted {want}")
 
 
-def record(binary, out):
+def record(binary, out, keys=False):
     out.mkdir(parents=True, exist_ok=True)
+    if keys:
+        beach, stash = BEACHES[0]
+        run_viewer(binary, stash, "keys_carve", f"{beach}-keys_carve", out, keys=True)
+        return
     for beach, stash in BEACHES:
         for script in INPUTS:
             run_viewer(binary, stash, script, f"{beach}-{script}", out)
@@ -176,13 +191,19 @@ def main():
     r = sub.add_parser("record")
     r.add_argument("--out", required=True)
     r.add_argument("--viewer-bin")
+    r.add_argument("--keys", action="store_true", help="the key-level replay only")
+    r.add_argument("--hide-guide", action="store_true")
     c = sub.add_parser("check")
     c.add_argument("--base", required=True)
     c.add_argument("--new", help="compare this recording instead of recording a fresh one")
     c.add_argument("--viewer-bin")
+    c.add_argument("--keys", action="store_true", help="the key-level replay only")
+    c.add_argument("--hide-guide", action="store_true")
     a = ap.parse_args()
+    global HIDE_GUIDE
+    HIDE_GUIDE = a.hide_guide
     if a.cmd == "record":
-        record(find_bin(a.viewer_bin), pathlib.Path(a.out).resolve())
+        record(find_bin(a.viewer_bin), pathlib.Path(a.out).resolve(), a.keys)
         print("recorded", a.out)
         return 0
     base = pathlib.Path(a.base).resolve()
@@ -192,7 +213,7 @@ def main():
         new = base.parent / "_check"
         if new.exists():
             shutil.rmtree(new)
-        record(find_bin(a.viewer_bin), new)
+        record(find_bin(a.viewer_bin), new, a.keys)
     bad = compare(base, new)
     if STATS:
         for name, mx, share in STATS:

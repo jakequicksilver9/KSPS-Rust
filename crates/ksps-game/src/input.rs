@@ -522,15 +522,6 @@ pub const REAL_BUTTONS: [RealButton; 8] = [
     },
 ];
 
-/// Keys the owner device also reads for a control (`FUN_004a1530`, the
-/// switch at `0x4a1be0`; `tap_real.py`): control `0x0a` (Jump, bit 1) reads
-/// Enter and keypad Enter, control `0x0b` (Grab Turns, bit 2) reads Esc.
-/// Esc is left out here: in this viewer it pauses (`pause.rs`).
-pub const OWNER_EXTRA_KEYS: [(KeyCode, u32, &str); 2] = [
-    (KeyCode::Enter, 1, "Enter"),
-    (KeyCode::NumpadEnter, 1, "KP Enter"),
-];
-
 /// What a pad reports, as plain data, so the mapping can be tested without
 /// a device.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -580,86 +571,344 @@ impl RealInput {
     }
 }
 
-/// Pad and keyboard in the real game's input form: the stick quantised to
-/// -1/0/1 at [`STICK_THRESHOLD`] (the d-pad first), stick y negated to the
-/// engine's sense, and the buttons as [`REAL_BUTTONS`] bits. Keyboard and
-/// pad buttons are or-ed; a pushed pad axis overrides the arrow keys.
-pub fn real_form(pad: Option<&PadState>, keys: &ButtonInput<KeyCode>) -> RealInput {
-    let key = |k: KeyCode| keys.pressed(k) as i32 as f32;
-    // Slots 0..3 (Up, Down, Left, Right): control 2 is right minus left,
-    // control 3 down minus up.
-    let mut r = RealInput {
-        stick_x: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
-        stick_y: key(KeyCode::ArrowDown) - key(KeyCode::ArrowUp),
+
+impl RealInput {
+    /// The engine's form of the player's input: stick y negated (the
+    /// engine's -1 is up) and the held buttons as bits.
+    pub fn from_player(p: &PlayerInput) -> RealInput {
+        let mut buttons = 0;
+        for (i, &h) in p.held.iter().enumerate() {
+            if h {
+                buttons |= 1 << i;
+            }
+        }
+        RealInput {
+            stick_x: p.stick.x,
+            stick_y: -p.stick.y,
+            buttons,
+            from_pad: false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PlayerInput: what the player is doing, whatever device says so
+// ---------------------------------------------------------------------------
+
+/// What the player is doing this frame. Written by [`keyboard_input`] and
+/// [`gamepad_input`] (a touch system later is a third); the ride, the pause
+/// and the menus read only this.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct PlayerInput {
+    /// The stick, Bevy's sense (+y is up). Keys and pad give -1, 0 or 1; a
+    /// replayed script gives whatever it holds.
+    pub stick: Vec2,
+    /// Held buttons, in [`REAL_BUTTONS`] order.
+    pub held: [bool; 8],
+    /// Pressed this frame (edges, as are the rest below).
+    pub pause: bool,
+    pub guide: bool,
+    pub camera_mode: bool,
+    pub rear_view: bool,
+    pub menu_up: bool,
+    pub menu_down: bool,
+    pub select: bool,
+}
+
+fn quantise(v: f32) -> f32 {
+    if v > STICK_THRESHOLD {
+        1.0
+    } else if v < -STICK_THRESHOLD {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+/// The keyboard's part of [`PlayerInput`], from [`bindings::BINDINGS`].
+pub fn keyboard_form(keys: &ButtonInput<KeyCode>) -> PlayerInput {
+    use crate::bindings::*;
+    let any = |keys_of: &[KeyCode], idx: &[usize], f: &dyn Fn(KeyCode) -> bool| {
+        idx.iter().any(|&i| f(keys_of[i]))
+    };
+    let sk = binding(Action::Stick).keys;
+    let held_k = |i: usize| keys.pressed(sk[i]) as i32 as f32;
+    let mut p = PlayerInput {
+        stick: Vec2::new(
+            held_k(STICK_RIGHT) - held_k(STICK_LEFT),
+            held_k(STICK_UP) - held_k(STICK_DOWN),
+        ),
         ..default()
     };
-    for b in &REAL_BUTTONS {
-        if keys.pressed(b.key) {
-            r.buttons |= 1 << b.bit;
-        }
+    for (i, a) in BUTTON_ACTIONS.iter().enumerate() {
+        p.held[i] = binding(*a).keys.iter().any(|&k| keys.pressed(k));
     }
-    for (k, bit, _) in OWNER_EXTRA_KEYS {
-        if keys.pressed(k) {
-            r.buttons |= 1 << bit;
-        }
-    }
-    let Some(pad) = pad else {
-        return r;
-    };
-    let quantise = |v: f32| {
-        if v > STICK_THRESHOLD {
-            1.0
-        } else if v < -STICK_THRESHOLD {
-            -1.0
-        } else {
-            0.0
-        }
-    };
+    let just = |a: Action| binding(a).keys.iter().any(|&k| keys.just_pressed(k));
+    p.pause = just(Action::Pause);
+    p.guide = just(Action::Guide);
+    p.camera_mode = just(Action::CameraMode);
+    p.rear_view = just(Action::RearView);
+    let mk = binding(Action::Menu).keys;
+    let jp = |k: KeyCode| keys.just_pressed(k);
+    p.menu_up = any(mk, &MENU_UP, &jp);
+    p.menu_down = any(mk, &MENU_DOWN, &jp);
+    p.select = any(mk, &MENU_SELECT, &jp);
+    p
+}
+
+/// Add a pad's part to `p`: a pushed axis (d-pad first) overrides the keys'
+/// on that axis, buttons are or-ed, edges are or-ed.
+pub fn merge_pad(p: &mut PlayerInput, pad: &PadState, just: impl Fn(GamepadButton) -> bool) {
     let pick = |d: f32, s: f32| {
         let d = quantise(d);
         if d != 0.0 { d } else { quantise(s) }
     };
     let x = pick(pad.dpad.x, pad.stick.x);
-    // Bevy's +y is up; the engine's control 3 is -1 for up.
-    let y = -pick(pad.dpad.y, pad.stick.y);
+    let y = pick(pad.dpad.y, pad.stick.y);
     if x != 0.0 {
-        r.stick_x = x;
-        r.from_pad = true;
+        p.stick.x = x;
     }
     if y != 0.0 {
-        r.stick_y = y;
-        r.from_pad = true;
+        p.stick.y = y;
     }
-    for (b, &held) in REAL_BUTTONS.iter().zip(&pad.held) {
-        if held {
-            r.buttons |= 1 << b.bit;
-            r.from_pad = true;
+    for (h, &pad_held) in p.held.iter_mut().zip(&pad.held) {
+        *h |= pad_held;
+    }
+    p.pause |= just(GamepadButton::Start);
+    p.menu_up |= just(GamepadButton::DPadUp);
+    p.menu_down |= just(GamepadButton::DPadDown);
+    p.select |= just(GamepadButton::South);
+}
+
+/// Writes [`PlayerInput`] from the keyboard (the whole resource: this runs
+/// first and [`gamepad_input`] adds to it).
+pub fn keyboard_input(keys: Res<ButtonInput<KeyCode>>, mut out: ResMut<PlayerInput>) {
+    *out = keyboard_form(&keys);
+}
+
+/// Adds the first pad's input to [`PlayerInput`]. A pad that connects in the
+/// middle of a ride counts from the next frame.
+pub fn gamepad_input(pads: Query<&Gamepad>, mut out: ResMut<PlayerInput>) {
+    let Some(pad) = pads.iter().next() else {
+        return;
+    };
+    merge_pad(&mut out, &PadState::of(pad), |b| pad.just_pressed(b));
+}
+
+/// Key events by tick, from `KSPS_KEY_REPLAY` (drift guard): CSV
+/// `tick,key,down|up`, the key a `KeyCode` name. Played into
+/// `ButtonInput<KeyCode>` so [`keyboard_input`] reads them as real keys.
+#[derive(Resource)]
+pub struct KeyScript {
+    pub events: Vec<(u64, KeyCode, bool)>,
+    pub cursor: usize,
+}
+
+pub fn parse_key_script(text: &str) -> Result<Vec<(u64, KeyCode, bool)>, String> {
+    let mut rows = Vec::new();
+    let mut header = false;
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !header {
+            header = true;
+            if line.starts_with("tick") {
+                continue;
+            }
+        }
+        let c: Vec<&str> = line.split(',').map(str::trim).collect();
+        let [tick, key, dir] = c[..] else {
+            return Err(format!("line {}: want tick,key,down|up", n + 1));
+        };
+        let tick = tick.parse::<u64>().map_err(|e| format!("line {}: tick: {e}", n + 1))?;
+        let key = crate::bindings::BINDINGS
+            .iter()
+            .flat_map(|b| b.keys.iter().copied())
+            .find(|k| format!("{k:?}") == key)
+            .ok_or(format!("line {}: no bound key {key:?}", n + 1))?;
+        let down = match dir {
+            "down" => true,
+            "up" => false,
+            _ => return Err(format!("line {}: {dir:?}, want down or up", n + 1)),
+        };
+        rows.push((tick, key, down));
+    }
+    Ok(rows)
+}
+
+/// Apply the key events due by the engine's tick count.
+pub fn key_replay(
+    script: Option<ResMut<KeyScript>>,
+    live: Option<Res<crate::ride::Live>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+) {
+    let (Some(mut s), Some(live)) = (script, live) else {
+        return;
+    };
+    while let Some(&(t, k, down)) = s.events.get(s.cursor) {
+        if t > live.ticks {
+            break;
+        }
+        if down {
+            keys.press(k);
+        } else {
+            keys.release(k);
+        }
+        s.cursor += 1;
+    }
+}
+
+/// `KSPS_KEY_REPLAY=<file>`.
+pub fn key_script_from_env() -> Option<KeyScript> {
+    let path = std::path::PathBuf::from(crate::dev_env::var_os("KSPS_KEY_REPLAY")?);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            error!("KSPS_KEY_REPLAY: {}: {e}", path.display());
+            return None;
+        }
+    };
+    match parse_key_script(&text) {
+        Ok(events) => {
+            info!("key script: {} events from {}", events.len(), path.display());
+            Some(KeyScript { events, cursor: 0 })
+        }
+        Err(e) => {
+            error!("KSPS_KEY_REPLAY: {}: {e}", path.display());
+            None
         }
     }
-    r
 }
 
-/// [`real_form`] from the first connected pad, if any.
-pub fn read_real(pads: &Query<&Gamepad>, keys: &ButtonInput<KeyCode>) -> RealInput {
-    let pad = pads.iter().next().map(PadState::of);
-    real_form(pad.as_ref(), keys)
-}
+/// [`PlayerInput`] and the systems that write it, after Bevy has read the
+/// devices.
+pub struct PlayerInputPlugin;
 
-/// The mapping as a table, for the F1 panel and the log.
-pub fn real_mapping_table() -> String {
-    let row = |a: &str, b: &str, c: &str, d: &str, e: &str| {
-        format!("{a:<3}  {b:<11}  {c:<26}  {d:<11}  {e}\n")
-    };
-    let mut s = String::from(
-        "controls (the real game's defaults, SESSION_START.md section 4)   [F1] hides\n",
-    );
-    s.push_str(&row("bit", "PlayStation", "Start.exe slot", "key (set 0)", "pad"));
-    s.push_str(&row(" -", "stick", "Speed Up/Stall/Turn L/R", "arrows", "left stick, d-pad (+-0.5)"));
-    for b in &REAL_BUTTONS {
-        let bit = format!(" {}", b.bit);
-        s.push_str(&row(&bit, b.playstation, b.label, b.key_name, b.pad_name));
+impl Plugin for PlayerInputPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PlayerInput>();
+        if let Some(s) = key_script_from_env() {
+            app.insert_resource(s);
+        }
+        app.add_systems(
+            PreUpdate,
+            (key_replay, keyboard_input, gamepad_input)
+                .chain()
+                .after(bevy::input::InputSystems),
+        );
     }
-    s.push_str("also: Enter / KP Enter = Jump (the owner device's extra key); Esc / Start = pause\n");
-    s.push_str("stick y is -1 for up: up paddles; Triangle (KP8 / Y) held while paddling stands up");
+}
+
+/// The mapping as a table, for the log and the engine-mode overlay.
+pub fn real_mapping_table() -> String {
+    use crate::bindings::*;
+    let mut s = String::from("controls (H: controls guide)\n");
+    for b in BINDINGS {
+        let keys: Vec<String> = b.keys.iter().map(|&k| key_name(k)).collect();
+        s.push_str(&format!("{:<20} {}", b.label, keys.join(" ")));
+        if let Some(p) = pad_text(b) {
+            s.push_str(&format!("   pad: {p}"));
+        }
+        s.push('\n');
+    }
+    s.push_str("stick y is -1 for up in the engine: up paddles; Floater held while paddling stands up");
     s
+}
+
+#[cfg(test)]
+mod player_tests {
+    use super::*;
+    use bevy::input::gamepad::{GamepadAxis, GamepadInput};
+
+    fn keys(held: &[KeyCode]) -> ButtonInput<KeyCode> {
+        let mut k = ButtonInput::<KeyCode>::default();
+        for &key in held {
+            k.press(key);
+        }
+        k
+    }
+
+    #[test]
+    fn wasd_steers_and_arrows_are_buttons() {
+        let p = keyboard_form(&keys(&[KeyCode::KeyW, KeyCode::KeyD]));
+        assert_eq!(p.stick, Vec2::new(1.0, 1.0));
+        assert_eq!(p.held, [false; 8]);
+        let p = keyboard_form(&keys(&[KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD]));
+        assert_eq!(p.stick, Vec2::new(0.0, -1.0));
+        for (i, k) in [
+            KeyCode::ArrowUp,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowRight,
+            KeyCode::ArrowLeft,
+            KeyCode::KeyQ,
+            KeyCode::KeyE,
+            KeyCode::KeyC,
+            KeyCode::KeyV,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = keyboard_form(&keys(&[k]));
+            assert_eq!(RealInput::from_player(&p).buttons, 1 << i, "{k:?}");
+            assert_eq!(p.stick, Vec2::ZERO);
+        }
+        // The engine's form: up is -1.
+        let r = RealInput::from_player(&keyboard_form(&keys(&[KeyCode::KeyW])));
+        assert_eq!((r.stick_x, r.stick_y), (0.0, -1.0));
+    }
+
+    #[test]
+    fn edges_come_from_just_pressed() {
+        let mut k = ButtonInput::<KeyCode>::default();
+        k.press(KeyCode::KeyP);
+        k.press(KeyCode::KeyH);
+        k.press(KeyCode::Space);
+        let p = keyboard_form(&k);
+        assert!(p.pause && p.guide && p.select && !p.menu_up);
+        k.clear();
+        let p = keyboard_form(&k);
+        assert!(!p.pause && !p.guide && !p.select);
+    }
+
+    #[test]
+    fn pad_overrides_and_ors() {
+        let mut p = keyboard_form(&keys(&[KeyCode::KeyW, KeyCode::ArrowUp]));
+        let pad = PadState {
+            stick: Vec2::new(0.6, -0.2),
+            dpad: Vec2::ZERO,
+            held: [false, true, false, false, false, false, false, false],
+        };
+        merge_pad(&mut p, &pad, |_| false);
+        assert_eq!(p.stick, Vec2::new(1.0, 1.0));
+        assert_eq!(p.held[..2], [true, true]);
+    }
+
+    #[test]
+    fn pad_connected_mid_ride_drives_input() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<PlayerInput>()
+            .add_systems(PreUpdate, (keyboard_input, gamepad_input).chain());
+        for _ in 0..100 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<PlayerInput>().stick, Vec2::ZERO);
+        let mut pad = Gamepad::default();
+        pad.analog_mut()
+            .set(GamepadInput::Axis(GamepadAxis::LeftStickX), 1.0);
+        app.world_mut().spawn(pad);
+        app.update();
+        assert_eq!(app.world().resource::<PlayerInput>().stick.x, 1.0);
+    }
+
+    #[test]
+    fn key_script_plays_into_the_keys() {
+        let ev = parse_key_script("tick,key,dir\n0,KeyW,down\n5,KeyD,down\n9,KeyW,up\n").unwrap();
+        assert_eq!(ev.len(), 3);
+        assert_eq!(ev[1], (5, KeyCode::KeyD, true));
+        assert!(parse_key_script("0,KeyZ,down").is_err());
+        assert!(parse_key_script("0,KeyW,sideways").is_err());
+    }
 }

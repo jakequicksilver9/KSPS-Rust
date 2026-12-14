@@ -307,8 +307,7 @@ fn load_marked(world: &mut World) {
 fn menu_input(
     mut sw: NonSendMut<BeachSwitch>,
     time: Res<Time<Virtual>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    pads: Query<&Gamepad>,
+    input: Res<crate::input::PlayerInput>,
     data: Option<Res<Data>>,
 ) {
     let paused = time.is_paused();
@@ -328,17 +327,13 @@ fn menu_input(
     if !sw.open {
         return;
     }
-    let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
-    if keys.just_pressed(KeyCode::ArrowUp) || pad(GamepadButton::DPadUp) {
+    if input.menu_up {
         sw.menu.up();
     }
-    if keys.just_pressed(KeyCode::ArrowDown) || pad(GamepadButton::DPadDown) {
+    if input.menu_down {
         sw.menu.down();
     }
-    if keys.just_pressed(KeyCode::Enter)
-        || keys.just_pressed(KeyCode::NumpadEnter)
-        || pad(GamepadButton::South)
-    {
+    if input.select {
         let row = sw.menu.cursor;
         sw.choose(row);
     }

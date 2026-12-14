@@ -20,7 +20,7 @@ use ksps_formats::install::Install;
 
 use crate::engine_res::{Engine, EngineMode, engine_model};
 use crate::game_types::{Board, RiderAnchor, RiderClips};
-use crate::pad::RealInput;
+use crate::input::RealInput;
 use crate::viewer_types::{AssetIndex, View, ViewSystems};
 use crate::{anim, chase_cam, demo, wave};
 
@@ -141,7 +141,7 @@ pub fn start_from_parts(
                 "timeline UNCHECKED on this beach"
             }
         ),
-        crate::pad::real_mapping_table(),
+        crate::input::real_mapping_table(),
     ];
     Ok(Engine {
         session,
@@ -162,13 +162,16 @@ pub fn install(app: &mut App, engine: Engine) {
         .init_resource::<EngineMode>()
         .init_resource::<Live>()
         .init_resource::<TickRecord>()
+        .init_resource::<crate::input::PlayerInput>()
         .init_resource::<ClipView>()
         .init_resource::<crate::board_anim::BoardPose>()
         .init_resource::<crate::board_anim::BoardClips>()
         .add_systems(Startup, say)
         .add_systems(
             FixedUpdate,
-            tick.run_if(engine_model)
+            (replay_script, tick)
+                .chain()
+                .run_if(engine_model)
                 .run_if(resource_exists::<wave::WarpState>),
         )
         .add_systems(
@@ -381,44 +384,49 @@ pub fn parse_script(text: &str) -> Result<Vec<Inputs>, String> {
     }
 }
 
-/// One engine tick: the inputs (the script's row, else pad and keyboard),
-/// the session's step, and the bookkeeping the overlay shows.
+/// A scripted row, when the script has one, becomes the player's input for
+/// the tick that follows (`KSPS_INPUT_REPLAY`). Buttons above bit 7 are not
+/// in `PlayerInput` and drop out.
+pub fn replay_script(
+    script: Option<ResMut<Script>>,
+    mut input: ResMut<crate::input::PlayerInput>,
+    mut live: ResMut<Live>,
+) {
+    live.scripted = false;
+    let Some(mut s) = script else {
+        return;
+    };
+    let Some(row) = s.rows.get(s.cursor).cloned() else {
+        return;
+    };
+    s.cursor += 1;
+    if s.cursor == s.rows.len() {
+        info!(
+            "input script {} finished after {} ticks; the controls are live",
+            s.source, s.cursor
+        );
+    }
+    input.stick = Vec2::new(row.stick_x, -row.stick_y);
+    for (i, h) in input.held.iter_mut().enumerate() {
+        *h = row.buttons & (1 << i) != 0;
+    }
+    live.scripted = true;
+}
+
+/// One engine tick: the inputs (`PlayerInput`, or the script's row written
+/// into it by [`replay_script`]), the session's step, and the bookkeeping
+/// the overlay shows.
 pub fn tick(
     mut engine: NonSendMut<Engine>,
     mut live: ResMut<Live>,
-    script: Option<ResMut<Script>>,
-    pads: Query<&Gamepad>,
-    keys: Res<ButtonInput<KeyCode>>,
+    player: Res<crate::input::PlayerInput>,
     mut record: ResMut<TickRecord>,
 ) {
-    let scripted = script.and_then(|mut s| {
-        let row = s.rows.get(s.cursor).cloned();
-        if row.is_some() {
-            s.cursor += 1;
-            if s.cursor == s.rows.len() {
-                info!(
-                    "input script {} finished after {} ticks; the controls are live",
-                    s.source,
-                    s.cursor
-                );
-            }
-        }
-        row
-    });
-    let input = match &scripted {
-        Some(i) => RealInput {
-            stick_x: i.stick_x,
-            stick_y: i.stick_y,
-            buttons: i.buttons,
-            from_pad: false,
-        },
-        None => crate::pad::read_real(&pads, &keys),
-    };
+    let input = RealInput::from_player(&player);
     let inputs = input.inputs();
     engine.session.tick(inputs.clone());
     *record = TickRecord::of(record.tick + 1, engine.session.rider(), &inputs);
     live.last = input;
-    live.scripted = scripted.is_some();
     live.ticks += 1;
     let now = live.ticks;
     let mut unported = false;
@@ -835,7 +843,7 @@ pub fn board_rotation_pub(rows: [[f32; 3]; 3]) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pad::{PadState, REAL_BUTTONS, RealInput, real_form};
+    use crate::input::{PadState, PlayerInput, REAL_BUTTONS, RealInput, keyboard_form, merge_pad};
     use bevy::time::TimeUpdateStrategy;
     use ksps_formats::engine::surface;
     use std::time::Duration;
@@ -872,6 +880,19 @@ mod tests {
         let nose = q * if crate::game_types::BOARD_NOSE_IS_MINUS_X { -Vec3::X } else { Vec3::X };
         assert!(nose.abs_diff_eq(Vec3::X, 1e-5), "nose {nose}");
         assert!((q * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-5), "up {}", q * Vec3::Y);
+    }
+
+    /// Keyboard and pad in the engine's form, as the systems write it.
+    fn real_form(pad: Option<&PadState>, keys: &ButtonInput<KeyCode>) -> RealInput {
+        let mut p: PlayerInput = keyboard_form(keys);
+        if let Some(pad) = pad {
+            merge_pad(&mut p, pad, |_| false);
+        }
+        let mut r = RealInput::from_player(&p);
+        r.from_pad = pad.is_some_and(|pad| {
+            pad.held.iter().any(|&h| h) || pad.stick.abs().max_element() > 0.5 || pad.dpad != Vec2::ZERO
+        });
+        r
     }
 
     fn keys(held: &[KeyCode]) -> ButtonInput<KeyCode> {
@@ -968,22 +989,24 @@ mod tests {
 
     #[test]
     fn keyboard_works_without_a_pad() {
-        let r = real_form(None, &keys(&[KeyCode::ArrowUp, KeyCode::ArrowRight]));
+        let r = real_form(None, &keys(&[KeyCode::KeyW, KeyCode::KeyD]));
         assert_eq!((r.stick_x, r.stick_y), (1.0, -1.0));
         assert!(!r.from_pad);
-        let r = real_form(None, &keys(&[KeyCode::ArrowDown, KeyCode::ArrowLeft]));
+        let r = real_form(None, &keys(&[KeyCode::KeyS, KeyCode::KeyA]));
         assert_eq!((r.stick_x, r.stick_y), (-1.0, 1.0));
-        let r = real_form(None, &keys(&[KeyCode::ArrowLeft, KeyCode::ArrowRight]));
+        let r = real_form(None, &keys(&[KeyCode::KeyA, KeyCode::KeyD]));
         assert_eq!((r.stick_x, r.stick_y), (0.0, 0.0));
-        let r = real_form(None, &keys(&[KeyCode::Numpad8, KeyCode::ArrowUp]));
+        let r = real_form(None, &keys(&[KeyCode::Numpad8, KeyCode::KeyW]));
         assert_eq!((r.stick_y, r.buttons), (-1.0, 1));
         // A pad that is connected but centred leaves the keys in charge.
         let centred = pad(Vec2::new(0.1, -0.2), Vec2::ZERO, &[]);
-        let r = real_form(Some(&centred), &keys(&[KeyCode::ArrowUp]));
+        let r = real_form(Some(&centred), &keys(&[KeyCode::KeyW]));
         assert_eq!((r.stick_x, r.stick_y), (0.0, -1.0));
-        // The owner device's extra keys: Enter is Jump.
+        // The arrow keys are the face buttons now, and Enter is not Jump.
+        let r = real_form(None, &keys(&[KeyCode::ArrowDown]));
+        assert_eq!((r.stick_y, r.buttons), (0.0, 1 << 1));
         let r = real_form(None, &keys(&[KeyCode::Enter]));
-        assert_eq!(r.buttons, 1 << 1);
+        assert_eq!(r.buttons, 0);
     }
 
     #[derive(Resource, Default)]
@@ -1084,7 +1107,7 @@ mod tests {
         app.insert_non_send(engine)
             .init_resource::<Live>()
             .init_resource::<TickRecord>()
-            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<PlayerInput>()
             .add_systems(FixedUpdate, tick);
         let tick_now = |app: &App| app.world().resource::<TickRecord>().tick;
         let frame = |app: &mut App, d: Duration| {

@@ -18,7 +18,7 @@
 pub use ksps_game::viewer_types::*;
 pub use ksps_game::game_types::{RiderAnchor, RiderClips};
 pub use ksps_game::{
-    anim, assets, board_anim, chase_cam, data, demo, dev_env, fall, frame_log, game_types, level, mirror, pad, pause, sink, spray,
+    anim, assets, board_anim, chase_cam, data, demo, dev_env, fall, frame_log, game_types, level, mirror, input as pad, pause, sink, spray,
     textures, underwater, wave,
 };
 mod beach_switch;
@@ -1049,7 +1049,9 @@ fn main() -> AppExit {
         // Flip the finished picture to the real game's left-handed sense.
         .add_plugins(mirror::MirrorPlugin)
         .add_plugins(look::LookPlugin)
+        .add_plugins(ksps_game::input::PlayerInputPlugin)
         .add_plugins(pause::PausePlugin)
+        .add_plugins(ksps_game::guide::GuidePlugin)
         // The beach switch reads `Request` and the data root; it marks what
         // `load_mesh` spawns so a beach can be taken away again.
         .insert_resource(beach_switch::config())

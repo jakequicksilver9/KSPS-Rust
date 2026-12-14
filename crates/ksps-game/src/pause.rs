@@ -1,5 +1,5 @@
-//! Pause: Esc on the keyboard or Start on a pad stops the clock, and the same
-//! key resumes it.
+//! Pause: Esc or P on the keyboard or Start on a pad stops the clock, and the
+//! same key resumes it (`PlayerInput::pause`).
 //!
 //! Pausing stops `Time<Virtual>`, the clock every `Update` system reads as
 //! `Res<Time>`: the engine step, the wave, the animation and the foam and
@@ -57,14 +57,11 @@ fn spawn_banner(mut commands: Commands) {
 }
 
 fn toggle_pause(
-    keys: Res<ButtonInput<KeyCode>>,
-    pads: Query<&Gamepad>,
+    input: Res<crate::input::PlayerInput>,
     mut time: ResMut<Time<Virtual>>,
     mut banner: Query<&mut Visibility, With<PauseBanner>>,
 ) {
-    let pressed = keys.just_pressed(KeyCode::Escape)
-        || pads.iter().any(|p| p.just_pressed(GamepadButton::Start));
-    if !pressed {
+    if !input.pause {
         return;
     }
     let paused = toggle(&mut time);
@@ -92,11 +89,11 @@ mod tests {
     }
 
     #[test]
-    fn esc_is_no_longer_a_control_key() {
-        assert!(
-            crate::pad::OWNER_EXTRA_KEYS
-                .iter()
-                .all(|(k, _, _)| *k != KeyCode::Escape)
-        );
+    fn pause_keys_are_not_control_keys() {
+        use crate::bindings::{Action, BUTTON_ACTIONS, binding};
+        let pause = binding(Action::Pause).keys;
+        for a in BUTTON_ACTIONS {
+            assert!(binding(a).keys.iter().all(|k| !pause.contains(k)), "{a:?}");
+        }
     }
 }

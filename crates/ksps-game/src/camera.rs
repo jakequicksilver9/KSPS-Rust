@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use crate::engine_res::Engine;
 use crate::game_types::Board;
 use crate::viewer_types::{Orbit, View};
-use crate::{chase_cam, demo, pad, ride, underwater};
+use crate::{chase_cam, demo, input as pad, ride, underwater};
 
 /// The right stick's look rates, in radians a second at full deflection
 /// (yaw, pitch). The viewer's orbit turns at the same rates.

@@ -186,7 +186,7 @@ impl Rider {
         // positive raising the heading (and the grid's yaw).
         steer: f32,
         dt: f32,
-        move_held: Option<crate::pad::Move>,
+        move_held: Option<crate::input::Move>,
         airborne: bool,
         tubed: bool,
         rising: bool,
@@ -268,14 +268,14 @@ impl Rider {
                 let right = steer > 0.0;
                 let left = steer < 0.0;
                 match (move_held, right, left) {
-                    (Some(crate::pad::Move::TailSlide), true, _) => 0x29,
-                    (Some(crate::pad::Move::TailSlide), _, true) => 0x2a,
-                    (Some(crate::pad::Move::GrabTurn), true, _) => 0x14,
-                    (Some(crate::pad::Move::GrabTurn), _, true) => 0x35,
+                    (Some(crate::input::Move::TailSlide), true, _) => 0x29,
+                    (Some(crate::input::Move::TailSlide), _, true) => 0x2a,
+                    (Some(crate::input::Move::GrabTurn), true, _) => 0x14,
+                    (Some(crate::input::Move::GrabTurn), _, true) => 0x35,
                     // A carve has only a right-handed id in the recordings;
                     // left falls back to the plain turn rather than invent
                     // one.
-                    (Some(crate::pad::Move::Carve), true, _) => 0x32,
+                    (Some(crate::input::Move::Carve), true, _) => 0x32,
                     // A rising yaw is 0x1c, a falling one 0x3d. At
                     // Sebastian that puts the Left key (stick -1, which
                     // `turn_hand` -1 makes a rising yaw) in 0x1c, as the
