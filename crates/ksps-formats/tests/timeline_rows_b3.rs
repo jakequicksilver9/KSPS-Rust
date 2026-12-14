@@ -1,5 +1,5 @@
 //! Plan 11 Task 6 (B3): the wave timeline on the beach rows recorded live in
-//! b3-batch1/2/3 (`captures/compare/plan11_b3_row*.snap`). The full
+//! b3-batch1/2/3/4 and the long rides (`captures/compare/plan11_b3_row*.snap`). The full
 //! check is `timelinecheck` (single and free runs, rolls ORACLE-FED); this
 //! test keeps the single steps, from each record's own words
 //! (WAVE_TIMELINE.md 7 "Starting from a record"), bit-exact on every row
@@ -17,20 +17,24 @@ use ksps_formats::snapshot;
 /// `CHECKED_BEACHES`).
 const ROWS: &[(u32, &str, &[&str], u32)] = &[
     (0, "ANTARCTICA", &["a", "b"], 5),
-    (1, "BELLS", &["a", "b"], 1),
-    (2, "CORTESBANK", &["a", "b"], 0),
-    (3, "GLAND", &["a", "b"], 1),
+    (1, "BELLS", &["a", "b", "long"], 5),
+    (2, "CORTESBANK", &["a", "b", "long"], 0),
+    (3, "GLAND", &["a", "b", "long"], 5),
     (4, "JAWS", &["a", "b"], 5),
     (5, "JEFFERSONBAY", &["a", "b"], 3),
     (6, "MAVERICKS", &["a", "c"], 5),
-    (7, "MUNDAKA", &["a", "b"], 0),
-    (23, "TEAEVE", &["a", "b"], 0),
-    (8, "PIPELINE", &["a", "b"], 0),
-    (10, "TEAHUPOO", &["a", "b"], 0),
+    (7, "MUNDAKA", &["a", "b", "long4"], 5),
+    (23, "TEAEVE", &["a", "b", "long2"], 5),
+    (8, "PIPELINE", &["a", "b", "long"], 5),
+    (10, "TEAHUPOO", &["a", "b", "long"], 5),
     (13, "COSMOS", &["a", "b"], 5),
     (14, "CURRENSPOINT", &["a", "b"], 5),
     (15, "BELLSNIGHT", &["a", "b"], 1),
-    (16, "GLAND2", &["a", "b"], 0),
+    (16, "GLAND2", &["a", "b", "long"], 5),
+    (18, "KIRRA", &["a", "b"], 5),
+    (19, "KIRRA2", &["a", "b"], 5),
+    (21, "MUNDAKA2", &["a", "b"], 0),
+    (22, "TEANIGHT", &["a", "b"], 0),
 ];
 
 /// (single steps checked, highest stage recorded).

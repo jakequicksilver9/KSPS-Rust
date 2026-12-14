@@ -44,31 +44,38 @@ pub const DT: f32 = 1.0 / 60.0;
 /// the level table's ids, upper case). A beach not listed still runs; the
 /// viewer and the web menu mark it unchecked. `beach_census` reports which
 /// rows are in this list. Plan 11 Task 6 (B3) added rows 0-8, 10, 13-16
-/// and 23 from `plan11_b3_row*.snap` (`timelinecheck`: single and free
+/// and 23, then 18, 19, 21, 22 and the long rides (one feedback life per
+/// row through stage 5; row 2 has no keyframes so stays at stage 0), from
+/// `plan11_b3_row*.snap` (`timelinecheck`: single and free
 /// bit-exact; test `tests/timeline_rows_b3.rs`).
 ///
 /// Stage coverage of the B3 rows: the break stages the recordings reach
-/// (all in life phases 0 and 1; none reaches phase 2 or a life end). A
+/// (life phases 0 and 1; the long rides hold a whole feedback life through
+/// stage 5 without a wipe-out; none reaches a life end). A
 /// stage a row never reaches is ported but unchecked on that beach.
 pub const CHECKED_BEACHES: &[&str] = &[
     "SEBASTIAN",
     "TRESTLES",
     "INDOOR",
     "ANTARCTICA",   // row 0: stages 0-5
-    "BELLS",        // row 1: stages 0-1
-    "CORTESBANK",   // row 2: stage 0 only
-    "GLAND",        // row 3: stages 0-1
+    "BELLS",        // row 1: stages 0-5 (long ride)
+    "CORTESBANK",   // row 2: stage 0 only, by design: its break record holds no keyframes
+    "GLAND",        // row 3: stages 0-5 (long ride)
     "JAWS",         // row 4: stages 0-5
     "JEFFERSONBAY", // row 5: stages 0-3
     "MAVERICKS",    // row 6: stages 0-5
-    "MUNDAKA",      // row 7: stage 0 only
-    "TEAEVE",       // row 23: stage 0 only
-    "PIPELINE",     // row 8: stage 0 only
-    "TEAHUPOO",     // row 10: stage 0 only
+    "MUNDAKA",      // row 7: stages 0-5 (long ride)
+    "TEAEVE",       // row 23: stages 0-5 (long ride)
+    "PIPELINE",     // row 8: stages 0-5 (long ride)
+    "TEAHUPOO",     // row 10: stages 0-5 (long ride)
     "COSMOS",       // row 13: stages 0-5
     "CURRENSPOINT", // row 14: stages 0-5
     "BELLSNIGHT",   // row 15: stages 0-1
-    "GLAND2",       // row 16: stage 0 only
+    "GLAND2",       // row 16: stages 0-5 (long ride)
+    "KIRRA",        // row 18: stages 0-5
+    "KIRRA2",       // row 19: stages 0-5
+    "MUNDAKA2",     // row 21: stage 0 only (lives too short to reach a break)
+    "TEANIGHT",     // row 22: stage 0 only (lives too short to reach a break)
 ];
 
 /// Stage durations `D[mode][0..6]`, the tables each mode object's `+4`
