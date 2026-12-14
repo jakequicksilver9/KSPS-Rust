@@ -2137,7 +2137,18 @@ mod tests {
     fn frames(name: &str) -> Option<(String, Vec<Frame>)> {
         let snap = crate::engine::testdata::snap_dir()
             .join(name);
-        let (header, records) = crate::snapshot::open(&snap).ok()?;
+        // One recording at a time: `open` reads the whole file (the query
+        // recordings are over 500 MB), and with every test thread doing it at
+        // once the read fails on a loaded machine ("no query_sebastian_1.snap"
+        // in the full suite, fine alone). A failure on a file that exists is
+        // an error, not a missing recording.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (header, records) = match crate::snapshot::open(&snap) {
+            Ok(x) => x,
+            Err(_) if !snap.exists() => return None,
+            Err(e) => panic!("{}: {e:?}", snap.display()),
+        };
         let beach = header.beach.to_ascii_uppercase();
         let v = records
             .into_iter()
