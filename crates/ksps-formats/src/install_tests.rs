@@ -75,6 +75,42 @@ fn from_install_matches_with_seed() {
     }
 }
 
+/// Every wave setup of a beach and its level data, as text.
+fn all_setups_and_level(inst: &dyn Install, beach: &str) -> (Vec<String>, String) {
+    use crate::engine::surface::WaveSetup;
+    let first = WaveSetup::load_in(inst, beach, 0).expect("setup 0");
+    let n = first.beach_rows;
+    let mut v = vec![format!("{first:?}")];
+    for w in 1..n {
+        v.push(format!("{:?}", WaveSetup::load_in(inst, beach, w).expect("setup")));
+    }
+    let level = format!("{:?}", crate::levelobj::LevelData::load_in(inst, beach).expect("level"));
+    (v, level)
+}
+
+#[test]
+fn every_setup_and_the_level_match_across_installs() {
+    let Some(game) = testdata::game() else {
+        testdata::skip("no game install");
+        return;
+    };
+    let dir = DirInstall::new(&game);
+    let full = mem_of(&dir);
+    for beach in ["SEBASTIAN", "TRESTLES", "INDOOR", "PIPELINE"] {
+        // The subset: only the files the engine opens for this beach.
+        let rec = RecordingInstall::new(DirInstall::new(&game));
+        let want = all_setups_and_level(&rec, beach);
+        let mut subset = MemInstall::new();
+        for f in rec.opened() {
+            subset.insert(&f, dir.read(&f).expect("opened file readable"));
+        }
+        subset.set_tables(dir.exe_tables().expect("executable tables"));
+        assert!(want.0.len() >= 1);
+        assert_eq!(all_setups_and_level(&full, beach), want, "{beach}: full install");
+        assert_eq!(all_setups_and_level(&subset, beach), want, "{beach}: subset install");
+    }
+}
+
 #[test]
 fn recording_lists_opened_files() {
     let Some(game) = testdata::game() else {
