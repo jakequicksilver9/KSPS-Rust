@@ -59,11 +59,35 @@ impl TextureIndex {
     ///
     /// `preferred` is indexed first so a stash's own art wins over a namesake
     /// elsewhere, which matters because names like `MISC_SURFER_TRSO` recur.
+    ///
+    /// An install that carries the prebuilt index (a pack's `TIDX`, see
+    /// [`full_install_entries`]) is not scanned: `preferred`'s own index is
+    /// read and the prebuilt one laid under it. That is the same map as the
+    /// scan: a name in `preferred` wins either way, and any other name takes
+    /// its first stash in path order, which is the prebuilt entry because
+    /// `preferred` does not hold that name. So a pack holding a few stashes
+    /// resolves every name to the same payload as the full install.
     pub fn build(data: &std::sync::Arc<dyn GameData>, preferred: &str) -> Self {
         let mut index = TextureIndex { data: Some(data.clone()), ..TextureIndex::default() };
         let data: &dyn GameData = &**data;
-        if data.ready(preferred) {
+        let ready = data.ready(preferred);
+        if ready {
             index.add_stash(data, preferred);
+        }
+        if let Some(prebuilt) = data.pack_tables().and_then(|t| t.texture_index()) {
+            for e in prebuilt {
+                // As the scan: `preferred` is never indexed in its path-order
+                // turn, ready or not.
+                if e.stash.eq_ignore_ascii_case(preferred) {
+                    continue;
+                }
+                index.by_key.entry(e.key).or_insert(Location {
+                    stash: e.stash,
+                    offset: e.offset,
+                    size: e.size as usize,
+                });
+            }
+            return index;
         }
         let mut stashes = find_stashes(data);
         stashes.sort_by(|a, b| Path::new(a).cmp(Path::new(b)));
@@ -86,6 +110,17 @@ impl TextureIndex {
 
     pub fn len(&self) -> usize {
         self.by_key.len()
+    }
+
+    /// Every key with its stash, offset and size, sorted by key.
+    pub fn locations(&self) -> Vec<(String, String, u64, usize)> {
+        let mut v: Vec<_> = self
+            .by_key
+            .iter()
+            .map(|(k, l)| (k.clone(), l.stash.clone(), l.offset, l.size))
+            .collect();
+        v.sort();
+        v
     }
 
     /// Bytes of payloads read and kept so far.
@@ -193,6 +228,33 @@ fn read_index(data: &dyn GameData, path: &str) -> std::io::Result<Vec<(String, L
         ));
     }
     Ok(out)
+}
+
+/// The index a full install builds with no preferred stash: every stash in
+/// path order, the first stash holding a name taking it, in that order. This
+/// is what a pack ships as its `TIDX` section ([`TextureIndex::build`] lays
+/// the beach's own index over it). Reads every stash's header and index.
+pub fn full_install_entries(data: &dyn GameData) -> Vec<ksps_formats::engine::exe_tables::TextureEntry> {
+    let mut stashes = find_stashes(data);
+    stashes.sort_by(|a, b| Path::new(a).cmp(Path::new(b)));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for path in stashes {
+        let Ok(entries) = read_index(data, &path) else {
+            continue;
+        };
+        for (key, l) in entries {
+            if seen.insert(key.clone()) {
+                out.push(ksps_formats::engine::exe_tables::TextureEntry {
+                    key,
+                    stash: l.stash,
+                    offset: l.offset,
+                    size: l.size as u32,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Every `.ST2` of the install.
@@ -506,6 +568,53 @@ mod tests {
         b.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
         let image = decode_bc_to_rgba(&dds(b"DXT3", 4, 4, &b)).unwrap();
         assert_eq!(image.data.as_ref().unwrap()[3], 136);
+    }
+
+    /// Every shipped DXT texture decodes, and where its decoded base level
+    /// has a texel under full alpha, [`uses_alpha`] says it uses alpha (a
+    /// miss would draw a cut-out opaque). The converse is not required:
+    /// `uses_alpha` reads endpoints and every mip level, so it may call a
+    /// texture blended whose base level decodes opaque; those are counted.
+    #[test]
+    fn every_shipped_dxt_decodes_and_alpha_agrees() {
+        use ksps_formats::engine::testdata;
+        let Some(game) = testdata::game() else {
+            return testdata::skip("the game folder");
+        };
+        let data = crate::data::DirData::new(&game.join("Game/Data"));
+        let (mut decoded, mut conservative) = (0usize, Vec::new());
+        for stash in find_stashes(&data) {
+            let Ok(entries) = read_index(&data, &stash) else { continue };
+            for (key, l) in entries {
+                if !key.ends_with(".DDS") {
+                    continue;
+                }
+                let Some(bytes) = data.read_range(&l.stash, l.offset, l.size) else {
+                    panic!("{stash} {key}: unreadable");
+                };
+                if bytes.len() < 0x80 || u32::from_le_bytes(bytes[0x50..0x54].try_into().unwrap()) & 4 == 0 {
+                    continue;
+                }
+                if !matches!(&bytes[0x54..0x58], b"DXT1" | b"DXT3" | b"DXT5") {
+                    continue;
+                }
+                let image = decode_bc_to_rgba(&bytes).unwrap_or_else(|| panic!("{stash} {key}: no decode"));
+                let rgba = image.data.as_ref().unwrap();
+                let transparent = rgba.chunks_exact(4).any(|p| p[3] != 255);
+                let uses = uses_alpha(&bytes);
+                assert!(!transparent || uses, "{stash} {key}: decodes with alpha, uses_alpha says opaque");
+                if uses && !transparent {
+                    conservative.push(format!("{stash} {key}"));
+                }
+                decoded += 1;
+            }
+        }
+        eprintln!(
+            "{decoded} DXT textures decoded; {} called blended with an opaque base level, e.g. {:?}",
+            conservative.len(),
+            conservative.iter().take(5).collect::<Vec<_>>()
+        );
+        assert!(decoded > 5000, "{decoded}");
     }
 
     #[test]

@@ -3529,6 +3529,7 @@ version = "0.1.0"
 dependencies = [
  "brotli",
  "ksps-formats",
+ "ksps-game",
  "serde_json",
  "sha2",
 ]

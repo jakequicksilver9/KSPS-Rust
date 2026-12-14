@@ -30,7 +30,21 @@
 //!   collide mesh (entity text and mesh text), which the level objects read
 //!   from whichever stash has them.
 //!
-//! An empty `CLIP` or `SYSF` means "not derived": the session start scans.
+//! * `TIDX`: the viewer's texture index, built as a full install builds it
+//!   (every stash in path order, first name wins), so a viewer holding a
+//!   few stashes resolves names exactly as the full install does: `u32`
+//!   count, then per entry `u16` key length, the key (`STEM.EXT`, upper
+//!   case), `u16` stash path length, the path, `u64` payload offset and
+//!   `u32` payload size. Filled by the pack tool, not by [`ExeTables::derive`]
+//!   (the index's rules are the viewer's).
+//! * `DEMO`: which shipped demo is recorded on which beach: `u32` count, then
+//!   per pair `u16` length and the beach id, `u16` length and the demo's
+//!   path. Also filled by the pack tool.
+//!
+//! An empty `CLIP`, `SYSF`, `TIDX` or `DEMO` means "not derived": the reader
+//! scans. (A derived but empty `TIDX` or `DEMO` is a zero count, not an empty
+//! section.) The two later sections came without a version change: a
+//! version 2 reader keeps them as unknown sections.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,6 +62,8 @@ const TAG_ROWS: [u8; 4] = *b"TROW";
 const TAG_LISTS: [u8; 4] = *b"TLST";
 const TAG_CLIPS: [u8; 4] = *b"CLIP";
 const TAG_FILES: [u8; 4] = *b"SYSF";
+const TAG_TEXTURES: [u8; 4] = *b"TIDX";
+const TAG_DEMOS: [u8; 4] = *b"DEMO";
 
 /// The small files a session start reads out of the install's stashes (all
 /// in one system stash in the shipped data): the scoring constants, the
@@ -70,6 +86,10 @@ pub struct ExeTables {
     clips: Arc<Vec<u8>>,
     /// `SYSF`: upper-case name to bytes.
     files: Arc<BTreeMap<String, Arc<[u8]>>>,
+    /// `TIDX`, as stored; empty when not derived.
+    textures: Arc<Vec<u8>>,
+    /// `DEMO`, as stored; empty when not derived.
+    demos: Arc<Vec<u8>>,
     /// Sections this reader does not know, kept so they survive a round trip.
     extra: BTreeMap<[u8; 4], Vec<u8>>,
 }
@@ -108,6 +128,8 @@ impl ExeTables {
             lists,
             clips: Arc::default(),
             files: Arc::default(),
+            textures: Arc::default(),
+            demos: Arc::default(),
             extra: BTreeMap::new(),
         })
     }
@@ -139,8 +161,41 @@ impl ExeTables {
     pub(crate) fn wavedata(&self) -> Option<Arc<[u8]>> {
         self.stash_file(WAVEDATA)
     }
-    pub(crate) fn beachdata(&self) -> Option<Arc<[u8]>> {
+    /// The level table's bytes, when derived.
+    pub fn beachdata(&self) -> Option<Arc<[u8]>> {
         self.stash_file(BEACHDATA)
+    }
+
+    /// The texture index (`TIDX`), when derived, in stored order.
+    pub fn texture_index(&self) -> Option<Vec<TextureEntry>> {
+        decode_textures(&self.textures)
+    }
+
+    /// Store the texture index (`TIDX`).
+    pub fn set_texture_index(&mut self, entries: &[TextureEntry]) {
+        let mut out = (entries.len() as u32).to_le_bytes().to_vec();
+        for e in entries {
+            put_str(&mut out, &e.key);
+            put_str(&mut out, &e.stash);
+            out.extend_from_slice(&e.offset.to_le_bytes());
+            out.extend_from_slice(&e.size.to_le_bytes());
+        }
+        self.textures = Arc::new(out);
+    }
+
+    /// The demo map (`DEMO`): (beach id, demo path) pairs, when derived.
+    pub fn demo_map(&self) -> Option<Vec<(String, String)>> {
+        decode_demos(&self.demos)
+    }
+
+    /// Store the demo map (`DEMO`).
+    pub fn set_demo_map(&mut self, pairs: &[(String, String)]) {
+        let mut out = (pairs.len() as u32).to_le_bytes().to_vec();
+        for (id, path) in pairs {
+            put_str(&mut out, id);
+            put_str(&mut out, path);
+        }
+        self.demos = Arc::new(out);
     }
 
     /// A stash file's bytes, when derived (`name` in any case).
@@ -171,6 +226,8 @@ impl ExeTables {
             (TAG_LISTS, &self.lists),
             (TAG_CLIPS, &self.clips),
             (TAG_FILES, &files_bytes),
+            (TAG_TEXTURES, &self.textures),
+            (TAG_DEMOS, &self.demos),
         ];
         secs.extend(self.extra.iter().map(|(t, d)| (*t, &d[..])));
         let mut out = Vec::new();
@@ -218,6 +275,18 @@ impl ExeTables {
                     t.clips = Arc::new(data);
                 }
                 TAG_FILES => t.files = Arc::new(decode_files(&data)?),
+                TAG_TEXTURES => {
+                    if !data.is_empty() && decode_textures(&data).is_none() {
+                        return None;
+                    }
+                    t.textures = Arc::new(data);
+                }
+                TAG_DEMOS => {
+                    if !data.is_empty() && decode_demos(&data).is_none() {
+                        return None;
+                    }
+                    t.demos = Arc::new(data);
+                }
                 TAG_CRASH | TAG_ROWS | TAG_LISTS => return None,
                 _ => {
                     t.extra.insert(tag, data);
@@ -371,6 +440,57 @@ fn scan_stash_files(inst: &dyn Install) -> BTreeMap<String, Arc<[u8]>> {
         }
     }
     out
+}
+
+/// One entry of the texture index: where the payload of `key` lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextureEntry {
+    /// `STEM.EXT`, upper case.
+    pub key: String,
+    /// The stash's path in the install.
+    pub stash: String,
+    pub offset: u64,
+    pub size: u32,
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn get_str(r: &mut Reader) -> Option<String> {
+    let n = r.u16()? as usize;
+    String::from_utf8(r.take(n)?.to_vec()).ok()
+}
+
+fn decode_textures(b: &[u8]) -> Option<Vec<TextureEntry>> {
+    if b.is_empty() {
+        return None;
+    }
+    let mut r = Reader { b, at: 0 };
+    let n = r.u32()? as usize;
+    let mut out = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n {
+        let key = get_str(&mut r)?;
+        let stash = get_str(&mut r)?;
+        let offset = u64::from(r.u32()?) | u64::from(r.u32()?) << 32;
+        let size = r.u32()?;
+        out.push(TextureEntry { key, stash, offset, size });
+    }
+    r.done().then_some(out)
+}
+
+fn decode_demos(b: &[u8]) -> Option<Vec<(String, String)>> {
+    if b.is_empty() {
+        return None;
+    }
+    let mut r = Reader { b, at: 0 };
+    let n = r.u32()? as usize;
+    let mut out = Vec::with_capacity(n.min(1 << 10));
+    for _ in 0..n {
+        out.push((get_str(&mut r)?, get_str(&mut r)?));
+    }
+    r.done().then_some(out)
 }
 
 fn encode_files(files: &BTreeMap<String, Arc<[u8]>>) -> Vec<u8> {

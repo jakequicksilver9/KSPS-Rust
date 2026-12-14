@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use ksps_formats::engine::session::Session;
 use ksps_formats::engine::state::Inputs;
@@ -58,7 +58,7 @@ fn pack_dir() -> Option<PathBuf> {
                     first = b.base_br + v;
                 }
             }
-            eprintln!("engine-only first load (shared+SEBASTIAN+surfer): {first} B");
+            eprintln!("first load (shared+SEBASTIAN+surfer): {first} B");
             Some(out)
         })
         .clone()
@@ -97,12 +97,46 @@ fn subset_session_matches_install() {
     for beach in &beaches {
         let t0 = std::time::Instant::now();
         let sub = read_pack_for(&dir, Some(beach)).unwrap();
-        assert!(sub.files().len() <= 3, "{beach}: {:?}", sub.files());
+        // Its own stash, and another beach's only where the full install
+        // resolves one of its textures there (a variant such as BELLSNIGHT
+        // takes its day beach's art: the first stash in path order wins).
+        let tables = sub.pack_tables().expect("the pack's tables").clone();
+        let stash = beach_stash(&sub, &tables, beach).unwrap();
+        assert!(sub.files().contains(&stash), "{beach}: no {stash}");
+        let others: Vec<String> = sub
+            .files()
+            .into_iter()
+            .filter(|f| f.to_ascii_uppercase().starts_with("BEACHES/") && *f != stash)
+            .collect();
+        if !others.is_empty() {
+            let idx = tables.texture_index().unwrap();
+            for o in &others {
+                assert!(idx.iter().any(|e| e.stash == *o), "{beach}: holds {o}, which no texture resolves to");
+            }
+            eprintln!("{beach}: also {others:?} (textures resolve there)");
+        }
         let mut a = Session::from_install(&full, beach, 7).unwrap();
         let mut b = Session::from_install(&sub, beach, 7).unwrap();
         same_frames(&mut a, &mut b, beach, 600);
-        eprintln!("{beach}: {} files, 600 ticks equal ({:?})", sub.files().len(), t0.elapsed());
+        let n = sub.files().len();
+        // The viewer's load of the beach from the same files.
+        ksps_game::assets::load_beach(Arc::new(sub), &stash).unwrap_or_else(|e| panic!("{beach}: {e}"));
+        eprintln!("{beach}: {n} files, 600 ticks equal, beach loads ({:?})", t0.elapsed());
     }
+}
+
+/// W1 step 2: the first load (shared + SEBASTIAN + surfer, brotli) is at
+/// most 25 MB.
+#[test]
+fn first_load_is_at_most_25_mb() {
+    let Some(dir) = pack_dir() else { return };
+    let first = load_br(&dir, "SEBASTIAN").unwrap();
+    eprintln!("first load {first} B");
+    assert!(first <= 25_000_000, "first load {first} B");
+    for b in pack_beaches(&dir).unwrap() {
+        eprintln!("  {b}: {} B with shared and surfer", load_br(&dir, &b).unwrap());
+    }
+    assert!(read_pack_for(&dir, Some("NOWHERE")).is_err());
 }
 
 #[test]
@@ -111,16 +145,33 @@ fn refuses_v1_tables_and_bad_files() {
     v1.extend_from_slice(&1u32.to_le_bytes());
     v1.extend_from_slice(&0u32.to_le_bytes());
     assert!(check_tables_v2(&v1).is_err());
+    // Version 2 with the derived sections empty.
+    let mut v2 = b"KXT1".to_vec();
+    v2.extend_from_slice(&2u32.to_le_bytes());
+    v2.extend_from_slice(&0u32.to_le_bytes());
+    assert!(check_tables_v2(&v2).is_err());
     assert_eq!(pack_path("Game/Data/BEACHES/X.ST2"), "BEACHES/X.ST2");
+    assert_eq!(pack_path("Game\\data\\SYSTEM.ST2"), "SYSTEM.ST2");
+    assert_eq!(pack_path("MYDATA/X.ST2"), "MYDATA/X.ST2");
+    assert_eq!(pack_path("BEACHES/X.ST2"), "BEACHES/X.ST2");
+}
+
+#[test]
+fn listed_has_its_own_id() {
+    let Some(game) = data_dir() else { return testdata::skip("no game install") };
+    let l = Listed::new(&game);
+    let d = ksps_formats::install::DirInstall::new(&game);
+    assert!(l.id().is_some());
+    assert_ne!(l.id(), d.id());
 }
 
 #[test]
 fn set_has_no_exe_or_sounds() {
-    let Some(game) = data_dir() else { return testdata::skip("no game install") };
-    let (set, real) = file_set(&Listed::new(&game)).unwrap();
-    for p in real.keys() {
+    let Some(dir) = pack_dir() else { return };
+    let files = pack_files(&dir).unwrap();
+    assert!(files.iter().any(|p| p.eq_ignore_ascii_case(DEFAULT_SURFER)));
+    for p in &files {
         let u = p.to_ascii_uppercase();
         assert!(!u.ends_with(".EXE") && !u.starts_with("SOUNDS/"), "{p}");
     }
-    assert!(!set.surfers.is_empty());
 }

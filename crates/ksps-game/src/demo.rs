@@ -255,10 +255,10 @@ fn node(pa: [f32; 3], qa: [f32; 4], pb: [f32; 3], qb: [f32; 4], t: f32) -> Trans
 /// "Mundaka Cloudy" is the beach `MUNDAKA2` — so the match goes through
 /// `CAREERDATA.DAT` the way the engine's own loader does. Matching stems by
 /// prefix picks `MUNDAKA` for "Mundaka Cloudy", which is a different wave.
+///
+/// An install that carries the demo map (a pack's `DEMO` section, from
+/// [`demo_map`]) reads only the one recording the map names.
 pub fn load_for(inst: &dyn ksps_formats::install::Install, beach_stem: &str) -> Option<Demo> {
-    let career = career_names(inst);
-    let paths = crate::data::list_in(inst, "DEMOS", "rpl");
-
     // The caller hands over the .BEACH entry's name, which carries a path and
     // an extension; the career table holds a bare id.
     let wanted = beach_stem
@@ -269,32 +269,62 @@ pub fn load_for(inst: &dyn ksps_formats::install::Install, beach_stem: &str) -> 
         .trim_end_matches(".beach")
         .to_ascii_uppercase()
         .replace(' ', "");
-    for path in paths {
+    let found = match inst.pack_tables().and_then(|t| t.demo_map()) {
+        Some(map) => map.into_iter().find(|(id, _)| *id == wanted).and_then(|(_, path)| {
+            let replay = replay::parse(&inst.read(&path)?).ok()?;
+            Some((path, replay))
+        }),
+        None => scan(inst).into_iter().find(|(id, _, _)| *id == wanted).map(|(_, p, r)| (p, r)),
+    };
+    let (path, replay) = found?;
+    let name = path.rsplit('/').next().unwrap_or_default().to_string();
+    info!(
+        "demo {name}: {} on {}, {:.0} s, surfer {} board {}",
+        replay.level,
+        wanted,
+        replay.duration(),
+        replay.surfer,
+        replay.board
+    );
+    Some(Demo::new(name, replay))
+}
+
+/// Every demo that parses and whose level the career table names, as
+/// (beach id, path, recording), in path order. [`load_for`] takes the first
+/// for its beach.
+fn scan(inst: &dyn ksps_formats::install::Install) -> Vec<(String, String, Replay)> {
+    let career = career_names(inst);
+    let mut out = Vec::new();
+    for path in crate::data::list_in(inst, "DEMOS", "rpl") {
         let Some(bytes) = inst.read(&path) else {
             continue;
         };
         let Ok(replay) = replay::parse(&bytes) else {
             continue;
         };
-        let id = career
+        let Some(id) = career
             .iter()
             .find(|(display, _)| display.eq_ignore_ascii_case(&replay.level))
-            .map(|(_, id)| id.to_ascii_uppercase().replace(' ', ""));
-        if id.as_deref() != Some(wanted.as_str()) {
+            .map(|(_, id)| id.to_ascii_uppercase().replace(' ', ""))
+        else {
             continue;
-        }
-        let name = path.rsplit('/').next().unwrap_or_default().to_string();
-        info!(
-            "demo {name}: {} on {}, {:.0} s, surfer {} board {}",
-            replay.level,
-            wanted,
-            replay.duration(),
-            replay.surfer,
-            replay.board
-        );
-        return Some(Demo::new(name, replay));
+        };
+        out.push((id, path, replay));
     }
-    None
+    out
+}
+
+/// Which demo [`load_for`] plays on which beach, as (beach id, path): the
+/// first in path order per beach. A pack ships it (`DEMO`) so a beach's load
+/// reads its own recording and not every one, nor the career table.
+pub fn demo_map(inst: &dyn ksps_formats::install::Install) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (id, path, _) in scan(inst) {
+        if !out.iter().any(|(i, _)| *i == id) {
+            out.push((id, path));
+        }
+    }
+    out
 }
 
 /// `(display name, beach id)` from `CAREERDATA.DAT`.

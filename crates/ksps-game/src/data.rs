@@ -88,6 +88,9 @@ impl Install for DirData {
     fn exe_tables(&self) -> Option<ExeTables> {
         self.inner.exe_tables()
     }
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        self.inner.pack_tables()
+    }
     fn id(&self) -> Option<u64> {
         self.inner.id()
     }
@@ -135,6 +138,101 @@ mod game_data_tests {
         assert_eq!(&*d.read("A.bin").unwrap(), &[1u8, 2]);
         let data = Data(Arc::new(d));
         assert_eq!(data.0.progress(), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod pack_load_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bevy::prelude::{Image, Mesh};
+    use ksps_formats::engine::testdata;
+    use ksps_formats::install::{Install, MemInstall, RecordingInstall};
+
+    use super::*;
+    use crate::assets::load_beach;
+
+    const BEACH: &str = "BEACHES/SEBASTIA.ST2";
+
+    fn image_key(i: &Image) -> (String, Option<Vec<u8>>) {
+        (format!("{:?}", i.texture_descriptor), i.data.clone())
+    }
+
+    fn mesh_key(m: &Mesh) -> (Vec<u8>, Option<Vec<usize>>) {
+        (m.create_packed_vertex_buffer_data(), m.indices().map(|i| i.iter().collect()))
+    }
+
+    /// A beach loads from the files its load opens on an install carrying the
+    /// pack's tables, and nothing else; those files hold no other beach's
+    /// stash; and every texture and mesh it resolves is the full install's,
+    /// key for key and byte for byte.
+    #[test]
+    fn load_beach_from_its_own_files() {
+        let Some(game) = testdata::game() else {
+            return testdata::skip("the game folder");
+        };
+        let root = game.join("Game/Data");
+        let dir: Arc<dyn Install> = Arc::new(DirData::new(&root));
+        if !dir.files().iter().any(|f| f.eq_ignore_ascii_case(BEACH)) {
+            return testdata::skip("BEACHES/SEBASTIA.ST2");
+        }
+        // The full install, as the viewer loads it: every stash indexed.
+        let full = load_beach(Arc::new(DirData::new(&root)), BEACH).expect("loads from disk");
+
+        let dd = DirData::new(&root);
+        let tables = pack_tables_for(&dd).expect("tables");
+        assert!(tables.texture_index().is_some_and(|t| t.len() > 1000));
+        let rec = Arc::new(RecordingInstall::new(Tabled::new(dir.clone(), tables.clone())));
+        load_beach(rec.clone() as Arc<dyn GameData>, BEACH).expect("loads with the tables");
+        let opened = rec.opened();
+        eprintln!("opened: {opened:?}");
+        assert!(opened.iter().any(|f| f.eq_ignore_ascii_case(BEACH)));
+        for f in &opened {
+            let u = f.to_ascii_uppercase();
+            assert!(!u.starts_with("BEACHES/") || u == BEACH, "{f}: another beach's stash");
+            assert!(!u.starts_with("SOUNDS/"), "{f}");
+        }
+        assert!(opened.len() <= 6, "{opened:?}");
+
+        let mut mem = MemInstall::new();
+        for f in &opened {
+            mem.insert(f, dir.read(f).expect("an opened file reads"));
+        }
+        mem.set_tables(tables);
+        let sub = load_beach(Arc::new(mem), BEACH).expect("loads from its own files");
+
+        let images = |r: &crate::prepare::Record| -> BTreeMap<String, (String, Option<Vec<u8>>)> {
+            r.images.iter().map(|(k, v)| (k.clone(), image_key(v))).collect()
+        };
+        let meshes = |r: &crate::prepare::Record| -> BTreeMap<String, (Vec<u8>, Option<Vec<usize>>)> {
+            r.meshes.iter().map(|(k, v)| (k.clone(), mesh_key(v))).collect()
+        };
+        let (fi, si) = (images(&full.record), images(&sub.record));
+        assert!(fi.len() > 50, "{} images", fi.len());
+        assert_eq!(fi.keys().collect::<Vec<_>>(), si.keys().collect::<Vec<_>>());
+        for (k, v) in &fi {
+            assert!(si[k] == *v, "{k}: image differs");
+        }
+        let (fm, sm) = (meshes(&full.record), meshes(&sub.record));
+        assert!(!fm.is_empty());
+        assert_eq!(fm.keys().collect::<Vec<_>>(), sm.keys().collect::<Vec<_>>());
+        for (k, v) in &fm {
+            assert!(sm[k] == *v, "{k}: mesh differs");
+        }
+        // The two indexes name the same payload for every key.
+        assert_eq!(full.index.locations(), sub.index.locations());
+    }
+
+    /// The scan cache keeps a few installs, not one per in-memory insert.
+    #[test]
+    fn beachdata_cache_is_bounded() {
+        let mut mem = MemInstall::new();
+        for i in 0..20u8 {
+            mem.insert(&format!("X{i}.BIN"), Arc::from(vec![i]));
+            assert!(beachdata_in(&mem).is_none());
+        }
+        assert!(FOUND.lock().unwrap().len() <= BEACHDATA_KEEP);
     }
 }
 
@@ -221,14 +319,23 @@ pub fn find_beachdata(root: &Path) -> Option<Vec<ksps_formats::beachdata::Beach>
     beachdata_in(&DirInstall::new(root))
 }
 
-/// `BEACHDATA.DAT`'s rows from whichever stash holds it.
+type BeachTable = Option<Vec<ksps_formats::beachdata::Beach>>;
+/// How many installs' scans [`beachdata_in`] keeps.
+const BEACHDATA_KEEP: usize = 4;
+static FOUND: std::sync::Mutex<Vec<(u64, BeachTable)>> = std::sync::Mutex::new(Vec::new());
+
+/// `BEACHDATA.DAT`'s rows: the install's derived tables' copy when it
+/// carries them (a pack), else from whichever stash holds it.
 ///
-/// Read once per install (by [`Install::id`]): the search reads whole stashes
-/// until it finds the table, and a beach load asks for it a dozen times. An
-/// install without an id is read afresh each time.
+/// A scan is kept per install (by [`Install::id`]): the search reads whole
+/// stashes until it finds the table, and a beach load asks for it a dozen
+/// times. Only the last few installs are kept, because an in-memory
+/// install's id changes on every insert. An install without an id is read
+/// afresh each time.
 pub fn beachdata_in(inst: &dyn Install) -> Option<Vec<ksps_formats::beachdata::Beach>> {
-    type Table = Option<Vec<ksps_formats::beachdata::Beach>>;
-    static FOUND: std::sync::Mutex<Vec<(u64, Table)>> = std::sync::Mutex::new(Vec::new());
+    if let Some(text) = inst.pack_tables().and_then(|t| t.beachdata()) {
+        return ksps_formats::beachdata::parse(&text).ok();
+    }
     let id = inst.id();
     if let Some(id) = id
         && let Ok(found) = FOUND.lock()
@@ -240,9 +347,74 @@ pub fn beachdata_in(inst: &dyn Install) -> Option<Vec<ksps_formats::beachdata::B
     if let Some(id) = id
         && let Ok(mut found) = FOUND.lock()
     {
+        if found.len() >= BEACHDATA_KEEP {
+            found.remove(0);
+        }
         found.push((id, t.clone()));
     }
     t
+}
+
+/// The derived tables a pack ships for `data`: the engine's
+/// ([`ExeTables::derive`]) plus the viewer's texture index
+/// ([`crate::textures::full_install_entries`]) and demo map
+/// ([`crate::demo::demo_map`]), with `data`'s own paths. `None` when the
+/// install has no executable tables. Reads every stash.
+pub fn pack_tables_for(data: &dyn GameData) -> Option<ExeTables> {
+    let mut t = ExeTables::derive(data)?;
+    t.set_texture_index(&crate::textures::full_install_entries(data));
+    t.set_demo_map(&crate::demo::demo_map(data));
+    Some(t)
+}
+
+/// An install with derived tables laid over another's files, as a pack
+/// carries them; reads go to the inner install and are kept, so a payload
+/// read (which slices a whole read) does not reread its stash. It gives no
+/// id, so no per-install cache answers for it.
+pub struct Tabled {
+    inner: Arc<dyn Install>,
+    tables: ExeTables,
+    read: std::sync::Mutex<std::collections::HashMap<String, Arc<[u8]>>>,
+}
+
+impl Tabled {
+    pub fn new(inner: Arc<dyn Install>, tables: ExeTables) -> Tabled {
+        Tabled { inner, tables, read: Default::default() }
+    }
+}
+
+impl Install for Tabled {
+    fn files(&self) -> Vec<String> {
+        self.inner.files()
+    }
+    fn read(&self, path: &str) -> Option<Arc<[u8]>> {
+        let key = path.to_ascii_uppercase();
+        if let Some(b) = self.read.lock().ok()?.get(&key) {
+            return Some(b.clone());
+        }
+        let b = self.inner.read(path)?;
+        self.read.lock().ok()?.insert(key, b.clone());
+        Some(b)
+    }
+    fn exe_tables(&self) -> Option<ExeTables> {
+        Some(self.tables.clone())
+    }
+    fn pack_tables(&self) -> Option<&ExeTables> {
+        Some(&self.tables)
+    }
+}
+
+impl GameData for Tabled {
+    fn request(&self, _path: &str) {}
+    fn ready(&self, path: &str) -> bool {
+        self.files().iter().any(|f| f.eq_ignore_ascii_case(path))
+    }
+    fn failed(&self, _path: &str) -> bool {
+        false
+    }
+    fn progress(&self) -> (u64, u64) {
+        (0, 0)
+    }
 }
 
 fn find_beachdata_uncached(inst: &dyn Install) -> Option<Vec<ksps_formats::beachdata::Beach>> {
