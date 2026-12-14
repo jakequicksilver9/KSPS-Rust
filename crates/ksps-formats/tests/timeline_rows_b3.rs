@@ -21,7 +21,7 @@ const ROWS: &[(u32, &str, &[&str], u32)] = &[
     (2, "CORTESBANK", &["a", "b", "long"], 0),
     (3, "GLAND", &["a", "b", "long"], 5),
     (4, "JAWS", &["a", "b"], 5),
-    (5, "JEFFERSONBAY", &["a", "b"], 3),
+    (5, "JEFFERSONBAY", &["a", "b", "long"], 5),
     (6, "MAVERICKS", &["a", "c"], 5),
     (7, "MUNDAKA", &["a", "b", "long4"], 5),
     (23, "TEAEVE", &["a", "b", "long2"], 5),
@@ -29,12 +29,12 @@ const ROWS: &[(u32, &str, &[&str], u32)] = &[
     (10, "TEAHUPOO", &["a", "b", "long"], 5),
     (13, "COSMOS", &["a", "b"], 5),
     (14, "CURRENSPOINT", &["a", "b"], 5),
-    (15, "BELLSNIGHT", &["a", "b"], 1),
+    (15, "BELLSNIGHT", &["a", "b", "long"], 5),
     (16, "GLAND2", &["a", "b", "long"], 5),
     (18, "KIRRA", &["a", "b"], 5),
     (19, "KIRRA2", &["a", "b"], 5),
-    (21, "MUNDAKA2", &["a", "b"], 0),
-    (22, "TEANIGHT", &["a", "b"], 0),
+    (21, "MUNDAKA2", &["a", "b", "long"], 5),
+    (22, "TEANIGHT", &["a", "b", "long"], 5),
 ];
 
 /// (single steps checked, highest stage recorded).

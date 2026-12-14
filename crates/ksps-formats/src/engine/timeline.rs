@@ -59,10 +59,10 @@ pub const CHECKED_BEACHES: &[&str] = &[
     "INDOOR",
     "ANTARCTICA",   // row 0: stages 0-5
     "BELLS",        // row 1: stages 0-5 (long ride)
-    "CORTESBANK",   // row 2: stage 0 only, by design: its break record holds no keyframes
+    "CORTESBANK",   // row 2: stage 0 only, a consequence of its break records having 0 keyframes (MEASURED)
     "GLAND",        // row 3: stages 0-5 (long ride)
     "JAWS",         // row 4: stages 0-5
-    "JEFFERSONBAY", // row 5: stages 0-3
+    "JEFFERSONBAY", // row 5: stages 0-5 (long ride)
     "MAVERICKS",    // row 6: stages 0-5
     "MUNDAKA",      // row 7: stages 0-5 (long ride)
     "TEAEVE",       // row 23: stages 0-5 (long ride)
@@ -70,12 +70,12 @@ pub const CHECKED_BEACHES: &[&str] = &[
     "TEAHUPOO",     // row 10: stages 0-5 (long ride)
     "COSMOS",       // row 13: stages 0-5
     "CURRENSPOINT", // row 14: stages 0-5
-    "BELLSNIGHT",   // row 15: stages 0-1
+    "BELLSNIGHT",   // row 15: stages 0-5 (long ride)
     "GLAND2",       // row 16: stages 0-5 (long ride)
     "KIRRA",        // row 18: stages 0-5
     "KIRRA2",       // row 19: stages 0-5
-    "MUNDAKA2",     // row 21: stage 0 only (lives too short to reach a break)
-    "TEANIGHT",     // row 22: stage 0 only (lives too short to reach a break)
+    "MUNDAKA2",     // row 21: stages 0-5 (long ride)
+    "TEANIGHT",     // row 22: stages 0-5 (long ride)
 ];
 
 /// Stage durations `D[mode][0..6]`, the tables each mode object's `+4`
