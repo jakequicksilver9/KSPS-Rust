@@ -152,38 +152,20 @@ fn beach_id(root: &Path, stash: &Path) -> (String, bool) {
 
 /// Clip id to name from the install's `REPLAY8.RPL`.
 pub(crate) fn clip_names(root: &Path) -> (BTreeMap<u16, String>, BTreeMap<u16, String>) {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = crate::data::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if crate::data::is_dir(&p) {
-                stack.push(p);
-            } else if e
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("REPLAY8.RPL")
-            {
-                let Ok(bytes) = crate::data::read(&p) else {
-                    continue;
-                };
-                let Ok(replay) = ksps_formats::replay::parse(&bytes) else {
-                    continue;
-                };
-                let rider = (0..0x400u16)
-                    .filter_map(|id| replay.clip_name(id).map(|n| (id, n.to_ascii_uppercase())))
-                    .collect();
-                let board = replay.manifests[1]
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, n)| !n.is_empty() && *n != "PLACE HOLDER")
-                    .map(|(id, n)| (id as u16, n.to_ascii_uppercase()))
-                    .collect();
-                return (rider, board);
-            }
-        }
+    let replay = crate::data::find_by_name(root, "REPLAY8.RPL")
+        .and_then(|p| crate::data::read(&p).ok())
+        .and_then(|bytes| ksps_formats::replay::parse(&bytes).ok());
+    if let Some(replay) = replay {
+        let rider = (0..0x400u16)
+            .filter_map(|id| replay.clip_name(id).map(|n| (id, n.to_ascii_uppercase())))
+            .collect();
+        let board = replay.manifests[1]
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !n.is_empty() && *n != "PLACE HOLDER")
+            .map(|(id, n)| (id as u16, n.to_ascii_uppercase()))
+            .collect();
+        return (rider, board);
     }
     (BTreeMap::new(), BTreeMap::new())
 }

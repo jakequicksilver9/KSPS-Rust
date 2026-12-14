@@ -605,7 +605,7 @@ pub fn log(t: f32, rider: Vec3, eye: Vec3, look: Vec3) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
-    if !*ON.get_or_init(|| crate::dev_env::var_os("KSPS_CAMLOG").is_some()) {
+    if !*ON.get_or_init(|| crate::dev_env::flags().camlog) {
         return;
     }
     let slot = (t * 2.0) as u32;
@@ -626,11 +626,11 @@ pub fn log(t: f32, rider: Vec3, eye: Vec3, look: Vec3) {
 /// for measuring the camera's frame-to-frame jitter..
 pub fn trace(t: f32, h: f32, steps: u32, branch: Branch, rider: Vec3, eye: Vec3) {
     use std::io::Write;
-    static OUT: std::sync::Mutex<Option<crate::data::File>> = std::sync::Mutex::new(None);
-    let Some(path) = crate::dev_env::var_os("KSPS_CAMTRACE") else { return };
+    static OUT: std::sync::Mutex<Option<crate::sink::File>> = std::sync::Mutex::new(None);
+    let Some(path) = crate::dev_env::flags().camtrace.clone() else { return };
     let Ok(mut out) = OUT.lock() else { return };
     let file = out.get_or_insert_with(|| {
-        let mut f = crate::data::File::create(&path).expect("KSPS_CAMTRACE file");
+        let mut f = crate::sink::File::create(&path).expect("KSPS_CAMTRACE file");
         let _ = writeln!(f, "t,h,steps,branch,rx,ry,rz,ex,ey,ez");
         f
     });
@@ -663,7 +663,7 @@ mod tests {
     /// for one break direction: (eye bearing from the rider in degrees, the
     /// x component of the game's screen-right).
     fn steady(breaks_right: bool) -> (f32, f32) {
-        let look0 = crate::View::default().chase_look;
+        let look0 = Vec2::ZERO;
         let rider = Vec3::new(20.0, 0.0, 5.0);
         let eye = eye_want(rider, beach_cam_offset(beach_cam_dir(breaks_right), 0.873), look0);
         let d = eye - rider;
@@ -683,7 +683,7 @@ mod tests {
         let (b, rx) = steady(true);
         assert!((b + 125.0).abs() < 0.5, "bearing {b}");
         assert!(rx > 0.5, "screen right x {rx}");
-        let look0 = crate::View::default().chase_look;
+        let look0 = Vec2::ZERO;
         let up = eye_want(Vec3::ZERO, beach_cam_offset(beach_cam_dir(true), 0.873), look0).y;
         assert!((up - 0.873).abs() < 0.01, "eye height {up}");
     }

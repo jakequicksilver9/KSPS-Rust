@@ -54,7 +54,7 @@ impl Plugin for RippleFadePlugin {
         let handle = app.world_mut().resource_mut::<Assets<Shader>>().add(shader);
         let _ = SHADER.set(handle);
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default());
-        if crate::dev_env::var_os("KSPS_FRAMETIME").is_some() {
+        if crate::dev_env::look().frametime {
             app.add_systems(Update, log_frame_time);
         }
     }

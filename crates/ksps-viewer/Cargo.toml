@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 bevy = { version = "0.20.0", features = ["dds", "wav"] }
 ksps-formats = { path = "../ksps-formats" }
+ksps-game = { path = "../ksps-game" }

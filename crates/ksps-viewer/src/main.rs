@@ -15,27 +15,17 @@
 //!
 //! `KSPS_DATA` overrides where `Game/Data` is found.
 
+pub use ksps_game::{chase_cam, data, demo, dev_env, fall, frame_log, game_types, mirror, pad, pause, sink, spray};
 mod anim;
 mod beach_switch;
 mod board_anim;
-mod chase_cam;
 #[cfg(test)]
 mod chase_cam_replay;
-mod data;
 pub use data::{data_root, find_beachdata};
-mod demo;
-mod dev_env;
 mod engine_mode;
-mod fall;
 mod level;
 mod look;
-mod pause;
-mod mirror;
-mod pad;
-mod spray;
 mod surf;
-mod frame_log;
-mod game_types;
 mod telemetry;
 mod textures;
 mod underwater;

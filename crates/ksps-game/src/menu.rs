@@ -119,10 +119,6 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
             .to_ascii_uppercase()
     };
     norm(a) == norm(b)
-        || crate::data::canonicalize(a)
-            .ok()
-            .zip(crate::data::canonicalize(b).ok())
-            .is_some_and(|(x, y)| x == y)
 }
 
 #[cfg(test)]

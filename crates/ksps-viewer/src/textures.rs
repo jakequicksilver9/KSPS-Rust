@@ -23,8 +23,6 @@
 //! consumes the BC formats directly.
 
 use std::collections::HashMap;
-use crate::data::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use bevy::asset::RenderAssetUsages;
@@ -149,9 +147,8 @@ impl TextureIndex {
 
 /// Read a stash's header and index without loading its payloads.
 fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
-    let mut file = File::open(path)?;
-    let mut header_bytes = [0u8; st2::HEADER_SIZE];
-    file.read_exact(&mut header_bytes)?;
+    let short = |what: &str| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, what.to_string());
+    let header_bytes = crate::data::read_range(path, 0, st2::HEADER_SIZE).ok_or_else(|| short("header"))?;
     let Ok(header) = st2::Header::parse(&header_bytes) else {
         return Ok(Vec::new());
     };
@@ -159,9 +156,8 @@ fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
         return Ok(Vec::new());
     }
     let count = header.index_entries as usize;
-    let mut index_bytes = vec![0u8; count * st2::ENTRY_SIZE];
-    file.seek(SeekFrom::Start(u64::from(header.index_offset)))?;
-    file.read_exact(&mut index_bytes)?;
+    let index_bytes = crate::data::read_range(path, u64::from(header.index_offset), count * st2::ENTRY_SIZE)
+        .ok_or_else(|| short("index"))?;
 
     let mut out = Vec::new();
     for i in 0..count {
@@ -195,34 +191,12 @@ fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
 }
 
 fn read_at(location: &Location) -> Option<Vec<u8>> {
-    let mut file = File::open(&location.stash).ok()?;
-    file.seek(SeekFrom::Start(location.offset)).ok()?;
-    let mut bytes = vec![0u8; location.size];
-    file.read_exact(&mut bytes).ok()?;
-    Some(bytes)
+    crate::data::read_range(&location.stash, location.offset, location.size)
 }
 
 /// Every `.ST2` under `root`, recursively.
 pub fn find_stashes(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = crate::data::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if crate::data::is_dir(&path) {
-                stack.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("st2"))
-            {
-                out.push(path);
-            }
-        }
-    }
-    out
+    crate::data::st2_files(root)
 }
 
 /// The sampler these textures need.

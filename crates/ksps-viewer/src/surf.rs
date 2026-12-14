@@ -1015,7 +1015,7 @@ pub fn skates(zone: u8) -> bool {
 /// [`drive`] to be lifted. Read once.
 pub fn no_section_clamp() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::dev_env::var("KSPS_NO_SECTION_CLAMP").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| crate::dev_env::flags().no_section_clamp)
 }
 
 /// The stretch of crest where the wave is standing up, as `(from, to)`.

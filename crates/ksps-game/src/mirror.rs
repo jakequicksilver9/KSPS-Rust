@@ -42,7 +42,7 @@ pub struct Mirror {
 impl Mirror {
     pub fn from_env() -> Self {
         Mirror {
-            on: !crate::dev_env::var("KSPS_NO_MIRROR").is_ok_and(|v| v.trim() == "1"),
+            on: !crate::dev_env::flags().no_mirror,
             image: None,
         }
     }

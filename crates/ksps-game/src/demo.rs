@@ -93,8 +93,9 @@ impl Demo {
         // `KSPS_DEMO_START=<seconds>` starts playback that far into the
         // recording, for capturing a chosen stretch of it. Only the demo's
         // own clock moves: the wave timeline starts at 0 as always.
-        let start = crate::dev_env::var("KSPS_DEMO_START")
-            .ok()
+        let start = crate::dev_env::flags()
+            .demo_start
+            .clone()
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|s| s.is_finite())
             .map_or(0.0, |s| s.clamp(0.0, replay.duration().max(0.0)));
@@ -108,7 +109,7 @@ impl Demo {
             // Paused by default so the board is the player's on launch.
             // `KSPS_DEMO=1` starts it playing, which is how a capture gets to
             // see the recording without a keypress.
-            playing: crate::dev_env::var_os("KSPS_DEMO").is_some(),
+            playing: crate::dev_env::flags().demo,
         }
     }
 
@@ -256,13 +257,7 @@ fn node(pa: [f32; 3], qa: [f32; 4], pb: [f32; 3], qb: [f32; 4], t: f32) -> Trans
 /// prefix picks `MUNDAKA` for "Mundaka Cloudy", which is a different wave.
 pub fn load_for(root: &std::path::Path, beach_stem: &str) -> Option<Demo> {
     let career = career_names(root);
-    let dir = root.join("DEMOS");
-    let mut paths: Vec<std::path::PathBuf> = crate::data::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpl")))
-        .collect();
+    let mut paths = crate::data::files_in(root, "DEMOS", "rpl");
     paths.sort();
 
     // The caller hands over the .BEACH entry's name, which carries a path and
@@ -311,20 +306,7 @@ fn career_names(root: &std::path::Path) -> Vec<(String, String)> {
     use ksps_formats::st2;
 
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = crate::data::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if crate::data::is_dir(&p) {
-                stack.push(p);
-                continue;
-            }
-            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
-                continue;
-            }
+    for p in crate::data::st2_files(root) {
             let Ok(bytes) = crate::data::read(&p) else { continue };
             let Ok(stash) = st2::Stash::parse(&bytes) else {
                 continue;
@@ -347,7 +329,6 @@ fn career_names(root: &std::path::Path) -> Vec<(String, String)> {
                     }
                 }
                 return out;
-            }
         }
     }
     out

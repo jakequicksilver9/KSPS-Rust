@@ -15,10 +15,10 @@
 //! session go with the switch, which frees their assets (the handles are the
 //! only owners).
 
-pub mod menu;
+pub use ksps_game::menu;
 mod drift;
 mod measure;
-pub mod prefetch;
+pub use ksps_game::prefetch;
 pub mod prepare;
 
 use std::collections::HashSet;
@@ -116,15 +116,7 @@ impl BeachSwitch {
 
 /// The beach rows from the data: `BEACHDATA.DAT` and `BEACHES/*.ST2`.
 fn beach_entries(root: &std::path::Path) -> Vec<menu::BeachEntry> {
-    let dir = root.join("BEACHES");
-    let mut stashes: Vec<PathBuf> = crate::data::read_dir(&dir)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut stashes: Vec<PathBuf> = crate::data::files_in(root, "BEACHES", "st2");
     stashes.sort();
     let rows: Vec<(String, String, String)> = crate::find_beachdata(root)
         .unwrap_or_default()

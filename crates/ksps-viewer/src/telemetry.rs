@@ -29,7 +29,7 @@
 //! | `stick_x,stick_y` | the turn and the thrust the model was given this frame: the stick after the engine's 0.2 dead zone as [`pad::read`] conditions it, with the speed button already folded into the thrust -- or the pilot's, under `KSPS_RIDESTATS` |
 //! | `buttons` | [`BUTTON_BITS`] |
 
-use crate::data::File;
+use crate::sink::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -183,7 +183,7 @@ impl Telemetry {
     pub fn from_env(beach: &str, fixed: bool, replaying: Option<&Path>) -> Option<Telemetry> {
         let path = PathBuf::from(crate::dev_env::var_os("KSPS_TELEMETRY")?);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            let _ = crate::data::create_dir_all(dir);
+            let _ = crate::sink::create_dir_all(dir);
         }
         let file = match File::create(&path) {
             Ok(f) => f,
@@ -1194,7 +1194,7 @@ impl EngineTelemetry {
 
     pub fn create(path: PathBuf, beach: &str) -> Option<EngineTelemetry> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            let _ = crate::data::create_dir_all(dir);
+            let _ = crate::sink::create_dir_all(dir);
         }
         let mut out = match File::create(&path) {
             Ok(f) => BufWriter::new(f),
@@ -1453,7 +1453,7 @@ mod tests {
             }
             drop(t);
             let text = crate::data::read_to_string(&path).unwrap();
-            let _ = crate::data::remove_file(&path);
+            let _ = crate::sink::remove_file(&path);
             text
         };
         let a = run("a");

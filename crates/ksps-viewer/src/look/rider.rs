@@ -59,7 +59,7 @@ impl Plugin for RiderLookPlugin {
 /// (132,99,72), (167,105,59); floor (115,87,60), (105,81,57), (134,96,63);
 /// exact (119,89,62), (105,82,58), (136,98,64).
 fn exact_on() -> bool {
-    crate::dev_env::var_os("KSPS_RIDER_FLOOR").is_none()
+    crate::dev_env::look().rider_floor.is_none()
 }
 
 /// A beach's lighting for characters and objects.
@@ -121,8 +121,9 @@ const NIGHT: &[(&str, f32, [f32; 3])] = &[
 
 /// `KSPS_RIDER_FLOOR=<rider>,<board>` overrides the two, for tuning by eye.
 fn floors() -> (f32, f32) {
-    crate::dev_env::var("KSPS_RIDER_FLOOR")
-        .ok()
+    crate::dev_env::look()
+        .rider_floor
+        .clone()
         .and_then(|v| {
             let mut it = v.split(',').filter_map(|s| s.trim().parse::<f32>().ok());
             Some((it.next()?, it.next()?))

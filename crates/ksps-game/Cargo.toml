@@ -1,0 +1,10 @@
+[package]
+name = "ksps-game"
+description = "Game code of Kelly Slater's Pro Surfer rebuild that runs natively and in the browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { version = "0.20.0", features = ["dds"] }
+ksps-formats = { path = "../ksps-formats" }

@@ -40,7 +40,7 @@
 //! hypothesis, and it is the same projection `surf::drive` puts the rebuild's
 //! own rider on the water with.
 
-use crate::data::File;
+use crate::sink::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
