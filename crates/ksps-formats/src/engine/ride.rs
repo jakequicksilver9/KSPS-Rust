@@ -400,7 +400,7 @@ pub fn rider_node_deviation(r: &RiderState) -> f32 {
     let o = b::ORIENTATION;
     let rows = [rv(bd, o), rv(bd, o + 16), rv(bd, o + 32)];
     let l = rf(pl, p::LEAN);
-    let (sn, cs) = (l.sin(), l.cos());
+    let (sn, cs) = (crate::math::sinf(l), crate::math::cosf(l));
     let up = add(mul(rows[0], sn), mul(rows[1], cs));
     let t = add(add(rv(bd, b::POSITION), mul(rows[1], NODE_UP)), mul(rows[2], NODE_FORWARD));
     let n = add(t, mul(up, RIDER_NODE_UP));
@@ -746,7 +746,7 @@ impl Sim<'_> {
     pub(super) fn node_from_body(&mut self) {
         let r = self.rows();
         let l = self.f(p::LEAN);
-        let (sn, cs) = (l.sin(), l.cos());
+        let (sn, cs) = (crate::math::sinf(l), crate::math::cosf(l));
         self.node_rows = [
             sub(mul(r[0], cs), mul(r[1], sn)),
             add(mul(r[0], sn), mul(r[1], cs)),
@@ -1441,7 +1441,7 @@ impl Sim<'_> {
             angle = deg() * a;
         }
         let r = self.rows();
-        let (c, s) = (angle.cos(), angle.sin());
+        let (c, s) = (crate::math::cosf(angle), crate::math::sinf(angle));
         self.set_rows([
             add(mul(r[0], c), mul(r[2], s)),
             r[1],

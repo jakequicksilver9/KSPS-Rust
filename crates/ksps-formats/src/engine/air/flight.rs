@@ -126,7 +126,7 @@ const ACOS_INDEX: f32 = -8192.0;
 /// `FUN_0059a5d0(axis, angle)` as stored (row-major; AIR.md 6.1).
 fn rot(axis: V, rad: f32) -> [V; 3] {
     let [x, y, z] = normalize(axis);
-    let (c, s) = (rad.cos(), rad.sin());
+    let (c, s) = (crate::math::cosf(rad), crate::math::sinf(rad));
     let k = 1.0 - c;
     [
         [x * x * k + c, x * y * k - z * s, y * s + x * z * k],
