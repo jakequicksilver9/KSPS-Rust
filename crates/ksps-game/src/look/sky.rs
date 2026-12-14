@@ -141,13 +141,13 @@ fn fix_sky(
     mut commands: Commands,
     mut seen: Local<HashMap<String, usize>>,
     pieces: Query<
-        (Entity, &crate::Piece, &MeshMaterial3d<StandardMaterial>, Option<&SectionInfo>),
-        Added<crate::Piece>,
+        (Entity, &crate::viewer_types::Piece, &MeshMaterial3d<StandardMaterial>, Option<&SectionInfo>),
+        Added<crate::viewer_types::Piece>,
     >,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    index: Option<ResMut<crate::AssetIndex>>,
-    beach_gen: Option<Res<crate::beach_switch::BeachGen>>,
+    index: Option<ResMut<crate::viewer_types::AssetIndex>>,
+    beach_gen: Option<Res<crate::viewer_types::BeachGen>>,
 ) {
     use ksps_formats::xbmesh::material_flags as mf;
     // A new beach counts its pieces from zero.
@@ -254,8 +254,8 @@ fn scroll_clouds(
 /// Load the beach's `CUBEENV.DDS` once the asset index exists, for the water
 /// reflection (`water::set_cube_env`).
 fn load_cube_env(
-    index: Option<ResMut<crate::AssetIndex>>,
-    beach_gen: Option<Res<crate::beach_switch::BeachGen>>,
+    index: Option<ResMut<crate::viewer_types::AssetIndex>>,
+    beach_gen: Option<Res<crate::viewer_types::BeachGen>>,
     mut done: Local<bool>,
 ) {
     if beach_gen.is_some_and(|g| g.is_changed()) {

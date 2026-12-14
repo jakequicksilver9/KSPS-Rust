@@ -95,7 +95,7 @@ struct Assets3 {
 #[allow(clippy::too_many_arguments)]
 fn shadow(
     light: Option<Res<RiderLight>>,
-    engine: Option<NonSend<crate::engine_mode::Engine>>,
+    engine: Option<NonSend<crate::engine_res::Engine>>,
     board: Query<(&GlobalTransform, &Visibility), With<game_types::Board>>,
     parts: Query<(&Mesh3d, &GlobalTransform, Option<&SkinnedMesh>, Option<&ChildOf>), Without<ShadowQuad>>,
     board_roots: Query<(), With<game_types::Board>>,
@@ -186,7 +186,7 @@ fn shadow(
     // The water plane under the board.
     let (o, n) = match engine.as_ref() {
         Some(e) => {
-            let h = |x: f32, z: f32| crate::engine_mode::water_height(e, Vec3::new(x, at.y, z));
+            let h = |x: f32, z: f32| crate::engine_res::water_height(e, Vec3::new(x, at.y, z));
             let (hx0, hx1) = (h(at.x - SLOPE_STEP, at.z), h(at.x + SLOPE_STEP, at.z));
             let (hz0, hz1) = (h(at.x, at.z - SLOPE_STEP), h(at.x, at.z + SLOPE_STEP));
             let n = Vec3::new(-(hx1 - hx0), 2.0 * SLOPE_STEP, -(hz1 - hz0)).normalize();

@@ -27,7 +27,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use ksps_formats::engine::surface;
 
-use crate::engine_mode::Engine;
+use crate::engine_res::Engine;
 use crate::look::sky::SectionInfo;
 
 /// The flag's threshold (`DAT_0068402c`).
@@ -139,16 +139,16 @@ impl Plugin for UnderwaterPlugin {
                 Update,
                 (tag_set, update_flag, place_set, swap_surface, animate_caustics, rider_ambient)
                     .chain()
-                    .after(crate::orbit)
-                    .after(crate::wave_view)
-                    .run_if(crate::engine_mode::engine_model),
+                    .after(crate::viewer_types::ViewSystems::Orbit)
+                    .after(crate::viewer_types::ViewSystems::WaveView)
+                    .run_if(crate::engine_res::engine_model),
             )
             .add_systems(
                 PostUpdate,
                 (read_bones, run_bubbles)
                     .chain()
                     .after(bevy::transform::TransformSystems::Propagate)
-                    .run_if(crate::engine_mode::engine_model),
+                    .run_if(crate::engine_res::engine_model),
             );
     }
 }
@@ -158,8 +158,9 @@ impl Plugin for UnderwaterPlugin {
 fn tag_set(
     mut commands: Commands,
     engine: NonSend<Engine>,
-    added: Query<(Entity, &crate::Piece, &Transform, Option<&SectionInfo>), Added<crate::Piece>>,
-    mut index: Option<ResMut<crate::AssetIndex>>,
+    data: Res<crate::data::Data>,
+    added: Query<(Entity, &crate::viewer_types::Piece, &Transform, Option<&SectionInfo>), Added<crate::viewer_types::Piece>>,
+    mut index: Option<ResMut<crate::viewer_types::AssetIndex>>,
     mut images: ResMut<Assets<Image>>,
     mut uw: ResMut<Underwater>,
     mats: Query<&MeshMaterial3d<StandardMaterial>>,
@@ -168,7 +169,7 @@ fn tag_set(
     if added.is_empty() {
         return;
     }
-    let row = crate::find_beachdata(&crate::data_root())
+    let row = crate::data::beachdata_in(&*data.0)
         .and_then(|t| t.into_iter().find(|b| b.id().eq_ignore_ascii_case(&engine.beach)));
     let floor = row.as_ref().and_then(|b| b.name(5)).unwrap_or("").to_ascii_uppercase();
     let wall = row.as_ref().and_then(|b| b.name(6)).unwrap_or("").to_ascii_uppercase();
@@ -287,7 +288,7 @@ fn place_set(
     uw: Res<Underwater>,
     camera: Query<&Transform, (With<Camera3d>, Without<Part>)>,
     mut parts: Query<(&Part, &Authored, &mut Transform, &mut Visibility)>,
-    mut foam: Query<(&crate::Piece, &mut Visibility), (With<crate::wave::WarpedSurface>, Without<Part>)>,
+    mut foam: Query<(&crate::viewer_types::Piece, &mut Visibility), (With<crate::wave::WarpedSurface>, Without<Part>)>,
 ) {
     let Ok(cam) = camera.single() else { return };
     let eye = cam.translation;
@@ -336,7 +337,7 @@ fn swap_surface(
     water: Query<
         (
             Entity,
-            &crate::Piece,
+            &crate::viewer_types::Piece,
             Option<&MeshMaterial3d<crate::look::ripple_fade::WaterMaterial>>,
             Option<&Topside>,
         ),
@@ -541,9 +542,9 @@ fn run_bubbles(
     time: Res<Time>,
     uw: Res<Underwater>,
     bones: Res<UnderBones>,
-    beach_gen: Res<crate::beach_switch::BeachGen>,
+    beach_gen: Res<crate::viewer_types::BeachGen>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
-    mut index: Option<ResMut<crate::AssetIndex>>,
+    mut index: Option<ResMut<crate::viewer_types::AssetIndex>>,
     mut bubbles: ResMut<Bubbles>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -585,7 +586,7 @@ fn run_bubbles(
                 Visibility::Hidden,
                 bevy::camera::visibility::NoFrustumCulling,
                 Name::new("bubbles"),
-                crate::beach_switch::BeachOwned,
+                crate::viewer_types::BeachOwned,
             ))
             .id();
         bubbles.mesh = Some((e, mesh));

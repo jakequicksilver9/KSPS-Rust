@@ -1,15 +1,17 @@
-"""Which crate:: modules each viewer module uses.  py tools/drift/deps.py
+"""Which crate:: modules each viewer module uses.  py tools/drift/deps.py [game]
+(`game` lists ksps-game's modules instead of the viewer's.)
 Names that are not a module (items defined in main.rs) are listed as main::name.
 A leaf uses no other module and nothing from main."""
 import re, sys
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[2] / "crates" / "ksps-viewer" / "src"
+CRATE = "ksps-game" if "game" in sys.argv[1:] else "ksps-viewer"
+SRC = Path(__file__).resolve().parents[2] / "crates" / CRATE / "src"
 mods = {}
 for p in sorted(SRC.iterdir()):
     if p.is_dir():
         mods[p.name] = list(p.rglob("*.rs"))
-    elif p.suffix == ".rs" and p.stem != "main":
+    elif p.suffix == ".rs" and p.stem not in ("main", "lib"):
         mods[p.stem] = [p]
 
 def strip(t):

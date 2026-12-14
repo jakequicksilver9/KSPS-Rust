@@ -1,15 +1,25 @@
 //! Game code shared by the native viewer and the browser build.
+pub mod anim;
+pub mod assets;
 pub mod chase_cam;
 pub mod data;
 pub mod demo;
 pub mod dev_env;
+pub mod engine_res;
 pub mod fall;
 pub mod frame_log;
 pub mod game_types;
+pub mod level;
+pub mod look;
 pub mod menu;
 pub mod mirror;
 pub mod pad;
 pub mod pause;
 pub mod prefetch;
+pub mod prepare;
 pub mod sink;
 pub mod spray;
+pub mod textures;
+pub mod underwater;
+pub mod viewer_types;
+pub mod wave;

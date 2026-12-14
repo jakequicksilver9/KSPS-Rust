@@ -165,7 +165,7 @@ thread_local! {
 pub fn set_beach(label: &str) {
     // A beach being prepared off the main thread must not repaint the one
     // on screen.
-    if crate::beach_switch::prepare::recording() {
+    if crate::prepare::recording() {
         PREPARING.with(|p| p.set(Some(palette_for(label))));
         return;
     }
@@ -178,7 +178,7 @@ pub fn set_beach(label: &str) {
 }
 
 fn current() -> WaterPalette {
-    if crate::beach_switch::prepare::recording()
+    if crate::prepare::recording()
         && let Some(p) = PREPARING.with(std::cell::Cell::get)
     {
         return p;

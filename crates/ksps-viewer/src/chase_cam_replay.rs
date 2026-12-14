@@ -41,7 +41,7 @@ fn load_rows() -> Option<Vec<Row>> {
 /// Sebastian's camera columns, scaled as `main.rs` scales them.
 fn sebastian_columns() -> Option<(f32, f32)> {
     let root = crate::data_root();
-    let c = crate::beach_camera(&root, "SEBASTIA.ST2")?;
+    let c = crate::assets::beach_camera(&crate::data::DirData::new(&root), "SEBASTIA.ST2")?;
     Some((c[0] * 0.97, c[1] * 0.667 * 1.1))
 }
 

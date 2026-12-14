@@ -341,7 +341,7 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
     // (u -> -u is the same flow seen in a mirror) with the winding the right
     // way round.
     let mirror_u = if su < 0.0 { -1.0 } else { 1.0 };
-    let (nx, nz) = crate::engine_mode::pad_to_open_water(&mut positions, &mut colors, COLS, ROWS);
+    let (nx, nz) = crate::engine_res::pad_to_open_water(&mut positions, &mut colors, COLS, ROWS);
     let mut nrm = Vec::with_capacity(nx * nz);
     let mut uvs = Vec::with_capacity(nx * nz);
     for ix in 0..nx {
@@ -355,9 +355,9 @@ pub fn build(setup: &WaveSetup, w: &WaveGlobals, flow: Vec2) -> Mesh {
             });
             let x = positions[ix * nz + iz][0];
             let rz = if iz == 0 {
-                rest[0] - crate::engine_mode::OPEN_WATER
+                rest[0] - crate::engine_res::OPEN_WATER
             } else if iz == nz - 1 {
-                rest[ROWS - 1] + crate::engine_mode::OPEN_WATER
+                rest[ROWS - 1] + crate::engine_res::OPEN_WATER
             } else {
                 rest[iz - 1]
             };

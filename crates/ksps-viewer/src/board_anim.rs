@@ -153,7 +153,10 @@ mod tests {
     fn load(file: &str) -> Option<anmx::Animation> {
         let game = testdata::game()?;
         let root = game.join("Game/Data");
-        let mut index = crate::textures::TextureIndex::build(&root, &root.join("SYSTEM.ST2"));
+        let mut index = crate::textures::TextureIndex::build(
+            &(std::sync::Arc::new(crate::data::DirData::new(&root)) as std::sync::Arc<dyn crate::data::GameData>),
+            "SYSTEM.ST2",
+        );
         let bytes = index.exact(file)?;
         anmx::Animation::parse(&bytes).ok()
     }

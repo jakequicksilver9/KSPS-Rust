@@ -20,6 +20,44 @@ pub trait GameData: Install {
     fn failed(&self, path: &str) -> bool;
     /// Bytes done, bytes wanted.
     fn progress(&self) -> (u64, u64);
+    /// `len` bytes at `offset` of `path`, for reading one payload of a stash
+    /// without loading the rest; `None` when the file is absent or shorter.
+    /// The default slices [`Install::read`] (an in-memory install, a recording
+    /// one); a directory install seeks, and the browser's will answer with a
+    /// ranged fetch.
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let all = self.read(path)?;
+        let start = usize::try_from(offset).ok()?;
+        all.get(start..start.checked_add(len)?).map(<[u8]>::to_vec)
+    }
+}
+
+impl GameData for ksps_formats::install::MemInstall {
+    fn request(&self, _path: &str) {}
+    fn ready(&self, path: &str) -> bool {
+        self.read(path).is_some()
+    }
+    fn failed(&self, _path: &str) -> bool {
+        false
+    }
+    fn progress(&self) -> (u64, u64) {
+        (0, 0)
+    }
+}
+
+/// A recording install is game data too, so the files a beach load opens can
+/// be listed (`RecordingInstall::opened`).
+impl<I: Install> GameData for ksps_formats::install::RecordingInstall<I> {
+    fn request(&self, _path: &str) {}
+    fn ready(&self, path: &str) -> bool {
+        self.files().iter().any(|f| f.eq_ignore_ascii_case(path))
+    }
+    fn failed(&self, _path: &str) -> bool {
+        false
+    }
+    fn progress(&self) -> (u64, u64) {
+        (0, 0)
+    }
 }
 
 #[derive(Resource, Clone)]
@@ -65,6 +103,17 @@ impl GameData for DirData {
     }
     fn progress(&self) -> (u64, u64) {
         (0, 0)
+    }
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(self.root.join(path)).ok().or_else(|| {
+            let hit = self.inner.files().into_iter().find(|f| f.eq_ignore_ascii_case(path))?;
+            std::fs::File::open(self.root.join(hit)).ok()
+        })?;
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut bytes = vec![0u8; len];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
     }
 }
 
@@ -150,17 +199,6 @@ pub fn find_by_name(root: &Path, name: &str) -> Option<PathBuf> {
     })
 }
 
-/// `len` bytes at `offset` of a file, for reading one payload of a stash
-/// without loading the rest. The browser build answers this with a ranged fetch.
-pub fn read_range(path: impl AsRef<Path>, offset: u64, len: usize) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut bytes = vec![0u8; len];
-    file.read_exact(&mut bytes).ok()?;
-    Some(bytes)
-}
-
 /// The game's `Game/Data` folder: `KSPS_DATA`, else `KSPS_GAME`'s `Game/Data`,
 /// else the install next to where the viewer is run. Tests also fall back to
 /// the shared test-data lookup (a worktree finds the main checkout's install).
@@ -178,27 +216,38 @@ pub fn data_root() -> PathBuf {
     PathBuf::from("Kelly Slater's Pro Surfer/Game/Data")
 }
 
-/// Read once per data root.
+/// `BEACHDATA.DAT`'s rows, read through the install; see [`beachdata_in`].
 pub fn find_beachdata(root: &Path) -> Option<Vec<ksps_formats::beachdata::Beach>> {
-    // Read once per data root: the search reads whole stashes until it finds
-    // the table, and a beach load asks for it a dozen times.
+    beachdata_in(&DirInstall::new(root))
+}
+
+/// `BEACHDATA.DAT`'s rows from whichever stash holds it.
+///
+/// Read once per install (by [`Install::id`]): the search reads whole stashes
+/// until it finds the table, and a beach load asks for it a dozen times. An
+/// install without an id is read afresh each time.
+pub fn beachdata_in(inst: &dyn Install) -> Option<Vec<ksps_formats::beachdata::Beach>> {
     type Table = Option<Vec<ksps_formats::beachdata::Beach>>;
-    static FOUND: std::sync::Mutex<Vec<(PathBuf, Table)>> = std::sync::Mutex::new(Vec::new());
-    if let Ok(found) = FOUND.lock()
-        && let Some((_, t)) = found.iter().find(|(r, _)| r == root)
+    static FOUND: std::sync::Mutex<Vec<(u64, Table)>> = std::sync::Mutex::new(Vec::new());
+    let id = inst.id();
+    if let Some(id) = id
+        && let Ok(found) = FOUND.lock()
+        && let Some((_, t)) = found.iter().find(|(r, _)| *r == id)
     {
         return t.clone();
     }
-    let t = find_beachdata_uncached(root);
-    if let Ok(mut found) = FOUND.lock() {
-        found.push((root.to_path_buf(), t.clone()));
+    let t = find_beachdata_uncached(inst);
+    if let Some(id) = id
+        && let Ok(mut found) = FOUND.lock()
+    {
+        found.push((id, t.clone()));
     }
     t
 }
 
-fn find_beachdata_uncached(root: &Path) -> Option<Vec<ksps_formats::beachdata::Beach>> {
-    for p in st2_files(root) {
-        let Ok(bytes) = self::read(&p) else { continue };
+fn find_beachdata_uncached(inst: &dyn Install) -> Option<Vec<ksps_formats::beachdata::Beach>> {
+    for p in ksps_formats::install::st2_paths(inst) {
+        let Some(bytes) = inst.read(&p) else { continue };
         let Ok(stash) = ksps_formats::st2::Stash::parse(&bytes) else {
             continue;
         };
@@ -212,4 +261,21 @@ fn find_beachdata_uncached(root: &Path) -> Option<Vec<ksps_formats::beachdata::B
         }
     }
     None
+}
+
+/// The files of an install under `dir` with extension `ext` (any case), as
+/// install paths, sorted.
+pub fn list_in(inst: &dyn Install, dir: &str, ext: &str) -> Vec<String> {
+    let prefix = format!("{}/", dir.trim_end_matches('/'));
+    let mut v: Vec<String> = inst
+        .files()
+        .into_iter()
+        .filter(|rel| {
+            rel.len() > prefix.len()
+                && rel[..prefix.len()].eq_ignore_ascii_case(&prefix)
+                && Path::new(rel).extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))
+        })
+        .collect();
+    v.sort();
+    v
 }

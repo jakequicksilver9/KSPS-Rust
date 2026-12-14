@@ -243,7 +243,7 @@ pub fn build(
 /// vectors is the conjugate of the one for column vectors. Measured rather than
 /// assumed -- conjugating cuts the 99th-percentile edge stretch from 2.41 to
 /// 1.91, and every other sign and ordering choice is worse.
-pub(crate) fn quat(q: [f32; 4]) -> Quat {
+pub fn quat(q: [f32; 4]) -> Quat {
     Quat::from_xyzw(-q[1], -q[2], -q[3], q[0])
 }
 
@@ -354,7 +354,7 @@ pub fn pose(mut rig: ResMut<Rig>, time: Res<Time>, mut joints: Query<&mut Transf
 }
 
 /// Mirror the viewer's play toggle onto the rig.
-pub fn follow_view(view: Res<crate::View>, mut rig: ResMut<Rig>) {
+pub fn follow_view(view: Res<crate::viewer_types::View>, mut rig: ResMut<Rig>) {
     if rig.animate != view.play_clip {
         rig.animate = view.play_clip;
     }

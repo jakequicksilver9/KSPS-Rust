@@ -23,7 +23,7 @@
 //! consumes the BC formats directly.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{
@@ -34,10 +34,12 @@ use bevy::prelude::*;
 
 use ksps_formats::st2;
 
+use crate::data::GameData;
+
 /// Where one asset lives: a stash, and the byte range of its payload.
 #[derive(Debug, Clone)]
 struct Location {
-    stash: PathBuf,
+    stash: String,
     offset: u64,
     size: usize,
 }
@@ -48,6 +50,8 @@ pub struct TextureIndex {
     by_key: HashMap<String, Location>,
     /// Payloads already read, so a texture shared by many sections is read once.
     cache: HashMap<String, Vec<u8>>,
+    /// Where payloads are read from, set by [`TextureIndex::build`].
+    data: Option<std::sync::Arc<dyn GameData>>,
 }
 
 impl TextureIndex {
@@ -55,23 +59,24 @@ impl TextureIndex {
     ///
     /// `preferred` is indexed first so a stash's own art wins over a namesake
     /// elsewhere, which matters because names like `MISC_SURFER_TRSO` recur.
-    pub fn build(root: &Path, preferred: &Path) -> Self {
-        let mut index = TextureIndex::default();
-        if crate::data::is_file(&preferred) {
-            index.add_stash(preferred);
+    pub fn build(data: &std::sync::Arc<dyn GameData>, preferred: &str) -> Self {
+        let mut index = TextureIndex { data: Some(data.clone()), ..TextureIndex::default() };
+        let data: &dyn GameData = &**data;
+        if data.ready(preferred) {
+            index.add_stash(data, preferred);
         }
-        let mut stashes = find_stashes(root);
-        stashes.sort();
+        let mut stashes = find_stashes(data);
+        stashes.sort_by(|a, b| Path::new(a).cmp(Path::new(b)));
         for path in stashes {
-            if path != preferred {
-                index.add_stash(&path);
+            if !path.eq_ignore_ascii_case(preferred) {
+                index.add_stash(data, &path);
             }
         }
         index
     }
 
-    fn add_stash(&mut self, path: &Path) {
-        let Ok(entries) = read_index(path) else {
+    fn add_stash(&mut self, data: &dyn GameData, path: &str) {
+        let Ok(entries) = read_index(data, path) else {
             return;
         };
         for (key, location) in entries {
@@ -91,7 +96,7 @@ impl TextureIndex {
     fn read(&mut self, key: &str) -> Option<&[u8]> {
         if !self.cache.contains_key(key) {
             let location = self.by_key.get(key)?.clone();
-            let bytes = read_at(&location)?;
+            let bytes = (self.data.as_ref()?).read_range(&location.stash, location.offset, location.size)?;
             self.cache.insert(key.to_string(), bytes);
         }
         self.cache.get(key).map(Vec::as_slice)
@@ -146,9 +151,9 @@ impl TextureIndex {
 }
 
 /// Read a stash's header and index without loading its payloads.
-fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
+fn read_index(data: &dyn GameData, path: &str) -> std::io::Result<Vec<(String, Location)>> {
     let short = |what: &str| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, what.to_string());
-    let header_bytes = crate::data::read_range(path, 0, st2::HEADER_SIZE).ok_or_else(|| short("header"))?;
+    let header_bytes = data.read_range(path, 0, st2::HEADER_SIZE).ok_or_else(|| short("header"))?;
     let Ok(header) = st2::Header::parse(&header_bytes) else {
         return Ok(Vec::new());
     };
@@ -156,7 +161,7 @@ fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
         return Ok(Vec::new());
     }
     let count = header.index_entries as usize;
-    let index_bytes = crate::data::read_range(path, u64::from(header.index_offset), count * st2::ENTRY_SIZE)
+    let index_bytes = data.read_range(path, u64::from(header.index_offset), count * st2::ENTRY_SIZE)
         .ok_or_else(|| short("index"))?;
 
     let mut out = Vec::new();
@@ -181,7 +186,7 @@ fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
         out.push((
             format!("{stem}.{ext}"),
             Location {
-                stash: path.to_path_buf(),
+                stash: path.to_string(),
                 offset,
                 size,
             },
@@ -190,13 +195,9 @@ fn read_index(path: &Path) -> std::io::Result<Vec<(String, Location)>> {
     Ok(out)
 }
 
-fn read_at(location: &Location) -> Option<Vec<u8>> {
-    crate::data::read_range(&location.stash, location.offset, location.size)
-}
-
-/// Every `.ST2` under `root`, recursively.
-pub fn find_stashes(root: &Path) -> Vec<PathBuf> {
-    crate::data::st2_files(root)
+/// Every `.ST2` of the install.
+pub fn find_stashes(data: &dyn GameData) -> Vec<String> {
+    ksps_formats::install::st2_paths(data)
 }
 
 /// The sampler these textures need.
@@ -305,29 +306,50 @@ pub fn uses_alpha(bytes: &[u8]) -> bool {
 pub fn decode(bytes: &[u8], label: &str) -> Option<Image> {
     // A beach prepared off the main thread answers from its record
     // (`beach_switch::prepare`).
-    if !crate::beach_switch::prepare::active() {
+    if !crate::prepare::active() {
         return decode_bytes(bytes, label);
     }
-    if let Some(image) = crate::beach_switch::prepare::replayed_image(label) {
+    if let Some(image) = crate::prepare::replayed_image(label) {
         return Some(image);
     }
     let image = decode_bytes(bytes, label)?;
-    crate::beach_switch::prepare::record_image(label, &image);
+    crate::prepare::record_image(label, &image);
     Some(image)
 }
 
+static BC_SUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Tell the loader whether the GPU takes BC-compressed textures
+/// (`TEXTURE_COMPRESSION_BC`). Desktop GPUs do; Safari and most mobile ones do
+/// not, and then every DXT texture is decoded to RGBA8 here instead. Call
+/// before the first beach loads.
+pub fn set_bc_supported(supported: bool) {
+    BC_SUPPORTED.store(supported, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn decode_bytes(bytes: &[u8], label: &str) -> Option<Image> {
+    decode_bytes_for(bytes, label, BC_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`decode`] for a GPU that does (`bc`) or does not take BC textures.
+pub fn decode_bytes_for(bytes: &[u8], label: &str, bc: bool) -> Option<Image> {
     let ext = Path::new(label)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("dds")
         .to_ascii_lowercase();
+    if !bc
+        && ext == "dds"
+        && let Some(image) = decode_bc_to_rgba(bytes)
+    {
+        return Some(image);
+    }
     match Image::from_buffer(
         bytes,
         ImageType::Extension(&ext),
-        // Every desktop GPU we target supports the BC family, which is what
-        // DXT1/3/5 decode to.
-        CompressedImageFormats::BC,
+        // Desktop GPUs support the BC family, which is what DXT1/3/5 decode
+        // to; without it they are decoded above.
+        if bc { CompressedImageFormats::BC } else { CompressedImageFormats::NONE },
         true,
         sampler(),
         RenderAssetUsages::RENDER_WORLD,
@@ -337,5 +359,160 @@ fn decode_bytes(bytes: &[u8], label: &str) -> Option<Image> {
             warn!("{label}: {err}");
             None
         }
+    }
+}
+
+/// A DXT1, DXT3 or DXT5 DDS decoded to RGBA8 (sRGB), base level only; `None`
+/// for anything else (uncompressed DDS goes through Bevy as it is).
+pub fn decode_bc_to_rgba(bytes: &[u8]) -> Option<Image> {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    if bytes.len() < 0x80 || &bytes[..4] != b"DDS " {
+        return None;
+    }
+    let u32_at = |off: usize| u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+    let (h, w) = (u32_at(0x0C) as usize, u32_at(0x10) as usize);
+    if u32_at(0x50) & 0x4 == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    let (block, kind) = match &bytes[0x54..0x58] {
+        b"DXT1" => (8, 1),
+        b"DXT3" => (16, 3),
+        b"DXT5" => (16, 5),
+        _ => return None,
+    };
+    let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+    let data = bytes.get(0x80..0x80 + bw * bh * block)?;
+    let mut rgba = vec![0u8; w * h * 4];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let b = &data[(by * bw + bx) * block..][..block];
+            let (alpha_part, color_part) = if block == 16 { b.split_at(8) } else { (&b[..0], b) };
+            let px = decode_bc1_colors(color_part, kind == 1);
+            let alpha = match kind {
+                3 => Some(bc2_alpha(alpha_part)),
+                5 => Some(bc3_alpha(alpha_part)),
+                _ => None,
+            };
+            for i in 0..16 {
+                let (x, y) = (bx * 4 + i % 4, by * 4 + i / 4);
+                if x >= w || y >= h {
+                    continue;
+                }
+                let mut p = px[i];
+                if let Some(a) = &alpha {
+                    p[3] = a[i];
+                }
+                rgba[(y * w + x) * 4..][..4].copy_from_slice(&p);
+            }
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = sampler();
+    Some(image)
+}
+
+fn rgb565(c: u16) -> [u8; 3] {
+    let (r, g, b) = (u32::from(c >> 11) & 31, u32::from(c >> 5) & 63, u32::from(c) & 31);
+    [((r * 255 + 15) / 31) as u8, ((g * 255 + 31) / 63) as u8, ((b * 255 + 15) / 31) as u8]
+}
+
+/// The 16 texels of a BC1 colour block. `punch` allows the three-colour mode
+/// with a transparent fourth (DXT1 only).
+fn decode_bc1_colors(b: &[u8], punch: bool) -> [[u8; 4]; 16] {
+    let (c0, c1) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
+    let (a, z) = (rgb565(c0), rgb565(c1));
+    let mix = |p: u32, q: u32| -> [u8; 4] {
+        let f = |i: usize| ((u32::from(a[i]) * p + u32::from(z[i]) * q) / (p + q)) as u8;
+        [f(0), f(1), f(2), 255]
+    };
+    let palette = if c0 > c1 || !punch {
+        [[a[0], a[1], a[2], 255], [z[0], z[1], z[2], 255], mix(2, 1), mix(1, 2)]
+    } else {
+        [[a[0], a[1], a[2], 255], [z[0], z[1], z[2], 255], mix(1, 1), [0, 0, 0, 0]]
+    };
+    let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+    std::array::from_fn(|i| palette[((bits >> (2 * i)) & 3) as usize])
+}
+
+fn bc2_alpha(b: &[u8]) -> [u8; 16] {
+    std::array::from_fn(|i| {
+        let n = (b[i / 2] >> (4 * (i % 2))) & 15;
+        n * 17
+    })
+}
+
+fn bc3_alpha(b: &[u8]) -> [u8; 16] {
+    let (a0, a1) = (u32::from(b[0]), u32::from(b[1]));
+    let table: [u32; 8] = if a0 > a1 {
+        std::array::from_fn(|i| match i {
+            0 => a0,
+            1 => a1,
+            _ => ((8 - i as u32) * a0 + (i as u32 - 1) * a1) / 7,
+        })
+    } else {
+        std::array::from_fn(|i| match i {
+            0 => a0,
+            1 => a1,
+            6 => 0,
+            7 => 255,
+            _ => ((6 - i as u32) * a0 + (i as u32 - 1) * a1) / 5,
+        })
+    };
+    let bits = b[2..8].iter().enumerate().fold(0u64, |acc, (i, &v)| acc | (u64::from(v) << (8 * i)));
+    std::array::from_fn(|i| table[((bits >> (3 * i)) & 7) as usize] as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dds(fourcc: &[u8; 4], w: u32, h: u32, blocks: &[u8]) -> Vec<u8> {
+        let mut v = vec![0u8; 0x80];
+        v[..4].copy_from_slice(b"DDS ");
+        v[0x0C..0x10].copy_from_slice(&h.to_le_bytes());
+        v[0x10..0x14].copy_from_slice(&w.to_le_bytes());
+        v[0x50..0x54].copy_from_slice(&4u32.to_le_bytes());
+        v[0x54..0x58].copy_from_slice(fourcc);
+        v.extend_from_slice(blocks);
+        v
+    }
+
+    #[test]
+    fn bc_texture_decodes_to_rgba_when_unsupported() {
+        // DXT1: endpoint 0 pure red, 1 black, every texel index 0.
+        let bytes = dds(b"DXT1", 4, 4, &[0x00, 0xF8, 0, 0, 0, 0, 0, 0]);
+        let image = decode_bytes_for(&bytes, "RED.DDS", false).expect("decodes");
+        assert_eq!(image.texture_descriptor.format, bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb);
+        let data = image.data.as_ref().unwrap();
+        assert_eq!(data.len(), 4 * 4 * 4);
+        assert_eq!(&data[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn dxt5_alpha_and_dxt3_alpha_decode() {
+        // DXT5: alpha endpoints 255 and 0, every index 0 -> alpha 255; colours white.
+        let mut b = vec![255u8, 0, 0, 0, 0, 0, 0, 0];
+        b.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
+        let image = decode_bc_to_rgba(&dds(b"DXT5", 4, 4, &b)).unwrap();
+        assert_eq!(&image.data.as_ref().unwrap()[..4], &[255, 255, 255, 255]);
+        // DXT3: first texel alpha nibble 8 -> 136.
+        let mut b = vec![0x08u8, 0, 0, 0, 0, 0, 0, 0];
+        b.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
+        let image = decode_bc_to_rgba(&dds(b"DXT3", 4, 4, &b)).unwrap();
+        assert_eq!(image.data.as_ref().unwrap()[3], 136);
+    }
+
+    #[test]
+    fn dxt1_punch_through_is_transparent_black() {
+        // c0 <= c1: three colours and a transparent index 3; every texel index 3.
+        let bytes = dds(b"DXT1", 4, 4, &[0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        let image = decode_bc_to_rgba(&bytes).unwrap();
+        assert_eq!(&image.data.as_ref().unwrap()[..4], &[0, 0, 0, 0]);
     }
 }

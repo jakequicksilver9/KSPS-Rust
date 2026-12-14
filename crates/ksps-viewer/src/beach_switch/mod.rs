@@ -40,15 +40,7 @@ use bevy::window::PrimaryWindow;
 use menu::Menu;
 use prepare::Prepared;
 
-/// Marks every entity a beach load spawned, so a switch can take the beach
-/// away again.
-#[derive(Component, Default)]
-pub struct BeachOwned;
-
-/// Bumped by every switch: systems that load something once per beach watch
-/// it change (`look::sky`, `look::spray`).
-#[derive(Resource, Default)]
-pub struct BeachGen(pub u64);
+pub use ksps_game::viewer_types::{BeachGen, BeachOwned};
 
 enum SlotState {
     Running {
@@ -145,7 +137,7 @@ impl Plugin for BeachSwitchPlugin {
         let current = app
             .world()
             .get_resource::<crate::Request>()
-            .map(|r| r.stash.clone())
+            .map(|r| root.join(&r.stash))
             .unwrap_or_default();
         let menu = Menu::new(beach_entries(&root), &current);
         app.insert_non_send(BeachSwitch {
@@ -421,7 +413,7 @@ fn swap_in(world: &mut World, prepared: Prepared) {
         view.chase_look = Vec2::ZERO;
     }
     if let Some(mut req) = world.get_resource_mut::<crate::Request>() {
-        req.stash = stash.clone();
+        req.stash = crate::install_path(&crate::data_root(), &stash).unwrap_or_default();
     }
     world.insert_resource(prepare::ProvidedIndex(Some(index)));
     prepare::with_replay(record, || load_marked(world));

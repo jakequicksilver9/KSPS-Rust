@@ -1,33 +1,21 @@
-//! Look plugins: match the surfing scene's graphics by eye.
+//! The look plugins: the game's own (`ksps_game::look`) plus the two checkers that read
+//! the ride's engine session, which stay with the ride.
 
 use bevy::prelude::*;
 
+pub use ksps_game::look::*;
+
 pub mod animcheck;
-pub mod gamemesh;
 pub mod clipcheck;
-pub mod rider;
-pub mod ripple;
-pub mod ripple_fade;
-pub mod shadow;
-pub mod sky;
-pub mod spray;
-pub mod water;
-pub mod wavemesh;
 
 pub struct LookPlugin;
 
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
-            water::WaterLookPlugin,
-            ripple_fade::RippleFadePlugin,
-            wavemesh::WaveMeshPlugin,
-            rider::RiderLookPlugin,
+            ksps_game::look::LookPlugin,
             clipcheck::ClipCheckPlugin,
             animcheck::AnimCheckPlugin,
-            shadow::ShadowLookPlugin,
-            spray::SprayLookPlugin,
-            sky::SkyLookPlugin,
         ));
     }
 }

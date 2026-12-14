@@ -28,7 +28,10 @@ mod tests {
         let parsed = st2::Stash::parse(&bytes).unwrap();
         let parse = t.elapsed();
         let t = Instant::now();
-        let mut index = crate::textures::TextureIndex::build(&root, &stash);
+        let mut index = crate::textures::TextureIndex::build(
+            &(std::sync::Arc::new(crate::data::DirData::new(&root)) as std::sync::Arc<dyn crate::data::GameData>),
+            &crate::install_path(&root, &stash).unwrap(),
+        );
         let index_t = t.elapsed();
         // Every texture of this stash, read and decoded.
         let t = Instant::now();
@@ -58,7 +61,9 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_asset::<SkinnedMeshInverseBindposes>()
             .init_asset::<AudioSource>();
-        app.insert_resource(crate::Request { stash: stash.clone(), mesh: None, clip: None })
+        app.insert_resource(crate::Request { stash: crate::install_path(&root, &stash).unwrap(), mesh: None, clip: None })
+            .insert_resource(crate::data::Data(std::sync::Arc::new(crate::data::DirData::new(&root))))
+            .insert_resource(crate::ride_hooks())
             .init_resource::<crate::View>()
             .init_resource::<crate::Palette>();
         let t = Instant::now();
@@ -88,7 +93,9 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_asset::<SkinnedMeshInverseBindposes>()
             .init_asset::<AudioSource>();
-        app2.insert_resource(crate::Request { stash: stash.clone(), mesh: None, clip: None })
+        app2.insert_resource(crate::Request { stash: crate::install_path(&root, &stash).unwrap(), mesh: None, clip: None })
+            .insert_resource(crate::data::Data(std::sync::Arc::new(crate::data::DirData::new(&root))))
+            .insert_resource(crate::ride_hooks())
             .insert_resource(super::super::prepare::ProvidedIndex(Some(prep.index)))
             .init_resource::<crate::View>()
             .init_resource::<crate::Palette>();

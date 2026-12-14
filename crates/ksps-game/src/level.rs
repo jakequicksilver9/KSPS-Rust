@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use ksps_formats::install::Install;
 use ksps_formats::{breakfile, chunk, scene, st2, wave, xbmesh};
 
 use crate::textures::TextureIndex;
@@ -258,8 +259,8 @@ fn material_for(
 /// ambient plus BEACHDATA col 84 / 256 (clamped), and every SCN type-2 light
 /// as colour times col 86 with the direction it travels, which is the third
 /// column of its matrix. `None` for a scene without a directional light.
-fn rider_light(scene: &scene::Scene, terrain: &scene::Terrain, stem: &str) -> Option<crate::look::rider::RiderLight> {
-    let row = crate::find_beachdata(&crate::data_root()).and_then(|t| {
+fn rider_light(data: &dyn Install, scene: &scene::Scene, terrain: &scene::Terrain, stem: &str) -> Option<crate::look::rider::RiderLight> {
+    let row = crate::data::beachdata_in(data).and_then(|t| {
         t.into_iter().find(|b| b.stash().eq_ignore_ascii_case(&stem.replace(' ', "")))
     });
     let c84 = row.as_ref().and_then(|b| b.float(84)).unwrap_or(10.0);
@@ -314,7 +315,7 @@ fn spawn_extra_mesh(
     let Ok(file) = xbmesh::MeshFile::parse(payload) else { return };
     let Some(mesh) = file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(name)) else { return };
     for section in &mesh.sections {
-        let Some(converted) = crate::section_mesh(&file, mesh, section) else { continue };
+        let Some(converted) = crate::assets::section_mesh(&file, mesh, section) else { continue };
         let parsed = file.material(section).ok();
         let texture = parsed
             .as_ref()
@@ -332,7 +333,7 @@ fn spawn_extra_mesh(
             Mesh3d(meshes.add(converted)),
             MeshMaterial3d(material),
             Transform::from_matrix(world),
-            crate::Piece(format!("{label} ({name})")),
+            crate::viewer_types::Piece(format!("{label} ({name})")),
             info,
         ));
     }
@@ -415,6 +416,7 @@ pub fn load(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
+    data: &dyn Install,
 ) -> Loaded {
     let by_mesh_name = index_meshes(stash);
     let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
@@ -510,7 +512,7 @@ pub fn load(
             });
 
             for section in &mesh.sections {
-                let Some(converted) = crate::section_mesh(&file, mesh, section) else {
+                let Some(converted) = crate::assets::section_mesh(&file, mesh, section) else {
                     continue;
                 };
                 out.triangles += converted.indices().map_or(0, |i| i.len()) / 3;
@@ -536,7 +538,7 @@ pub fn load(
                     Mesh3d(meshes.add(converted)),
                     MeshMaterial3d(material),
                     Transform::from_matrix(world),
-                    crate::Piece(format!("{} ({})", placement.kind, mesh_name)),
+                    crate::viewer_types::Piece(format!("{} ({})", placement.kind, mesh_name)),
                     section_info(&texture, parsed.as_ref()),
                 ));
             }
@@ -548,7 +550,7 @@ pub fn load(
             materials, images,
         );
     }
-    if let Some(light) = rider_light(scene, terrain, &terrain_stem(scene)) {
+    if let Some(light) = rider_light(data, scene, terrain, &terrain_stem(scene)) {
         info!("rider light: ambient {:?}, {} sun(s) {:?}", light.ambient, light.suns.len(), light.suns);
         commands.insert_resource(light);
     }
@@ -570,6 +572,7 @@ pub fn load(
         meshes,
         materials,
         images,
+        data,
     ) {
         pieces.push(Piece {
             centre: (info.min + info.max) * 0.5,
@@ -621,6 +624,7 @@ fn load_wave(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
+    data: &dyn Install,
 ) -> Option<crate::wave::WaveInfo> {
     // Seven stashes ship both `NAME.BEACH` and `NAME2.BEACH`. For Jaws the two
     // tables name the same grid at the same three scales and differ only in
@@ -663,7 +667,7 @@ fn load_wave(
 
     // `<wave>.WAVE`, else `<level name>.WAVE` (TEAEVE names a grid that no
     // stash holds and loads `TEA EVE.WAVE`).
-    let level_name = crate::find_beachdata(&crate::data_root())
+    let level_name = crate::data::beachdata_in(data)
         .and_then(|t| {
             t.iter()
                 .find(|b| b.stash().eq_ignore_ascii_case(&stem.replace(' ', "")))
@@ -737,7 +741,7 @@ fn load_wave(
     // is also how the viewer handles every other animated texture.
     // The game tilts the water normal along the face only (look/ripple.rs).
     // Its size is the beach's BumpScale (BEACHDATA column 46).
-    let bump = crate::find_beachdata(&crate::data_root())
+    let bump = crate::data::beachdata_in(data)
         .and_then(|t| {
             t.iter()
                 .find(|b| b.stash().eq_ignore_ascii_case(&stem.replace(' ', "")))
@@ -798,7 +802,7 @@ water.foam.len()
     );
     if let Some(mesh) =
         crate::wave::spawn_warped(&grid, row.scale, &label, water, commands, meshes, materials)
-        && let Some(surface) = crate::beach_switch::prepare::memo(&format!("surface/{wanted}/{}", row.scale), || {
+        && let Some(surface) = crate::prepare::memo(&format!("surface/{wanted}/{}", row.scale), || {
             ksps_formats::wavemode::Surface::build(&grid, row.scale)
         })
     {
@@ -824,7 +828,7 @@ water.foam.len()
                 Transform::IDENTITY,
                 Visibility::default(),
                 crate::game_types::Board,
-                crate::Piece("SURFBOARD".to_string()),
+                crate::viewer_types::Piece("SURFBOARD".to_string()),
             ))
             .id();
         spawned_board = Some(board_entity);

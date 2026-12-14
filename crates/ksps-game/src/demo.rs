@@ -255,10 +255,9 @@ fn node(pa: [f32; 3], qa: [f32; 4], pb: [f32; 3], qb: [f32; 4], t: f32) -> Trans
 /// "Mundaka Cloudy" is the beach `MUNDAKA2` — so the match goes through
 /// `CAREERDATA.DAT` the way the engine's own loader does. Matching stems by
 /// prefix picks `MUNDAKA` for "Mundaka Cloudy", which is a different wave.
-pub fn load_for(root: &std::path::Path, beach_stem: &str) -> Option<Demo> {
-    let career = career_names(root);
-    let mut paths = crate::data::files_in(root, "DEMOS", "rpl");
-    paths.sort();
+pub fn load_for(inst: &dyn ksps_formats::install::Install, beach_stem: &str) -> Option<Demo> {
+    let career = career_names(inst);
+    let paths = crate::data::list_in(inst, "DEMOS", "rpl");
 
     // The caller hands over the .BEACH entry's name, which carries a path and
     // an extension; the career table holds a bare id.
@@ -271,7 +270,7 @@ pub fn load_for(root: &std::path::Path, beach_stem: &str) -> Option<Demo> {
         .to_ascii_uppercase()
         .replace(' ', "");
     for path in paths {
-        let Ok(bytes) = crate::data::read(&path) else {
+        let Some(bytes) = inst.read(&path) else {
             continue;
         };
         let Ok(replay) = replay::parse(&bytes) else {
@@ -284,10 +283,7 @@ pub fn load_for(root: &std::path::Path, beach_stem: &str) -> Option<Demo> {
         if id.as_deref() != Some(wanted.as_str()) {
             continue;
         }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let name = path.rsplit('/').next().unwrap_or_default().to_string();
         info!(
             "demo {name}: {} on {}, {:.0} s, surfer {} board {}",
             replay.level,
@@ -302,12 +298,12 @@ pub fn load_for(root: &std::path::Path, beach_stem: &str) -> Option<Demo> {
 }
 
 /// `(display name, beach id)` from `CAREERDATA.DAT`.
-fn career_names(root: &std::path::Path) -> Vec<(String, String)> {
+fn career_names(inst: &dyn ksps_formats::install::Install) -> Vec<(String, String)> {
     use ksps_formats::st2;
 
     let mut out = Vec::new();
-    for p in crate::data::st2_files(root) {
-            let Ok(bytes) = crate::data::read(&p) else { continue };
+    for p in ksps_formats::install::st2_paths(inst) {
+            let Some(bytes) = inst.read(&p) else { continue };
             let Ok(stash) = st2::Stash::parse(&bytes) else {
                 continue;
             };

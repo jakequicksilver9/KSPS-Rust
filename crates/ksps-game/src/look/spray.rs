@@ -7,7 +7,9 @@
 //! `(side + up) * strength`, and an age. The sheet draws each entry as three
 //! bands along the arc
 //!
-//!     p(t) = base + (1 - m) * vel * t + (0, -30 * (1 - m) * t^2, 0)
+//! ```text
+//! p(t) = base + (1 - m) * vel * t + (0, -30 * (1 - m) * t^2, 0)
+//! ```
 //!
 //! with `t = b * age / 3` and `m = max(i / 25, age / 0.65)`, `i` counting back
 //! from the newest entry; consecutive entries are joined into quads. The
@@ -155,9 +157,9 @@ pub fn forget(world: &mut World) {
 
 fn load(
     old: Query<Entity, With<crate::spray::SpraySheet>>,
-    index: Option<ResMut<crate::AssetIndex>>,
+    index: Option<ResMut<crate::viewer_types::AssetIndex>>,
     state: Option<Res<SprayState>>,
-    beach_gen: Option<Res<crate::beach_switch::BeachGen>>,
+    beach_gen: Option<Res<crate::viewer_types::BeachGen>>,
     mut done: Local<bool>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -204,7 +206,7 @@ fn load(
             Visibility::Inherited,
             bevy::camera::visibility::NoFrustumCulling,
             Name::new("spray"),
-            crate::beach_switch::BeachOwned,
+            crate::viewer_types::BeachOwned,
         ));
     };
     let (mut sheet, mut bursts, mut wake) = (Handle::default(), Handle::default(), Handle::default());
@@ -241,7 +243,7 @@ fn drive(
     time: Res<Time>,
     board: Query<(&GlobalTransform, &Visibility), With<game_types::Board>>,
     cam: Query<&GlobalTransform, With<Camera3d>>,
-    engine: Option<NonSend<crate::engine_mode::Engine>>,
+    engine: Option<NonSend<crate::engine_res::Engine>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(mut s) = state else { return };

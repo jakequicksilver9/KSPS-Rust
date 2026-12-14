@@ -16,7 +16,9 @@
 //! level loader) the rider and board are lit as the game's generated vertex
 //! and pixel shaders light them (VISUALS.md section 7.1):
 //!
-//!     pixel = min(tex * min(A * (1 + sum_k S_k * max(N . -L_k, 0)), 2), 1)
+//! ```text
+//! pixel = min(tex * min(A * (1 + sum_k S_k * max(N . -L_k, 0)), 2), 1)
+//! ```
 //!
 //! per channel, with `A` the TER ambient plus BEACHDATA col 84 / 256 (clamped
 //! to [0, 1]) times the vertex colour, and `S_k` a SCN directional light's

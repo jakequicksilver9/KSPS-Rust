@@ -50,6 +50,10 @@ pub struct DevFlags {
     pub demo_start: Option<String>,
     /// `KSPS_NO_SECTION_CLAMP=1`.
     pub no_section_clamp: bool,
+    /// `KSPS_ORBIT` (any value): the camera starts orbiting, not chasing.
+    pub orbit: bool,
+    /// `KSPS_NO_OVERLAY=1`: hide the timeline text panel.
+    pub no_overlay: bool,
 }
 
 impl DevFlags {
@@ -63,6 +67,8 @@ impl DevFlags {
             demo: var_os("KSPS_DEMO").is_some(),
             demo_start: var("KSPS_DEMO_START").ok(),
             no_section_clamp: one("KSPS_NO_SECTION_CLAMP"),
+            orbit: var_os("KSPS_ORBIT").is_some(),
+            no_overlay: one("KSPS_NO_OVERLAY"),
         }
     }
 }

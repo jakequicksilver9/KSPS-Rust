@@ -620,7 +620,7 @@ pub fn spawn(
                 Visibility::Inherited
             },
             WaveSurface { regions },
-            crate::Piece(format!(
+            crate::viewer_types::Piece(format!(
                 "WAVE {label} ({})",
                 if regions { "regions" } else { "tint" }
             )),
@@ -652,7 +652,7 @@ pub fn spawn(
             Transform::IDENTITY,
             Visibility::Hidden,
             EngineSurface,
-            crate::Piece(format!("WAVE {label} (engine surface)")),
+            crate::viewer_types::Piece(format!("WAVE {label} (engine surface)")),
         ));
     }
 
@@ -680,7 +680,7 @@ pub fn spawn(
             Transform::IDENTITY,
             Visibility::Hidden,
             MarkerOverlay,
-            crate::Piece(format!("WAVE {label} (marker path)")),
+            crate::viewer_types::Piece(format!("WAVE {label} (marker path)")),
         ));
     }
 
@@ -749,7 +749,7 @@ pub fn spawn_break_band(
         Transform::IDENTITY,
         Visibility::Hidden,
         BreakBand,
-        crate::Piece("WAVE break band".to_string()),
+        crate::viewer_types::Piece("WAVE break band".to_string()),
     ));
 }
 
@@ -1366,7 +1366,7 @@ fn warped_mesh(
     let _ = scale;
 
     let tz = crate::look::wavemesh::texture_z(&cols);
-    let (ncol, nz) = crate::engine_mode::pad_to_open_water(&mut positions, &mut colors, WARP_COLUMNS, nz);
+    let (ncol, nz) = crate::engine_res::pad_to_open_water(&mut positions, &mut colors, WARP_COLUMNS, nz);
     let mut indices = Vec::with_capacity((ncol - 1) * (nz - 1) * 6);
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
     for ix in 0..ncol - 1 {
@@ -1444,7 +1444,7 @@ pub fn spawn_warped(
 ) -> Option<Handle<Mesh>> {
     // The palette first: the mesh's vertex colours read it.
     crate::look::water::set_beach(label);
-    let mesh = crate::beach_switch::prepare::memo(&format!("warped/{label}/{scale}"), || {
+    let mesh = crate::prepare::memo(&format!("warped/{label}/{scale}"), || {
         let surface = Surface::build(grid, scale)?;
         Some(warped_mesh(
             grid,
@@ -1494,7 +1494,7 @@ pub fn spawn_warped(
         Transform::IDENTITY,
         Visibility::Hidden,
         WarpedSurface,
-        crate::Piece(format!("WAVE {label} (warped by the break)")),
+        crate::viewer_types::Piece(format!("WAVE {label} (warped by the break)")),
     ));
 
     // The foam, over the same geometry. `FomE` is a 51-frame sequence in
@@ -1516,7 +1516,7 @@ pub fn spawn_warped(
             Transform::IDENTITY,
             Visibility::Hidden,
             WarpedSurface,
-            crate::Piece(format!("WAVE {label} (foam)")),
+            crate::viewer_types::Piece(format!("WAVE {label} (foam)")),
         ));
         commands.insert_resource(Foam {
             material,
