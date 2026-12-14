@@ -5,13 +5,13 @@
 use bevy::mesh::{Indices, VertexAttributeValues as V};
 use bevy::prelude::*;
 
-use crate::surf;
+use crate::game_types;
 
 pub struct ClipCheckPlugin;
 
 impl Plugin for ClipCheckPlugin {
     fn build(&self, app: &mut App) {
-        if std::env::var_os("KSPS_CLIPCHECK").is_some() {
+        if crate::dev_env::var_os("KSPS_CLIPCHECK").is_some() {
             app.add_systems(PostUpdate, check.after(bevy::transform::TransformSystems::Propagate));
         }
     }
@@ -19,7 +19,7 @@ impl Plugin for ClipCheckPlugin {
 
 fn check(
     engine: Option<NonSend<crate::engine_mode::Engine>>,
-    board: Query<(&GlobalTransform, &Children), With<surf::Board>>,
+    board: Query<(&GlobalTransform, &Children), With<game_types::Board>>,
     parts: Query<(&Mesh3d, &GlobalTransform, &Transform)>,
     meshes: Res<Assets<Mesh>>,
     mut frame: Local<u32>,
@@ -92,7 +92,7 @@ fn check(
 }
 
 /// One-off: the board pieces' local boxes.
-pub fn describe(board: &Query<(&GlobalTransform, &Children), With<surf::Board>>, parts: &Query<(&Mesh3d, &GlobalTransform, &Transform)>, meshes: &Assets<Mesh>) {
+pub fn describe(board: &Query<(&GlobalTransform, &Children), With<game_types::Board>>, parts: &Query<(&Mesh3d, &GlobalTransform, &Transform)>, meshes: &Assets<Mesh>) {
     for (_, children) in board.iter() {
         for ch in children.iter() {
             let Ok((m3, _, tr)) = parts.get(ch) else { continue };

@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use bevy::platform::time::Instant;
 
     use bevy::asset::AssetPlugin;
     use bevy::ecs::system::RunSystemOnce;
@@ -15,14 +15,14 @@ mod tests {
     #[ignore]
     fn measure_beach_load() {
         let root = crate::data_root();
-        let beach = std::env::var("KSPS_MEASURE_BEACH").unwrap_or_else(|_| "BEACHES/JAWS.ST2".into());
+        let beach = crate::dev_env::var("KSPS_MEASURE_BEACH").unwrap_or_else(|_| "BEACHES/JAWS.ST2".into());
         let stash = root.join(&beach);
-        if !stash.is_file() {
+        if !crate::data::is_file(&stash) {
             ksps_formats::engine::testdata::skip("no game install");
             return;
         }
         let t = Instant::now();
-        let bytes = std::fs::read(&stash).unwrap();
+        let bytes = crate::data::read(&stash).unwrap();
         let read = t.elapsed();
         let t = Instant::now();
         let parsed = st2::Stash::parse(&bytes).unwrap();

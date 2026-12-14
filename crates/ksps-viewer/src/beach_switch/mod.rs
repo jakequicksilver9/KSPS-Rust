@@ -26,7 +26,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use bevy::platform::time::Instant;
 
 use bevy::ecs::observer::Observer;
 use bevy::ecs::resource::IsResource;
@@ -115,7 +117,7 @@ impl BeachSwitch {
 /// The beach rows from the data: `BEACHDATA.DAT` and `BEACHES/*.ST2`.
 fn beach_entries(root: &std::path::Path) -> Vec<menu::BeachEntry> {
     let dir = root.join("BEACHES");
-    let mut stashes: Vec<PathBuf> = std::fs::read_dir(&dir)
+    let mut stashes: Vec<PathBuf> = crate::data::read_dir(&dir)
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.path())
@@ -137,6 +139,11 @@ fn beach_entries(root: &std::path::Path) -> Vec<menu::BeachEntry> {
         .collect();
     menu::entries(&rows, &stashes)
 }
+
+/// What the host removes when a beach is forgotten, for resources only it knows
+/// about (the older rider model's `Surfer`, the demo player).
+#[derive(Resource, Default)]
+pub struct ForgetHooks(pub Vec<fn(&mut World)>);
 
 pub struct BeachSwitchPlugin;
 
@@ -160,6 +167,7 @@ impl Plugin for BeachSwitchPlugin {
             open_worst: 0.0,
         })
         .init_resource::<BeachGen>()
+        .init_resource::<ForgetHooks>()
         .add_systems(Startup, spawn_menu)
         .add_systems(
             Update,
@@ -461,14 +469,16 @@ fn swap_in(world: &mut World, prepared: Prepared) {
 fn forget_beach_resources(world: &mut World) {
     world.remove_resource::<crate::wave::Timeline>();
     world.remove_resource::<crate::wave::WaveOscillators>();
-    world.remove_resource::<crate::demo::Demo>();
     world.remove_resource::<crate::spray::Spray>();
     world.remove_resource::<crate::WaveFraming>();
     world.remove_resource::<crate::Framing>();
     world.remove_resource::<crate::AssetIndex>();
     world.remove_resource::<crate::look::rider::RiderLight>();
     world.remove_resource::<crate::wave::BreakCurves>();
-    world.remove_resource::<crate::surf::Surfer>();
+    let hooks = world.get_resource::<ForgetHooks>().map(|h| h.0.clone()).unwrap_or_default();
+    for hook in hooks {
+        hook(world);
+    }
     world.remove_resource::<crate::wave::WarpState>();
     world.remove_resource::<crate::wave::Foam>();
     world.remove_resource::<crate::Tricks>();
@@ -768,7 +778,7 @@ enum TestStage {
 
 impl SwitchTest {
     fn from_env() -> Option<SwitchTest> {
-        let n = std::env::var("KSPS_SWITCH_TEST").ok()?.trim().parse().ok()?;
+        let n = crate::dev_env::var("KSPS_SWITCH_TEST").ok()?.trim().parse().ok()?;
         Some(SwitchTest {
             switches: n,
             done: 0,

@@ -29,7 +29,7 @@
 //! | `stick_x,stick_y` | the turn and the thrust the model was given this frame: the stick after the engine's 0.2 dead zone as [`pad::read`] conditions it, with the speed button already folded into the thrust -- or the pilot's, under `KSPS_RIDESTATS` |
 //! | `buttons` | [`BUTTON_BITS`] |
 
-use std::fs::File;
+use crate::data::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -181,9 +181,9 @@ impl Telemetry {
     /// `beach` names the stash for the header; `fixed` says whether the run
     /// steps at a fixed 1/60 or at the real frame time.
     pub fn from_env(beach: &str, fixed: bool, replaying: Option<&Path>) -> Option<Telemetry> {
-        let path = PathBuf::from(std::env::var_os("KSPS_TELEMETRY")?);
+        let path = PathBuf::from(crate::dev_env::var_os("KSPS_TELEMETRY")?);
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::data::create_dir_all(dir);
         }
         let file = match File::create(&path) {
             Ok(f) => f,
@@ -576,7 +576,7 @@ pub fn real_state(state: u8) -> u8 {
 impl InputReplay {
     /// Load `KSPS_INPUT_REPLAY`, if it is set.
     pub fn from_env() -> Option<InputReplay> {
-        let path = PathBuf::from(std::env::var_os("KSPS_INPUT_REPLAY")?);
+        let path = PathBuf::from(crate::dev_env::var_os("KSPS_INPUT_REPLAY")?);
         match InputReplay::load(&path) {
             Ok(r) => {
                 info!(
@@ -596,7 +596,7 @@ impl InputReplay {
     }
 
     pub fn load(path: &Path) -> Result<InputReplay, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let text = crate::data::read_to_string(path).map_err(|e| e.to_string())?;
         InputReplay::parse(&text).map(|mut r| {
             r.path = path.to_path_buf();
             r
@@ -1188,13 +1188,13 @@ pub fn engine_line(rec: &TickRecord) -> String {
 impl EngineTelemetry {
     /// Open `KSPS_TELEMETRY`, if it is set, and write the header.
     pub fn from_env(beach: &str) -> Option<EngineTelemetry> {
-        let path = PathBuf::from(std::env::var_os("KSPS_TELEMETRY")?);
+        let path = PathBuf::from(crate::dev_env::var_os("KSPS_TELEMETRY")?);
         Self::create(path, beach)
     }
 
     pub fn create(path: PathBuf, beach: &str) -> Option<EngineTelemetry> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::data::create_dir_all(dir);
         }
         let mut out = match File::create(&path) {
             Ok(f) => BufWriter::new(f),
@@ -1452,8 +1452,8 @@ mod tests {
                 t.write(&TickRecord::of(i + 1, s.rider(), &inputs));
             }
             drop(t);
-            let text = std::fs::read_to_string(&path).unwrap();
-            let _ = std::fs::remove_file(&path);
+            let text = crate::data::read_to_string(&path).unwrap();
+            let _ = crate::data::remove_file(&path);
             text
         };
         let a = run("a");

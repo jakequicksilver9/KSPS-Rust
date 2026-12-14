@@ -154,19 +154,19 @@ fn beach_id(root: &Path, stash: &Path) -> (String, bool) {
 pub(crate) fn clip_names(root: &Path) -> (BTreeMap<u16, String>, BTreeMap<u16, String>) {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = crate::data::read_dir(&dir) else {
             continue;
         };
         for e in entries.flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if crate::data::is_dir(&p) {
                 stack.push(p);
             } else if e
                 .file_name()
                 .to_string_lossy()
                 .eq_ignore_ascii_case("REPLAY8.RPL")
             {
-                let Ok(bytes) = std::fs::read(&p) else {
+                let Ok(bytes) = crate::data::read(&p) else {
                     continue;
                 };
                 let Ok(replay) = ksps_formats::replay::parse(&bytes) else {
@@ -193,7 +193,7 @@ pub(crate) fn clip_names(root: &Path) -> (BTreeMap<u16, String>, BTreeMap<u16, S
 /// error), or a beach's table the session needs is missing (said on stderr).
 pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
     let (beach, is_beach) = beach_id(root, stash);
-    let seed = std::env::var("KSPS_SEED").ok().and_then(|s| parse_seed(&s));
+    let seed = crate::dev_env::var("KSPS_SEED").ok().and_then(|s| parse_seed(&s));
     let started = match seed {
         Some(s) => Session::with_seed(root, &beach, s),
         None => Session::new(root, &beach),
@@ -233,7 +233,7 @@ pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
     )];
     said.push(crate::pad::real_mapping_table());
     for (var, why) in [("KSPS_RIDESTATS", "the old model's harness")] {
-        if std::env::var_os(var).is_some() {
+        if crate::dev_env::var_os(var).is_some() {
             said.push(format!(
                 "{var} is ignored in engine mode ({why}); set KSPS_OLD_RIDER=1"
             ));
@@ -284,7 +284,7 @@ pub fn install(app: &mut App, engine: Engine) {
 /// away (the board is drawn on the breaking-wave view only). Play stays on the
 /// game's own wave; `KSPS_DEBUG_VIEWS=1` keeps the cycle.
 pub fn pin_wave_view(mut view: ResMut<View>) {
-    if std::env::var_os("KSPS_DEBUG_VIEWS").is_some() {
+    if crate::dev_env::var_os("KSPS_DEBUG_VIEWS").is_some() {
         return;
     }
     if view.wave_surface != 3 || view.wave_regions {
@@ -390,8 +390,8 @@ pub struct Script {
 
 impl Script {
     fn from_env() -> Option<Script> {
-        let path = std::path::PathBuf::from(std::env::var_os("KSPS_INPUT_REPLAY")?);
-        match std::fs::read_to_string(&path)
+        let path = std::path::PathBuf::from(crate::dev_env::var_os("KSPS_INPUT_REPLAY")?);
+        match crate::data::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|t| parse_script(&t))
         {
@@ -825,7 +825,7 @@ fn draw_wave(
         return;
     }
     let mesh = wave_mesh(engine.session.setup(), engine.session.wave());
-    if std::env::var_os("KSPS_WAVELOG").is_some() {
+    if crate::dev_env::var_os("KSPS_WAVELOG").is_some() {
         // Diagnostic: the wave phase and the deepest fold, twice a second.
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1020,7 +1020,7 @@ struct EngineText;
 struct HelpText;
 
 fn spawn_overlay(mut commands: Commands) {
-    let hidden = std::env::var("KSPS_NO_OVERLAY").is_ok_and(|v| v.trim() == "1");
+    let hidden = crate::dev_env::var("KSPS_NO_OVERLAY").is_ok_and(|v| v.trim() == "1");
     commands.spawn((
         Text::new(""),
         TextFont {
@@ -1352,7 +1352,7 @@ mod tests {
         let root = ksps_formats::engine::testdata::game()
             .unwrap_or_default()
             .join("Game/Data");
-        if !root.join("BEACHES/PIPELINE.ST2").exists() {
+        if !crate::data::exists(root.join("BEACHES/PIPELINE.ST2")) {
             ksps_formats::engine::testdata::skip("no game install");
             return;
         }

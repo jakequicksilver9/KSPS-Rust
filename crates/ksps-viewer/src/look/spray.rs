@@ -43,7 +43,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use std::collections::VecDeque;
 
-use crate::surf;
+use crate::game_types;
 
 pub struct SprayLookPlugin;
 
@@ -239,7 +239,7 @@ fn lin(v: f32) -> f32 {
 fn drive(
     state: Option<ResMut<SprayState>>,
     time: Res<Time>,
-    board: Query<(&GlobalTransform, &Visibility), With<surf::Board>>,
+    board: Query<(&GlobalTransform, &Visibility), With<game_types::Board>>,
     cam: Query<&GlobalTransform, With<Camera3d>>,
     engine: Option<NonSend<crate::engine_mode::Engine>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -283,7 +283,7 @@ fn drive(
                 // State 4 is the get-up after a wipe-out: the table calls it
                 // "riding", but the recordings show it prone (and the shadow
                 // pass skips it, VISUALS.md 6). No spray while climbing back on.
-                let up_on_water = surf::Rider { state: r.state as u8, frames: 0 }.can_turn() && r.state != 4;
+                let up_on_water = game_types::Rider { state: r.state as u8, frames: 0 }.can_turn() && r.state != 4;
                 // `A` of VISUALS 2.2: the body momentum (mass 1) less the water
                 // velocity `P+0xd54`.
                 let water = r.raw_player.get(0xd54..0xd60).map_or(Vec3::ZERO, |b| {

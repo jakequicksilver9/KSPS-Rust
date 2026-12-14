@@ -23,7 +23,7 @@
 //! consumes the BC formats directly.
 
 use std::collections::HashMap;
-use std::fs::File;
+use crate::data::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -59,7 +59,7 @@ impl TextureIndex {
     /// elsewhere, which matters because names like `MISC_SURFER_TRSO` recur.
     pub fn build(root: &Path, preferred: &Path) -> Self {
         let mut index = TextureIndex::default();
-        if preferred.is_file() {
+        if crate::data::is_file(&preferred) {
             index.add_stash(preferred);
         }
         let mut stashes = find_stashes(root);
@@ -207,12 +207,12 @@ pub fn find_stashes(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = crate::data::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if crate::data::is_dir(&path) {
                 stack.push(path);
             } else if path
                 .extension()

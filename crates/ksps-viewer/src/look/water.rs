@@ -126,13 +126,13 @@ pub fn palette_for(label: &str) -> WaterPalette {
         None => warn!("no water palette for beach {label:?}; using the default"),
     }
     // Debug aid for tuning: KSPS_WATER_DEEP="r,g,b" and KSPS_WATER_ALBEDO.
-    if let Ok(v) = std::env::var("KSPS_WATER_DEEP") {
+    if let Ok(v) = crate::dev_env::var("KSPS_WATER_DEEP") {
         let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         if n.len() == 3 {
             p.deep = [n[0], n[1], n[2]];
         }
     }
-    if let Some(a) = std::env::var("KSPS_WATER_ALBEDO").ok().and_then(|v| v.parse().ok()) {
+    if let Some(a) = crate::dev_env::var("KSPS_WATER_ALBEDO").ok().and_then(|v| v.parse().ok()) {
         p.albedo = a;
     }
     p

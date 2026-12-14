@@ -65,6 +65,9 @@ pub struct WaveInfo {
     /// the board's textures are named per rider, and the rider is not known
     /// until the beach's demo has been read.
     pub board: Option<Entity>,
+    /// Where the older rider model starts (crest position, rows), when the
+    /// beach has a warped wave; the viewer inserts its `Surfer` from this.
+    pub surfer_start: Option<(f32, f32)>,
 }
 
 /// The break timeline, rolled and running.
@@ -1464,7 +1467,7 @@ pub fn spawn_warped(
     let flat = base.emissive.to_f32_array();
     // The glow map is 0.5 where the surface is flat.
     let flat_glow = Vec4::new(flat[0], flat[1], flat[2], 0.0) * (128.0 / 255.0);
-    let flat_glow = flat_glow.with_w(std::env::var("KSPS_RIPPLE_FADE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0));
+    let flat_glow = flat_glow.with_w(crate::dev_env::var("KSPS_RIPPLE_FADE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0));
     // The material's asset store is not threaded through the loader, so the
     // asset is inserted by a queued command under an id minted here.
     static NEXT_WATER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x5741_5445_5200);

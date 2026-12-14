@@ -39,7 +39,7 @@ use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
 use std::collections::HashSet;
 
-use crate::surf;
+use crate::game_types;
 
 pub struct RiderLookPlugin;
 
@@ -59,7 +59,7 @@ impl Plugin for RiderLookPlugin {
 /// (132,99,72), (167,105,59); floor (115,87,60), (105,81,57), (134,96,63);
 /// exact (119,89,62), (105,82,58), (136,98,64).
 fn exact_on() -> bool {
-    std::env::var_os("KSPS_RIDER_FLOOR").is_none()
+    crate::dev_env::var_os("KSPS_RIDER_FLOOR").is_none()
 }
 
 /// A beach's lighting for characters and objects.
@@ -121,7 +121,7 @@ const NIGHT: &[(&str, f32, [f32; 3])] = &[
 
 /// `KSPS_RIDER_FLOOR=<rider>,<board>` overrides the two, for tuning by eye.
 fn floors() -> (f32, f32) {
-    std::env::var("KSPS_RIDER_FLOOR")
+    crate::dev_env::var("KSPS_RIDER_FLOOR")
         .ok()
         .and_then(|v| {
             let mut it = v.split(',').filter_map(|s| s.trim().parse::<f32>().ok());
@@ -136,7 +136,7 @@ fn light_rider_and_board(
     exact: Option<Res<RiderLight>>,
     riders: Query<&MeshMaterial3d<StandardMaterial>, With<SkinnedMesh>>,
     boards: Query<(&MeshMaterial3d<StandardMaterial>, &ChildOf), Without<SkinnedMesh>>,
-    board_roots: Query<(), With<surf::Board>>,
+    board_roots: Query<(), With<game_types::Board>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut done: Local<HashSet<AssetId<StandardMaterial>>>,
 ) {
@@ -182,7 +182,7 @@ fn exact_light(
     meshes_q: Query<
         (Entity, &Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform, Option<&SkinnedMesh>, Option<&ChildOf>),
     >,
-    board_roots: Query<(), With<surf::Board>>,
+    board_roots: Query<(), With<game_types::Board>>,
     rest: Query<&ExactRest>,
     joints: Query<&GlobalTransform>,
     bindposes: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,

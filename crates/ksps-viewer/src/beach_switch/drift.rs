@@ -30,13 +30,13 @@ enum Stage {
 
 impl DriftSwitch {
     pub fn from_env() -> Option<DriftSwitch> {
-        let list = std::env::var("KSPS_DRIFT_SWITCH").ok()?;
+        let list = crate::dev_env::var("KSPS_DRIFT_SWITCH").ok()?;
         let targets: Vec<String> = list
             .split(',')
             .map(|s| s.trim().to_ascii_uppercase())
             .filter(|s| !s.is_empty())
             .collect();
-        let every = std::env::var("KSPS_DRIFT_SWITCH_EVERY")
+        let every = crate::dev_env::var("KSPS_DRIFT_SWITCH_EVERY")
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(650);

@@ -7,13 +7,13 @@
 use bevy::mesh::VertexAttributeValues as V;
 use bevy::prelude::*;
 
-use crate::{anim, surf};
+use crate::{anim, game_types};
 
 pub struct AnimCheckPlugin;
 
 impl Plugin for AnimCheckPlugin {
     fn build(&self, app: &mut App) {
-        if std::env::var_os("KSPS_ANIMCHECK").is_some() {
+        if crate::dev_env::var_os("KSPS_ANIMCHECK").is_some() {
             app.add_systems(PostUpdate, check.after(bevy::transform::TransformSystems::Propagate));
         }
     }
@@ -23,7 +23,7 @@ fn check(
     engine: Option<NonSend<crate::engine_mode::Engine>>,
     rig: Option<Res<anim::Rig>>,
     joints: Query<&GlobalTransform>,
-    board: Query<(&GlobalTransform, &Children), With<surf::Board>>,
+    board: Query<(&GlobalTransform, &Children), With<game_types::Board>>,
     parts: Query<&Mesh3d>,
     meshes: Res<Assets<Mesh>>,
     mut frame: Local<u32>,
@@ -73,7 +73,7 @@ fn check(
     let old_t = Transform {
         translation: Vec3::from(r.body_pos),
         rotation: crate::engine_mode::board_rotation_pub(rows),
-        scale: Vec3::splat(surf::BOARD_SCALE),
+        scale: Vec3::splat(game_types::BOARD_SCALE),
     };
     let inv_old = old_t.to_matrix().inverse();
     // The rider node against the board node, in the board node's rows.

@@ -40,7 +40,7 @@
 //! hypothesis, and it is the same projection `surf::drive` puts the rebuild's
 //! own rider on the water with.
 
-use std::fs::File;
+use crate::data::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
@@ -80,8 +80,8 @@ pub struct WaveFit {
 
 impl WaveFit {
     pub fn from_env() -> Option<WaveFit> {
-        let path = PathBuf::from(std::env::var_os("KSPS_WAVE_FIT")?);
-        let text = match std::fs::read_to_string(&path) {
+        let path = PathBuf::from(crate::dev_env::var_os("KSPS_WAVE_FIT")?);
+        let text = match crate::data::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
                 error!("KSPS_WAVE_FIT: {}: {e}", path.display());
@@ -418,7 +418,7 @@ pub fn run_wave_fit(
         .filter(|(p, _)| matches!(p.state, 0x04 | 0x05 | 0x06))
         .map(|(_, r)| r.dy)
         .collect();
-    let datum = std::env::var("KSPS_WAVE_FIT_DY")
+    let datum = crate::dev_env::var("KSPS_WAVE_FIT_DY")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| if lying.is_empty() { 0.0 } else { median(lying.clone()) });

@@ -266,7 +266,7 @@ fn load_cube_env(
     }
     let Some(mut index) = index else { return };
     *done = true;
-    if std::env::var_os("KSPS_NOCUBE").is_some() { return; }
+    if crate::dev_env::var_os("KSPS_NOCUBE").is_some() { return; }
     match index.0.exact("CUBEENV.DDS").and_then(|b| crate::look::water::CubeEnv::from_dds(&b)) {
         Some(c) => {
             info!("CubeEnv: {}^2 faces loaded", c.size);

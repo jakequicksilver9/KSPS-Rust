@@ -17,7 +17,7 @@ struct FrameLog {
 impl Drop for FrameLog {
     fn drop(&mut self) {
         let text: String = self.ms.iter().map(|m| format!("{m:.3}\n")).collect();
-        if let Err(e) = std::fs::write(&self.path, text) {
+        if let Err(e) = crate::data::write(&self.path, text) {
             error!("KSPS_FRAME_LOG: {}: {e}", self.path.display());
         }
     }
@@ -33,7 +33,7 @@ fn record(mut log: ResMut<FrameLog>) {
 }
 
 pub fn install(app: &mut App) {
-    let Some(path) = std::env::var_os("KSPS_FRAME_LOG") else { return };
+    let Some(path) = crate::dev_env::var_os("KSPS_FRAME_LOG") else { return };
     app.insert_resource(FrameLog {
         path: path.into(),
         last: None,

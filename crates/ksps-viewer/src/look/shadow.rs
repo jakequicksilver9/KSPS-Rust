@@ -38,7 +38,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::rider::RiderLight;
-use crate::surf;
+use crate::game_types;
 
 pub struct ShadowLookPlugin;
 
@@ -96,16 +96,16 @@ struct Assets3 {
 fn shadow(
     light: Option<Res<RiderLight>>,
     engine: Option<NonSend<crate::engine_mode::Engine>>,
-    board: Query<(&GlobalTransform, &Visibility), With<surf::Board>>,
+    board: Query<(&GlobalTransform, &Visibility), With<game_types::Board>>,
     parts: Query<(&Mesh3d, &GlobalTransform, Option<&SkinnedMesh>, Option<&ChildOf>), Without<ShadowQuad>>,
-    board_roots: Query<(), With<surf::Board>>,
+    board_roots: Query<(), With<game_types::Board>>,
     joints: Query<&GlobalTransform>,
     bindposes: Res<bevy::asset::Assets<SkinnedMeshInverseBindposes>>,
     mut commands: Commands,
     mut meshes: ResMut<bevy::asset::Assets<Mesh>>,
     mut images: ResMut<bevy::asset::Assets<Image>>,
     mut materials: ResMut<bevy::asset::Assets<StandardMaterial>>,
-    mut vis: Query<&mut Visibility, (With<ShadowQuad>, Without<surf::Board>)>,
+    mut vis: Query<&mut Visibility, (With<ShadowQuad>, Without<game_types::Board>)>,
     mut made: Local<Option<Assets3>>,
 ) {
     if made.is_none() {
@@ -154,7 +154,7 @@ fn shadow(
         return;
     }
     let Some(made) = made.as_ref() else { return };
-    let hide = |vis: &mut Query<&mut Visibility, (With<ShadowQuad>, Without<surf::Board>)>| {
+    let hide = |vis: &mut Query<&mut Visibility, (With<ShadowQuad>, Without<game_types::Board>)>| {
         if let Ok(mut v) = vis.get_mut(made.entity) {
             *v = Visibility::Hidden;
         }

@@ -630,6 +630,7 @@ fn load_wave(
     // The board is spawned here but has no mesh yet: its textures are named
     // per rider, and who rides is not known until the beach's demo is read.
     let mut spawned_board: Option<Entity> = None;
+    let mut surfer_start: Option<(f32, f32)> = None;
     let wanted_beach = format!("{stem}.BEACH");
     let beach_entry = stash
         .entries
@@ -817,13 +818,12 @@ water.foam.len()
         // the crest and partway up the face.
         let rows = (grid.z_samples - 1) as f32;
         let start_x = surface.index_to_x.eval((grid.x_samples - 1) as f32 * 0.55);
-        commands.insert_resource(crate::surf::Surfer::new(start_x, rows));
-        commands.insert_resource(crate::surf::Handling::default());
+        surfer_start = Some((start_x, rows));
         let board_entity = commands
             .spawn((
                 Transform::IDENTITY,
                 Visibility::default(),
-                crate::surf::Board,
+                crate::game_types::Board,
                 crate::Piece("SURFBOARD".to_string()),
             ))
             .id();
@@ -849,6 +849,7 @@ water.foam.len()
     let (active_min, active_max) = grid.active_bounds(row.scale, 0.5);
     Some(crate::wave::WaveInfo {
         board: spawned_board,
+        surfer_start,
         beach: beach_name,
         active_min: Vec3::from(active_min),
         active_max: Vec3::from(active_max),

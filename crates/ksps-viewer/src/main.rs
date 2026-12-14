@@ -19,7 +19,12 @@ mod anim;
 mod beach_switch;
 mod board_anim;
 mod chase_cam;
+#[cfg(test)]
+mod chase_cam_replay;
+mod data;
+pub use data::{data_root, find_beachdata};
 mod demo;
+mod dev_env;
 mod engine_mode;
 mod fall;
 mod level;
@@ -30,6 +35,7 @@ mod pad;
 mod spray;
 mod surf;
 mod frame_log;
+mod game_types;
 mod telemetry;
 mod textures;
 mod underwater;
@@ -1585,16 +1591,9 @@ const CONTROLS: &str = "controls: drag to orbit, scroll to zoom, [space] pause s
                         [b] show all, [w] cycle wave surface, [m] marker path, [F2] break band, \n                        [F3] frame the wave, [k] re-roll the break, [h] hold the clock, \n                        [-]/[=] wave speed, [1] real time, [v] chase/orbit, [F4] play the demo, [r] reset
                         arrows ride: left/right turn, up/down paddle; [shift] carve, [x] grab turn, [z] tail slide\n                        pad: left stick turns, up or [A] for speed, [X] carve, [B] grab turn, [Y] tail slide, right stick looks, [start] resets";
 
-fn data_root() -> PathBuf {
-    if let Some(p) = std::env::var_os("KSPS_DATA") {
-        return PathBuf::from(p);
-    }
-    ksps_formats::engine::testdata::game()
-        .map(|g| g.join("Game/Data"))
-        .unwrap_or_default()
-}
 
 fn main() -> AppExit {
+    dev_env::init();
     let mut args = std::env::args().skip(1);
     let stash_arg = args.next().unwrap_or_else(|| "SURFERS/KELLYSLA.ST2".into());
     let mesh = args.next();
@@ -1659,6 +1658,12 @@ fn main() -> AppExit {
         // The beach switch reads `Request` and the data root; it marks what
         // `load_mesh` spawns so a beach can be taken away again.
         .add_plugins(beach_switch::BeachSwitchPlugin)
+        .add_systems(Startup, |mut hooks: ResMut<beach_switch::ForgetHooks>| {
+            hooks.0.push(|world| {
+                world.remove_resource::<demo::Demo>();
+                world.remove_resource::<surf::Surfer>();
+            });
+        })
         .add_plugins(underwater::UnderwaterPlugin)
         .add_systems(Startup, beach_switch::first_load)
         .add_systems(Update, capture_frames)
@@ -2214,6 +2219,9 @@ fn load_mesh(
                     breaks_right,
                 );
                 commands.insert_resource(handling);
+                if let Some((start_x, rows)) = loaded.wave.as_ref().and_then(|w| w.surfer_start) {
+                    commands.insert_resource(surf::Surfer::new(start_x, rows));
+                }
                 let size = loaded.max - loaded.min;
                 let centre = (loaded.min + loaded.max) * 0.5;
                 info!(
@@ -3512,54 +3520,6 @@ fn beach_breaks_right(root: &Path, stash_path: &str) -> bool {
     }
 }
 
-fn find_beachdata(root: &Path) -> Option<Vec<ksps_formats::beachdata::Beach>> {
-    // Read once per data root: the search reads whole stashes until it finds
-    // the table, and a beach load asks for it a dozen times.
-    type Table = Option<Vec<ksps_formats::beachdata::Beach>>;
-    static FOUND: std::sync::Mutex<Vec<(PathBuf, Table)>> = std::sync::Mutex::new(Vec::new());
-    if let Ok(found) = FOUND.lock()
-        && let Some((_, t)) = found.iter().find(|(r, _)| r == root)
-    {
-        return t.clone();
-    }
-    let t = find_beachdata_uncached(root);
-    if let Ok(mut found) = FOUND.lock() {
-        found.push((root.to_path_buf(), t.clone()));
-    }
-    t
-}
-
-fn find_beachdata_uncached(root: &Path) -> Option<Vec<ksps_formats::beachdata::Beach>> {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("st2")) {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&p) else { continue };
-            let Ok(stash) = st2::Stash::parse(&bytes) else {
-                continue;
-            };
-            for entry in &stash.entries {
-                if entry
-                    .name()
-                    .is_ok_and(|n| n.to_ascii_uppercase().ends_with("BEACHDATA.DAT"))
-                {
-                    return ksps_formats::beachdata::parse(stash.payload(entry).ok()?).ok();
-                }
-            }
-        }
-    }
-    None
-}
 
 /// Find this beach's `WAVEDATA.DAT` record and read its two oscillators.
 ///
