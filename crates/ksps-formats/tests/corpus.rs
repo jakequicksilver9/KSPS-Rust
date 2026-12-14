@@ -1940,7 +1940,7 @@ fn the_break_direction_column_matches_the_real_world() {
     assert!(!beachdata::find(&table, "PIPELINE").expect("Pipeline").breaks_right());
 }
 
-/// The rider's five handling constants are per-beach, and columns 14-19.
+/// The rider's five handling constants are per-beach, and columns 10-12, 14, 15.
 ///
 /// `FUN_004add10` copies them out of the level's 532-byte record, and the
 /// record's layout — `dword k` is `column 7 + k` — was fixed by matching the
@@ -1950,8 +1950,6 @@ fn the_break_direction_column_matches_the_real_world() {
 #[test]
 fn the_handling_columns_travel_with_the_break() {
     use ksps_formats::beachdata::{self, Field, HANDLING_COLUMNS};
-    use ksps_formats::rider;
-
     let Some(root) = data_root() else {
         return skip("the_handling_columns_travel_with_the_break");
     };
@@ -1982,26 +1980,17 @@ fn the_handling_columns_travel_with_the_break() {
         assert!(b.handling().is_some(), "{}", b.id());
     }
 
-    // Column 19 is the turn factor, and it is negative on every beach. The
-    // engine's sign comes from handedness instead, through the flag that
-    // negates the input in `FUN_004aefb0`.
+    // Column 15 is the turn factor (`0x66a274`), whose image default is
+    // `rider::TURN_FACTOR` (0.6); the shipped value varies per beach (Bells 0.55). Column 19 is a camera column, not a handling one,
+    // and says nothing about the turn.
     for b in &table {
         let f = b.turn_factor().expect("turn factor");
-        assert!(f < 0.0, "{}: turn factor {f} is not negative", b.id());
-        // And full lock saturates the clamp: the rate at full input is
-        // `2000 * factor / 60` where the clamp is `21`, per unit of gain.
-        let saturation = rider::TURN_COEFFICIENT * f.abs() * rider::FRAME_STEP;
-        assert!(
-            saturation >= rider::TURN_LIMIT,
-            "{}: full lock reaches only {saturation} of {}",
-            b.id(),
-            rider::TURN_LIMIT
-        );
+        assert_eq!(f, b.float(15).unwrap(), "{}", b.id());
+        assert!(f > 0.0 && f <= 1.0, "{}: turn factor {f}", b.id());
     }
 
     // The same break at a different time of day, or at a different size,
-    // handles identically while much else changes. Thirty-odd numeric columns
-    // differ across each of these pairs; none of the five handling ones do.
+    // keeps its break direction while much else changes; see below for handling.
     const VARIANTS: [(&str, &str); 6] = [
         ("BELLS", "BELLSNIGHT"),
         ("GLAND", "GLAND2"),
@@ -2013,7 +2002,13 @@ fn the_handling_columns_travel_with_the_break() {
     for (a, b) in VARIANTS {
         let ra = beachdata::find(&table, a).unwrap_or_else(|| panic!("no beach {a}"));
         let rb = beachdata::find(&table, b).unwrap_or_else(|| panic!("no beach {b}"));
-        assert_eq!(ra.handling(), rb.handling(), "{a} and {b} handle differently");
+        // Time-of-day variants handle identically; the size variants (GLAND2,
+        // KIRRA2, MUNDAKA2) are tuned separately: GLAND2 differs in columns
+        // 11 and 12. The old claim that none of the five differ rested on the
+        // wrong columns (14-19).
+        if !b.ends_with('2') {
+            assert_eq!(ra.handling(), rb.handling(), "{a} and {b} handle differently");
+        }
         assert_eq!(ra.breaks_right(), rb.breaks_right(), "{a} and {b} break differently");
         // The pair is not simply the same row twice, which is what makes the
         // agreement above worth asserting.

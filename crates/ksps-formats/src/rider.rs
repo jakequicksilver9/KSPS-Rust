@@ -385,10 +385,9 @@ pub const TURN_COEFFICIENT: f32 = 2000.0;
 /// The second factor in the turn rate, `DAT_0066a274`, read at `0x4af5b5`.
 ///
 /// This is a **per-beach** value: `FUN_004add10` overwrites it from the level's
-/// record, and it is column 19 of `BEACHDATA.DAT`. `0.6` is the image's
-/// default; the shipped table holds `-0.64` on every beach but Sebastian
-/// Inlet, which holds `-0.93`. The sign is not a contradiction — the control
-/// input is negated by handedness before it reaches here.
+/// record, and it is column 15 of `BEACHDATA.DAT` (the last entry of
+/// `beachdata::HANDLING_COLUMNS`). `0.6` is the image's default. Column 19,
+/// which holds `-0.64`, is a camera column and is not this.
 pub const TURN_FACTOR: f32 = 0.6;
 
 /// The turn rate's ramp term, `DAT_006682b0`: degrees per second, per second.

@@ -87,32 +87,36 @@ pub const NAME_BUFFERS: [(u32, usize); NAME_FIELDS] = [
 
 /// The rider's five per-beach handling constants: `(column, global)`.
 ///
-/// `FUN_004add10` copies these out of the level's record into the globals the
-/// handling code reads, so they are per-beach rather than fixed:
+/// `FUN_004add10` (`0x4add40..0x4add85`) copies these out of the level's
+/// record into the globals the handling code reads, so they are per-beach
+/// rather than fixed. The binary addresses them absolutely, as
+/// `0x214 * level + 0x6e991c`, `+0x6e9920`, `+0x6e9924`, `+0x6e992c` and
+/// `+0x6e9930`; the record base is `0x6e9910` (`0x4aeff6`), so the record
+/// offsets are `0xc`, `0x10`, `0x14`, `0x1c` and `0x20`:
 ///
 /// ```text
-/// i = *(DAT_0071bff4 + 0x268)                 // the level
-/// 0x6682a4 = *(float *)(0x6e9910 + i * 532 + 0x1c)
-/// 0x6682a8 = *(float *)(0x6e9910 + i * 532 + 0x20)
-/// 0x6682ac = *(float *)(0x6e9910 + i * 532 + 0x24)
-/// 0x66a270 = *(float *)(0x6e9910 + i * 532 + 0x2c)
-/// 0x66a274 = *(float *)(0x6e9910 + i * 532 + 0x30)
+/// 0x6682a4 = *(float *)(0x214 * L + 0x6e991c)   // base + 0x0c: dword 3
+/// 0x6682a8 = *(float *)(0x214 * L + 0x6e9920)   // base + 0x10: dword 4
+/// 0x6682ac = *(float *)(0x214 * L + 0x6e9924)   // base + 0x14: dword 5
+/// 0x66a270 = *(float *)(0x214 * L + 0x6e992c)   // base + 0x1c: dword 7
+/// 0x66a274 = *(float *)(0x214 * L + 0x6e9930)   // base + 0x20: dword 8
 /// ```
 ///
-/// which through [`RECORD_FIRST_COLUMN`] are columns 14, 15, 16, 18 and 19.
-/// The format string declares all five `%f`, as it must.
+/// which through [`RECORD_FIRST_COLUMN`] are columns 10, 11, 12, 14 and 15.
+/// (An earlier version of this table added the `0x6e99xx` offsets to the base
+/// a second time and so named columns 14, 15, 16, 18 and 19. Columns 16 to 19
+/// are the camera's; see [`Beach::camera`].) The format string declares all
+/// five `%f`, as it must.
 ///
-/// Only the last is attributed to an expression: column 19 is the second
-/// factor in the turn rate, `rider::TURN_FACTOR`. It is **negative** in the
-/// shipped table — `-0.64` everywhere but Sebastian Inlet's `-0.93` — which
-/// is consistent rather than odd, because the control input is negated by
-/// handedness before it reaches the turn.
+/// Only the last is attributed to an expression: column 15 is the second
+/// factor in the turn rate, `rider::TURN_FACTOR`, whose image default is `0.6`;
+/// the shipped table varies it per beach (Bells holds `0.55`).
 pub const HANDLING_COLUMNS: [(usize, u32); 5] = [
-    (14, 0x6682a4),
-    (15, 0x6682a8),
-    (16, 0x6682ac),
-    (18, 0x66a270),
-    (19, 0x66a274),
+    (10, 0x6682a4),
+    (11, 0x6682a8),
+    (12, 0x6682ac),
+    (14, 0x66a270),
+    (15, 0x66a274),
 ];
 
 /// Columns 47 and 48: the beach's **light** colours, ground then sky.
@@ -351,7 +355,7 @@ impl Beach {
         Some(out)
     }
 
-    /// The second factor in the rider's turn rate, column 19.
+    /// The second factor in the rider's turn rate, column 15.
     ///
     /// The engine's `DAT_0066a274`, which `rider::TURN_FACTOR` records the
     /// image's default for.
@@ -370,9 +374,9 @@ impl Beach {
     ///   `col17 * 0.667 * 1.1`.
     /// - **18** is 1.5 on every shipped beach and scales the distance again
     ///   in one sub-branch.
-    /// - **19** also appears in the camera's yaw-from-x branch. It is the
-    ///   same column [`Self::turn_factor`] reads for the rider's turn, so one
-    ///   value serves both.
+    /// - **19** also appears in the camera's yaw-from-x branch. It is a
+    ///   camera column only; it is *not* the rider's turn factor (that is
+    ///   column 15, [`Self::turn_factor`]).
     ///
     /// Shipped: Bells 1.0, 1.15, 1.5, -0.64; Antarctica 1.25, 1.8, 1.5,
     /// -0.64; Cortes 1.4, 2.8, 1.5, -0.64; Pipeline 1.1, 1.7, 1.5, -0.64.
@@ -472,6 +476,20 @@ pub fn find<'a>(beaches: &'a [Beach], id: &str) -> Option<&'a Beach> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `0x4add40..0x4add85` reads `0x6e991c/20/24/2c/30` against the record
+    /// base `0x6e9910`: columns 10, 11, 12, 14, 15 (not 14, 15, 16, 18, 19).
+    #[test]
+    fn handling_columns_are_the_five_the_copy_reads() {
+        let record_base = 0x6e9910u32;
+        let reads = [0x6e991cu32, 0x6e9920, 0x6e9924, 0x6e992c, 0x6e9930];
+        for (i, read) in reads.iter().enumerate() {
+            let column = RECORD_FIRST_COLUMN + ((read - record_base) / 4) as usize;
+            assert_eq!(HANDLING_COLUMNS[i].0, column);
+        }
+        let cols: Vec<usize> = HANDLING_COLUMNS.iter().map(|c| c.0).collect();
+        assert_eq!(cols, [10, 11, 12, 14, 15]);
+    }
 
     const ROW: &str = "ANTARCTICA, ANTARCTICA, ANTARCTI, ANTARCTICA, ANTARCTICA, BOTTOM, \
         BOTTOM_WALL, 1, 0, 1, .33, 9.6, .6, 108, .6, .6, 1.25, 1.8, 1.5, -.64, 225, -8, 175, \
