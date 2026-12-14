@@ -940,14 +940,27 @@ mod tests {
         }
     }
 
-    /// Full lock saturates the clamp — but only just, and only on the shipped
-    /// data rather than on the image's default.
+    /// Full lock does not saturate the clamp on any shipped beach.
     ///
     /// The rate at full input is `2000 * factor / 60` per unit of `gain * e0`
     /// and the clamp is `21` of the same, so the two cross at a `factor` of
-    /// `0.63`. The image default of `0.6` reaches 95% of the clamp and never
-    /// reaches it; the `0.64` every shipped beach carries gives `21.33` and
-    /// does. Whoever tuned the table put full lock right on the limit.
+    /// `0.63`. Column 15 of `BEACHDATA.DAT` (the turn factor) is `0.6` on 23
+    /// beach rows and `0.55` on the two Bells rows (`tests/corpus.rs` pins the
+    /// column; the `-0.64` once taken for it is camera column 19). `0.6`
+    /// reaches 95% of the clamp and never reaches it, so only a factor above
+    /// `0.63` would saturate.
+    #[test]
+    fn full_lock_saturates_only_above_the_crossing_factor() {
+        let full = |factor: f32| TURN_COEFFICIENT * factor * FRAME_STEP;
+        assert!(full(TURN_FACTOR) < TURN_LIMIT, "{}", full(TURN_FACTOR));
+        assert!((full(TURN_FACTOR) / TURN_LIMIT - 0.952).abs() < 0.001);
+        // The other shipped value (Bells) is lower still.
+        assert!(full(0.55) < full(TURN_FACTOR));
+        // The crossing point, to three places; a hypothetical factor above it saturates.
+        assert!((full(0.63) - TURN_LIMIT).abs() < 0.01);
+        assert!(full(0.64) > TURN_LIMIT, "{}", full(0.64));
+    }
+
     #[test]
     fn full_lock_saturates_only_on_the_shipped_factor() {
         let full = |factor: f32| TURN_COEFFICIENT * factor * FRAME_STEP;
@@ -966,7 +979,8 @@ mod tests {
             rate: 100.0,
             ..Turn::new()
         };
-        // The shipped factor, which is the one that actually saturates.
+        // A hypothetical factor above the crossing (0.63); no shipped beach has
+        // one, but it exercises the clamp.
         turn.step(TURN_GAIN_FIELD, 0.64, 20.0, 1.0, FRAME_STEP, false, false, 0, 0);
         let limit = TURN_LIMIT * TURN_GAIN_FAST * TURN_GAIN_FIELD;
         assert!(
