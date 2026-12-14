@@ -85,7 +85,7 @@ pub fn section_mesh(
     section: &xbmesh::Section,
 ) -> Option<Mesh> {
     // A beach prepared off the main thread answers from its record
-    // (`beach_switch::prepare`).
+    // (`beach_switch::preparation`).
     if !prepare::active() {
         return section_mesh_built(file, mesh, section);
     }

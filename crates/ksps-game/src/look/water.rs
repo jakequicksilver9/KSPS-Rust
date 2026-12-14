@@ -156,7 +156,7 @@ static BEACH: std::sync::RwLock<Option<WaterPalette>> = std::sync::RwLock::new(N
 
 thread_local! {
     /// The palette of a beach being prepared on this thread
-    /// (`beach_switch::prepare`), kept apart from the one on screen.
+    /// (`beach_switch::preparation`), kept apart from the one on screen.
     static PREPARING: std::cell::Cell<Option<WaterPalette>> = const { std::cell::Cell::new(None) };
 }
 

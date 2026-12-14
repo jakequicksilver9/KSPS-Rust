@@ -79,11 +79,41 @@ mod tests {
             .sum();
         let images = app.world().resource::<Assets<Image>>();
         let image_bytes: usize = images.iter().map(|(_, i)| i.data.as_ref().map_or(0, Vec::len)).sum();
-        // Prepared off the main thread, then replayed as the swap does.
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Prepared in steps (as a worker runs it), the session started on the
+        // main thread, then replayed as the swap does.
+        let gdata: std::sync::Arc<dyn crate::data::GameData> =
+            std::sync::Arc::new(crate::data::DirData::new(&root));
+        let rel = crate::install_path(&root, &stash).unwrap();
         let t = Instant::now();
-        let prep = super::super::prepare::prepare(&root, &stash, &cancel).unwrap();
+        let prep = ksps_game::beach_switch::Preparation::new(gdata.clone(), &rel).run().unwrap();
         let prep_t = t.elapsed();
+        let t = Instant::now();
+        let engine = ksps_game::ride::start_with(
+            &*gdata,
+            &prep.beach,
+            ksps_game::ride::GameSeed { seed: 1, fixed: true },
+            crate::engine_mode::make_session,
+        );
+        let session_main = t.elapsed();
+        assert!(engine.is_ok(), "no session on {}", prep.beach);
+        drop(engine);
+        // The browser's way: 4 ms a frame.
+        let mut stepped = ksps_game::beach_switch::Preparation::new(gdata.clone(), &rel);
+        let mut frames = 0u32;
+        let t = Instant::now();
+        let mut worst = std::time::Duration::ZERO;
+        loop {
+            frames += 1;
+            let f = Instant::now();
+            let step = stepped.step(ksps_game::beach_switch::WEB_BUDGET);
+            worst = worst.max(f.elapsed());
+            match step {
+                ksps_game::beach_switch::Step::Working => {}
+                ksps_game::beach_switch::Step::Done(_) => break,
+                ksps_game::beach_switch::Step::Failed(e) => panic!("{e}"),
+            }
+        }
+        let stepped_t = t.elapsed();
         let held = prep.bytes();
         let (images_n, meshes_n) = (prep.record.images.len(), prep.record.meshes.len());
         let mut app2 = App::new();
@@ -96,17 +126,18 @@ mod tests {
         app2.insert_resource(crate::Request { stash: crate::install_path(&root, &stash).unwrap(), mesh: None, clip: None })
             .insert_resource(crate::data::Data(std::sync::Arc::new(crate::data::DirData::new(&root))))
             .insert_resource(crate::ride_hooks())
-            .insert_resource(super::super::prepare::ProvidedIndex(Some(prep.index)))
+            .insert_resource(ksps_game::assets::ProvidedIndex(Some(prep.index)))
             .init_resource::<crate::View>()
             .init_resource::<crate::Palette>();
         let t = Instant::now();
-        super::super::prepare::with_replay(prep.record, || {
+        ksps_game::prepare::with_replay(prep.record, || {
             app2.world_mut().run_system_once(crate::load_mesh).unwrap();
         });
         let replay = t.elapsed();
         println!(
             "{beach}: prepare {prep_t:?} ({:?}); holds {} MB in {images_n} images, {meshes_n} meshes and the index; \
-             main-thread replay {replay:?}",
+             main-thread session {session_main:?}, main-thread replay {replay:?}; at 4 ms a frame {frames} frames \
+             ({stepped_t:?}, longest step {worst:?})",
             prep.timings,
             held >> 20
         );

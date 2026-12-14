@@ -1,6 +1,7 @@
 //! Game code shared by the native viewer and the browser build.
 pub mod anim;
 pub mod assets;
+pub mod beach_switch;
 pub mod board_anim;
 pub mod camera;
 pub mod chase_cam;

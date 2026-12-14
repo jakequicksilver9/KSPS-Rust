@@ -1052,11 +1052,14 @@ fn main() -> AppExit {
         .add_plugins(pause::PausePlugin)
         // The beach switch reads `Request` and the data root; it marks what
         // `load_mesh` spawns so a beach can be taken away again.
+        .insert_resource(beach_switch::config())
         .add_plugins(beach_switch::BeachSwitchPlugin)
         .add_systems(Startup, |mut hooks: ResMut<beach_switch::ForgetHooks>| {
             hooks.0.push(|world| {
                 world.remove_resource::<demo::Demo>();
                 world.remove_resource::<surf::Surfer>();
+                world.remove_resource::<Tricks>();
+                world.remove_resource::<Sounds>();
             });
         })
         .add_plugins(underwater::UnderwaterPlugin)

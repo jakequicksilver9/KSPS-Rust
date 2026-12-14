@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 
 use super::BeachSwitch;
-use crate::engine_mode::TickRecord;
+use crate::ride::TickRecord;
 
 #[derive(Resource)]
 pub struct DriftSwitch {
@@ -69,7 +69,7 @@ pub fn run(
                 Some(row) => {
                     info!("drift switch: choosing {id} at engine tick {}", rec.tick);
                     sw.menu.cursor = row;
-                    sw.chosen = Some(row);
+                    sw.choose(row);
                     d.stage = Stage::Switching;
                 }
                 None => {

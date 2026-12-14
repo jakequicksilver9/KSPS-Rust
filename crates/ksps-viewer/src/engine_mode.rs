@@ -24,7 +24,7 @@ use crate::{View, demo, wave};
 pub use ksps_game::engine_res::{Engine, EngineMode, engine_model, surface_height, water_height};
 pub use ksps_game::ride::{
     ClipView, GameSeed, Live, Script, TICK_HZ, TickRecord, board_node, board_node_rows, board_rotation_pub,
-    body_rows_pub, configure_fixed_step, parse_script, replace_engine, rider_cam_inputs, tick, wave_mesh,
+    body_rows_pub, configure_fixed_step, parse_script, rider_cam_inputs, tick, wave_mesh,
 };
 use ksps_game::ride::{clip_id, state_name, u32_at};
 
@@ -78,6 +78,22 @@ pub fn game_seed() -> GameSeed {
                 .map_or(0x2545_f491, |d| d.as_nanos() as u32),
             fixed: false,
         },
+    }
+}
+
+/// The viewer's session over an install: a seed asked for gives the fixed,
+/// reproducible reseed chain; none gives the clock at the start and again at
+/// every respawn, as the game reseeds from the performance counter there
+/// (0x4da124), which only the data-root start offers.
+pub fn make_session(
+    inst: &dyn ksps_formats::install::Install,
+    beach: &str,
+    seed: GameSeed,
+) -> ksps_formats::Result<ksps_formats::engine::session::Session> {
+    if seed.fixed {
+        ksps_game::ride::fixed_session(inst, beach, seed)
+    } else {
+        ksps_formats::engine::session::Session::new(&crate::data_root(), beach)
     }
 }
 

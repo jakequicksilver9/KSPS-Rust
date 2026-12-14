@@ -35,6 +35,24 @@ impl Record {
             .sum();
         img + mesh
     }
+
+    /// Take in what `other` holds; a key already held keeps its value.
+    pub fn merge(&mut self, other: Record) {
+        for (k, v) in other.images {
+            self.images.entry(k).or_insert(v);
+        }
+        for (k, v) in other.meshes {
+            self.meshes.entry(k).or_insert(v);
+        }
+        for (k, v) in other.values {
+            self.values.entry(k).or_insert(v);
+        }
+    }
+
+    /// Hold `value` as the answer to [`memo`] / [`memo_take`] for `key`.
+    pub fn put<T: Send + 'static>(&mut self, key: &str, value: T) {
+        self.values.insert(key.to_string(), Box::new(value));
+    }
 }
 
 enum Mode {
