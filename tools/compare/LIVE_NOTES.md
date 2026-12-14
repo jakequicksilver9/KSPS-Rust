@@ -621,3 +621,6 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - Git Bash: `wsl.exe -- bash /mnt/c/...` gets the path rewritten to C:/Program Files/Git/mnt/...;
   use `wsl.exe -- bash -c 'bash /mnt/c/...'`. Do not rewrite a shell script while bash runs it
   (bash reads it by offset: the rest of the script ran garbled).
+- Batch 3: `--unpin` + `rtb.py` went clean 5/5. J can also be dropped on board select
+  (row 10, after load: `drive_real` says "no rider after loading"): repeated J, `--unpin`
+  then J, and xtest J all failed while G worked; G back to the map, then J, J loaded it.
