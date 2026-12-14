@@ -624,3 +624,23 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - Batch 3: `--unpin` + `rtb.py` went clean 5/5. J can also be dropped on board select
   (row 10, after load: `drive_real` says "no rider after loading"): repeated J, `--unpin`
   then J, and xtest J all failed while G worked; G back to the map, then J, J loaded it.
+
+## Plan 11 B4 pier and B3 long rides (2026-12-13, lease owner live-b3b)
+
+- `lease.py acquire` has `--minutes`, not `--expect-minutes`.
+- Row 9 pier: 11 entries named `sebastian_pier*` (`obj+0x7c`), fixed at x -28.13 (z -5..-230), never drift;
+  obj+0x70 = 0x20010103, bit 9 = 0, and both pier gates (`0x4abdfa`, `0x4ac1f5`) call vtbl+0xa8 = 0x41b020
+  (bit 9). Box/radius readable live: collide `[obj+0x13c]`, records `[c+0x10]`, count `([c+0x24]-[c+0x20])/0x24`,
+  radius `c+0x84`. Index: `captures/compare/b4-pier-live.md`.
+- `live/pier.py`: per-frame CSV of lists A/B, the model / 0xd28 / BOARD node translations and the tail chain;
+  `--dive-at X`, `--paddle-tilt T` (prone, never stands), `--bit9` (live write of bit 9 on the pier pieces,
+  restored in `finally`). With bit 9 set the rider wiped at x -24.2 on the shoulder (piece 10 was-hit).
+- Sebastian geometry: standing on the shoulder the rider creeps to x -31 at z ~8.5 (2400+ frames); prone he is
+  carried +x from the x 7.2 respawn whatever he paddles. FeedbackSteer with x_min -60 sometimes heads +x
+  anyway (a1).
+- `coverage_real.py --feedback` now takes `--fb-x-min/--fb-x-max/--fb-z-target` (defaults = Sebastian's -1/20/5.8).
+  Lefts (break flag 0: rows 3, 7, 23) spawn near x 60-70 and with the default window ride -x past -1 and wipe;
+  `--fb-x-min 20 --fb-x-max 70` held row 7 for 91 s, but in break stages 1-3 the rider ran to x ~5 and wiped.
+- Stage 0 can last ~95 s (row 7 wave 1: sk 0.947 at record 5400 of a 200 MB file): a ride through stage 5 can need
+  ~7200 records; use `--max-mb 290` (still under 300 MB). Break schedule live: `0x90d850 + 0x10c*b`, count
+  `[0x90e6fc]`, keyframes (mode u32, time f32) from +0xc, 32 bytes each.

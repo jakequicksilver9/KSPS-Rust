@@ -1093,6 +1093,12 @@ def main():
                     help="--query: no keys in state 4, then paddle exactly this many frames, then F")
     ap.add_argument("--want-slot", action="store_true",
                     help="--query: also record until one whole life on wave row 1 or 2 ends")
+    ap.add_argument("--fb-x-min", type=float, default=-1.0,
+                    help="--feedback: FeedbackSteer x_min (default Sebastian's -1)")
+    ap.add_argument("--fb-x-max", type=float, default=20.0,
+                    help="--feedback: FeedbackSteer x_max (default 20)")
+    ap.add_argument("--fb-z-target", type=float, default=5.8,
+                    help="--feedback: FeedbackSteer z_target (default 5.8)")
     ap.add_argument("--wait-random", action="store_true",
                     help="--query --feedback: random arrows until the first respawn, then feedback")
     ap.add_argument("--takeoff", action="store_true",
@@ -1149,7 +1155,8 @@ def main():
                     rig, rec, rng, print, a.min_lives, a.min_riding, max_records=cap,
                     paddle=not a.no_paddle, paddle_frames=a.paddle_frames,
                     want_slot=a.want_slot, wait_random=a.wait_random,
-                    steer_with=FeedbackSteer() if a.feedback else None)
+                    steer_with=FeedbackSteer(z_target=a.fb_z_target, x_min=a.fb_x_min,
+                                             x_max=a.fb_x_max) if a.feedback else None)
             finally:
                 rec.close()
             print("%d records, %d lives, %d riding -> %s" % (n, lives, riding, a.out))
