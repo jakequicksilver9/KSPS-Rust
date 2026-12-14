@@ -761,7 +761,7 @@ pub(super) fn slerp_raw(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
     if th.abs() < SLERP_MIN_ANGLE {
         return a;
     }
-    let sin = |v: f32| f64::from(v).sin() as f32;
+    let sin = crate::math::sinf;
     let inv = 1.0 / sin(th);
     let k0 = sin((1.0 - u) * th) * inv;
     let k1 = sin(th * u) * inv;
