@@ -35,7 +35,8 @@ use crate::textures::TextureIndex;
 /// A value moved to another thread once. The session is not `Send` only
 /// because its timeline's roll source may hold a non-`Send` closure
 /// (`timeline::Rolls::Fed`, used by the checkers); a session the viewer
-/// starts (`Session::new` / `with_seed`) rolls with `Rolls::Lcg` and holds no
+/// starts (`engine_mode::load`: `Session::new` unseeded, `Session::from_install`
+/// with `KSPS_SEED`) rolls with `Rolls::Lcg` and holds no
 /// thread-bound state (its level list is lent to a thread only for the length
 /// of a step, `objects::Play::install`).
 pub struct SendCell<T>(T);

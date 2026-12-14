@@ -71,10 +71,35 @@ pub fn clip_names(inst: &dyn Install) -> (BTreeMap<u16, String>, BTreeMap<u16, S
     (BTreeMap::new(), BTreeMap::new())
 }
 
-/// Start a session on `beach` (the `.BEACH` id). `Err` says why it could
-/// not: a table the session needs is missing.
+/// How a session is built from an install, a beach id and a seed. The
+/// game's default is [`fixed_session`]; a platform passes its own to
+/// [`start_with`] where it can reseed from a clock at every respawn, as the
+/// game does (the viewer: `Session::new` when no seed was asked for).
+pub type MakeSession = fn(&dyn Install, &str, GameSeed) -> ksps_formats::Result<Session>;
+
+/// The session on a fixed reseed chain from `seed.seed`
+/// (`Session::from_install`): reproducible, so right for a seed that was
+/// asked for. Unseeded play wants a fresh clock seed at every respawn
+/// instead (the game reads the clock there); `ksps_formats` has no such
+/// start over an [`Install`] yet, so an unseeded web build needs one added.
+pub fn fixed_session(inst: &dyn Install, beach: &str, seed: GameSeed) -> ksps_formats::Result<Session> {
+    Session::from_install(inst, beach, seed.seed)
+}
+
+/// Start a session on `beach` (the `.BEACH` id) with [`fixed_session`].
+/// `Err` says why it could not: a table the session needs is missing.
 pub fn start(inst: &dyn Install, beach: &str, seed: GameSeed) -> Result<Engine, String> {
-    let mut session = Session::from_install(inst, beach, seed.seed).map_err(|e| e.to_string())?;
+    start_with(inst, beach, seed, fixed_session)
+}
+
+/// [`start`] with the session built by `make`.
+pub fn start_with(
+    inst: &dyn Install,
+    beach: &str,
+    seed: GameSeed,
+    make: impl FnOnce(&dyn Install, &str, GameSeed) -> ksps_formats::Result<Session>,
+) -> Result<Engine, String> {
+    let mut session = make(inst, beach, seed).map_err(|e| e.to_string())?;
     // No balance meter on screen yet, so the tube balance does not crash
     // the rider in play (owner's call, 2026-12-11); other falls stay.
     session.set_balance_falls(false);

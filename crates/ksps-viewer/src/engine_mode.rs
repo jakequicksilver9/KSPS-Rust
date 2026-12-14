@@ -67,7 +67,8 @@ fn parse_seed(s: &str) -> Option<u32> {
     }
 }
 
-/// The session's seed: `KSPS_SEED` (fixed, reported), else the clock.
+/// The session's seed: `KSPS_SEED` (fixed, reported), else the clock (the
+/// unseeded session takes its own clock seeds, `Session::new`).
 pub fn game_seed() -> GameSeed {
     match crate::dev_env::var("KSPS_SEED").ok().and_then(|s| parse_seed(&s)) {
         Some(seed) => GameSeed { seed, fixed: true },
@@ -94,7 +95,17 @@ fn beach_id(root: &Path, stash: &Path) -> (String, bool) {
 /// error), or a beach's table the session needs is missing (said on stderr).
 pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
     let (beach, is_beach) = beach_id(root, stash);
-    let mut engine = match ksps_game::ride::start(&DirInstall::new(root), &beach, game_seed()) {
+    // A seed asked for: the fixed, reproducible reseed chain. None: the
+    // clock at the start and again at every respawn, as the game reseeds
+    // from the performance counter there (0x4da124).
+    let make = |inst: &dyn ksps_formats::install::Install, beach: &str, seed: GameSeed| {
+        if seed.fixed {
+            ksps_game::ride::fixed_session(inst, beach, seed)
+        } else {
+            ksps_formats::engine::session::Session::new(root, beach)
+        }
+    };
+    let mut engine = match ksps_game::ride::start_with(&DirInstall::new(root), &beach, game_seed(), make) {
         Ok(e) => e,
         Err(e) => {
             if is_beach {
