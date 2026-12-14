@@ -58,8 +58,9 @@ fn reduce(x: f32) -> (i64, f64) {
         (f as i64, (x - f * PIO2_1) - f * PIO2_1T)
     } else {
         // Far outside anything the engine passes (angles are radians of a
-        // lean or a turn); `%` is exact, so the result is still the same on
-        // every target.
+        // lean or a turn). `%` (fmod) is exact for the f64 TAU, so the result
+        // is the same on every target; TAU is not 2*pi, so past 1e6 radians
+        // the reduced angle is off by about |x| * 2.4e-16, and that is all.
         let r = x % core::f64::consts::TAU;
         let f = (r * INV_PIO2 + TOINT) - TOINT;
         (f as i64, (r - f * PIO2_1) - f * PIO2_1T)
@@ -69,6 +70,10 @@ fn reduce(x: f32) -> (i64, f64) {
 pub fn sinf(x: f32) -> f32 {
     if !x.is_finite() {
         return f32::NAN;
+    }
+    if x == 0.0 {
+        // sin(-0.0) is -0.0; the series below would give +0.0.
+        return x;
     }
     let (n, y) = reduce(x);
     (match n & 3 {
@@ -119,6 +124,13 @@ mod tests {
     fn exact_points() {
         assert_eq!(sinf(0.0), 0.0);
         assert_eq!(cosf(0.0), 1.0);
+        assert_eq!(cosf(-0.0), 1.0);
         assert!(sinf(f32::NAN).is_nan() && cosf(f32::INFINITY).is_nan());
+    }
+
+    #[test]
+    fn sin_keeps_the_sign_of_zero() {
+        assert_eq!(sinf(-0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(sinf(0.0).to_bits(), 0);
     }
 }
