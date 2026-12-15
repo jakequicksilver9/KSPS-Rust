@@ -6,7 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { version = "0.20.0", features = ["dds"] }
+bevy = { version = "0.20.0", default-features = false, features = [
+  "std", "default_app", "bevy_window", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_ui", "bevy_text",
+  "bevy_picking", "ui_picking", "keyboard", "gamepad", "dds",
+] }
 ksps-formats = { path = "../ksps-formats" }
 
 # The browser's random source for a fresh seed at each respawn
