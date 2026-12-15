@@ -6,12 +6,14 @@ use crate::input::PlayerInput;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 
-/// The hint shown on the first ride frame.
-pub const HINT: &str = "Esc / Start: pause \u{b7} switch beaches from the pause menu \u{b7} H: controls";
+/// The hint shown on the first ride frame. The guide's text is ASCII: the
+/// font it is drawn in (Bevy's default) has no glyph for a middle dot or a
+/// dash, which drew as empty boxes.
+pub const HINT: &str = "Esc / Start: pause  |  switch beaches from the pause menu  |  H: controls";
 /// How long the hint stays, in seconds, unless the player pauses first.
 pub const HINT_SECS: f32 = 6.0;
 /// The collapsed panel.
-pub const COLLAPSED: &str = "H \u{2014} controls";
+pub const COLLAPSED: &str = "H - controls";
 
 /// One line per binding: the label, the keys, and the pad's control once a
 /// pad has been seen.
@@ -244,6 +246,16 @@ mod tests {
         app.world_mut().resource_mut::<Time<Virtual>>().unpause();
         app.update();
         assert_eq!(*app.world().get::<Visibility>(panel).unwrap(), Visibility::Visible);
+    }
+
+    /// Every string the guide draws is ASCII, which the default font has.
+    #[test]
+    fn guide_text_is_ascii() {
+        assert!(HINT.is_ascii(), "{HINT}");
+        assert!(COLLAPSED.is_ascii(), "{COLLAPSED}");
+        for line in guide_lines(true).iter().chain(guide_lines(false).iter()) {
+            assert!(line.is_ascii(), "{line}");
+        }
     }
 
     #[test]
