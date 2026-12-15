@@ -224,14 +224,15 @@ fn exact_light(
             }
             continue;
         };
-        // Joint matrices: world from bind pose.
-        let skin_mats: Vec<Mat4> = match skin {
+        // Joint matrices: world from bind pose, their 3 x 3 part (what turns
+        // a normal), taken once per joint rather than per vertex and weight.
+        let skin_mats: Vec<Mat3> = match skin {
             Some(sk) => {
                 let Some(ibp) = bindposes.get(&sk.inverse_bindposes) else { continue };
                 sk.joints
                     .iter()
                     .zip(ibp.iter())
-                    .map(|(e, ib)| joints.get(*e).map_or(Mat4::IDENTITY, |g| g.to_matrix() * *ib))
+                    .map(|(e, ib)| Mat3::from_mat4(joints.get(*e).map_or(Mat4::IDENTITY, |g| g.to_matrix() * *ib)))
                     .collect()
             }
             None => Vec::new(),
@@ -247,7 +248,7 @@ fn exact_light(
                         if w[k] > 0.0
                             && let Some(m) = skin_mats.get(usize::from(j[k]))
                         {
-                            acc += Mat3::from_mat4(*m) * n * w[k];
+                            acc += *m * n * w[k];
                         }
                     }
                     acc
