@@ -671,3 +671,23 @@ Extra regions per record: `hook` (trickhook.py, zeros without `--hook`) and `p10
 - The recorder prints its stage lines only at the end (stdout buffered to the .out file); watch the .snap size instead.
 - The host slept during the run (hours of wall time with the recorder in D state, WSL clock behind): the lease
   expired while the recorder still ran; `renew` still worked. Renew before each row.
+
+## LOOK L1-L4 (2026-12-15, lease owner look-live)
+
+- Outputs: `captures/compare/look-live/` (answers.md, l1..l4 CSVs, PNGs). Its scripts are in `scripts/`
+  there and are uncommitted: look.py (per-frame CSV, Down-hold duck dives, flare node, northernlights),
+  flareshot.py, ents.py, l3.py, info.py.
+- Duck dive 0x47 at row 6: hold Down from a grounded 0x4a. It entered on the next record 5 times out of
+  5 and stays as long as Down is held. FeedbackSteer with the window set from the first standing x
+  (x-12..x+22) held Mavericks.
+- Entity names are not a string at +0x7c. They come from the id at entity+0x78, looked up in the map
+  at `*(*0x6a6e08+0x18)` (node +0x10 key, +0xc char*; FUN_0041aa40). See ents.py. The rider entity is
+  HERO0 = `*(*0x6ee5d0 + 0x138 + 4*slot)`.
+- The lens flare almost never lies inside c > 0.75 in play (row 6 max 0.66; Teahupoo only while
+  occluded). To show it, write the node position (local +0x3c and world `*(+0x4c)+0x30`) onto the
+  camera axis and force +0x1f8/+0x1fc = 1, +0x2e4 = 0 every frame, then diff on/off blocks.
+  4-frame blocks: the X grab lags one block. 8-frame blocks: no lag.
+- Do not pipe a stepping script into `head`: SIGPIPE ends it after the first lines. Its `finally` still
+  restored the writes and detached.
+- RETURN TO BOAT (`coverage_real.py --unpin` then `rtb.py`), then `--to-freesurf --beach NAME`, went
+  clean 4/4: rows 5 -> 6 -> 10 -> 9 -> 0.
