@@ -316,27 +316,30 @@ fn shadow(
     // A black texture whose alpha is the share taken off the water: blending
     // black at `a` is `dst * (1 - a)`, the multiply, and unlike a white
     // multiplier it is not touched by the tone mapper.
-    let mut data = vec![0u8; SIZE * SIZE * 4];
+    // The 3 x 3 sum of the mask (texels off the map count as empty, and the
+    // mean is always over nine): a row pass, then a column pass, in whole
+    // numbers, so each sum is exactly the nine-texel one.
+    let mut rows = vec![0u8; SIZE * SIZE];
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let mut s = 0.0;
-            let mut k = 0.0;
-            for dy in -1i32..=1 {
-                for dx in -1i32..=1 {
-                    let (xx, yy) = (x as i32 + dx, y as i32 + dy);
-                    if (0..SIZE as i32).contains(&xx) && (0..SIZE as i32).contains(&yy) {
-                        s += mask[yy as usize * SIZE + xx as usize];
-                    }
-                    k += 1.0;
-                }
-            }
-            let m = s / k;
-            let a = (m * (1.0 - factor) * 255.0).round().clamp(0.0, 255.0) as u8;
-            data[(y * SIZE + x) * 4 + 3] = a;
+            rows[y * SIZE + x] = (x.saturating_sub(1)..=(x + 1).min(SIZE - 1))
+                .map(|xx| mask[y * SIZE + xx] as u8)
+                .sum();
         }
     }
     if let Some(mut img) = images.get_mut(&made.image) {
-        img.data = Some(data);
+        // Written in place: only the alpha changes, the colour stays black.
+        let data = img.data.get_or_insert_with(|| vec![0u8; SIZE * SIZE * 4]);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let s: u8 = (y.saturating_sub(1)..=(y + 1).min(SIZE - 1))
+                    .map(|yy| rows[yy * SIZE + x])
+                    .sum();
+                let m = f32::from(s) / 9.0;
+                let a = (m * (1.0 - factor) * 255.0).round().clamp(0.0, 255.0) as u8;
+                data[(y * SIZE + x) * 4 + 3] = a;
+            }
+        }
     }
     // The quad, in world space, a little off the water.
     let corner = |u: f32, v: f32| {
