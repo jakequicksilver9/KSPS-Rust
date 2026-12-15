@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 
 pub mod gamemesh;
+pub mod mesh_anchor;
 pub mod rider;
 pub mod ripple;
 pub mod ripple_fade;
@@ -24,6 +25,7 @@ impl Plugin for LookPlugin {
             shadow::ShadowLookPlugin,
             spray::SprayLookPlugin,
             sky::SkyLookPlugin,
+            mesh_anchor::MeshAnchorPlugin,
         ));
     }
 }
