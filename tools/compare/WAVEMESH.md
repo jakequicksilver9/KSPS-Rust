@@ -431,9 +431,9 @@ cube map the folded rows read as one flat face).
   (`FUN_005c07b0`): *inferred* to place the lip spray and tube-spit effects
   along the lip; not traced to the particle code.
 - `FUN_005b7f80` (bit 4 mesh) and `FUN_005b8d20` (bit 11): not traced.
-- The Dark/Underwater/High/Core/Trans values (`0x684668..0x68468c`,
-  BEACHDATA via `FUN_005c2d20`) and the five material slots at `0x948180`:
-  read but not traced.
+- The five material slots at `0x948180`: read but not traced. (Resolved: the
+  Dark/Underwater/High/Core/Trans values, `0x684668..0x68468c`, BEACHDATA columns 20-31
+  via `FUN_005c2d20`, are never read by the PC renderer; LOOK_COLUMNS.md 2.)
 - `0x948dbc` is compared with a column index in `FUN_005bbf80` (mode 2) and
   with `line` (an x) in `FUN_005c0030`; one of the two readings is off. Mode 2
   is unused by the shipped beaches.

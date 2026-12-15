@@ -7,7 +7,7 @@ dword at `0x6e9910 + 4 (N - 7) + 0x214 * row` (beachdata.rs `RECORD_FIRST_COLUMN
 The level word is `[*0x71bff4 + 0x268]` (LEVEL_BRANCHES.md).
 
 Every fact marked **[C]** below is a read of the binary; `checks/look/check_look.py`
-re-reads the load-bearing ones (20 facts, section 9). *Inference* is marked as such.
+re-reads the load-bearing ones (22 facts, section 9). *Inference* is marked as such.
 
 ## 0. The answer
 
@@ -188,7 +188,9 @@ the port must use it as read. No guard on `t < 0` or `D.z = 0`.
 position `P = *(this+0x4c) + 0x30`:
 
 ```
-V = P - Cam.pos;   d = dot(F, V) / |F|;   c = d / |V|          (c: cosine off the view axis)
+V = P - Cam.pos;   d = dot(F, V);   c = d / (|F| |V|)        (c: cosine off the view axis)
+(d is the raw dot product, 0x53dad9 stores it before the divisions; only c divides by |F|.
+ They agree when F is a unit vector, *inference* for the render camera's forward.)
 skip if d <= 0.2  or  d >= farrange + 1
 b   = c > 0.5 ? (pow(11, 2c - 1) - 1) * 0.2 : 0              (size gain; 2.0 on axis)
 f   = max(0, 1 - 4 (1 - c))                                   (colour gain; 0 below c = 0.75)
@@ -235,11 +237,14 @@ if v == 1:  hide sections whose material id is 0x63, 0x5f, 0x5e
   whose material `+0xcc` equals `id`). The draw (`FUN_00420ef0`) passes `R+0x8c` with flag
   `0x200`, and `FUN_005fd490` skips section `i` when bit `i` is set. Two quirks, as read: an
   index of 0 is treated as not found (never hidden), and not found (-1) sets bit 31.
-- "frame" is `R+0x90`. The draw passes it with flag `0x80`; `FUN_005fa2e0` puts it in
-  `0xb7cf8c`, and a type-5 texture (an `.IFL` list) binds frame `0xb7cf8c mod count`
-  (`0x5fbf97`, `0x5ff818`). Without flag `0x80` the frame is the global IFL clock
-  (`[*0x69c5ec + 0x180]`). The shipped rider `.IFL`s list a `_T_` then a `_W_` texture
-  (`textures.rs:15-18`), so 1 is the wetsuit set.
+- "frame" is `R+0x90`. The entity constructor sets it to **-1** (`0x41c3f4`). The draw
+  (`FUN_00420ef0`) passes it with flag `0x80` **only when it is >= 0** (`test; jl` at
+  `0x421057..0x421059`); `FUN_005fa2e0` then puts it in `0xb7cf8c`, and a type-5 texture
+  (an `.IFL` list) binds frame `0xb7cf8c mod count` (`0x5fbf97`, `0x5ff818`). Without flag
+  `0x80` the frame is the global IFL clock (`[*0x69c5ec + 0x180]`). So when the surfer-field
+  or alternate-model condition fails, `R+0x90` stays -1 and the rider's `.IFL` textures
+  **run on the global clock** (cycling through their frames), not frame 0. The shipped rider
+  `.IFL`s list a `_T_` then a `_W_` texture (`textures.rs:15-18`), so 1 is the wetsuit set.
 - The surfer field is the dword at `0x66a5a8 + 0x28c s` (filled at load; the surfer table,
   LIVE_NOTES.md); `[session + 0x29c + slot]` is the alternate-model flag that
   `FUN_005152e0` sets in a career mode. `FUN_005228f0` (`0x523bf5`, the other riders) does
@@ -247,14 +252,16 @@ if v == 1:  hide sections whose material id is 0x63, 0x5f, 0x5e
 - `0x50e763` (`FUN_0050e2b0`, case `0xe` of its setup switch) uses column 42 to pick the alternate model
   name for the background riders (`FUN_005152e0(1, col42 != 0)`); not in free surf.
 
-Rows where column 42 is 1 get the second outfit; the others the first.
+Rows where column 42 is 1 get the second outfit; the others the first, provided the
+condition holds (else the global clock, above).
 
 **Port today.** `textures.rs:173` resolves every `.IFL` to its first frame, so every row
 shows frame 0; all rider sections are drawn; `look/shadow.rs` correctly has no column-42
-case. Port: per row, pick IFL frame `v` for the rider's type-5 textures and drop the
+case. Port: per row, pick IFL frame `v` for the rider's type-5 textures when the condition
+holds, else run them on the global IFL clock (`wave.rs:781`, rate 15), and drop the
 sections whose material id is in the row's hide list (the ids are the model file's
 per-section material ids, `+0xcc` of the engine material). LIVE_REQUEST L3 for `R+0x8c`,
-`R+0x90` and the override.
+`R+0x90` (including its value at spawn when the condition fails) and the override.
 
 ## 5. T34a: the wake's blend on row 22 (`FUN_005ae1f0`, `0x5ae2ba..0x5ae2c9`)
 
@@ -319,7 +326,7 @@ game step; keep the state across rides of row 0.
 | `crates/ksps-game/src/chase_cam.rs:192-194, 343, 411, 445` | duck dive runs the tube eye, z cap and look offset | unchanged; they follow `duck_dive` |
 | `crates/ksps-game/src/look/` (wave, water) | no columns 20-34 | unchanged (the PC does not use them) |
 | `crates/ksps-game/src/look/sky.rs` | no lens flare | section 3 (`LENSFLARE.ENT`, node at 36-38, 0.2 s LOS on markers `0x2c..0x2e`, fade `speed`, additive sprites) |
-| `crates/ksps-game/src/textures.rs:173` | `.IFL` -> first frame | the rider's `.IFL`: frame = column 42 (with the override and surfer field) |
+| `crates/ksps-game/src/textures.rs:173` | `.IFL` -> first frame | the rider's `.IFL`: frame = column 42 (or the override) when the surfer field is non-zero and the alternate-model flag is clear; otherwise the global IFL clock (`R+0x90` = -1, `0x41c3f4`, gate `0x421059`) |
 | rider mesh build | every section drawn | hide material ids `{0x5c, 0x5d}` (col 42 = 0) or `{0x63, 0x5f, 0x5e}` (col 42 = 1) |
 | `crates/ksps-game/src/look/spray.rs:215` | wake `AlphaMode::Add` everywhere | `AlphaMode::Blend` on row 22 |
 | `crates/ksps-game/src/level.rs` (row 0 sky) | `northernlights` static | the 62 s cycle of section 6 |
@@ -336,7 +343,8 @@ game step; keep the state across rides of row 0.
   swap of section 3.5. Output: one line of values per frame for 2 s, plus the PNG.
 - **L3 (T33).** One row with column 42 = 0 and one with 1, after spawn: the rider entity's
   `+0x8c` and `+0x90`, `[*0x71bea8 + 0x190]`, and the dword `0x66a5a8 + 0x28c s` for the
-  chosen surfer `s`. Output: one line per row.
+  chosen surfer `s`; also `R+0x90` at spawn on a surfer whose field is 0 (expect -1, the
+  global-clock case). Output: one line per row.
 - **L4 (T34b).** Row 0, 70 s from the first frame: per frame `0x683fd8`, `0x950ec4`, the
   `northernlights` entity's `+0x1cc` and its active bit (`+0x70` bit 9). Output: CSV.
 
@@ -349,7 +357,7 @@ All are static reads; no figure comes from a recording, so none is ORACLE-FED.
 | figure | inputs from N | inputs from N+1 | reproduced by |
 | --- | --- | --- | --- |
 | row 6 skips the duck-dive branch (`cmp edi, 6` at `0x4e1902`, threshold 0.75) | binary | none | check_look.py, fact T30 |
-| columns 20-34: every reference is the copy, the menu, the lightning flash (27, 29) or the sun normaliser (32-34); the normalised sun is never read | binary | none | check_look.py, facts T31 (5) |
+| columns 20-34: every reference is the copy, the menu, the lightning flash (27, 29) or the sun normaliser (32-34); the normalised sun is never read | binary | none | check_look.py, facts T31 (7: references, loads, base+offset sites, data pointers) |
 | flare: columns 36-38 read only at creation and in the occlusion test; markers `0x2c..0x2e`; constants 0.5, 0.2, 0.201, 4, 255, 11; losfreq 0.2; blend 3; zone 9 | binary | none | check_look.py, facts T32 (6) |
 | 20 shipped `LENSFLARE.ENT`; none sets `losfreq`; at most 6 flares; 7 components > 0.5 | install stashes | none | check_look.py --data |
 | column 42 hide lists `{0x5c, 0x5d}` / `{0x63, 0x5f, 0x5e}`, override at `+0x190`, frame via flag `0x80` | binary | none | check_look.py, facts T33 (3) |

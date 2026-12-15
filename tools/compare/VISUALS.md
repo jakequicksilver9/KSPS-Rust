@@ -108,8 +108,10 @@ The callback recomputes every particle from the seed alone. For particle `k`
 | 3 | SRCALPHA / ONE (additive) |
 | 4, 7 | reverse subtract |
 
-**[I]** Material field +0x38 holds this blend-mode number. Every sky and cloud mesh
-gives a value that fits (see section 2).
+**[C]** Material field +0x38 holds this blend-mode number: `FUN_005fefb0` copies the
+material into the draw section and the section's draw `FUN_005fa9a0` passes `+0x38` to
+`FUN_005f8860` (LOOK_COLUMNS.md 5). Every sky and cloud mesh gives a value that fits
+(see section 2). Modes 2 and 3 also set ALPHATESTENABLE 0 and ZWRITEENABLE 0.
 
 ### 1.4 Which emitter fires when
 
@@ -312,8 +314,8 @@ by `FUN_005ac880(30.0, 1.0)`.
 - **[C]** Alpha is `255·min(1 − age/life, 1 − i/n)`.
 - **[C]** The texture v coordinate is `(index % 20)/20` and steps down by 1/20 per
   record.
-- **[C]** The material field +0x38 is 3, or 2 at level 0x16. **[I]** This is the
-  blend mode.
+- **[C]** The material field +0x38 is 3, or 2 at level 0x16. **[C]** This is the
+  blend mode (1.3): additive, or SRCALPHA / INVSRCALPHA on row 22 (LOOK_COLUMNS.md 5).
 - **[C]** `FUN_005ad260`: records over region codes 7, 2, 8 and 13 age 1.75 times as
   fast.
 
@@ -401,7 +403,9 @@ from use:
 ### 4.4 Sun position
 
 - **[C]** BEACHDATA columns 36..38 hold the lens-flare sun position (a world point
-  thousands of units away). They are zero on beaches without a flare.
+  thousands of units away): the flare node's translation (`0x50f216..0x50f223`) and the
+  point its line-of-sight test aims at (`0x53d298`; LOOK_COLUMNS.md 3). They are zero on
+  beaches without a flare.
 - **[I]** On beaches that have a flare, the column 36..38 direction roughly opposes
   the SCN FDIRECT01 light direction (its third matrix column). Compare with
   `beachcols.py 36-38` and `skytable.py`.

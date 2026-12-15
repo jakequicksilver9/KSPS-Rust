@@ -91,11 +91,11 @@ takes them. The row-13 test lives in mode 8 (states `0x5a..0x5d`), which only
 | `0x4b525c` | `FUN_004b50e0` | `== 6` | 6 | uses range list 0 instead of 2, and the flag's start value (TAKEOFF.md 5.4) | **ported**: `engine/takeoff.rs:1264` (this base), `:1273` on lane/web-b |
 | `0x4cdc33` | `FUN_004cdc10` | `== 6` | 6 | doubles the take-off ratio's `v` (`FMUL [0x669f90]` = 2.0) | **ported on lane/web-b** (`635cdbe`): `engine/takeoff.rs:828`. Not on `aa98287` |
 | `0x51419d` | `FUN_00514160` | `== 0x18`, or the split-screen byte `[0x71bea8]+0x5c` | 24 | field of view 0.62 (`0x3f1eb852`), else 0.8 (`0x3f4ccccd`) | **ported** for every row on the map: `ksps-viewer/src/main.rs:1379` (0.8) |
-| `0x4e1723` (test at `0x4e1902`) | `FUN_004e1620` (export hole) | `!= 6` | 6 | lets the BEACH_CAM duck-dive branch run (states `0x47`/`0x48` with `P+0x1848 > 0.75`; CAMERA.md 11) | **not ported**: `ksps-viewer/src/engine_mode.rs:646` says the test is not applied, so the viewer takes the branch on row 6 too |
+| `0x4e1723` (test at `0x4e1902`) | `FUN_004e1620` (export hole) | `!= 6` | 6 | lets the BEACH_CAM duck-dive branch run (states `0x47`/`0x48` with `P+0x1848 > 0.75`; CAMERA.md 11) | **not ported**: `crates/ksps-game/src/ride.rs:628` says the test is not applied, so the port takes the branch on row 6 too (LOOK_COLUMNS.md 1) |
 | `0x4e5c7d` | function near `0x4e5c10` (export hole) | `== 6` | 6 | in the duck-dive states, clears that camera's duck flag `[esp+0x22]` | **not ported**; *inference*: it is one of the toggle cameras (`+0x1a20..+0x1a48`, CAMERA.md 1), none of which is ported |
 | `0x4abc42` (test at `0x4abc48`) | `FUN_004abc10` | `== 9` | 9 | per frame: a sphere-and-box test of the board against the pier pieces awards score event `0xab`; the second list `P+0x19e0..0x19ec` awards `0xaa` (OBJECTS.md 8, LANDING.md 6, SCORE.md 260) | **ported** (section 6): `Sim::prop_over` fills list A, and `Play::pier_frame` fills list B and raises `0xab`/`0xaa` |
-| `0x5ae2ba` (test at `0x5ae2c2`) | `FUN_005ae1f0` | `!= 0x16` | 22 | the wake's material field `+0x38` (the struct at `esp+0xd4`, passed to `FUN_005c68f0`) is 2 on row 22, else 3. *Inference*: the blend mode (VISUALS.md 3) | **not ported**: `ksps-viewer/src/look/spray.rs:213` draws the wake additive on every row |
-| `0x5b2d2a` | `FUN_005b2790` | `== EBP` (`EBP` = 0 from `0x5b2801`) | 0 | finds the scene node named at `0x684a0c` and animates its colour `+0x1cc` from the timers `0x683fd0` / `0x950ec4` (`0x5b2d36..0x5b2f4d`) | **not ported**: nothing in `crates/` reads `0x683fd0` or `0x950ec4` |
+| `0x5ae2ba` (test at `0x5ae2c2`) | `FUN_005ae1f0` | `!= 0x16` | 22 | the wake's material field `+0x38` (the struct at `esp+0xd4`, passed to `FUN_005c68f0`) is 2 on row 22, else 3: the blend mode, 2 = SRCALPHA/INVSRCALPHA, 3 = SRCALPHA/ONE (LOOK_COLUMNS.md 5) | **not ported**: `crates/ksps-game/src/look/spray.rs:215` draws the wake additive on every row |
+| `0x5b2d2a` | `FUN_005b2790` | `== EBP` (`EBP` = 0 from `0x5b2801`) | 0 | finds the scene node named at `0x684a0c` and animates its colour `+0x1cc` and active bit: timer `0x950ec4`, state `0x683fd8` (initial 1), phase lengths `0x683fd0` = 25 s and `0x683fd4` = 35 s (constants), 1 s fades (`0x5b2d36..0x5b2f4d`; LOOK_COLUMNS.md 6) | **not ported**: nothing in `crates/` reads `0x683fd8` or `0x950ec4` |
 | `0x4ba5f1`, `0x4ba6fc` | `FUN_004ba520` | switch `0..0xd` (`0x4bb290`, `0x4bb2c8`) | 0-13 | picks the model variant of the two background-surfer entities: rows 3, 4, 8-12 use base 0, rows 0-2, 5-7, 13 use base 1, plus a random pick. Rows above 13 skip the choice | **not ported**: no background-surfer entity in the port |
 | `0x4e4df8` | `FUN_004e4df0` | switch `0..0x18` (`0x4e509c`) | 0-24 | picks the level's flyby animation file (the intro cinematic, FLYBY_CAM) | **not ported** (no flyby). Cinematic, not ride |
 | `0x4d9dcf` | `FUN_004d9d80` | `== 0x18`, or the byte `[0x71bea8]+0x5c` | 24 | after the flyby: clears bit `0x10` of `0x6edb40` and calls `FUN_00458de0(0)` on the HUD | not needed: row 24 is not on the map |
@@ -166,9 +166,9 @@ Columns read through the level word that no port file reads:
 
 | column | reads | what (from the accounts) | impact |
 | --- | --- | --- | --- |
-| 20-34 | `0x5c2d4d` (`FUN_005c2d20`), `0x5b4a87` (cols 27, 29) | the wave's Dark/Underwater/High/Core/Trans values (WAVEMESH.md, open questions); not traced further | every row; *inference*: wave and underwater tint |
-| 36-38 | `0x50effd`, `0x53d285` | the lens-flare direction (VISUALS.md 4) | rows that have a flare |
-| 42 | `0x50e763`, `0x521e56`, `0x523bf5` | `FUN_00520bf0` takes another path when it is 0 (`0x521e6f`). That function loads the blob shadow mesh (VISUALS.md 5). *Inference*: column 42 picks the shadow kind | rows where it is 1 |
+| 20-34 | `0x5c2d4d` (`FUN_005c2d20`), `0x5b4a87` (cols 27, 29) | the Dark/Underwater/High/Core/Trans/Sun tweak values; copied to globals that the PC renderer never reads (27, 29 only by the lightning flash, 32-34 only into an unread normalised vector; LOOK_COLUMNS.md 2) | none on PC |
+| 36-38 | `0x50effd`, `0x53d285` | the lens-flare node's world position, plus the line-of-sight test (LOOK_COLUMNS.md 3) | rows that have a flare |
+| 42 | `0x50e763`, `0x521e56`, `0x523bf5` | the rider's outfit, not the shadow: 0 hides sections with material ids `0x5c`, `0x5d`, 1 hides `0x63`, `0x5f`, `0x5e` (`0x521e85..0x521fb0`), and the value becomes the IFL frame `R+0x90` when the surfer field allows; the shadow load before it is unconditional (LOOK_COLUMNS.md 4) | every row (outfit) |
 | 39 | `0x4ab4ce`, `0x5777a1` | the session limit when mode is not 0 | none in free surf (section 0.2) |
 
 ### 3.2 Unported branches ranked by player impact (map rows only)
@@ -184,7 +184,7 @@ Columns read through the level word that no port file reads:
    row 6 is framed differently. Port task: pass the level into `CamInputs` and
    test `level != 6`.
 3. **Row 22, wake blend 2 instead of 3** (`0x5ae2c2`). The wake looks different
-   on one row. First confirm what blend values 2 and 3 mean (`FUN_005c68f0`).
+   on one row: alpha-blended instead of additive (LOOK_COLUMNS.md 5).
 4. **Row 0, the sky node animation** (`0x5b2d2a..0x5b2f4d`). A colour/alpha
    animation of one scene node. Purely visual, one row.
 5. **Rows 0-13, background-surfer model variant** (`0x4ba5f7`, `0x4ba702`).
