@@ -1278,11 +1278,37 @@ pub fn rebuild_warped(
     scale: f32,
     flow: Vec2,
 ) -> Mesh {
-    warped_mesh(grid, surface, curve, phase, ripple, osc, scale, flow)
+    let palette = crate::look::water::current();
+    warped_mesh(&palette, grid, surface, curve, phase, ripple, osc, scale, flow)
+}
+
+/// The record key of the standing warped mesh ([`standing_warped`]).
+pub(crate) fn warped_key(label: &str, scale: f32) -> String {
+    format!("warped/{label}/{scale}")
+}
+
+/// The warped mesh at rest, as [`spawn_warped`] first draws it: in the
+/// palette of the beach `label` names, passed in rather than read from the
+/// beach on screen, so a beach being prepared builds it too
+/// (`beach_switch::preparation`). `None` when the grid has no surface.
+pub(crate) fn standing_warped(grid: &Wave, scale: f32, label: &str) -> Option<Mesh> {
+    let surface = Surface::build(grid, scale)?;
+    Some(warped_mesh(
+        &crate::look::water::palette_for(label),
+        grid,
+        &surface,
+        None,
+        WavePhase::STANDING,
+        None,
+        (1.0, 0.0),
+        scale,
+        Vec2::ZERO,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn warped_mesh(
+    palette: &crate::look::water::WaterPalette,
     grid: &Wave,
     surface: &Surface,
     curve: Option<(&ModeCurve, Stage, bool)>,
@@ -1359,14 +1385,14 @@ fn warped_mesh(
                 f32::from(p.tint[1]) / 128.0,
                 f32::from(p.tint[2]) / 128.0,
             ];
-            let c = crate::look::water::vertex_color(tint, y, foam[ix][iz]);
+            let c = crate::look::water::vertex_color_in(palette, tint, y, foam[ix][iz]);
             colors.push(crate::look::wavemesh::glow_color(c, glow[ix][iz]));
         }
     }
     let _ = scale;
 
     let tz = crate::look::wavemesh::texture_z(&cols);
-    let (ncol, nz) = crate::engine_res::pad_to_open_water(&mut positions, &mut colors, WARP_COLUMNS, nz);
+    let (ncol, nz) = crate::engine_res::pad_to_open_water_in(palette, &mut positions, &mut colors, WARP_COLUMNS, nz);
     let mut indices = Vec::with_capacity((ncol - 1) * (nz - 1) * 6);
     let vid = |ix: usize, iz: usize| (ix * nz + iz) as u32;
     for ix in 0..ncol - 1 {
@@ -1442,21 +1468,10 @@ pub fn spawn_warped(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Option<Handle<Mesh>> {
-    // The palette first: the mesh's vertex colours read it.
+    // The beach's palette, for the water material and the meshes rebuilt
+    // each frame; the standing mesh is given its palette.
     crate::look::water::set_beach(label);
-    let mesh = crate::prepare::memo(&format!("warped/{label}/{scale}"), || {
-        let surface = Surface::build(grid, scale)?;
-        Some(warped_mesh(
-            grid,
-            &surface,
-            None,
-            WavePhase::STANDING,
-            None,
-            (1.0, 0.0),
-            scale,
-            Vec2::ZERO,
-        ))
-    })?;
+    let mesh = crate::prepare::memo(&warped_key(label, scale), || standing_warped(grid, scale, label))?;
     let handle = meshes.add(mesh);
 
     // The water. White, so the per-vertex colour carries the whole thing: a

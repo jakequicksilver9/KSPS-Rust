@@ -573,8 +573,10 @@ fn contents(app: &App) -> (Vec<ImageKey>, Vec<MeshKey>) {
 
 /// On every menu beach, preparing and then replaying puts the same images
 /// and meshes in the world as a plain load (so no record key answers for
-/// the wrong item: no mesh-key collision), with the demo and the
-/// oscillators always answered from the record. Reports the misses (items
+/// the wrong item: no mesh-key collision), with the demo, the oscillators,
+/// the wave's surface and its warped mesh answered from the record (the
+/// warped mesh in the prepared beach's palette while another beach's is
+/// current). Reports the misses (items
 /// computed at the swap) and what a preparation holds.
 #[test]
 fn prepared_replay_matches_plain_load_on_every_beach() {
@@ -588,6 +590,9 @@ fn prepared_replay_matches_plain_load_on_every_beach() {
         let stash = e.stash.to_string_lossy().replace('\\', "/");
         let mut plain = loader_app(&data, &stash);
         plain.world_mut().run_system_once(crate::assets::load_mesh).expect("plain load");
+        // The beach on screen is another one (the default palette): what the
+        // preparation builds must not take its colours.
+        crate::look::water::set_beach("");
         let prepared = Preparation::new(data.clone(), &stash).run().expect("prepares");
         let bytes = prepared.bytes();
         worst = worst.max(bytes);
@@ -625,6 +630,9 @@ fn prepared_replay_matches_plain_load_on_every_beach() {
         // preparation does not follow: a miss, computed at the swap.
         let surface: Vec<_> = misses.iter().filter(|m| m.starts_with("value:surface/")).collect();
         assert!(surface.is_empty() || e.id == "TEAEVE", "{}: {surface:?}", e.id);
+        // So is the warped mesh at rest, in the prepared beach's palette.
+        let warped: Vec<_> = misses.iter().filter(|m| m.starts_with("value:warped/")).collect();
+        assert!(warped.is_empty() || e.id == "TEAEVE", "{}: {warped:?}", e.id);
         assert!(
             !misses.iter().any(|m| m.starts_with("value:demo/") || m.starts_with("value:oscillators/")),
             "{}: {misses:?}",

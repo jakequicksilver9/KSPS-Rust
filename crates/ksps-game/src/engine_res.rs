@@ -103,6 +103,17 @@ pub fn pad_to_open_water(
     nx: usize,
     nz: usize,
 ) -> (usize, usize) {
+    pad_to_open_water_in(&crate::look::water::current(), positions, colors, nx, nz)
+}
+
+/// [`pad_to_open_water`] with the skirt coloured in `palette`.
+pub(crate) fn pad_to_open_water_in(
+    palette: &crate::look::water::WaterPalette,
+    positions: &mut Vec<[f32; 3]>,
+    colors: &mut Vec<[f32; 4]>,
+    nx: usize,
+    nz: usize,
+) -> (usize, usize) {
     let (px, pz) = (nx + 2, nz + 2);
     let mut np = Vec::with_capacity(px * pz);
     let mut nc = Vec::with_capacity(px * pz);
@@ -120,7 +131,7 @@ pub fn pad_to_open_water(
                 p[2] += if iz == 0 { -OPEN_WATER } else { OPEN_WATER };
             }
             if ex || ez {
-                c = crate::look::water::vertex_color([1.0; 3], p[1], 0.0);
+                c = crate::look::water::vertex_color_in(palette, [1.0; 3], p[1], 0.0);
             }
             np.push(p);
             nc.push(c);

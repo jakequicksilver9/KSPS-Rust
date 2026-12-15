@@ -25,11 +25,11 @@
 //! built on the main thread at the switch, from the parts
 //! ([`crate::ride::start_from_parts`]), which reads nothing.
 //!
-//! The wave's surface (`surface/*`) is prepared among the extras, and the
-//! foam sequence (`FomE`) and the board's per-rider textures among the
-//! items. Not prepared: the wave's warped mesh (`warped/*`), whose vertex
-//! colours read the loader's water palette, a global the beach being played
-//! still uses.
+//! The wave's surface (`surface/*`) and its warped mesh at rest
+//! (`warped/*`, built in the prepared beach's own water palette, passed in
+//! rather than read from the beach being played) are prepared among the
+//! extras, and the foam sequence (`FomE`) and the board's per-rider textures
+//! among the items.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -129,6 +129,10 @@ enum Extra {
     /// The wave's surface (`level::load_wave`'s `surface/<file>/<scale>`):
     /// the `.WAVE` entry and the scale of the row the loader draws.
     Surface(String, f32),
+    /// The wave's warped mesh at rest (`wave::spawn_warped`'s
+    /// `warped/<label>/<scale>`): the `.WAVE` entry, the scale and the
+    /// label (`<entry> <score>`) of the same row.
+    Warped(String, f32, String),
 }
 
 /// A beach being prepared; see the module documentation.
@@ -316,7 +320,9 @@ impl Preparation {
                         if let Some(r) = rows.iter().min_by(|a, b| (a.scale - 1.0).abs().total_cmp(&(b.scale - 1.0).abs()))
                             && stash.find(&format!("{}.WAVE", r.wave)).is_some()
                         {
-                            self.extras.push(Extra::Surface(format!("{}.WAVE", r.wave), r.scale));
+                            let wave = format!("{}.WAVE", r.wave);
+                            self.extras.push(Extra::Warped(wave.clone(), r.scale, format!("{wave} {}", r.score)));
+                            self.extras.push(Extra::Surface(wave, r.scale));
                         }
                         for r in rows {
                             if !self.extras.iter().any(|x| matches!(x, Extra::Oscillators(w) if *w == r.wavedata)) {
@@ -372,17 +378,15 @@ impl Preparation {
                         self.record.put(&crate::assets::demo_key(&beach), demo);
                     }
                     Some(Extra::Surface(wanted, scale)) => {
-                        let surface = self
-                            .bytes
-                            .as_ref()
-                            .and_then(|b| {
-                                let stash = st2::Stash::parse(b).ok()?;
-                                let e = stash.find(&wanted)?;
-                                ksps_formats::wave::Wave::parse(stash.payload(e).ok()?).ok()
-                            })
-                            .map(|grid| ksps_formats::wavemode::Surface::build(&grid, scale));
+                        let surface = self.grid(&wanted).map(|grid| ksps_formats::wavemode::Surface::build(&grid, scale));
                         if let Some(surface) = surface {
                             self.record.put(&format!("surface/{wanted}/{scale}"), surface);
+                        }
+                    }
+                    Some(Extra::Warped(wanted, scale, label)) => {
+                        if let Some(grid) = self.grid(&wanted) {
+                            let mesh = crate::wave::standing_warped(&grid, scale, &label);
+                            self.record.put(&crate::wave::warped_key(&label, scale), mesh);
                         }
                     }
                     Some(Extra::Oscillators(wavedata)) => {
@@ -421,6 +425,13 @@ impl Preparation {
             Stage::Finished => {}
         }
         Ok(true)
+    }
+
+    /// The stash's `.WAVE` grid `name`, parsed.
+    fn grid(&self, name: &str) -> Option<ksps_formats::wave::Wave> {
+        let stash = st2::Stash::parse(self.bytes.as_ref()?).ok()?;
+        let e = stash.find(name)?;
+        ksps_formats::wave::Wave::parse(stash.payload(e).ok()?).ok()
     }
 
     /// Decode or convert one item, with this thread recording.

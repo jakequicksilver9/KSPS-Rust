@@ -177,7 +177,9 @@ pub fn set_beach(label: &str) {
     }
 }
 
-fn current() -> WaterPalette {
+/// The palette of the beach on screen (or, on a thread preparing a beach,
+/// that beach's).
+pub(crate) fn current() -> WaterPalette {
     if crate::prepare::recording()
         && let Some(p) = PREPARING.with(std::cell::Cell::get)
     {
@@ -219,7 +221,11 @@ pub fn material(normal: Option<Handle<Image>>, glow: Option<Handle<Image>>) -> S
 /// modulates the deep colour, the trough darkens it, and `foam` (0..1) takes
 /// it to pale blue-white. Returns RGBA with the foam amount in alpha.
 pub fn vertex_color(tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
-    let palette = &current();
+    vertex_color_in(&current(), tint, y, foam)
+}
+
+/// [`vertex_color`] in a given palette rather than the current beach's.
+pub fn vertex_color_in(palette: &WaterPalette, tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
     // Height above the still level, 0 at rest, ~1 at the crest.
     let up = (y / 6.0).clamp(-1.0, 1.0);
     // Darker in the trough, up to full colour at and above the still level.
