@@ -7,6 +7,7 @@
 pub mod boot;
 pub mod loader;
 pub mod measure;
+pub mod replay;
 pub mod web_data;
 
 /// The page's and the window's title.

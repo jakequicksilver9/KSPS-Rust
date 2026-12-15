@@ -21,11 +21,12 @@ use ksps_game::{GamePlugin, beach_stash};
 use wasm_bindgen::prelude::*;
 
 use crate::measure::{Longest, step_items};
+use crate::replay::{self, Replay};
 use crate::web_data::{BrowserFetch, WebData, page_pack_url};
 use crate::{BEACH, SURFER, TITLE, query};
 
 /// Call the page's function `name` with `args`, if the page has it.
-fn page(name: &str, args: &[JsValue]) {
+pub(crate) fn page(name: &str, args: &[JsValue]) {
     let g = js_sys::global();
     if let Ok(f) = Reflect::get(&g, &JsValue::from_str(name))
         && let Some(f) = f.dyn_ref::<Function>()
@@ -102,6 +103,15 @@ pub async fn run(bc: bool) {
         main_world.write_message(AppExit::error());
         RenderErrorPolicy::StopRendering
     }));
+    // `?replay=<input>&seed=<n>&capture=1`: the drift check's test mode.
+    let replay = Replay::from_query(&search());
+    if let Some(r) = &replay
+        && let Err(e) = replay::install(&mut app, r, BEACH)
+    {
+        warn!("replay: {e}");
+        page("kspsMessage", &[format!("The replay cannot start: {e}").into()]);
+        return;
+    }
     app.add_plugins(GamePlugin {
         data: Arc::new(data),
         beach: BEACH.into(),
@@ -109,6 +119,9 @@ pub async fn run(bc: bool) {
         seed: ride::random_seed(),
     })
     .add_systems(Last, publish);
+    if replay.is_some() {
+        replay::after_game(&mut app);
+    }
     page("kspsStarted", &[]);
     app.run();
 }

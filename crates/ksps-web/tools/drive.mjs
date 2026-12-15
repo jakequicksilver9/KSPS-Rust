@@ -21,6 +21,176 @@ const tag = (process.argv.find(a => a.startsWith('--tag=')) || '').slice(6);
 const shot = (name) => out + '/web-' + (tag ? tag + '-' : '') + name + '.png';
 const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure ? '&measure=' + measure : '');
 
+// tools/drift/web_check.py's runs (it starts the servers and passes the URL):
+//   --mode=replay   --url=<page?replay=..&capture=1>  telemetry, camera trace and frames into <outdir>
+//   --mode=budget   --url=<page>  first ride frame on a clean cache under --mbit throttling, then frame times
+//   --mode=nowebgpu --url=<page>  WebGPU off: the page's message, and no wasm fetched
+const arg = (k, d) => { const a = process.argv.find(x => x.startsWith('--' + k + '=')); return a ? a.slice(k.length + 3) : d; };
+const mode = arg('mode', '');
+if (mode) {
+  const fs = await import('fs');
+  const url = arg('url');
+  const res = { mode, url };
+  const gpuArgs = mode === 'nowebgpu'
+    ? ['--disable-gpu', '--disable-blink-features=WebGPU']
+    : ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=d3d11', '--ignore-gpu-blocklist'];
+  const br = await chromium.launch({ headless: false, executablePath: exe, args: gpuArgs });
+  const wh = arg('size', mode === 'budget' ? '1920x1080' : '1280x720').split('x').map(Number);
+  const size = { width: wh[0], height: wh[1] };
+  // A fresh context is a clean profile: nothing cached.
+  const ctx = await br.newContext({ viewport: size, deviceScaleFactor: 1 });
+  const pg = await ctx.newPage();
+  const logs = [];
+  pg.on('console', m => logs.push(m.type() + ': ' + m.text()));
+  pg.on('pageerror', e => logs.push('PAGEERROR ' + e));
+  // Failed loads by URL (the console only says "Failed to load resource");
+  // the page has no favicon, which is not a failure.
+  const bad = [];
+  pg.on('response', r => { if (r.status() >= 400 && !r.url().endsWith('/favicon.ico')) bad.push(r.status() + ' ' + r.url()); });
+  pg.on('requestfailed', r => bad.push('failed ' + r.url() + ' ' + (r.failure() || {}).errorText));
+  const st = () => pg.evaluate(() => window.__ksps || null);
+  const bootText = () => pg.evaluate(() => document.getElementById('boot').hidden ? null : document.getElementById('boot-text').textContent);
+  async function wait(pred, ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const v = await pred();
+      if (v) return v;
+      const t = await bootText();
+      if (t && /stopped|reach|damaged|not in|could not|cannot/.test(t)) { res.stopped = t; return null; }
+      await pg.waitForTimeout(100);
+    }
+    return null;
+  }
+  try {
+    if (mode === 'replay') {
+      await pg.addInitScript(() => {
+        const r = window.__rep = { tel: [], cam: [], shots: {}, done: null };
+        window.kspsTelemetry = (t) => r.tel.push(t);
+        window.kspsCamtrace = (l) => r.cam.push(l);
+        window.kspsReplayDone = (rows) => { r.done = rows; };
+        window.kspsCapture = (k, tick, w, h, px) => {
+          if (w === null) { r.shots[k] = { tick, error: String(px) }; return; }
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px.buffer, px.byteOffset, px.byteLength), w, h), 0, 0);
+          r.shots[k] = { tick, w, h, png: c.toDataURL('image/png') };
+        };
+      });
+      const t0 = Date.now();
+      await pg.goto(url);
+      const done = await wait(() => pg.evaluate(() => window.__rep.done), 1800000);
+      res.ms = Date.now() - t0;
+      res.rows = done;
+      const out1 = (n, s) => fs.writeFileSync(out + '/' + n, s);
+      out1('telemetry.csv', await pg.evaluate(() => window.__rep.tel.join('')));
+      out1('camtrace.csv', await pg.evaluate(() => window.__rep.cam.map(l => l + '\n').join('')));
+      fs.mkdirSync(out + '/frames', { recursive: true });
+      const keys = await pg.evaluate(() => Object.keys(window.__rep.shots));
+      res.frames = [];
+      for (const k of keys) {
+        const s = await pg.evaluate((k) => window.__rep.shots[k], k);
+        res.frames.push({ k: +k, tick: s.tick, w: s.w, h: s.h, error: s.error });
+        if (s.png) fs.writeFileSync(out + '/frames/frame_' + String(k).padStart(3, '0') + '.png',
+          Buffer.from(s.png.split(',')[1], 'base64'));
+      }
+      res.canvas = await pg.evaluate(() => { const c = document.getElementById('bevy'); return [c.width, c.height]; });
+    } else if (mode === 'budget') {
+      const mbit = +arg('mbit', '50');
+      const latency = +arg('latency', '20');
+      // --mbit=0: no throttling (and no CDP session at all).
+      const cdp = mbit > 0 ? await ctx.newCDPSession(pg) : null;
+      if (cdp) {
+        await cdp.send('Network.enable');
+        await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency,
+          downloadThroughput: mbit * 1e6 / 8, uploadThroughput: mbit * 1e6 / 8 });
+      }
+      res.throttle = { mbit, latencyMs: cdp ? latency : 0, cacheDisabled: !!cdp, freshProfile: true };
+      // Where the time goes (ms from navigation start): the page's first
+      // progress text from the wasm, the boot screen hidden (the app built).
+      await pg.addInitScript(() => {
+        const m = window.__marks = {};
+        document.addEventListener('DOMContentLoaded', () => {
+          const boot = document.getElementById('boot'), text = document.getElementById('boot-text');
+          new MutationObserver(() => {
+            if (!m.progress && /Loading the beach/.test(text.textContent)) m.progress = performance.now();
+            if (!m.started && boot.hidden) m.started = performance.now();
+          }).observe(boot, { attributes: true, childList: true, subtree: true, characterData: true });
+        });
+      });
+      await pg.bringToFront();
+      const t0 = Date.now();
+      await pg.goto(url);
+      const ride = await wait(async () => { const s = await st(); return s && s.tick > 0 ? s : null; }, 600000);
+      res.firstRideMs = ride ? Date.now() - t0 : null;
+      res.marks = await pg.evaluate(() => {
+        const r = (v) => v === undefined ? null : Math.round(v);
+        const w = performance.getEntriesByType('resource').find(e => e.name.endsWith('.wasm'));
+        const f = performance.getEntriesByType('resource').filter(e => e.name.includes('/f/'));
+        return { wasmFetched: r(w && w.responseEnd), packFirst: r(f.length ? Math.min(...f.map(e => e.startTime)) : undefined),
+          packLast: r(f.length ? Math.max(...f.map(e => e.responseEnd)) : undefined),
+          firstProgress: r(window.__marks.progress), appBuilt: r(window.__marks.started), firstTick: r(performance.now()) };
+      });
+      res.beach = ride && ride.beach;
+      res.bytes = await pg.evaluate(() => performance.getEntriesByType('resource')
+        .reduce((a, e) => ({ wire: a.wire + e.transferSize, decoded: a.decoded + e.decodedBodySize }), { wire: 0, decoded: 0 }));
+      res.wasm = await pg.evaluate(() => performance.getEntriesByType('resource').filter(e => e.name.endsWith('.wasm'))
+        .map(e => ({ wire: e.transferSize, decoded: e.decodedBodySize, ms: Math.round(e.duration) })));
+      // The frame times are measured with the network as it is, and no CDP
+      // session attached (Network.enable records every response).
+      if (cdp) await cdp.detach();
+      if (ride) {
+        await pg.waitForTimeout(3000);
+        const secs = +arg('secs', '10');
+        const s1 = await st();
+        res.frameTime = await pg.evaluate((secs) => new Promise((done) => {
+          const d = []; const start = performance.now(); let last = start; const end = start + secs * 1000;
+          // performance.now(), not the callback's frame time (which can lag
+          // the clock and under-count a long frame).
+          const f = () => {
+            const t = performance.now();
+            if (last !== null) d.push(t - last);
+            last = t;
+            if (t < end) requestAnimationFrame(f);
+            else {
+              const s = [...d].sort((a, b) => a - b);
+              const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))];
+              done({ wallMs: performance.now() - start, frames: d.length, meanMs: d.reduce((a, b) => a + b, 0) / d.length, p50Ms: q(0.5), p99Ms: q(0.99), maxMs: s[s.length - 1] });
+            }
+          };
+          requestAnimationFrame(f);
+        }), secs);
+        const s2 = await st();
+        res.gameFrames = s2 && s1 && { frames: s2.frame - s1.frame, ticks: s2.tick - s1.tick };
+        // What was fetched after the first ride frame (prefetch), and long tasks.
+        res.after = await pg.evaluate((t) => performance.getEntriesByType('resource').filter(e => e.startTime > t)
+          .map(e => ({ n: e.name.split('/').pop().slice(0, 24), start: Math.round(e.startTime), end: Math.round(e.responseEnd), dec: e.decodedBodySize })), res.marks.firstTick);
+        res.page = await pg.evaluate(() => ({ visibility: document.visibilityState, focus: document.hasFocus() }));
+        res.ticksOn = s2 && s2.tick - ride.tick;
+        res.canvas = await pg.evaluate(() => { const c = document.getElementById('bevy'); return [c.width, c.height]; });
+        await pg.screenshot({ path: out + '/budget-1080p.png' });
+      }
+    } else if (mode === 'nowebgpu') {
+      await pg.goto(url);
+      await pg.waitForTimeout(3000);
+      res.navigatorGpu = await pg.evaluate(() => !!navigator.gpu);
+      res.message = await bootText();
+      res.wasmFetched = await pg.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.endsWith('.wasm')));
+      await pg.screenshot({ path: out + '/nowebgpu.png' });
+    }
+  } catch (e) {
+    res.error = String(e);
+  }
+  res.final = await bootText().catch(() => null);
+  res.errors = [...bad, ...logs.filter(l => /^error|PAGEERROR|ERROR|WGSLMSG error/.test(l) && !/Failed to load resource/.test(l))].slice(0, 20);
+  res.log = logs.filter(l => /replay:/.test(l)).slice(0, 20);
+  // The whole console, for a run that went wrong.
+  fs.writeFileSync(out + '/console-' + mode + '.txt', logs.join('\n') + '\n');
+  console.log(JSON.stringify(res, null, 1));
+  await br.close();
+  process.exit(0);
+}
+
 const b = await chromium.launch({ headless: false, executablePath: exe,
   args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=d3d11', '--ignore-gpu-blocklist'] });
 const p = await b.newPage({ viewport: { width: 1280, height: 720 } });

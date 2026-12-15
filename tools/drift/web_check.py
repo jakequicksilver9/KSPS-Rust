@@ -1,0 +1,389 @@
+#!/usr/bin/env python
+"""Web drift and budgets: the browser build against the native drift baseline.
+
+    py tools/drift/web_check.py replay   --dist DIR --out DIR [--base B] [--input carve] [--seed 1]
+    py tools/drift/web_check.py budgets  --dist DIR --out DIR [--mbit 50]
+    py tools/drift/web_check.py nowebgpu --dist DIR --out DIR
+    py tools/drift/web_check.py --budgets ...   (the same as `budgets`; --replay, --no-webgpu likewise)
+    py tools/drift/web_check.py test-dist --out DIR [--wasm target/wasm32-unknown-unknown/web/ksps_web.wasm]
+
+Every run starts its own two local servers (127.0.0.1, random ports, stopped
+at the end): the pack (tools/deploy/serve_pack.py over target/pack) and the
+page (the dist directory: trunk's target/web-dist, or a test dist). The page
+server sends the .wasm and .js brotli-compressed (quality 9, made once with
+node's zlib and kept under <out>/br-cache) when the browser accepts it, as the
+site's host would. Then it drives headed Chromium on the real GPU (Playwright,
+--enable-unsafe-webgpu) with crates/ksps-web/tools/drive.mjs.
+
+replay: `?replay=<input>&seed=<n>&capture=1` plays tools/drift/inputs/<input>.csv
+(the file the native drift run plays) at the fixed tick with a fixed seed, the
+guide and panel hidden, at 1280x720. It passes when
+  - the telemetry CSV is byte-identical to the native baseline's
+    (<base>/SEBASTIAN-<input>.telemetry.csv), and
+  - each of the 8 frames has SSIM >= SSIM_MIN against the baseline's frame.
+The baseline is captures/drift/base2 (the stick-level replay through
+PlayerInput, seed 1, guide hidden; every game commit since G1a has been
+checked no-drift against it). The camera trace is compared too and reported,
+not gated (camera maths is not the engine's; E3 settled only the engine's).
+
+budgets: a clean profile (fresh context, cache disabled) under CDP
+Network.emulateNetworkConditions at --mbit (50) and 20 ms latency; passes when
+the first ride frame (page load to the first engine tick) comes in under
+FIRST_RIDE_S. Then, unthrottled, frame times at 1920x1080 over 10 s (reported:
+mean, p50, p99, max).
+
+nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
+navigator.gpu whatever the feature flags say, so this is the "no adapter" path
+of the page's check); passes when the page shows the WebGPU message and fetched
+no wasm.
+
+Needs: node, Playwright's node module (--playwright DIR or KSPS_PLAYWRIGHT: the
+directory holding node_modules/playwright) and its Chromium (--chrome, else the
+newest under %LOCALAPPDATA%/ms-playwright), numpy and Pillow. Local only:
+nothing is uploaded.
+"""
+import argparse
+import functools
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+DRIVE = ROOT / "crates" / "ksps-web" / "tools" / "drive.mjs"
+BEACH = "SEBASTIAN"
+# Frames: structural similarity (grey levels, 7x7 window, as skimage's
+# defaults) of each web frame against the native one. The native drift
+# guard's per-pixel tolerance does not apply across GPUs' backends.
+SSIM_MIN = 0.98
+FRAMES = 8
+FIRST_RIDE_S = 10.0
+MBIT = 50
+NO_WEBGPU = "This needs WebGPU: current Chrome, Edge, Safari or Firefox"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# --------------------------------------------------------------------------
+# The page server
+# --------------------------------------------------------------------------
+
+def brotli_file(src, cache):
+    """<cache>/<name>.br for src (quality 9, node's zlib), made once."""
+    cache.mkdir(parents=True, exist_ok=True)
+    dst = cache / (src.name + ".br")
+    stamp = cache / (src.name + ".src")
+    key = f"{src.stat().st_size}:{src.stat().st_mtime_ns}"
+    if dst.is_file() and stamp.is_file() and stamp.read_text() == key:
+        return dst
+    js = ("const z=require('zlib'),fs=require('fs');"
+          "const b=z.brotliCompressSync(fs.readFileSync(process.argv[1]),{params:{"
+          "[z.constants.BROTLI_PARAM_QUALITY]:9,[z.constants.BROTLI_PARAM_SIZE_HINT]:fs.statSync(process.argv[1]).size}});"
+          "fs.writeFileSync(process.argv[2],b);")
+    print(f"  brotli q9 {src.name} ...", flush=True)
+    subprocess.run(["node", "-e", js, str(src), str(dst)], check=True)
+    stamp.write_text(key)
+    return dst
+
+
+class PageHandler(http.server.SimpleHTTPRequestHandler):
+    br = {}  # url path -> .br file
+
+    def log_message(self, *a):
+        pass
+
+    def guess_type(self, path):
+        if path.endswith(".wasm"):
+            return "application/wasm"
+        if path.endswith(".js"):
+            return "text/javascript"
+        return super().guess_type(path)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Timing-Allow-Origin", "*")
+        super().end_headers()
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        br = self.br.get(path)
+        if br and "br" in self.headers.get("Accept-Encoding", ""):
+            data = br.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", self.guess_type(path))
+            self.send_header("Content-Encoding", "br")
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        super().do_GET()
+
+
+def serve_page(dist, cache):
+    br = {}
+    for p in dist.iterdir():
+        if p.suffix in (".wasm", ".js") and p.is_file():
+            br["/" + p.name] = brotli_file(p, cache)
+    handler = type("H", (PageHandler,), {"br": br})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()),
+                                          functools.partial(handler, directory=str(dist)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def serve_pack(pack):
+    port = free_port()
+    p = subprocess.Popen([sys.executable, str(ROOT / "tools" / "deploy" / "serve_pack.py"),
+                          "--root", str(pack), "--port", str(port)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return p, port
+        except OSError:
+            time.sleep(0.1)
+    p.kill()
+    sys.exit("the pack server did not start")
+
+
+# --------------------------------------------------------------------------
+# The browser
+# --------------------------------------------------------------------------
+
+def find_chrome(arg):
+    if arg:
+        return arg
+    base = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+    for d in sorted(base.glob("chromium-*"), key=lambda p: int(p.name.split("-")[1]), reverse=True):
+        exe = d / "chrome-win64" / "chrome.exe"
+        if exe.is_file():
+            return str(exe)
+    return None
+
+
+def drive(a, mode, url, out, extra=()):
+    pw = a.playwright or os.environ.get("KSPS_PLAYWRIGHT")
+    if not pw or not (pathlib.Path(pw) / "node_modules" / "playwright").is_dir():
+        sys.exit("no Playwright: pass --playwright DIR (holding node_modules/playwright) or set KSPS_PLAYWRIGHT")
+    cmd = ["node", str(DRIVE), str(pathlib.Path(pw) / "node_modules"), str(out)]
+    chrome = find_chrome(a.chrome)
+    if chrome:
+        cmd.append(chrome)
+    cmd += [f"--mode={mode}", f"--url={url}", *extra]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    try:
+        return json.loads(r.stdout[r.stdout.index("{"):])
+    except ValueError:
+        sys.exit(f"drive.mjs gave no result (exit {r.returncode})\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+
+
+class Servers:
+    def __init__(self, a):
+        self.dist = pathlib.Path(a.dist).resolve()
+        if not (self.dist / "index.html").is_file():
+            sys.exit(f"{self.dist}: no index.html (trunk build --release, or `web_check.py test-dist`)")
+        pack = pathlib.Path(a.pack).resolve()
+        if not (pack / "manifest.json").is_file():
+            sys.exit(f"{pack}: no manifest.json")
+        self.page = serve_page(self.dist, pathlib.Path(a.out).resolve() / "br-cache")
+        self.pack, self.pack_port = serve_pack(pack)
+
+    def url(self, query=""):
+        return f"http://127.0.0.1:{self.page.server_port}/?pack=http://127.0.0.1:{self.pack_port}{query}"
+
+    def stop(self):
+        self.page.shutdown()
+        self.pack.kill()
+        self.pack.wait()
+
+
+# --------------------------------------------------------------------------
+# Comparison
+# --------------------------------------------------------------------------
+
+def grey(path):
+    import numpy as np
+    from PIL import Image
+    x = np.asarray(Image.open(path).convert("RGB"), dtype=np.float64)
+    return x @ np.array([0.299, 0.587, 0.114])
+
+
+def box(x, w):
+    """Mean over every w x w window (valid positions only)."""
+    import numpy as np
+    c = np.cumsum(np.cumsum(np.pad(x, ((1, 0), (1, 0))), 0), 1)
+    return (c[w:, w:] - c[:-w, w:] - c[w:, :-w] + c[:-w, :-w]) / (w * w)
+
+
+def ssim(a, b, w=7, L=255.0):
+    """Mean SSIM of two grey images (Wang et al.; skimage's defaults: a 7x7
+    uniform window, sample covariance, K1 0.01, K2 0.03)."""
+    n = w * w
+    cov = n / (n - 1)
+    ma, mb = box(a, w), box(b, w)
+    va = cov * (box(a * a, w) - ma * ma)
+    vb = cov * (box(b * b, w) - mb * mb)
+    vab = cov * (box(a * b, w) - ma * mb)
+    c1, c2 = (0.01 * L) ** 2, (0.03 * L) ** 2
+    s = ((2 * ma * mb + c1) * (2 * vab + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2))
+    return float(s.mean())
+
+
+def pixel_stats(pa, pb):
+    import numpy as np
+    from PIL import Image
+    x = np.asarray(Image.open(pa).convert("RGB"), dtype=np.int16)
+    y = np.asarray(Image.open(pb).convert("RGB"), dtype=np.int16)
+    d = np.abs(x - y).max(axis=2)
+    return int(d.max()), float((d > 8).mean())
+
+
+def first_diff(a, b):
+    la, lb = a.splitlines(), b.splitlines()
+    for i, (x, y) in enumerate(zip(la, lb)):
+        if x != y:
+            return f"line {i + 1}\n  native: {x}\n  web:    {y}"
+    return f"{len(la)} lines against {len(lb)}"
+
+
+# --------------------------------------------------------------------------
+# The checks
+# --------------------------------------------------------------------------
+
+def check_replay(a, srv, out):
+    base = pathlib.Path(a.base).resolve()
+    name = f"{BEACH}-{a.input}"
+    run = out / f"replay-{a.input}"
+    if run.exists():
+        shutil.rmtree(run)
+    run.mkdir(parents=True)
+    r = drive(a, "replay", srv.url(f"&replay={a.input}&seed={a.seed}&capture=1{a.query}"), run)
+    ok = True
+    lines = [f"replay {a.input} seed {a.seed} against {base / name}.*",
+             f"  page: {r.get('ms')} ms, {r.get('rows')} telemetry rows, canvas {r.get('canvas')}"]
+    if r.get("error") or r.get("stopped") or r.get("errors"):
+        lines.append(f"  page trouble: {r.get('error') or r.get('stopped') or r.get('errors')}")
+        ok = False
+    web_tel = (run / "telemetry.csv").read_bytes().decode() if (run / "telemetry.csv").is_file() else ""
+    nat_tel = (base / f"{name}.telemetry.csv").read_bytes().decode()
+    if web_tel == nat_tel:
+        lines.append(f"  telemetry: identical ({len(nat_tel.splitlines())} lines)")
+    else:
+        lines.append("  telemetry: DIFFERS, first at " + first_diff(nat_tel, web_tel))
+        ok = False
+    cam_n = base / f"{name}.camtrace.csv"
+    if cam_n.is_file() and (run / "camtrace.csv").is_file():
+        nc, wc = cam_n.read_bytes().decode(), (run / "camtrace.csv").read_bytes().decode()
+        lines.append("  camera trace (reported, not gated): " +
+                     ("identical" if nc == wc else "differs, first at " + first_diff(nc, wc)))
+    scores = []
+    for k in range(FRAMES):
+        nf = base / f"{name}.frames" / f"frame_{k:03d}.png"
+        wf = run / "frames" / f"frame_{k:03d}.png"
+        if not wf.is_file():
+            lines.append(f"  frame {k}: missing from the web run")
+            ok = False
+            continue
+        s = ssim(grey(nf), grey(wf))
+        mx, share = pixel_stats(nf, wf)
+        scores.append(s)
+        good = s >= SSIM_MIN
+        ok &= good
+        lines.append(f"  frame {k}: SSIM {s:.4f} {'ok' if good else 'BELOW ' + str(SSIM_MIN)}"
+                     f" (max channel diff {mx}, {share * 100:.2f} % of pixels over 8)")
+    if scores:
+        lines.append(f"  frames: min SSIM {min(scores):.4f}, threshold {SSIM_MIN}")
+    lines.append("REPLAY PASS" if ok else "REPLAY FAIL")
+    (out / f"w3-replay-{a.input}.json").write_text(json.dumps(r, indent=1))
+    return ok, lines
+
+
+def check_budgets(a, srv, out):
+    r = drive(a, "budget", srv.url(), out, [f"--mbit={a.mbit}", f"--size={a.size}", *a.drive_arg])
+    (out / "w3-budgets.json").write_text(json.dumps(r, indent=1))
+    first = r.get("firstRideMs")
+    ok = first is not None and first < FIRST_RIDE_S * 1000 and not r.get("error")
+    ft = r.get("frameTime") or {}
+    lines = [f"budgets ({srv.dist})",
+             f"  throttle: {r.get('throttle')}",
+             f"  first ride frame: {first} ms (budget {FIRST_RIDE_S:.0f} s) {'ok' if ok else 'OVER'}",
+             f"  transferred: {r.get('bytes')}, wasm {r.get('wasm')}",
+             f"  marks (ms from navigation): {r.get('marks')}",
+             f"  game frames over the frame-time window: {r.get('gameFrames')}",
+             f"  {a.size} (canvas {r.get('canvas')}): {ft.get('frames')} frames, mean {ft.get('meanMs') or 0:.2f} ms, "
+             f"p50 {ft.get('p50Ms') or 0:.2f}, p99 {ft.get('p99Ms') or 0:.2f}, max {ft.get('maxMs') or 0:.2f} ms; "
+             f"{r.get('ticksOn')} engine ticks",
+             f"  errors: {r.get('errors')}",
+             "BUDGETS PASS" if ok else "BUDGETS FAIL"]
+    return ok, lines
+
+
+def check_nowebgpu(a, srv, out):
+    r = drive(a, "nowebgpu", srv.url(), out)
+    (out / "w3-nowebgpu.json").write_text(json.dumps(r, indent=1))
+    ok = r.get("message") == NO_WEBGPU and not r.get("wasmFetched") and not r.get("errors")
+    lines = ["no WebGPU",
+             f"  navigator.gpu: {r.get('navigatorGpu')}; message: {r.get('message')!r}; wasm fetched: {r.get('wasmFetched')}",
+             "NOWEBGPU PASS" if ok else "NOWEBGPU FAIL"]
+    return ok, lines
+
+
+def test_dist(a):
+    """A dist from a plain `cargo build --profile web` (no wasm-opt): wasm-bindgen
+    output plus the page, which loads ./ksps-web.js when trunk named nothing."""
+    out = pathlib.Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    wasm = pathlib.Path(a.wasm).resolve()
+    subprocess.run(["wasm-bindgen", "--target", "web", "--no-typescript", "--out-dir", str(out),
+                    "--out-name", "ksps-web", str(wasm)], check=True)
+    shutil.copy(ROOT / "crates" / "ksps-web" / "index.html", out / "index.html")
+    print(f"test dist in {out} (from {wasm}, no wasm-opt)")
+    return 0
+
+
+def main():
+    argv = [{"--replay": "replay", "--budgets": "budgets", "--no-webgpu": "nowebgpu"}.get(x, x) for x in sys.argv[1:]]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "test-dist"])
+    ap.add_argument("--dist", default=str(ROOT / "target" / "web-dist"))
+    ap.add_argument("--pack", default=str(ROOT / "target" / "pack"))
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--base", default=str(ROOT / "captures" / "drift" / "base2"))
+    ap.add_argument("--input", default="carve")
+    ap.add_argument("--seed", default="1")
+    ap.add_argument("--mbit", type=float, default=MBIT)
+    ap.add_argument("--size", default="1920x1080", help="the budget run's viewport")
+    ap.add_argument("--query", default="", help="more of the page query for a replay (`&x=y`), for diagnosis")
+    ap.add_argument("--drive-arg", action="append", default=[], help="passed to drive.mjs as is (diagnosis)")
+    ap.add_argument("--playwright")
+    ap.add_argument("--chrome")
+    ap.add_argument("--wasm", default=str(ROOT / "target" / "wasm32-unknown-unknown" / "web" / "ksps_web.wasm"))
+    a = ap.parse_args(argv)
+    if a.cmd == "test-dist":
+        return test_dist(a)
+    out = pathlib.Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    srv = Servers(a)
+    try:
+        ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu}[a.cmd](a, srv, out)
+    finally:
+        srv.stop()
+    print("\n".join(lines))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
