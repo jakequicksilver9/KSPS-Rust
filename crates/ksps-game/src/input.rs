@@ -743,19 +743,37 @@ pub fn parse_key_script(text: &str) -> Result<Vec<(u64, KeyCode, bool)>, String>
 pub fn key_replay(
     script: Option<ResMut<KeyScript>>,
     live: Option<Res<crate::ride::Live>>,
+    mut held: Local<Vec<KeyCode>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
 ) {
     let (Some(mut s), Some(live)) = (script, live) else {
         return;
     };
+    // Bevy releases every key when the window loses keyboard focus
+    // (`keyboard_input_system`), which dropped a key the script still held
+    // whenever another window took focus during a run. The script, not the
+    // window, owns the keys here: what it holds is held again, with no new
+    // press or release edge, so the run is as if focus had never moved.
+    for &k in held.iter() {
+        if !keys.pressed(k) {
+            warn!("key replay: {k:?} was released outside the script (focus lost?); held again");
+            keys.press(k);
+            keys.clear_just_pressed(k);
+            keys.clear_just_released(k);
+        }
+    }
     while let Some(&(t, k, down)) = s.events.get(s.cursor) {
         if t > live.ticks {
             break;
         }
         if down {
             keys.press(k);
+            if !held.contains(&k) {
+                held.push(k);
+            }
         } else {
             keys.release(k);
+            held.retain(|h| *h != k);
         }
         s.cursor += 1;
     }
@@ -898,5 +916,24 @@ mod player_tests {
         assert_eq!(ev[1], (5, KeyCode::KeyD, true));
         assert!(parse_key_script("0,KeyZ,down").is_err());
         assert!(parse_key_script("0,KeyW,sideways").is_err());
+    }
+
+    /// A focus loss (Bevy's `release_all`) does not drop a key the script
+    /// holds, and makes no press or release edge.
+    #[test]
+    fn key_replay_holds_through_a_focus_loss() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(crate::ride::Live { ticks: 10, ..default() })
+            .insert_resource(KeyScript { events: vec![(0, KeyCode::KeyA, true)], cursor: 0 })
+            .add_systems(PreUpdate, key_replay);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+        // What `keyboard_input_system` does on `KeyboardFocusLost`.
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release_all();
+        app.update();
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(keys.pressed(KeyCode::KeyA));
+        assert!(!keys.just_pressed(KeyCode::KeyA) && !keys.just_released(KeyCode::KeyA));
     }
 }
