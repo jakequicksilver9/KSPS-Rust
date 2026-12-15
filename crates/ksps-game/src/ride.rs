@@ -1108,6 +1108,7 @@ mod tests {
         assert!(seb.checked);
         assert_eq!(seb.seed, Some(1));
         assert!(!beach_id(&inst, "PIPE_BRD").1);
+        assert!(start(&inst, "PIPE_BRD", seed).is_err());
     }
 
     /// A demo toggled on in engine mode takes the rig's root motion off;
