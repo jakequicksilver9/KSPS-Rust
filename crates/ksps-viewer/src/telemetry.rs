@@ -58,7 +58,7 @@ pub const CIRCLE: u8 = 1 << 2;
 pub const TRIANGLE: u8 = 1 << 3;
 
 /// The CSV header line, as `SCHEMA.md` gives it.
-pub const COLUMNS: &str = "t,frame,x,y,z,vx,vy,vz,state,zone,airborne,stick_x,stick_y,buttons";
+pub use ksps_game::ride::telemetry::COLUMNS;
 
 /// Columns this side writes after the schema's fourteen. `SCHEMA.md` fixes
 /// the first fourteen and their order; readers that do not know these ignore
@@ -1148,42 +1148,9 @@ pub struct EngineTelemetry {
     pub rows: u64,
 }
 
-/// The header of an engine-mode file, `beach` named in the first line.
-pub fn engine_header(beach: &str) -> Vec<String> {
-    let bits: Vec<String> = pad::REAL_BUTTONS
-        .iter()
-        .map(|b| format!("bit{}={}", b.bit, b.playstation.to_ascii_lowercase()))
-        .collect();
-    vec![
-        format!("# source: rebuild, beach: {beach}, fps: 60, step: fixed 1/60, driven by the ported engine"),
-        format!("# buttons: {}", bits.join(" ")),
-        "# position, velocity: the engine's rider node, after the tick".to_string(),
-        "# zone: empty, the session does not expose it".to_string(),
-        "# stick_x, stick_y: the engine's controls 2 and 3 as given, stick_y -1 for up".to_string(),
-        COLUMNS.to_string(),
-    ]
-}
-
-/// One row: the record of the tick just taken, `frame` counting from 0.
-pub fn engine_line(rec: &TickRecord) -> String {
-    let frame = rec.tick.saturating_sub(1);
-    let f = |v: f32| format!("{v:.5}");
-    format!(
-        "{:.9},{frame},{},{},{},{},{},{},{:x},,{},{},{},{:x}",
-        (frame + 1) as f64 / 60.0,
-        f(rec.pos[0]),
-        f(rec.pos[1]),
-        f(rec.pos[2]),
-        f(rec.velocity[0]),
-        f(rec.velocity[1]),
-        f(rec.velocity[2]),
-        rec.state,
-        u8::from(rec.airborne),
-        rec.stick_x,
-        rec.stick_y,
-        rec.buttons,
-    )
-}
+/// The format is the game's ([`ksps_game::ride::telemetry`]), which the web
+/// build's drift check writes too.
+pub use ksps_game::ride::telemetry::{engine_header, engine_line};
 
 impl EngineTelemetry {
     /// Open `KSPS_TELEMETRY`, if it is set, and write the header.

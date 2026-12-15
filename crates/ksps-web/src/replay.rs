@@ -9,8 +9,8 @@
 //! may define (`tools/drift/web_check.py` defines them):
 //!
 //! - `kspsTelemetry(text)`: telemetry rows, one per engine tick, in the
-//!   native engine-mode CSV (`ksps-viewer` `telemetry::engine_header` and
-//!   `engine_line`, kept in step here);
+//!   native engine-mode CSV (`ksps_game::ride::telemetry`, the format the
+//!   viewer writes);
 //! - `kspsCamtrace(line)`: the chase camera's trace, as `KSPS_CAMTRACE`;
 //! - `kspsCapture(k, tick, width, height, rgba)`: with `capture=1`, frame
 //!   `k` every [`EVERY`] engine ticks, [`COUNT`] of them, as the native
@@ -18,9 +18,6 @@
 //! - `kspsReplayDone(rows)`: the run is over (where the native run exits).
 //!
 //! A test mode only: play never sets it.
-
-use ksps_game::input::REAL_BUTTONS;
-use ksps_game::ride::TickRecord;
 
 use crate::query;
 
@@ -71,44 +68,6 @@ fn parse_seed(s: &str) -> Option<u32> {
         Some(h) => u32::from_str_radix(h, 16).ok(),
         None => s.parse().ok(),
     }
-}
-
-/// The telemetry file's header (ksps-viewer `telemetry::engine_header`).
-pub fn header(beach: &str) -> Vec<String> {
-    let bits: Vec<String> = REAL_BUTTONS
-        .iter()
-        .map(|b| format!("bit{}={}", b.bit, b.playstation.to_ascii_lowercase()))
-        .collect();
-    vec![
-        format!("# source: rebuild, beach: {beach}, fps: 60, step: fixed 1/60, driven by the ported engine"),
-        format!("# buttons: {}", bits.join(" ")),
-        "# position, velocity: the engine's rider node, after the tick".to_string(),
-        "# zone: empty, the session does not expose it".to_string(),
-        "# stick_x, stick_y: the engine's controls 2 and 3 as given, stick_y -1 for up".to_string(),
-        "t,frame,x,y,z,vx,vy,vz,state,zone,airborne,stick_x,stick_y,buttons".to_string(),
-    ]
-}
-
-/// One telemetry row: the record of the tick just taken
-/// (ksps-viewer `telemetry::engine_line`).
-pub fn line(rec: &TickRecord) -> String {
-    let frame = rec.tick.saturating_sub(1);
-    let f = |v: f32| format!("{v:.5}");
-    format!(
-        "{:.9},{frame},{},{},{},{},{},{},{:x},,{},{},{},{:x}",
-        (frame + 1) as f64 / 60.0,
-        f(rec.pos[0]),
-        f(rec.pos[1]),
-        f(rec.pos[2]),
-        f(rec.velocity[0]),
-        f(rec.velocity[1]),
-        f(rec.velocity[2]),
-        rec.state,
-        u8::from(rec.airborne),
-        rec.stick_x,
-        rec.stick_y,
-        rec.buttons,
-    )
 }
 
 /// The capture's schedule by engine tick (ksps-viewer `capture_frames` with
@@ -180,7 +139,9 @@ mod web {
     use ksps_game::ride::{GameSeed, Script, TickRecord, parse_script};
     use wasm_bindgen::JsValue;
 
-    use super::{Replay, Schedule, Shot, header, line, rgba8};
+    use ksps_game::ride::telemetry::{engine_header, engine_line};
+
+    use super::{Replay, Schedule, Shot, rgba8};
     use crate::boot::page;
 
     /// The run's telemetry rows not yet handed to the page, and whether the
@@ -224,7 +185,7 @@ mod web {
         }
         info!("replay: {} ({} ticks), seed {}, capture {}", replay.input, rows.len(), replay.seed, replay.capture);
         let mut sink = Sink::default();
-        for l in header(beach) {
+        for l in engine_header(beach) {
             sink.pending.push_str(&l);
             sink.pending.push('\n');
         }
@@ -256,7 +217,7 @@ mod web {
 
     fn write_row(rec: Res<TickRecord>, mut sink: ResMut<Sink>) {
         if rec.tick > 0 && !sink.done {
-            let l = line(&rec);
+            let l = engine_line(&rec);
             sink.pending.push_str(&l);
             sink.pending.push('\n');
             sink.rows += 1;
@@ -338,6 +299,8 @@ pub use web::after_game;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ksps_game::ride::TickRecord;
+    use ksps_game::ride::telemetry::{engine_header, engine_line};
 
     #[test]
     fn the_query() {
@@ -390,8 +353,8 @@ mod tests {
             buttons: 0,
         };
         // The first data row of captures/drift/base2/SEBASTIAN-carve.telemetry.csv.
-        assert_eq!(line(&rec), "0.016666667,0,7.09795,0.71922,-8.74996,0.00000,0.00000,0.00000,6,,0,0,-1,0");
-        let h = header("SEBASTIAN");
+        assert_eq!(engine_line(&rec), "0.016666667,0,7.09795,0.71922,-8.74996,0.00000,0.00000,0.00000,6,,0,0,-1,0");
+        let h = engine_header("SEBASTIAN");
         assert_eq!(h[1], "# buttons: bit0=triangle bit1=cross bit2=circle bit3=square bit4=l1 bit5=r1 bit6=- bit7=-");
         assert_eq!(h.len(), 6);
     }

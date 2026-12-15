@@ -24,6 +24,8 @@ use crate::input::RealInput;
 use crate::viewer_types::{AssetIndex, View, ViewSystems};
 use crate::{anim, chase_cam, demo, wave};
 
+pub mod telemetry;
+
 /// The seed a session's rolls start from. The viewer takes its seed variable or
 /// the clock; the web build a random number.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
