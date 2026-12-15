@@ -924,7 +924,11 @@ mod player_tests {
     fn key_replay_holds_through_a_focus_loss() {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
-            .insert_resource(crate::ride::Live { ticks: 10, ..default() })
+            .insert_resource({
+                let mut live = crate::ride::Live::default();
+                live.ticks = 10;
+                live
+            })
             .insert_resource(KeyScript { events: vec![(0, KeyCode::KeyA, true)], cursor: 0 })
             .add_systems(PreUpdate, key_replay);
         app.update();
