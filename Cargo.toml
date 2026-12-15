@@ -17,3 +17,13 @@ opt-level = 3
 # than that to run.
 [profile.dev]
 opt-level = 2
+
+# The browser build (`trunk build --release` in crates/ksps-web picks it with
+# `data-cargo-profile`). Thin LTO to iterate; the release size check sets
+# CARGO_PROFILE_WEB_LTO=fat once. Native release builds are unaffected.
+[profile.web]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+panic = "abort"
+strip = true

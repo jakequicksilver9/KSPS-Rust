@@ -1,0 +1,19 @@
+# trunk build --release (crates/ksps-web): the page and the wasm into
+# target/web-dist. The pack is served apart (tools/deploy/serve_pack.py
+# locally; ?pack=<url> or web.toml's pack_url).
+[build]
+target = "index.html"
+dist = "../../target/web-dist"
+# The page loads the wasm itself, after its WebGPU check: trunk only names
+# the (hashed) files, and preloads nothing (a browser without WebGPU must
+# not download the wasm).
+pattern_script = '<script>window.kspsWasm = { js: "{base}{js}", wasm: "{base}{wasm}" };</script>'
+pattern_preload = "<!-- no preload: index.html loads the wasm after its WebGPU check -->"
+
+[tools]
+# The Cargo.lock version (cargo install wasm-bindgen-cli --version 0.2.129 --locked).
+wasm_bindgen = "0.2.129"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080

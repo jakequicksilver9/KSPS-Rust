@@ -23,6 +23,9 @@ class PackHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
+        # The page may read the transfer and decoded sizes of these
+        # cross-origin fetches (Resource Timing), to see brotli decoded.
+        self.send_header("Timing-Allow-Origin", "*")
         path = urllib.parse.urlsplit(self.path).path
         if path.endswith("/manifest.json") or path == "/manifest.json":
             self.send_header("Cache-Control", "no-cache")

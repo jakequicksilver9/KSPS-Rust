@@ -200,41 +200,6 @@ impl WebData {
         self.0.lock().loader.beach_ready(beach)
     }
 
-    /// The files a load of `stash` needs: the manifest's list for the beach
-    /// whose stash it is ([`Manifest::beach_of_stash`]), else just the stash.
-    /// (`GameData::beach_files` once that trait method lands.)
-    pub fn beach_files(&self, stash: &str) -> Vec<String> {
-        let g = self.0.lock();
-        g.loader
-            .manifest()
-            .and_then(|m| m.beach_files(m.beach_of_stash(stash)?))
-            .unwrap_or_else(|| vec![stash.to_string()])
-    }
-
-    /// Drop `path`'s bytes and return it to Missing. Shared and surfer files
-    /// are never dropped. (`GameData::evict` once that trait method lands.)
-    pub fn evict(&self, path: &str) {
-        let mut g = self.0.lock();
-        if !g.loader.evict(path) {
-            return;
-        }
-        // MemInstall has no remove: rebuild it without the path (the bytes
-        // are shared `Arc`s, so this copies no file).
-        let old = std::mem::take(&mut g.mem);
-        let mut mem = MemInstall::new();
-        for f in old.files() {
-            if !f.eq_ignore_ascii_case(&path.replace('\\', "/")) {
-                if let Some(b) = old.read(&f) {
-                    mem.insert(&f, b);
-                }
-            }
-        }
-        if let Some(t) = old.pack_tables() {
-            mem.set_tables(t.clone());
-        }
-        g.mem = mem;
-    }
-
     /// Leaving beach id `from` for `to`: evict `from`'s files that `to`
     /// does not need (shared and surfer files never go; a stash both lists
     /// hold, as ANTARCTI.ST2 is, stays).
@@ -272,9 +237,17 @@ impl WebData {
 }
 
 impl Install for WebData {
-    /// The files fetched so far, not the whole pack.
+    /// Every file of the pack once the manifest is in (the tables file
+    /// aside: it is the install's tables), as a directory install lists the
+    /// files on disk: the beach menu offers the stashes it finds here. Only
+    /// the fetched ones read ([`GameData::ready`]). Before the manifest, the
+    /// files fetched so far.
     fn files(&self) -> Vec<String> {
-        self.0.lock().mem.files()
+        let g = self.0.lock();
+        match g.loader.manifest() {
+            Some(m) => m.files().map(|e| e.path.clone()).filter(|p| !p.eq_ignore_ascii_case(TABLES)).collect(),
+            None => g.mem.files(),
+        }
     }
     fn read(&self, path: &str) -> Option<Arc<[u8]>> {
         self.0.lock().mem.read(path)
@@ -306,6 +279,42 @@ impl GameData for WebData {
     }
     fn progress(&self) -> (u64, u64) {
         self.0.lock().loader.progress()
+    }
+    /// Drop `path`'s bytes and return it to Missing. Shared and surfer files
+    /// are never dropped.
+    fn evict(&self, path: &str) {
+        let mut g = self.0.lock();
+        if !g.loader.evict(path) {
+            return;
+        }
+        // MemInstall has no remove: rebuild it without the path (the bytes
+        // are shared `Arc`s, so this copies no file).
+        let old = std::mem::take(&mut g.mem);
+        let mut mem = MemInstall::new();
+        for f in old.files() {
+            if !f.eq_ignore_ascii_case(&path.replace('\\', "/")) {
+                if let Some(b) = old.read(&f) {
+                    mem.insert(&f, b);
+                }
+            }
+        }
+        if let Some(t) = old.pack_tables() {
+            mem.set_tables(t.clone());
+        }
+        g.mem = mem;
+    }
+    /// The files a load of `stash` needs beyond the shared files and the
+    /// surfers (which are fetched at boot and never dropped): the manifest's
+    /// list for the beach whose stash it is ([`Manifest::beach_of_stash`])
+    /// less those, else just the stash. The tables are shared, so never in
+    /// it: they are never `ready()` as a file and a preparation waiting on
+    /// them would wait for ever.
+    fn beach_files(&self, stash: &str) -> Vec<String> {
+        let g = self.0.lock();
+        g.loader
+            .manifest()
+            .and_then(|m| Some(m.beach_files(m.beach_of_stash(stash)?)?.into_iter().filter(|f| !m.is_base(f)).collect()))
+            .unwrap_or_else(|| vec![stash.to_string()])
     }
 }
 
@@ -397,7 +406,7 @@ mod tests {
         let f = MapFetch(vec![("manifest.json".into(), m), (lh(&a), a.clone()), (lh(&b), b.clone())]);
         let wd = WebData::boot("mem://pack/", Arc::new(f));
         assert!(wd.manifest_ready());
-        assert_eq!(wd.beach_files("beaches/x.st2"), vec!["SYSTEM.ST2", "BEACHES/X.ST2"]);
+        assert_eq!(wd.beach_files("beaches/x.st2"), vec!["BEACHES/X.ST2"]);
         assert_eq!(wd.beach_files("BEACHES/NONE.ST2"), vec!["BEACHES/NONE.ST2"]);
         assert!(wd.want_beach("B"));
         assert!(wd.beach_ready("B"));
@@ -489,10 +498,11 @@ mod tests {
         assert!(wd.pack_tables().is_some_and(|t| t.texture_index().is_some()));
         assert!(wd.read(TABLES).is_none(), "the tables are not a file");
         let files = wd.beach_files("BEACHES/SEBASTIA.ST2");
-        assert!(files.iter().any(|f| f.eq_ignore_ascii_case("SYSTEM.ST2")), "{files:?}");
-        assert!(files.iter().any(|f| f.eq_ignore_ascii_case(TABLES)), "{files:?}");
-        for f in files.iter().filter(|f| !f.eq_ignore_ascii_case(TABLES)) {
-            assert!(wd.read(f).is_some(), "{f}");
+        assert!(files.iter().any(|f| f.eq_ignore_ascii_case("BEACHES/SEBASTIA.ST2")), "{files:?}");
+        assert!(!files.iter().any(|f| f.eq_ignore_ascii_case("SYSTEM.ST2")), "shared: {files:?}");
+        assert!(!files.iter().any(|f| f.eq_ignore_ascii_case(TABLES)), "the tables: {files:?}");
+        for f in &files {
+            assert!(wd.ready(f), "{f}");
         }
         assert!(wd.ready("SYSTEM.ST2"));
         assert!(!wd.ready(TABLES), "ready means read() has bytes");
@@ -500,8 +510,34 @@ mod tests {
         let mem = wd.take_install();
         assert!(mem.pack_tables().is_some());
         assert!(wd.pack_tables().is_none() && wd.exe_tables().is_none());
-        assert!(!wd.ready("SYSTEM.ST2") && wd.files().is_empty());
+        assert!(!wd.ready("SYSTEM.ST2") && wd.read("SYSTEM.ST2").is_none());
+        assert!(wd.files().iter().any(|f| f.eq_ignore_ascii_case("BEACHES/TRESTLES.ST2")), "the pack's files");
         assert_eq!(wd.state("SYSTEM.ST2"), FileState::Missing);
         ksps_game::assets::load_beach(Arc::new(mem), "BEACHES/SEBASTIA.ST2").expect("loads from the fetched files");
+    }
+
+    /// A beach not fetched at boot prepares over the pack one item a step
+    /// (the browser's switch): nothing it waits for is never `ready()`, and
+    /// the longest step of each stage is printed (natively; the page's
+    /// `?measure=` gives the browser's).
+    #[test]
+    fn a_switch_prepares_over_the_pack() {
+        use ksps_game::beach_switch::Preparation;
+        let Some(dir) = pack_dir() else { return };
+        let wd = WebData::boot(&file_url(&dir), Arc::new(FileFetch));
+        assert!(wd.want_beach("SEBASTIAN") && wd.beach_ready("SEBASTIAN"), "{:?}", wd.error());
+        let gd: Arc<dyn GameData> = Arc::new(wd.clone());
+        let menu = ksps_game::beach_switch::beach_entries(&*gd);
+        assert!(menu.len() > 10 && menu.iter().any(|e| e.id == "TRESTLES"), "the menu: {menu:?}");
+        for beach in ["TRESTLES", "SEBASTIAN"] {
+            let stash = ksps_game::beach_stash(&*gd, beach);
+            let mut prep = Preparation::new(gd.clone(), &stash);
+            let mut longest = crate::measure::Longest::default();
+            let r = crate::measure::step_items(&mut prep, &mut longest);
+            assert_eq!(r, Some(Ok(())), "{beach}: {:?}", wd.error());
+            eprintln!("{beach}: longest {:?}; each stage: {}", longest.worst(), longest.line());
+            wd.evict_for_switch(beach, "SEBASTIAN");
+        }
+        assert!(!wd.ready("BEACHES/TRESTLES.ST2") && wd.ready("BEACHES/SEBASTIA.ST2"));
     }
 }

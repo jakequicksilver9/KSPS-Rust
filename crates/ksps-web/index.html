@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pro Surfer — web</title>
+<!-- The wasm is built by trunk (profile `web`, wasm-opt -Oz) but loaded by
+     the script below, only once WebGPU is known to be there. -->
+<link data-trunk rel="rust" data-cargo-profile="web" data-bindgen-target="web"
+      data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b2233; }
+  #bevy { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+  #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+          justify-content: center; gap: 14px; color: #e8f1f5; font: 18px/1.4 system-ui, sans-serif;
+          background: #0b2233; text-align: center; padding: 0 24px; }
+  #boot[hidden] { display: none; }
+  #bar { width: min(420px, 80vw); height: 8px; border-radius: 4px; background: #23485c; overflow: hidden; }
+  #fill { width: 0; height: 100%; background: #6fc3e8; transition: width 120ms linear; }
+  #boot.stopped #bar { display: none; }
+</style>
+</head>
+<body>
+<canvas id="bevy" tabindex="0" autofocus></canvas>
+<div id="boot"><div id="boot-text">Loading…</div><div id="bar"><div id="fill"></div></div></div>
+<script type="module">
+const NO_WEBGPU = "This needs WebGPU: current Chrome, Edge, Safari or Firefox";
+const canvas = document.getElementById("bevy");
+const boot = document.getElementById("boot");
+const text = document.getElementById("boot-text");
+const fill = document.getElementById("fill");
+let stopped = false;
+let started = false;
+
+// Stop with a message (the first one stays).
+function say(msg) {
+  if (stopped) return;
+  stopped = true;
+  boot.hidden = false;
+  boot.classList.add("stopped");
+  text.textContent = msg;
+}
+const mb = (b) => (b / 1048576).toFixed(1);
+window.kspsMessage = say;
+window.kspsProgress = (done, total) => {
+  if (stopped) return;
+  fill.style.width = (total > 0 ? (100 * done) / total : 0) + "%";
+  text.textContent = total > 0 ? `Loading the beach… ${mb(done)} of ${mb(total)} MB` : "Loading…";
+};
+window.kspsStarted = () => {
+  if (stopped) return;
+  started = true;
+  boot.hidden = true;
+  canvas.focus();
+};
+// The game stopped (Bevy quits the app on a WGPU validation error, a panic
+// traps): say so rather than freeze on the last frame.
+window.kspsExit = (why) => say(`The game stopped: ${why} Reload the page to try again.`);
+window.kspsFrame = (state) => { window.__ksps = state; };
+window.addEventListener("error", (e) => {
+  console.error("page error:", e.message);
+  if (started || e.error instanceof WebAssembly.RuntimeError) window.kspsExit(e.message || "an error.");
+});
+window.addEventListener("unhandledrejection", (e) => {
+  console.error("page rejection:", e.reason);
+  window.kspsExit(String(e.reason && e.reason.message || e.reason));
+});
+
+// Keys work with no click: focus the canvas before and after init
+// (`autofocus` alone does not do it in Chromium).
+canvas.focus();
+async function start() {
+  if (!navigator.gpu) return say(NO_WEBGPU);
+  let adapter = null;
+  try { adapter = await navigator.gpu.requestAdapter(); } catch (e) { console.warn(e); }
+  if (!adapter) return say(NO_WEBGPU);
+  const bc = adapter.features.has("texture-compression-bc");
+  // Named by trunk (Trunk.toml pattern_script).
+  const files = window.kspsWasm || { js: "./ksps-web.js", wasm: "./ksps-web_bg.wasm" };
+  const wasm = await import(files.js);
+  await wasm.default({ module_or_path: files.wasm });
+  canvas.focus();
+  await wasm.run(bc);
+  canvas.focus();
+}
+start().catch((e) => { console.error(e); say("The game could not start: " + (e && e.message || e)); });
+</script>
+</body>
+</html>
