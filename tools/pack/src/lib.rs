@@ -172,6 +172,10 @@ pub fn asset_files(install: Arc<dyn Install>, tables: &ExeTables, beach: &str) -
     let stash = beach_stash(&*install, tables, beach)?;
     let rec = Arc::new(RecordingInstall::new(Tabled::new(install, tables.clone())));
     load_with_rider(rec.clone() as Arc<dyn GameData>, &stash).map_err(|e| format!("{beach}: {e}"))?;
+    // The ride's start reads the clip names (`ride::start_with` ->
+    // `clip_names`, DEMOS/REPLAY8.RPL); without them the rider holds a
+    // neutral pose.
+    let _ = ksps_game::ride::clip_names(&*rec);
     Ok(rec.opened())
 }
 

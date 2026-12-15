@@ -193,3 +193,19 @@ fn set_has_no_exe_or_sounds() {
         assert!(!u.ends_with(".EXE") && !u.starts_with("SOUNDS/"), "{p}");
     }
 }
+
+/// The ride's clip names come from DEMOS/REPLAY8.RPL: every beach's start
+/// reads it, so it is shared, and a rider loaded from the first load's
+/// subset (shared + SEBASTIAN + surfer) has its clips by name.
+#[test]
+fn clip_names_ship_with_the_first_load() {
+    let Some(dir) = pack_dir() else { return };
+    let m: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).expect("manifest")).expect("json");
+    let shared: Vec<&str> = m["shared"].as_array().expect("shared").iter().filter_map(|v| v.as_str()).collect();
+    assert!(shared.contains(&"DEMOS/REPLAY8.RPL"), "shared: {shared:?}");
+    let sub = read_pack_for(&dir, Some("SEBASTIAN")).expect("subset");
+    let (rider, board) = ksps_game::ride::clip_names(&sub);
+    assert!(!rider.is_empty(), "no rider clip names in the subset");
+    assert!(!board.is_empty(), "no board clip names in the subset");
+}
