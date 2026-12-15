@@ -25,8 +25,11 @@
 //! built on the main thread at the switch, from the parts
 //! ([`crate::ride::start_from_parts`]), which reads nothing.
 //!
-//! Not prepared (measured, left for later): the wave's warped mesh and
-//! surface (`warped/*`, `surface/*`), which need the loader's water palette.
+//! The wave's surface (`surface/*`) is prepared among the extras, and the
+//! foam sequence (`FomE`) and the board's per-rider textures among the
+//! items. Not prepared: the wave's warped mesh (`warped/*`), whose vertex
+//! colours read the loader's water palette, a global the beach being played
+//! still uses.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -111,6 +114,10 @@ enum Item {
     /// A rider's mesh and textures: the surfer id a demo names, or `None`
     /// for the title character.
     Rider(Option<usize>),
+    /// A texture the loader decodes by name wherever the index finds it: a
+    /// frame of `level::load_wave`'s `FomE` sequence, which on most beaches
+    /// is not an entry of the beach's own stash. One frame a step.
+    Texture(String),
 }
 
 /// A loader value read ahead, put in the record under its key.
@@ -119,6 +126,9 @@ enum Extra {
     Demo(String),
     /// The oscillators of a `WAVEDATA.DAT` record (`assets::load_oscillators`).
     Oscillators(String),
+    /// The wave's surface (`level::load_wave`'s `surface/<file>/<scale>`):
+    /// the `.WAVE` entry and the scale of the row the loader draws.
+    Surface(String, f32),
 }
 
 /// A beach being prepared; see the module documentation.
@@ -301,6 +311,13 @@ impl Preparation {
                             .ok()
                             .and_then(|p| ksps_formats::wave::parse_beach(p).ok())
                             .unwrap_or_default();
+                        // The row the loader draws (nearest scale 1), when
+                        // its grid is in this stash under its own name.
+                        if let Some(r) = rows.iter().min_by(|a, b| (a.scale - 1.0).abs().total_cmp(&(b.scale - 1.0).abs()))
+                            && stash.find(&format!("{}.WAVE", r.wave)).is_some()
+                        {
+                            self.extras.push(Extra::Surface(format!("{}.WAVE", r.wave), r.scale));
+                        }
                         for r in rows {
                             if !self.extras.iter().any(|x| matches!(x, Extra::Oscillators(w) if *w == r.wavedata)) {
                                 self.extras.push(Extra::Oscillators(r.wavedata));
@@ -354,6 +371,20 @@ impl Preparation {
                         }
                         self.record.put(&crate::assets::demo_key(&beach), demo);
                     }
+                    Some(Extra::Surface(wanted, scale)) => {
+                        let surface = self
+                            .bytes
+                            .as_ref()
+                            .and_then(|b| {
+                                let stash = st2::Stash::parse(b).ok()?;
+                                let e = stash.find(&wanted)?;
+                                ksps_formats::wave::Wave::parse(stash.payload(e).ok()?).ok()
+                            })
+                            .map(|grid| ksps_formats::wavemode::Surface::build(&grid, scale));
+                        if let Some(surface) = surface {
+                            self.record.put(&format!("surface/{wanted}/{scale}"), surface);
+                        }
+                    }
                     Some(Extra::Oscillators(wavedata)) => {
                         let o = crate::assets::load_oscillators(&*self.data, &wavedata);
                         self.record.put(&crate::assets::oscillators_key(&wavedata), o);
@@ -362,6 +393,11 @@ impl Preparation {
                         // Who rides: the demo's surfer, else the title character.
                         if self.surfers.is_empty() {
                             self.items.push(Item::Rider(None));
+                        }
+                        if let Some(index) = self.index.as_mut() {
+                            for v in index.variants("FomE") {
+                                self.items.push(Item::Texture(v));
+                            }
                         }
                         for s in &self.surfers {
                             self.items.push(Item::Rider(Some(*s)));
@@ -416,17 +452,19 @@ impl Preparation {
                     .exact("SURFERDATA.DAT")
                     .and_then(|b| surferdata::parse(&b).ok())
                     .unwrap_or_default();
-                let name = id
+                let who = id
                     .and_then(|id| surferdata::by_id(&roster, id))
-                    .or_else(|| surferdata::find(&roster, "KellySlater"))
-                    .map_or_else(|| "KELLYSLATER.XBMESH".to_string(), |s| s.mesh_file());
+                    .or_else(|| surferdata::find(&roster, "KellySlater"));
+                let name = who.map_or_else(|| "KELLYSLATER.XBMESH".to_string(), |s| s.mesh_file());
+                let initials = who.map(|s| s.initials().to_ascii_uppercase()).unwrap_or_default();
                 if let Some(bytes) = index.exact(&name) {
                     convert(&bytes, index, &mut self.done);
                 }
                 if let Some(bytes) = index.exact("BOARD.XBMESH") {
-                    convert_meshes_only(&bytes);
+                    convert_board(&bytes, &initials, index, &mut self.done);
                 }
             }
+            Item::Texture(stem) => decode_once(index, &mut self.done, stem),
         }
     }
 }
@@ -459,11 +497,25 @@ fn convert(payload: &[u8], index: &mut TextureIndex, done: &mut HashSet<String>)
     }
 }
 
-fn convert_meshes_only(payload: &[u8]) {
+/// The board's sections, and their textures as `rider::spawn_board_mesh`
+/// resolves them: the surfer's `initials` prefixed first, the bare stem
+/// second.
+fn convert_board(payload: &[u8], initials: &str, index: &mut TextureIndex, done: &mut HashSet<String>) {
     let Ok(file) = xbmesh::MeshFile::parse(payload) else { return };
-    for mesh in &file.meshes {
-        for section in &mesh.sections {
-            let _ = crate::assets::section_mesh(&file, mesh, section);
+    let Some(mesh) = file.meshes.first() else { return };
+    for section in &mesh.sections {
+        let _ = crate::assets::section_mesh(&file, mesh, section);
+        let texture = file
+            .material(section)
+            .ok()
+            .and_then(|m| m.used().next().map(|t| t.name.clone()))
+            .unwrap_or_default();
+        let prefixed = format!("{initials}_{texture}");
+        let Some((bytes, label)) = index.resolve(&prefixed).or_else(|| index.resolve(&texture)) else {
+            continue;
+        };
+        if done.insert(label.clone()) {
+            let _ = textures::decode(&bytes, &label);
         }
     }
 }

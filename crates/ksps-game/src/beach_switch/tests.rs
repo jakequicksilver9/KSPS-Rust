@@ -611,6 +611,15 @@ fn prepared_replay_matches_plain_load_on_every_beach() {
             count("value:"),
             misses.iter().filter(|m| m.starts_with("value:")).collect::<Vec<_>>()
         );
+        let images: Vec<_> = misses.iter().filter(|m| m.starts_with("image:")).collect();
+        eprintln!("  image misses: {images:?}");
+        // The foam sequence and the board's per-rider textures are prepared
+        // (they were 56 of TEAHUPOO's 58 items computed at the swap).
+        assert!(
+            !images.iter().any(|m| m.starts_with("image:FOME") || m.contains("_BRD") || m.contains("_FN")),
+            "{}: {images:?}",
+            e.id
+        );
         assert!(
             !misses.iter().any(|m| m.starts_with("value:demo/") || m.starts_with("value:oscillators/")),
             "{}: {misses:?}",
