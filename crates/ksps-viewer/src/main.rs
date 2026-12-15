@@ -1142,7 +1142,8 @@ fn main() -> AppExit {
         // With a scripted engine-mode run the capture counts engine ticks
         // and the clock is manual, one fixed step a frame, so the run does
         // not depend on how fast the machine renders (the drift guard).
-        let by_tick = std::env::var_os("KSPS_INPUT_REPLAY").is_some()
+        let by_tick = (std::env::var_os("KSPS_INPUT_REPLAY").is_some()
+            || std::env::var_os("KSPS_KEY_REPLAY").is_some())
             && app.world().contains_resource::<engine_mode::EngineMode>();
         if by_tick {
             let step = app.world().resource::<Time<Fixed>>().timestep();
