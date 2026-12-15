@@ -112,6 +112,12 @@ if (mode) {
       // Where the time goes (ms from navigation start): the page's first
       // progress text from the wasm, the boot screen hidden (the app built).
       await pg.addInitScript(() => {
+        // Every animation frame from the start: [ms from navigation, the
+        // engine tick the page last heard of], for the first responsive
+        // ride frame and the stalls counted from the first tick.
+        const fr = window.__frames = [];
+        const rec = () => { fr.push([performance.now(), (window.__ksps && window.__ksps.tick) || 0]); requestAnimationFrame(rec); };
+        requestAnimationFrame(rec);
         const m = window.__marks = {};
         document.addEventListener('DOMContentLoaded', () => {
           const boot = document.getElementById('boot'), text = document.getElementById('boot-text');
@@ -137,6 +143,24 @@ if (mode) {
         await br.stopTracing();
       }
       res.firstRideMs = ride ? Date.now() - t0 : null;
+      // The first responsive ride frame: the first frame with an engine
+      // tick after which no frame takes over 100 ms for 2 s.
+      const responsive = () => pg.evaluate(() => {
+        const f = window.__frames;
+        for (let i = 0; i < f.length; i++) {
+          if (f[i][1] <= 0) continue;
+          const t = f[i][0];
+          let slow = -1, j = i + 1;
+          for (; j < f.length && f[j][0] <= t + 2000; j++) if (f[j][0] - f[j - 1][0] > 100) { slow = j; break; }
+          if (slow >= 0) { i = slow - 1; continue; }
+          return j < f.length ? Math.round(t) : null;
+        }
+        return null;
+      });
+      if (ride) {
+        const end = Date.now() + 120000;
+        while (Date.now() < end && (res.firstResponsiveMs = await responsive()) === null) await pg.waitForTimeout(250);
+      }
       res.marks = await pg.evaluate(() => {
         const r = (v) => v === undefined ? null : Math.round(v);
         const w = performance.getEntriesByType('resource').find(e => e.name.endsWith('.wasm'));
@@ -182,6 +206,20 @@ if (mode) {
           requestAnimationFrame(f);
         }), secs);
         const s2 = await st();
+        // From the first tick on (the whole record, not the window): each
+        // stall over 250 ms with when it began and its full length, and the
+        // longest frame from the first responsive frame on.
+        res.fromFirstTick = await pg.evaluate((resp) => {
+          const f = window.__frames, i0 = f.findIndex(x => x[1] > 0);
+          const stalls = []; let maxAfter = 0, after = 0;
+          for (let j = Math.max(i0, 0) + 1; j < f.length; j++) {
+            const d = f[j][0] - f[j - 1][0];
+            if (d > 250) stalls.push({ fromTickMs: Math.round(f[j - 1][0] - f[i0][0]), ms: Math.round(d) });
+            if (resp !== null && f[j - 1][0] >= resp) { maxAfter = Math.max(maxAfter, d); after++; }
+          }
+          return { firstTickMs: i0 >= 0 ? Math.round(f[i0][0]) : null, stalls, framesAfterResponsive: after,
+            maxFrameAfterResponsiveMs: Math.round(maxAfter * 10) / 10 };
+        }, res.firstResponsiveMs ?? null);
         res.gameFrames = s2 && s1 && { frames: s2.frame - s1.frame, ticks: s2.tick - s1.tick };
         // What was fetched after the first ride frame (prefetch), and long tasks.
         res.after = await pg.evaluate((t) => performance.getEntriesByType('resource').filter(e => e.startTime > t)

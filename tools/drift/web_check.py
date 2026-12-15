@@ -28,9 +28,11 @@ not gated (camera maths is not the engine's; E3 settled only the engine's).
 
 budgets: a clean profile (fresh context, cache disabled) under CDP
 Network.emulateNetworkConditions at --mbit (50) and 20 ms latency; passes when
-the first ride frame (page load to the first engine tick) comes in under
-FIRST_RIDE_S. Then, unthrottled, frame times at 1920x1080 over --secs (30 s;
-reported: mean, p50, p95, p99, max; and again without the stalls, frames over
+the first responsive ride frame (the first frame with an engine tick after
+which no frame takes over 100 ms for 2 s, timed from navigation) comes in
+under FIRST_RIDE_S. The stalls counted from the first tick (full length) and
+the longest frame after the responsive one are reported. Then, unthrottled,
+frame times at 1920x1080 over --secs (30 s; reported: mean, p50, p95, p99, max; and again without the stalls, frames over
 250 ms, which are listed). --trace FILE writes a Chrome trace of the start
 and the first seconds of the ride (diagnosis).
 
@@ -320,11 +322,16 @@ def check_budgets(a, srv, out):
     r = drive(a, "budget", srv.url(), out, [*extra, *a.drive_arg])
     (out / "w3-budgets.json").write_text(json.dumps(r, indent=1))
     first = r.get("firstRideMs")
-    ok = first is not None and first < FIRST_RIDE_S * 1000 and not r.get("error")
+    resp = r.get("firstResponsiveMs")
+    ok = resp is not None and resp < FIRST_RIDE_S * 1000 and not r.get("error")
+    ftt = r.get("fromFirstTick") or {}
     ft = r.get("frameTime") or {}
     lines = [f"budgets ({srv.dist})",
              f"  throttle: {r.get('throttle')}",
-             f"  first ride frame: {first} ms (budget {FIRST_RIDE_S:.0f} s) {'ok' if ok else 'OVER'}",
+             f"  first responsive ride frame: {resp} ms from navigation (budget {FIRST_RIDE_S:.0f} s) {'ok' if ok else 'OVER'}"
+             f"; first tick {ftt.get('firstTickMs')} ms (seen by the poll at {first} ms)",
+             f"  from the first tick: stalls over 250 ms {ftt.get('stalls')}; longest frame after the responsive one "
+             f"{ftt.get('maxFrameAfterResponsiveMs')} ms over {ftt.get('framesAfterResponsive')} frames",
              f"  transferred: {r.get('bytes')}, wasm {r.get('wasm')}",
              f"  marks (ms from navigation): {r.get('marks')}",
              f"  game frames over the frame-time window: {r.get('gameFrames')}",
