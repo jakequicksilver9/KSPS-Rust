@@ -34,7 +34,16 @@ under FIRST_RIDE_S. The stalls counted from the first tick (full length) and
 the longest frame after the responsive one are reported. Then, unthrottled,
 frame times at 1920x1080 over --secs (30 s; reported: mean, p50, p95, p99, max; and again without the stalls, frames over
 250 ms, which are listed). --trace FILE writes a Chrome trace of the start
-and the first seconds of the ride (diagnosis).
+and the first seconds of the ride (diagnosis). --visits 2 measures a
+returning visit as well: both runs share one browser profile kept on disk
+(<out>/profile, made afresh), its HTTP cache on (the page server then lets
+the browser keep the page and the wasm and revalidate them, as the site's
+host does, instead of `no-store`), so the second run starts with the HTTP
+cache, Chrome's compiled wasm and its GPU shader cache warm (--trace: Chrome's
+start-up trace of each, FILE.visit<n>.json). Each visit's budget is
+reported; the gate is the first visit's. --drive-arg=--pipelines=1 writes
+every shader module and pipeline the page made (<out>[/visit<n>]/pipelines.json
+and wgsl/), for finding which pipeline variants the start-up compiles.
 
 nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
 navigator.gpu whatever the feature flags say, so this is the "no adapter" path
@@ -104,6 +113,9 @@ def brotli_file(src, cache):
 
 class PageHandler(http.server.SimpleHTTPRequestHandler):
     br = {}  # url path -> .br file
+    # Cacheable with revalidation (no-cache plus validators, as the site's
+    # host serves it) instead of no-store: a returning visit's run.
+    revalidate = False
 
     def log_message(self, *a):
         pass
@@ -116,7 +128,7 @@ class PageHandler(http.server.SimpleHTTPRequestHandler):
         return super().guess_type(path)
 
     def end_headers(self):
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-cache" if self.revalidate else "no-store")
         self.send_header("Timing-Allow-Origin", "*")
         super().end_headers()
 
@@ -124,8 +136,21 @@ class PageHandler(http.server.SimpleHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         br = self.br.get(path)
         if br and "br" in self.headers.get("Accept-Encoding", ""):
+            st = br.stat()
+            etag = f'"{st.st_size:x}-{st.st_mtime_ns:x}"'
+            lm = self.date_time_string(int(st.st_mtime))
+            if self.revalidate and (self.headers.get("If-None-Match") == etag
+                                    or self.headers.get("If-Modified-Since") == lm):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                return
             data = br.read_bytes()
             self.send_response(200)
+            if self.revalidate:
+                self.send_header("ETag", etag)
+                self.send_header("Last-Modified", lm)
             self.send_header("Content-Type", self.guess_type(path))
             self.send_header("Content-Encoding", "br")
             self.send_header("Vary", "Accept-Encoding")
@@ -136,12 +161,12 @@ class PageHandler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
 
-def serve_page(dist, cache):
+def serve_page(dist, cache, revalidate=False):
     br = {}
     for p in dist.iterdir():
         if p.suffix in (".wasm", ".js") and p.is_file():
             br["/" + p.name] = brotli_file(p, cache)
-    handler = type("H", (PageHandler,), {"br": br})
+    handler = type("H", (PageHandler,), {"br": br, "revalidate": revalidate})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()),
                                           functools.partial(handler, directory=str(dist)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -202,7 +227,8 @@ class Servers:
         pack = pathlib.Path(a.pack).resolve()
         if not (pack / "manifest.json").is_file():
             sys.exit(f"{pack}: no manifest.json")
-        self.page = serve_page(self.dist, pathlib.Path(a.out).resolve() / "br-cache")
+        self.page = serve_page(self.dist, pathlib.Path(a.out).resolve() / "br-cache",
+                               revalidate=getattr(a, "visits", 1) > 1)
         self.pack, self.pack_port = serve_pack(pack)
 
     def url(self, query=""):
@@ -316,9 +342,27 @@ def check_replay(a, srv, out):
 
 
 def check_budgets(a, srv, out):
-    extra = [f"--mbit={a.mbit}", f"--size={a.size}", f"--secs={a.secs}"]
-    if a.trace:
-        extra.append(f"--trace={pathlib.Path(a.trace).resolve()}")
+    if a.visits <= 1:
+        return check_budget_visit(a, srv, out, [])
+    profile = out / "profile"
+    shutil.rmtree(profile, ignore_errors=True)
+    ok, lines = True, []
+    for v in range(1, a.visits + 1):
+        vout = out / f"visit{v}"
+        vout.mkdir(parents=True, exist_ok=True)
+        vok, vlines = check_budget_visit(a, srv, vout, [f"--profile={profile}"],
+                                          trace=a.trace and f"{a.trace}.visit{v}.json")
+        ok = ok and vok if v == 1 else ok
+        lines += [f"visit {v} (profile {profile}):"] + ["  " + x for x in vlines]
+    lines.append("BUDGETS PASS (first visit)" if ok else "BUDGETS FAIL (first visit)")
+    return ok, lines
+
+
+def check_budget_visit(a, srv, out, more, trace="default"):
+    extra = [f"--mbit={a.mbit}", f"--size={a.size}", f"--secs={a.secs}", *more]
+    trace = a.trace if trace == "default" else trace
+    if trace:
+        extra.append(f"--trace={pathlib.Path(trace).resolve()}")
     r = drive(a, "budget", srv.url(), out, [*extra, *a.drive_arg])
     (out / "w3-budgets.json").write_text(json.dumps(r, indent=1))
     first = r.get("firstRideMs")
@@ -383,6 +427,7 @@ def main():
     ap.add_argument("--mbit", type=float, default=MBIT)
     ap.add_argument("--size", default="1920x1080", help="the budget run's viewport")
     ap.add_argument("--secs", type=float, default=30, help="the budget run's frame-time window, seconds")
+    ap.add_argument("--visits", type=int, default=1, help="budgets: 2 measures a returning visit too (one profile kept on disk)")
     ap.add_argument("--trace", help="the budget run writes a Chrome trace here (diagnosis)")
     ap.add_argument("--query", default="", help="more of the page query for a replay (`&x=y`), for diagnosis")
     ap.add_argument("--drive-arg", action="append", default=[], help="passed to drive.mjs as is (diagnosis)")

@@ -25,6 +25,8 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 //   --mode=replay   --url=<page?replay=..&capture=1>  telemetry, camera trace and frames into <outdir>
 //   --mode=budget   --url=<page>  first ride frame on a clean cache under --mbit throttling, then frame times
 //   --mode=nowebgpu --url=<page>  WebGPU off: the page's message, and no wasm fetched
+// Few categories: a long trace fills Chrome's buffer and stops early.
+const TRACE_CATS = ['devtools.timeline', 'toplevel', 'gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'webgpu'];
 const arg = (k, d) => { const a = process.argv.find(x => x.startsWith('--' + k + '=')); return a ? a.slice(k.length + 3) : d; };
 const mode = arg('mode', '');
 if (mode) {
@@ -34,11 +36,21 @@ if (mode) {
   const gpuArgs = mode === 'nowebgpu'
     ? ['--disable-gpu', '--disable-blink-features=WebGPU']
     : ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=d3d11', '--ignore-gpu-blocklist'];
-  const br = await chromium.launch({ headless: false, executablePath: exe, args: gpuArgs });
   const wh = arg('size', mode === 'budget' ? '1920x1080' : '1280x720').split('x').map(Number);
   const size = { width: wh[0], height: wh[1] };
-  // A fresh context is a clean profile: nothing cached.
-  const ctx = await br.newContext({ viewport: size, deviceScaleFactor: 1 });
+  // --profile=<dir> (a budget run): a browser profile kept on disk, its HTTP
+  // cache on, so a second run with the same dir is a returning visit (HTTP
+  // cache, compiled wasm and Chrome's GPU shader cache all warm). Without
+  // it, a fresh context is a clean profile: nothing cached.
+  const profile = mode === 'budget' ? arg('profile', '') : '';
+  const br = profile ? null : await chromium.launch({ headless: false, executablePath: exe, args: gpuArgs });
+  // A kept profile has no Browser to trace from: --trace then asks Chrome
+  // for a start-up trace (the same categories, --trace-secs plus 40 s from launch).
+  const startupTrace = profile && arg('trace', '') ? ['--trace-startup=' + TRACE_CATS.join(','),
+    '--trace-startup-format=json', '--trace-startup-file=' + arg('trace', ''), '--trace-startup-duration=' + (40 + +arg('trace-secs', '15'))] : [];
+  const ctx = profile
+    ? await chromium.launchPersistentContext(profile, { headless: false, executablePath: exe, args: [...gpuArgs, ...startupTrace], viewport: size, deviceScaleFactor: 1 })
+    : await br.newContext({ viewport: size, deviceScaleFactor: 1 });
   const pg = await ctx.newPage();
   const logs = [];
   // Each console line with when it came (ms since the run began), for
@@ -104,11 +116,41 @@ if (mode) {
       const cdp = mbit > 0 ? await ctx.newCDPSession(pg) : null;
       if (cdp) {
         await cdp.send('Network.enable');
-        await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+        if (!profile) await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
         await cdp.send('Network.emulateNetworkConditions', { offline: false, latency,
           downloadThroughput: mbit * 1e6 / 8, uploadThroughput: mbit * 1e6 / 8 });
       }
-      res.throttle = { mbit, latencyMs: cdp ? latency : 0, cacheDisabled: !!cdp, freshProfile: true };
+      res.throttle = { mbit, latencyMs: cdp ? latency : 0, cacheDisabled: !!cdp && !profile, freshProfile: !profile, profile: profile || null };
+      // --pipelines=1: every shader module and pipeline the page asks
+      // WebGPU for (label, when, the WGSL's hash and the descriptor's
+      // states), as <outdir>/pipelines.json, and each distinct WGSL as
+      // <outdir>/wgsl/<hash>.wgsl (diagnosis: which variants a frame
+      // needs, and why they differ).
+      const pipes = arg('pipelines', '') ? out + '/pipelines.json' : '';
+      if (pipes) await pg.addInitScript(() => {
+        const log = window.__pipes = { modules: [], pipelines: [], src: {} };
+        const h = (s) => { let x = 0x811c9dc5; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; } return x.toString(16).padStart(8, '0'); };
+        const ids = new WeakMap();
+        const D = GPUDevice.prototype;
+        const sm = D.createShaderModule;
+        D.createShaderModule = function (d) {
+          const m = sm.call(this, d); const k = h(d.code);
+          ids.set(m, k); log.src[k] = d.code;
+          log.modules.push({ t: Math.round(performance.now()), label: d.label || null, hash: k, len: d.code.length });
+          return m;
+        };
+        const desc = (d, kind) => {
+          const st = (x) => x && { module: ids.get(x.module) || null, entryPoint: x.entryPoint || null,
+            constants: x.constants || null, buffers: x.buffers, targets: x.targets };
+          return { t: Math.round(performance.now()), kind, label: d.label || null, vertex: st(d.vertex), fragment: st(d.fragment),
+            compute: st(d.compute), primitive: d.primitive || null, depthStencil: d.depthStencil || null, multisample: d.multisample || null };
+        };
+        for (const [n, kind] of [['createRenderPipeline', 'render'], ['createComputePipeline', 'compute'],
+          ['createRenderPipelineAsync', 'render-async'], ['createComputePipelineAsync', 'compute-async']]) {
+          const f = D[n];
+          if (f) D[n] = function (d) { try { log.pipelines.push(desc(d, kind)); } catch (e) { log.pipelines.push({ kind, error: String(e) }); } return f.call(this, d); };
+        }
+      });
       // Where the time goes (ms from navigation start): the page's first
       // progress text from the wasm, the boot screen hidden (the app built).
       await pg.addInitScript(() => {
@@ -132,13 +174,12 @@ if (mode) {
       // process and Dawn) from navigation to --trace-secs after the first
       // tick, for finding where start-up and in-ride stalls go.
       const trace = arg('trace', '');
-      // Few categories: a long trace fills Chrome's buffer and stops early.
-      if (trace) await br.startTracing(pg, { path: trace, screenshots: false, categories: [
-        'devtools.timeline', 'toplevel', 'gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'webgpu'] });
+      // (With --profile, the start-up trace above instead.)
+      if (trace && br) await br.startTracing(pg, { path: trace, screenshots: false, categories: TRACE_CATS });
       const t0 = Date.now();
       await pg.goto(url);
       const ride = await wait(async () => { const s = await st(); return s && s.tick > 0 ? s : null; }, 600000);
-      if (trace) {
+      if (trace && br) {
         await pg.waitForTimeout(+arg('trace-secs', '15') * 1000);
         await br.stopTracing();
       }
@@ -225,6 +266,15 @@ if (mode) {
         res.after = await pg.evaluate((t) => performance.getEntriesByType('resource').filter(e => e.startTime > t)
           .map(e => ({ n: e.name.split('/').pop().slice(0, 24), start: Math.round(e.startTime), end: Math.round(e.responseEnd), dec: e.decodedBodySize })), res.marks.firstTick);
         res.page = await pg.evaluate(() => ({ visibility: document.visibilityState, focus: document.hasFocus() }));
+        if (pipes) {
+          const p = await pg.evaluate(() => window.__pipes);
+          fs.mkdirSync(out + '/wgsl', { recursive: true });
+          for (const [k, code] of Object.entries(p.src)) fs.writeFileSync(out + '/wgsl/' + k + '.wgsl', code);
+          delete p.src;
+          p.firstTick = res.fromFirstTick && res.fromFirstTick.firstTickMs;
+          p.firstResponsive = res.firstResponsiveMs ?? null;
+          fs.writeFileSync(pipes, JSON.stringify(p, null, 1));
+        }
         res.ticksOn = s2 && s2.tick - ride.tick;
         res.canvas = await pg.evaluate(() => { const c = document.getElementById('bevy'); return [c.width, c.height]; });
         await pg.screenshot({ path: out + '/budget-1080p.png' });
@@ -246,7 +296,7 @@ if (mode) {
   // The whole console, for a run that went wrong.
   fs.writeFileSync(out + '/console-' + mode + '.txt', logs.join('\n') + '\n');
   console.log(JSON.stringify(res, null, 1));
-  await br.close();
+  await (br || ctx).close();
   process.exit(0);
 }
 
