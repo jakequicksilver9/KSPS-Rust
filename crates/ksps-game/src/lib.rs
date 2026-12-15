@@ -29,6 +29,7 @@ pub mod textures;
 pub mod test_dir;
 pub mod underwater;
 pub mod viewer_types;
+pub mod warm_up;
 pub mod wave;
 
 use std::sync::Arc;
@@ -136,12 +137,14 @@ impl Plugin for GamePlugin {
             // `load_mesh` spawns so a beach can be taken away again.
             .add_plugins(BeachSwitchPlugin)
             .add_plugins(underwater::UnderwaterPlugin)
+            .add_plugins(warm_up::WarmUpPlugin)
             .add_systems(Startup, beach_switch::first_load)
             .add_systems(
                 Update,
                 (
                     // The player's camera; a host's orbit joins the set after it.
-                    camera::chase_camera.in_set(ViewSystems::Orbit),
+                    // The camera waits for a warm-up, as the engine does.
+                    camera::chase_camera.in_set(ViewSystems::Orbit).run_if(warm_up::idle),
                     wave::wave_view.in_set(ViewSystems::WaveView).after(ViewSystems::Orbit),
                     wave::run_foam.after(ViewSystems::WaveView),
                 ),

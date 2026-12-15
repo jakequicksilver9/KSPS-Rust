@@ -17,7 +17,7 @@ pub struct PausePlugin;
 impl Plugin for PausePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_banner)
-            .add_systems(Update, toggle_pause);
+            .add_systems(Update, toggle_pause.run_if(crate::warm_up::idle));
     }
 }
 

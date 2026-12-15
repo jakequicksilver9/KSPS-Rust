@@ -5,7 +5,9 @@
 //! provides the page functions this calls (`kspsProgress`, `kspsMessage`,
 //! `kspsStarted`, `kspsExit`, `kspsFrame`). The progress bar is the page's:
 //! the app is only built once shared + SEBASTIAN + the surfer are in,
-//! because `GamePlugin` starts the session while it is built.
+//! because `GamePlugin` starts the session while it is built. The screen
+//! stays up (`kspsStarted` comes later) while the ride's render pipelines
+//! are made (`ksps_game::warm_up`).
 
 use std::sync::Arc;
 
@@ -17,6 +19,7 @@ use ksps_game::beach_switch::{BeachSwitch, Preparation};
 use ksps_game::data::GameData;
 use ksps_game::engine_res::Engine;
 use ksps_game::ride::{self, TickRecord};
+use ksps_game::warm_up::WarmUp;
 use ksps_game::{GamePlugin, beach_stash};
 use wasm_bindgen::prelude::*;
 
@@ -112,6 +115,10 @@ pub async fn run(bc: bool) {
         page("kspsMessage", &[format!("The replay cannot start: {e}").into()]);
         return;
     }
+    // The ride's pipelines are made behind the loading screen, before the
+    // first engine tick (ksps_game::warm_up); the page hides its screen
+    // when that is over (`publish`).
+    app.insert_resource(WarmUp::default());
     app.add_plugins(GamePlugin {
         data: Arc::new(data),
         beach: BEACH.into(),
@@ -122,7 +129,7 @@ pub async fn run(bc: bool) {
     if replay.is_some() {
         replay::after_game(&mut app);
     }
-    page("kspsStarted", &[]);
+    page("kspsProgress", &[(total as f64).into(), (total as f64).into()]);
     app.run();
 }
 
@@ -131,6 +138,8 @@ pub async fn run(bc: bool) {
 /// browser checks); and on an exit, that it stopped.
 fn publish(
     mut frame: Local<u64>,
+    mut started: Local<bool>,
+    warm: Option<Res<WarmUp>>,
     tick: Option<Res<TickRecord>>,
     engine: Option<NonSend<Engine>>,
     sw: Option<NonSend<BeachSwitch>>,
@@ -142,6 +151,11 @@ fn publish(
         return;
     }
     *frame += 1;
+    // The loading screen goes once the warm-up is over.
+    if !*started && warm.is_none_or(|w| w.done) {
+        *started = true;
+        page("kspsStarted", &[]);
+    }
     let o = Object::new();
     let set = |k: &str, v: JsValue| {
         let _ = Reflect::set(&o, &k.into(), &v);

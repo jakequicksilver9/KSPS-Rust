@@ -790,7 +790,9 @@ impl Plugin for PlayerInputPlugin {
             PreUpdate,
             (key_replay, keyboard_input, gamepad_input)
                 .chain()
-                .after(bevy::input::InputSystems),
+                .after(bevy::input::InputSystems)
+                // Nothing is read while a warm-up holds the ride.
+                .run_if(crate::warm_up::idle),
         );
     }
 }

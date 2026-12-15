@@ -325,6 +325,15 @@ fn place_set(
 #[derive(Component)]
 struct Topside(Handle<crate::look::ripple_fade::WaterMaterial>);
 
+/// The underside material: the water's, opaque, no normal map, no glow, no
+/// fog (also drawn by [`crate::warm_up`] so its pipeline is made ahead).
+pub(crate) fn underside_material() -> StandardMaterial {
+    let mut m = crate::look::water::material(None, None);
+    m.alpha_mode = AlphaMode::Opaque;
+    m.fog_enabled = false;
+    m
+}
+
 /// The wave from below (6.4, 8 item 6): while `under`, the water pass takes
 /// the underside material -- opaque, no normal map, no glow, none of the
 /// above-water extras -- and gets its own back on surfacing.
@@ -350,14 +359,7 @@ fn swap_surface(
         }
         match (uw.under, top, saved) {
             (true, Some(top), _) => {
-                let h = under_mat
-                    .get_or_insert_with(|| {
-                        let mut m = crate::look::water::material(None, None);
-                        m.alpha_mode = AlphaMode::Opaque;
-                        m.fog_enabled = false;
-                        materials.add(m)
-                    })
-                    .clone();
+                let h = under_mat.get_or_insert_with(|| materials.add(underside_material())).clone();
                 commands
                     .entity(e)
                     .insert((Topside(top.0.clone()), MeshMaterial3d(h)))
