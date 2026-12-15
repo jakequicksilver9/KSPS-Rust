@@ -153,8 +153,10 @@ fn update(
 ) {
     // The pause menu's beach list takes the same corner.
     let panel_vis = panel_visibility(virtual_time.is_paused());
+    // Written only on a change: an unchanged write still marks it changed
+    // and sets visibility propagation going every frame.
     for mut v in &mut panel {
-        *v = panel_vis;
+        v.set_if_neq(panel_vis);
     }
     if input.guide {
         state.expanded = !state.expanded;
@@ -165,7 +167,7 @@ fn update(
     let riding = live.is_some_and(|l| l.ticks > 0);
     let shows = state.hint.step(real.delta_secs(), riding, input.pause);
     for mut v in &mut hint {
-        *v = if shows { Visibility::Visible } else { Visibility::Hidden };
+        v.set_if_neq(if shows { Visibility::Visible } else { Visibility::Hidden });
     }
     let want = if state.expanded {
         guide_lines(state.pad_seen).join("\n")
