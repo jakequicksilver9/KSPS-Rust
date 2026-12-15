@@ -27,7 +27,7 @@ pub struct Engine {
     pub beach: String,
     /// Whether the timeline port was checked on this beach.
     pub checked: bool,
-    /// The fixed seed (`KSPS_SEED`), if one was given; else the clock seeds.
+    /// The fixed seed (the viewer's seed variable), if one was given; else the clock seeds.
     pub seed: Option<u32>,
     /// Clip id to clip name: manifest 0 of `DEMOS/REPLAY8.RPL`, the table
     /// the engine's clip ids index (TAKEOFF.md 3.2).

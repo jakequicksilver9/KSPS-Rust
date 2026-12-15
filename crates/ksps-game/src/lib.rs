@@ -11,7 +11,6 @@ pub mod demo;
 pub mod dev_env;
 pub mod engine_res;
 pub mod fall;
-pub mod frame_log;
 pub mod game_types;
 pub mod guide;
 pub mod input;
@@ -24,9 +23,153 @@ pub mod prefetch;
 pub mod prepare;
 pub mod ride;
 pub mod rider;
-pub mod sink;
 pub mod spray;
 pub mod textures;
+#[cfg(test)]
+pub mod test_dir;
 pub mod underwater;
 pub mod viewer_types;
 pub mod wave;
+
+use std::sync::Arc;
+
+use bevy::prelude::*;
+
+use crate::assets::RideHooks;
+use crate::beach_switch::{BeachSwitchPlugin, SwitchConfig};
+use crate::data::{Data, GameData};
+use crate::ride::GameSeed;
+use crate::viewer_types::{AMBIENT_BRIGHTNESS, Palette, Request, View, ViewSystems};
+
+/// The whole game: the install, the beach and its ride, the look, the input,
+/// the pause menu with its beach switch, the controls guide.
+///
+/// A host adds it after `DefaultPlugins`, and may insert these first to
+/// steer it (each is otherwise the game's default):
+/// - [`Request`]: the stash to load, with a mesh and clip to show (else
+///   [`GamePlugin::beach`]'s stash);
+/// - [`RideHooks`]: what a beach load adds for the rider (else
+///   [`RideHooks::game`]);
+/// - [`SwitchConfig`]: how sessions are built and beaches prepared (else
+///   [`SwitchConfig::default`], whose sessions reseed from
+///   [`ride::random_seed`] at every respawn);
+/// - [`GameSeed`]: the first session's seed (else [`GamePlugin::seed`], not
+///   fixed);
+/// - [`NoSession`]: no engine session (the viewer's old rider model rides);
+/// - the beach switch's dev runs ([`beach_switch::drift::DriftSwitch`],
+///   [`beach_switch::switch_test::SwitchTest`]).
+///
+/// Developer switches ([`dev_env::set`]) must be set before the plugin is
+/// built.
+pub struct GamePlugin {
+    pub data: Arc<dyn GameData>,
+    /// The beach: its `.BEACH` id (`SEBASTIAN`) or its stash
+    /// (`BEACHES/SEBASTIA.ST2`).
+    pub beach: String,
+    /// The surfer's stash (`SURFERS/KELLYSLA.ST2`), asked for with the beach.
+    pub surfer: String,
+    /// The first session's seed when the host inserts no [`GameSeed`].
+    pub seed: u32,
+}
+
+/// Inserted by the host before [`GamePlugin`]: start no engine session.
+#[derive(Resource)]
+pub struct NoSession;
+
+impl GamePlugin {
+    /// The defaults: SEBASTIAN, the title character, a random seed.
+    pub fn new(data: Arc<dyn GameData>) -> GamePlugin {
+        GamePlugin {
+            data,
+            beach: "SEBASTIAN".into(),
+            surfer: "SURFERS/KELLYSLA.ST2".into(),
+            seed: ride::random_seed(),
+        }
+    }
+}
+
+/// The stash of `beach`: the `.BEACH` id's row in `BEACHDATA.DAT`, else
+/// `beach` itself taken as a stash path.
+pub fn beach_stash(data: &dyn GameData, beach: &str) -> String {
+    beach_switch::beach_entries(data)
+        .into_iter()
+        .find(|e| e.id.eq_ignore_ascii_case(beach))
+        .map_or_else(|| beach.to_string(), |e| e.stash.to_string_lossy().replace('\\', "/"))
+}
+
+impl Plugin for GamePlugin {
+    fn build(&self, app: &mut App) {
+        let data = self.data.clone();
+        if !app.world().contains_resource::<Request>() {
+            app.insert_resource(Request {
+                stash: beach_stash(&*data, &self.beach),
+                mesh: None,
+                clip: None,
+            });
+        }
+        let stash = app.world().resource::<Request>().stash.clone();
+        // The browser fetches what the first beach needs; natively a no-op.
+        for f in data.beach_files(&stash) {
+            data.request(&f);
+        }
+        data.request(&self.surfer);
+        if !app.world().contains_resource::<RideHooks>() {
+            app.insert_resource(RideHooks::game());
+        }
+        if !app.world().contains_resource::<SwitchConfig>() {
+            app.insert_resource(SwitchConfig::default());
+        }
+        app.insert_resource(Data(data.clone()))
+            .insert_resource(GlobalAmbientLight {
+                brightness: AMBIENT_BRIGHTNESS,
+                ..default()
+            })
+            .init_resource::<View>()
+            .init_resource::<Palette>()
+            // Flip the finished picture to the real game's left-handed sense.
+            .add_plugins(mirror::MirrorPlugin)
+            .add_plugins(look::LookPlugin)
+            .add_plugins(input::PlayerInputPlugin)
+            .add_plugins(pause::PausePlugin)
+            .add_plugins(guide::GuidePlugin)
+            // The beach switch reads `Request` and `Data`; it marks what
+            // `load_mesh` spawns so a beach can be taken away again.
+            .add_plugins(BeachSwitchPlugin)
+            .add_plugins(underwater::UnderwaterPlugin)
+            .add_systems(Startup, beach_switch::first_load)
+            .add_systems(
+                Update,
+                (
+                    // The player's camera; a host's orbit joins the set after it.
+                    camera::chase_camera.in_set(ViewSystems::Orbit),
+                    wave::wave_view.in_set(ViewSystems::WaveView).after(ViewSystems::Orbit),
+                    wave::run_foam.after(ViewSystems::WaveView),
+                ),
+            )
+            .add_systems(
+                Update,
+                (anim::follow_view, anim::pose)
+                    .chain()
+                    .run_if(resource_exists::<anim::Rig>),
+            );
+        if app.world().contains_resource::<NoSession>() {
+            return;
+        }
+        // The ride: a session on the beach, when the stash is one.
+        let seed = app
+            .world()
+            .get_resource::<GameSeed>()
+            .copied()
+            .unwrap_or(GameSeed {
+                seed: self.seed,
+                fixed: false,
+            });
+        let make = app.world().resource::<SwitchConfig>().make_session;
+        let (id, is_beach) = ride::beach_id(&*data, &assets::beach_stem(&stash));
+        match ride::start_with(&*data, &id, seed, make) {
+            Ok(engine) => ride::install(app, engine),
+            Err(e) if is_beach => error!("no session on {id} ({e})"),
+            Err(_) => {}
+        }
+    }
+}

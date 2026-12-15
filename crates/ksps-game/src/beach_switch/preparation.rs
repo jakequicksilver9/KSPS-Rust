@@ -92,6 +92,7 @@ impl Prepared {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Fetch,
     Read,
@@ -193,6 +194,12 @@ impl Preparation {
     /// The first file not downloaded yet, if any.
     pub fn not_ready(&self) -> Option<&str> {
         self.files.iter().find(|f| !self.data.ready(f)).map(String::as_str)
+    }
+
+    /// The stage the next step works on (`Fetch`, `Read`, `Index`,
+    /// `Session`, `Extras`, `Items`, `Finished`), for measuring.
+    pub fn stage(&self) -> String {
+        format!("{:?}", self.stage)
     }
 
     /// Whether it is waiting for a file to download (no work to do yet).

@@ -78,8 +78,8 @@ pub struct GuidePlugin;
 
 impl Plugin for GuidePlugin {
     fn build(&self, app: &mut App) {
-        // `KSPS_HIDE_GUIDE=1` (the drift guard): no panel, no hint.
-        if crate::dev_env::var("KSPS_HIDE_GUIDE").is_ok_and(|v| v.trim() == "1") {
+        // The drift guard: no panel, no hint.
+        if crate::dev_env::flags().hide_guide {
             return;
         }
         app.init_resource::<GuideState>()

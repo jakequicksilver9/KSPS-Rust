@@ -5,19 +5,16 @@
 //! (`surf.rs`), which this mode leaves untouched and switched off.
 //!
 //! The ride itself (the session, the tick, the rider, board and wave drawn
-//! from it) is `ksps_game::ride`; this is the viewer's side of it: the
-//! session started from a data directory, `KSPS_SEED` and
-//! `KSPS_INPUT_REPLAY`, the old model's switches, and the overlay text with
-//! its F1 control table.
-
-use std::path::Path;
+//! from it) is `ksps_game::ride`, started by `ksps_game::GamePlugin`; this is
+//! the viewer's side of it: the seed (`KSPS_SEED`, else the clock), the
+//! scripts (`KSPS_INPUT_REPLAY`, `KSPS_KEY_REPLAY`), the old model's
+//! switches, and the overlay text with its F1 control table.
 
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use ksps_formats::engine::session::UNPORTED_RESPAWN_TICKS;
 use ksps_formats::engine::step::ported;
 use ksps_formats::engine::surface::Globals;
-use ksps_formats::install::DirInstall;
 
 use crate::{View, demo, wave};
 
@@ -96,48 +93,21 @@ pub fn make_session(
     }
 }
 
-/// The `.BEACH` id of a beach stash and whether it is one
-/// (`ksps_game::ride::beach_id` on the file's stem).
-fn beach_id(root: &Path, stash: &Path) -> (String, bool) {
-    let stem = stash
-        .file_stem()
-        .map_or_else(String::new, |s| s.to_string_lossy().to_ascii_uppercase());
-    ksps_game::ride::beach_id(&DirInstall::new(root), &stem)
-}
-
-/// Start a session on the beach `stash` holds. `None` when it cannot: the
-/// stash is not a beach (said nowhere: a surfer or front-end stash is not an
-/// error), or a beach's table the session needs is missing (said on stderr).
-pub fn load(root: &Path, stash: &Path) -> Option<Engine> {
-    let (beach, is_beach) = beach_id(root, stash);
-    // A seed asked for: the fixed, reproducible reseed chain. None: the
-    // clock at the start and again at every respawn, as the game reseeds
-    // from the performance counter there (0x4da124).
-    let mut engine = match ksps_game::ride::start_with(&DirInstall::new(root), &beach, game_seed(), make_session) {
-        Ok(e) => e,
-        Err(e) => {
-            if is_beach {
-                eprintln!(
-                    "engine mode: no session on {beach} ({e}); falling back to the old rider model"
-                );
+/// Turn the viewer's side of engine mode on, after `GamePlugin` started the
+/// session: the input script, the overlay, the notes on what engine mode
+/// ignores. Returns the session's beach id.
+pub fn install(app: &mut App) -> String {
+    let mut beach = String::new();
+    if let Some(mut engine) = app.world_mut().get_non_send_mut::<Engine>() {
+        beach.clone_from(&engine.beach);
+        for (var, why) in [("KSPS_RIDESTATS", "the old model's harness")] {
+            if crate::dev_env::var_os(var).is_some() {
+                engine.said.push(format!(
+                    "{var} is ignored in engine mode ({why}); set KSPS_OLD_RIDER=1"
+                ));
             }
-            return None;
-        }
-    };
-    for (var, why) in [("KSPS_RIDESTATS", "the old model's harness")] {
-        if crate::dev_env::var_os(var).is_some() {
-            engine.said.push(format!(
-                "{var} is ignored in engine mode ({why}); set KSPS_OLD_RIDER=1"
-            ));
         }
     }
-    Some(engine)
-}
-
-/// Turn engine mode on: the ride (`ksps_game::ride::install`), the input
-/// script, the overlay.
-pub fn install(app: &mut App, engine: Engine) {
-    ksps_game::ride::install(app, engine);
     app.add_systems(Startup, spawn_overlay).add_systems(
         Update,
         overlay
@@ -148,6 +118,7 @@ pub fn install(app: &mut App, engine: Engine) {
     if let Some(script) = script_from_env() {
         app.insert_resource(script);
     }
+    beach
 }
 
 /// `KSPS_INPUT_REPLAY`: scripted inputs, one row per tick, in the engine's
@@ -178,6 +149,29 @@ fn script_from_env() -> Option<Script> {
     }
 }
 
+
+/// `KSPS_KEY_REPLAY=<file>`: key events by engine tick (the drift guard's
+/// key-level replay), played through the game's keyboard input.
+pub fn key_script_from_env() -> Option<ksps_game::input::KeyScript> {
+    let path = std::path::PathBuf::from(crate::dev_env::var_os("KSPS_KEY_REPLAY")?);
+    let text = match crate::data::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            error!("KSPS_KEY_REPLAY: {}: {e}", path.display());
+            return None;
+        }
+    };
+    match ksps_game::input::parse_key_script(&text) {
+        Ok(events) => {
+            info!("key script: {} events from {}", events.len(), path.display());
+            Some(ksps_game::input::KeyScript { events, cursor: 0 })
+        }
+        Err(e) => {
+            error!("KSPS_KEY_REPLAY: {}: {e}", path.display());
+            None
+        }
+    }
+}
 
 /// The `W` key cycles the wave's debug views (the authored grid in the
 /// break-mode tint, the region ids, the engine's surface). In engine mode that
@@ -215,7 +209,9 @@ fn spawn_overlay(mut commands: Commands) {
         TextColor(Color::srgb(0.85, 0.9, 0.95)),
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(10.0),
+            // Below the game's hint, which takes the top-left corner for its
+            // first seconds (`ksps_game::guide`).
+            top: Val::Px(44.0),
             left: Val::Px(10.0),
             ..default()
         },
@@ -354,34 +350,6 @@ const ZONE: usize = 0xdb4;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A beach the timeline port was not checked on loads, and is marked
-    /// unchecked (the overlay's "timeline unchecked on this beach"); a
-    /// checked one is not; a non-beach stash gives no session.
-    #[test]
-    fn load_marks_unchecked_beaches() {
-        let root = ksps_formats::engine::testdata::game()
-            .unwrap_or_default()
-            .join("Game/Data");
-        if !crate::data::exists(root.join("BEACHES/PIPELINE.ST2")) {
-            ksps_formats::engine::testdata::skip("no game install");
-            return;
-        }
-        let pipe = load(&root, &root.join("BEACHES/PIPELINE.ST2")).expect("PIPELINE session");
-        assert_eq!(pipe.beach, "PIPELINE");
-        // Whether PIPELINE is checked moves with `CHECKED_BEACHES`; the flag
-        // and the said line must agree with it.
-        let listed = ksps_formats::engine::timeline::CHECKED_BEACHES.contains(&"PIPELINE");
-        assert_eq!(pipe.checked, listed);
-        if !listed {
-            assert!(pipe.said[0].contains("timeline UNCHECKED on this beach"));
-        }
-        let seb = load(&root, &root.join("BEACHES/SEBASTIA.ST2")).expect("SEBASTIAN session");
-        assert_eq!(seb.beach, "SEBASTIAN");
-        assert!(seb.checked);
-        assert!(load(&root, &root.join("SURFERS/BCHBRD/PIPE_BRD.ST2")).is_none());
-        assert!(!beach_id(&root, &root.join("SURFERS/BCHBRD/PIPE_BRD.ST2")).1);
-    }
 
     /// A demo toggled on in engine mode hands the wave to the old timeline;
     /// toggled off, it comes back.

@@ -8,3 +8,8 @@ license.workspace = true
 [dependencies]
 bevy = { version = "0.20.0", features = ["dds"] }
 ksps-formats = { path = "../ksps-formats" }
+
+# The browser's random source for a fresh seed at each respawn
+# (`ride::random_seed`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"

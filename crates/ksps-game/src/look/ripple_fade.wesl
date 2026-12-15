@@ -22,7 +22,7 @@ fn fragment(
     // WATERSURF.md 3: s = clamp(30/d - 0.15, 0, 1), d = |eye - P|. The
     // tangent's length is the tilt (mikktspace TBN is not normalised).
     let d = max(length(view.world_position - in.world_position.xyz), 0.001);
-    // flat_glow.w scales the distance (KSPS_RIPPLE_FADE, for A/B): 1 is the
+    // flat_glow.w scales the distance (the ripple_fade tuning, for A/B): 1 is the
     // engine's, 0 switches the fade off.
     let k = ripple_fade.flat_glow.w;
     let fade = select(1.0, clamp(30.0 / (d * k) - 0.15, 0.0, 1.0), k > 0.0);

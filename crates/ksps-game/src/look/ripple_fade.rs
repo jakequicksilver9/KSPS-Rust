@@ -60,8 +60,8 @@ impl Plugin for RippleFadePlugin {
     }
 }
 
-/// `KSPS_FRAMETIME=1`: the mean frame time over each 300 frames, after a
-/// 300-frame warm-up, logged for A/B timing (`KSPS_RIPPLE_FADE=0` is the
+/// The `frametime` tuning switch: the mean frame time over each 300 frames, after a
+/// 300-frame warm-up, logged for A/B timing (a `ripple_fade` of 0 is the
 /// fade off).
 fn log_frame_time(time: Res<Time>, mut n: Local<(u32, f32)>) {
     n.0 += 1;

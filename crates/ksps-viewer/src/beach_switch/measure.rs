@@ -50,7 +50,9 @@ mod tests {
         }
         let decode = t.elapsed();
         let t = Instant::now();
-        let engine = crate::engine_mode::load(&root, &stash);
+        let inst = crate::data::DirData::new(&root);
+        let (id, _) = ksps_game::ride::beach_id(&inst, &ksps_game::assets::beach_stem(&beach));
+        let engine = ksps_game::ride::start_with(&inst, &id, crate::engine_mode::game_seed(), crate::engine_mode::make_session);
         let session = t.elapsed();
         drop(engine);
         // The whole startup loader, headless.
@@ -114,6 +116,29 @@ mod tests {
             }
         }
         let stepped_t = t.elapsed();
+        // The browser's install: the pack's derived tables over the files,
+        // one item a step, the longest item of each stage.
+        let tables = crate::data::pack_tables_for(&*gdata).expect("derived tables");
+        let packed: std::sync::Arc<dyn crate::data::GameData> =
+            std::sync::Arc::new(crate::data::Tabled::new(gdata.clone(), tables));
+        let mut one = ksps_game::beach_switch::Preparation::new(packed, &rel);
+        let mut longest: Vec<(String, std::time::Duration)> = Vec::new();
+        loop {
+            let stage = one.stage();
+            let f = Instant::now();
+            let step = one.step(std::time::Duration::ZERO);
+            let d = f.elapsed();
+            match longest.iter_mut().find(|(s, _)| *s == stage) {
+                Some((_, m)) => *m = (*m).max(d),
+                None => longest.push((stage, d)),
+            }
+            match step {
+                ksps_game::beach_switch::Step::Working => {}
+                ksps_game::beach_switch::Step::Done(_) => break,
+                ksps_game::beach_switch::Step::Failed(e) => panic!("{e}"),
+            }
+        }
+        println!("{beach}: with the pack's tables, the longest item of each stage: {longest:?}");
         let held = prep.bytes();
         let (images_n, meshes_n) = (prep.record.images.len(), prep.record.meshes.len());
         let mut app2 = App::new();

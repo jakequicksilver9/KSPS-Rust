@@ -1,119 +1,84 @@
-//! The `KSPS_*` developer switches, read once at startup.
+//! The developer switches that steer game code, set once by the host.
 //!
-//! Game code reads them through here and never touches `std::env`: the viewer
-//! calls [`init`] first thing, and a build with no process environment (the web
-//! one) leaves the table empty, which is every switch off. Reads before `init`
-//! (tests) fill the table from the environment, so behaviour is the same.
-use std::collections::HashMap;
-use std::ffi::OsString;
+//! The game reads no environment. The native viewer reads its developer
+//! variables at startup and hands them over with [`set`] before it builds the
+//! app; a host that never calls it (the browser, a test) gets the defaults,
+//! which are today's behaviour with every switch off.
 use std::sync::OnceLock;
 
-static TABLE: OnceLock<HashMap<String, OsString>> = OnceLock::new();
-
-fn table() -> &'static HashMap<String, OsString> {
-    TABLE.get_or_init(|| std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v))).collect())
-}
-
-/// Snapshot the environment. The viewer's `main` calls this before anything else.
-pub fn init() {
-    table();
-}
-
-/// `std::env::var_os`.
-pub fn var_os(name: &str) -> Option<OsString> {
-    table().get(name).cloned()
-}
-
-/// `std::env::var`.
-pub fn var(name: &str) -> Result<String, std::env::VarError> {
-    match table().get(name) {
-        None => Err(std::env::VarError::NotPresent),
-        Some(v) => v.clone().into_string().map_err(std::env::VarError::NotUnicode),
-    }
-}
-
-/// The developer switches that steer game code, parsed once. Game code reads
-/// these, not the raw table; a build with no environment has every one off.
+/// The developer switches that steer game code. Every one is off by default.
 #[derive(Debug, Clone, Default)]
 pub struct DevFlags {
-    /// `KSPS_NO_MIRROR=1`: do not flip the picture.
+    /// Do not flip the picture.
     pub no_mirror: bool,
-    /// `KSPS_CAMLOG`: log the chase camera twice a second.
+    /// Log the chase camera twice a second.
     pub camlog: bool,
-    /// `KSPS_CAMTRACE=<file>`: one CSV row per frame.
-    pub camtrace: Option<OsString>,
-    /// `KSPS_FRAME_LOG=<file>`: per-frame times.
-    pub frame_log: Option<OsString>,
-    /// `KSPS_DEMO`: the demo starts playing.
+    /// Where the chase camera's per-frame trace goes: one CSV line a call,
+    /// the header first ([`crate::chase_cam::trace`]). The host writes it.
+    pub camtrace: Option<fn(&str)>,
+    /// The demo starts playing.
     pub demo: bool,
-    /// `KSPS_DEMO_START=<seconds>`.
+    /// Where in the demo playback starts, in seconds (unparsed).
     pub demo_start: Option<String>,
-    /// `KSPS_NO_SECTION_CLAMP=1`.
+    /// The old rider model's section clamp is off.
     pub no_section_clamp: bool,
-    /// `KSPS_ORBIT` (any value): the camera starts orbiting, not chasing.
+    /// The camera starts orbiting, not chasing.
     pub orbit: bool,
-    /// `KSPS_NO_OVERLAY=1`: hide the timeline text panel.
+    /// Hide the timeline text panel.
     pub no_overlay: bool,
-    /// `KSPS_WAVELOG`: log the wave phase and deepest fold twice a second.
+    /// Log the wave phase and deepest fold twice a second.
     pub wavelog: bool,
+    /// No controls guide and no hint (the drift guard).
+    pub hide_guide: bool,
 }
 
-impl DevFlags {
-    pub fn from_env() -> DevFlags {
-        let one = |n: &str| var(n).is_ok_and(|v| v.trim() == "1");
-        DevFlags {
-            no_mirror: one("KSPS_NO_MIRROR"),
-            camlog: var_os("KSPS_CAMLOG").is_some(),
-            camtrace: var_os("KSPS_CAMTRACE"),
-            frame_log: var_os("KSPS_FRAME_LOG"),
-            demo: var_os("KSPS_DEMO").is_some(),
-            demo_start: var("KSPS_DEMO_START").ok(),
-            no_section_clamp: one("KSPS_NO_SECTION_CLAMP"),
-            orbit: var_os("KSPS_ORBIT").is_some(),
-            no_overlay: one("KSPS_NO_OVERLAY"),
-            wavelog: var_os("KSPS_WAVELOG").is_some(),
-        }
-    }
-}
-
-/// [`DevFlags`], read once.
-pub fn flags() -> &'static DevFlags {
-    static F: OnceLock<DevFlags> = OnceLock::new();
-    F.get_or_init(DevFlags::from_env)
-}
-
-/// Look-tuning switches (colours and effects tuned by eye), parsed once.
-#[derive(Debug, Clone, Default)]
+/// Look-tuning switches (colours and effects tuned by eye).
+#[derive(Debug, Clone)]
 pub struct LookTuning {
-    /// `KSPS_RIDER_FLOOR=<rider>,<board>`.
+    /// The rider's and the board's floor (`<rider>,<board>`).
     pub rider_floor: Option<String>,
-    /// `KSPS_WATER_DEEP="r,g,b"`.
+    /// The deep water colour (`r,g,b`).
     pub water_deep: Option<String>,
-    /// `KSPS_WATER_ALBEDO`.
+    /// The water's albedo.
     pub water_albedo: Option<f32>,
-    /// `KSPS_NOCUBE`: no sky cube.
+    /// No sky cube.
     pub no_cube: bool,
-    /// `KSPS_FRAMETIME`: log frame time.
+    /// Log frame time.
     pub frametime: bool,
-    /// `KSPS_RIPPLE_FADE`, default 1.
+    /// The ripple fade's distance scale, 1 by default.
     pub ripple_fade: f32,
 }
 
-impl LookTuning {
-    pub fn from_env() -> LookTuning {
+impl Default for LookTuning {
+    fn default() -> LookTuning {
         LookTuning {
-            rider_floor: var("KSPS_RIDER_FLOOR").ok(),
-            water_deep: var("KSPS_WATER_DEEP").ok(),
-            water_albedo: var("KSPS_WATER_ALBEDO").ok().and_then(|v| v.parse().ok()),
-            no_cube: var_os("KSPS_NOCUBE").is_some(),
-            frametime: var_os("KSPS_FRAMETIME").is_some(),
-            ripple_fade: var("KSPS_RIPPLE_FADE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
+            rider_floor: None,
+            water_deep: None,
+            water_albedo: None,
+            no_cube: false,
+            frametime: false,
+            ripple_fade: 1.0,
         }
     }
 }
 
-/// [`LookTuning`], read once.
+static FLAGS: OnceLock<DevFlags> = OnceLock::new();
+static LOOK: OnceLock<LookTuning> = OnceLock::new();
+
+/// Set the switches, before anything reads them. Returns false (and changes
+/// nothing) if they were set or read already.
+pub fn set(flags: DevFlags, look: LookTuning) -> bool {
+    let a = FLAGS.set(flags).is_ok();
+    let b = LOOK.set(look).is_ok();
+    a && b
+}
+
+/// [`DevFlags`]: as set, else the defaults.
+pub fn flags() -> &'static DevFlags {
+    FLAGS.get_or_init(DevFlags::default)
+}
+
+/// [`LookTuning`]: as set, else the defaults.
 pub fn look() -> &'static LookTuning {
-    static L: OnceLock<LookTuning> = OnceLock::new();
-    L.get_or_init(LookTuning::from_env)
+    LOOK.get_or_init(LookTuning::default)
 }

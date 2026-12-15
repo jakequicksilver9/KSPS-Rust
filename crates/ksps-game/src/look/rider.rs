@@ -31,7 +31,7 @@
 //! ceiling at 2 does not bite after the framebuffer clamp (a texel above 0.5
 //! saturates anyway), but is kept.
 //!
-//! This is the default; `KSPS_RIDER_FLOOR=1` selects the emissive floor.
+//! This is the default; the `rider_floor` tuning selects the emissive floor.
 //! Without a `RiderLight` (INDOOR and other beaches with no SCN lights) the
 //! emissive floor below is used.
 //!
@@ -56,7 +56,7 @@ impl Plugin for RiderLookPlugin {
 }
 
 /// The exact lighting is the default (with the sun term premultiplied by the
-/// ambient, VISUALS 7.4); `KSPS_RIDER_FLOOR=1` brings back the emissive floor.
+/// ambient, VISUALS 7.4); the `rider_floor` tuning brings back the emissive floor.
 /// Skin means at Sebastian, Bells Night and TEANIGHT: real (171,123,76),
 /// (132,99,72), (167,105,59); floor (115,87,60), (105,81,57), (134,96,63);
 /// exact (119,89,62), (105,82,58), (136,98,64).
@@ -121,7 +121,7 @@ const NIGHT: &[(&str, f32, [f32; 3])] = &[
     ("TEANIGHT", 0.2, [0.75, 0.85, 1.0]),
 ];
 
-/// `KSPS_RIDER_FLOOR=<rider>,<board>` overrides the two, for tuning by eye.
+/// The `rider_floor` tuning (`<rider>,<board>`) overrides the two, for tuning by eye.
 fn floors() -> (f32, f32) {
     crate::dev_env::look()
         .rider_floor

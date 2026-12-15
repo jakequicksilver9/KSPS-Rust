@@ -1,10 +1,11 @@
-//! `KSPS_DRIFT_SWITCH=<id>[,<id>...]`: the drift guard's beach-switch run.
+//! The drift guard's beach-switch run, when the host inserts a
+//! [`DriftSwitch`] before the switch's plugin is built (the viewer does, from
+//! its drift variables).
 //!
-//! The same path `KSPS_SWITCH_TEST` and the menu take (pause, choose a row,
+//! The same path the switch test and the menu take (pause, choose a row,
 //! wait for its preparation, swap in), but started by the engine's tick
 //! counter instead of the wall clock, and onto beaches named by id: the
-//! `k`-th switch is chosen once `k * KSPS_DRIFT_SWITCH_EVERY` engine ticks
-//! (default 650) have been taken. The clock is paused while a preparation
+//! `k`-th switch is chosen once `k * every` engine ticks have been taken. The clock is paused while a preparation
 //! runs, so how long the preparation takes does not move a tick.
 
 use bevy::prelude::*;
@@ -29,17 +30,14 @@ enum Stage {
 }
 
 impl DriftSwitch {
-    pub fn from_env() -> Option<DriftSwitch> {
-        let list = crate::dev_env::var("KSPS_DRIFT_SWITCH").ok()?;
+    /// Switch to the beaches `list` names (ids, comma-separated), one every
+    /// `every` engine ticks; `None` when it names none.
+    pub fn new(list: &str, every: u64) -> Option<DriftSwitch> {
         let targets: Vec<String> = list
             .split(',')
             .map(|s| s.trim().to_ascii_uppercase())
             .filter(|s| !s.is_empty())
             .collect();
-        let every = crate::dev_env::var("KSPS_DRIFT_SWITCH_EVERY")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(650);
         (!targets.is_empty()).then_some(DriftSwitch {
             targets,
             every,

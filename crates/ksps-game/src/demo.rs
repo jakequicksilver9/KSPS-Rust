@@ -90,7 +90,7 @@ pub const TELEPORT: f32 = 10.0;
 
 impl Demo {
     pub fn new(name: String, replay: Replay) -> Demo {
-        // `KSPS_DEMO_START=<seconds>` starts playback that far into the
+        // The host's `demo_start` (seconds) starts playback that far into the
         // recording, for capturing a chosen stretch of it. Only the demo's
         // own clock moves: the wave timeline starts at 0 as always.
         let start = crate::dev_env::flags()
@@ -100,14 +100,14 @@ impl Demo {
             .filter(|s| s.is_finite())
             .map_or(0.0, |s| s.clamp(0.0, replay.duration().max(0.0)));
         if start > 0.0 {
-            info!("demo {name}: KSPS_DEMO_START, playback starts {start:.2} s in");
+            info!("demo {name}: demo_start, playback starts {start:.2} s in");
         }
         Demo {
             replay,
             name,
             clock: start,
             // Paused by default so the board is the player's on launch.
-            // `KSPS_DEMO=1` starts it playing, which is how a capture gets to
+            // The host's `demo` switch starts it playing, which is how a capture gets to
             // see the recording without a keypress.
             playing: crate::dev_env::flags().demo,
         }

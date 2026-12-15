@@ -4,7 +4,7 @@
 //! The session starts from any install ([`start`]); [`install`] puts it in
 //! an app with the fixed 60 Hz step and the systems that tick it and draw
 //! what it says. The viewer's own parts (the overlay text, the F1 table, the
-//! old rider model, `KSPS_INPUT_REPLAY` read from a file) stay in the viewer.
+//! old rider model, the input script read from a file) stay in the viewer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +24,7 @@ use crate::input::RealInput;
 use crate::viewer_types::{AssetIndex, View, ViewSystems};
 use crate::{anim, chase_cam, demo, wave};
 
-/// The seed a session's rolls start from. The viewer takes `KSPS_SEED` or
+/// The seed a session's rolls start from. The viewer takes its seed variable or
 /// the clock; the web build a random number.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameSeed {
@@ -88,6 +88,46 @@ pub type ClipNames = (BTreeMap<u16, String>, BTreeMap<u16, String>);
 /// `Session::from_parts_reseeded`.
 pub fn fixed_session(parts: SessionParts, seed: GameSeed) -> ksps_formats::Result<Session> {
     Session::from_parts(parts, seed.seed)
+}
+
+/// A fresh random number for a seed: in the browser `Math.random`;
+/// natively a hash with the process's random keys over a counter. Not
+/// reproducible, by design: unseeded play draws one at every respawn, as the
+/// game reads its clock there.
+pub fn random_seed() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        (js_sys::Math::random() * 4_294_967_296.0) as u32
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::hash::BuildHasher;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static DRAWS: AtomicU64 = AtomicU64::new(0);
+        static KEYS: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+        let n = DRAWS.fetch_add(1, Ordering::Relaxed);
+        KEYS.get_or_init(Default::default).hash_one(n) as u32
+    }
+}
+
+/// A seed drawn by [`random_seed`], not asked for.
+pub fn random_game_seed() -> GameSeed {
+    GameSeed {
+        seed: random_seed(),
+        fixed: false,
+    }
+}
+
+/// The game's own session: a seed asked for gives [`fixed_session`]'s
+/// reproducible chain; otherwise the rolls start from `seed.seed` and every
+/// respawn reseeds from [`random_seed`] (`Session::from_parts_reseeded`), as
+/// the game reseeds from its clock there (0x4da124).
+pub fn fresh_session(parts: SessionParts, seed: GameSeed) -> ksps_formats::Result<Session> {
+    if seed.fixed {
+        fixed_session(parts, seed)
+    } else {
+        Session::from_parts_reseeded(parts, seed.seed, random_seed)
+    }
 }
 
 /// Start a session on `beach` (the `.BEACH` id) with [`fixed_session`].
@@ -302,7 +342,7 @@ pub struct Live {
 /// How long a note stays on screen after it was last raised, in ticks.
 const NOTE_HOLD: u64 = 90;
 
-/// Scripted inputs (`KSPS_INPUT_REPLAY` in engine mode): one row per tick, in
+/// Scripted inputs (the viewer's input replay in engine mode): one row per tick, in
 /// the engine's own form.
 #[derive(Resource)]
 pub struct Script {
@@ -385,7 +425,7 @@ pub fn parse_script(text: &str) -> Result<Vec<Inputs>, String> {
 }
 
 /// A scripted row, when the script has one, becomes the player's input for
-/// the tick that follows (`KSPS_INPUT_REPLAY`). Buttons above bit 7 are not
+/// the tick that follows (the input replay). Buttons above bit 7 are not
 /// in `PlayerInput` and drop out.
 pub fn replay_script(
     script: Option<ResMut<Script>>,
@@ -1048,7 +1088,7 @@ mod tests {
         let root = ksps_formats::engine::testdata::game()
             .unwrap_or_default()
             .join("Game/Data");
-        if !crate::data::exists(root.join("BEACHES/PIPELINE.ST2")) {
+        if !root.join("BEACHES/PIPELINE.ST2").is_file() {
             ksps_formats::engine::testdata::skip("no game install");
             return;
         }

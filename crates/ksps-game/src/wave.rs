@@ -1578,7 +1578,7 @@ pub struct WaveOscillators(pub Option<Oscillators>, pub Option<WaveVelocity>);
 /// accumulator is therefore a pure function of the clock for a wave that
 /// started at zero and was never restarted, and this integrates it at the
 /// fixed 1/60 step the harness uses. A replay that seeds the wave from a
-/// fitted clock (`KSPS_REPLAY_WAVE`) needs it, because the real game's file
+/// fitted clock (the viewer's wave replay) needs it, because the real game's file
 /// records no accumulator.
 pub fn phase_at(clock: f32, life: f32, velocity: Option<WaveVelocity>) -> f32 {
     let Some(v) = velocity else {
@@ -1627,3 +1627,68 @@ pub fn wave_phase(clock: f32, life: f32) -> WavePhase {
 /// closeout and then restart. At 60 they are brief punctuation either side of
 /// two full break cycles, which is the shape of a real ride.
 pub const DEMO_WAVE_LIFE: f32 = 60.0;
+
+/// Visibility of the three wave overlays, in one query.
+///
+/// Three separate queries would each have to exclude the other two to be
+/// provably disjoint, which Bevy requires; one query with optional markers
+/// says the same thing and reads better.
+pub type OverlayVisibility<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Visibility,
+        Option<&'static MarkerOverlay>,
+        Option<&'static EngineSurface>,
+        Option<&'static WarpedSurface>,
+    ),
+    Without<WaveSurface>,
+>;
+
+/// Pick which of the wave surfaces is shown ([`View::wave_surface`](crate::viewer_types::View)).
+///
+/// This runs after the viewer's `isolate`, which revives every labelled piece
+/// when nothing is isolated -- including both wave views at once. While a
+/// piece *is* isolated, leave the choice alone: the user asked for exactly
+/// that one.
+pub fn wave_view(
+    view: Res<crate::viewer_types::View>,
+    mut surfaces: Query<(&WaveSurface, &mut Visibility)>,
+    // One query over all three overlays rather than three near-identical
+    // ones: separate queries would each need to exclude the other two to be
+    // provably disjoint, which Bevy requires and which reads far worse.
+    mut overlays: OverlayVisibility,
+) {
+    if view.isolate.is_some() {
+        return;
+    }
+    for (mut visibility, marker, engine, warped) in &mut overlays {
+        let shown = if marker.is_some() {
+            view.wave_markers
+        } else if engine.is_some() {
+            view.wave_surface == 2
+        } else if warped.is_some() {
+            view.wave_surface == 3
+        } else {
+            continue;
+        };
+        let want = if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
+    }
+    for (surface, mut visibility) in &mut surfaces {
+        let want = if view.wave_surface < 2 && surface.regions == view.wave_regions {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != want {
+            *visibility = want;
+        }
+    }
+}

@@ -599,7 +599,7 @@ pub fn eye_want(rider: Vec3, offset: Vec3, look: Vec2) -> Vec3 {
         + Vec3::Y * (look.y.clamp(-0.4, 1.2) * 3.0)
 }
 
-/// `KSPS_CAMLOG=1`: twice a second, log the rider, eye, look and the eye's
+/// The camera log ([`crate::dev_env::DevFlags::camlog`]): twice a second, log the rider, eye, look and the eye's
 /// bearing from the rider, in the same world frame as `camera.csv`.
 pub fn log(t: f32, rider: Vec3, eye: Vec3, look: Vec3) {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -622,23 +622,20 @@ pub fn log(t: f32, rider: Vec3, eye: Vec3, look: Vec3) {
     );
 }
 
-/// `KSPS_CAMTRACE=<file>`: one CSV row per frame (time, branch, rider, eye),
-/// for measuring the camera's frame-to-frame jitter..
+/// The camera trace ([`crate::dev_env::DevFlags::camtrace`]): one CSV row
+/// per frame (time, branch, rider, eye), handed to the host's sink, for
+/// measuring the camera's frame-to-frame jitter.
 pub fn trace(t: f32, h: f32, steps: u32, branch: Branch, rider: Vec3, eye: Vec3) {
-    use std::io::Write;
-    static OUT: std::sync::Mutex<Option<crate::sink::File>> = std::sync::Mutex::new(None);
-    let Some(path) = crate::dev_env::flags().camtrace.clone() else { return };
-    let Ok(mut out) = OUT.lock() else { return };
-    let file = out.get_or_insert_with(|| {
-        let mut f = crate::sink::File::create(&path).expect("KSPS_CAMTRACE file");
-        let _ = writeln!(f, "t,h,steps,branch,rx,ry,rz,ex,ey,ez");
-        f
-    });
-    let _ = writeln!(
-        file,
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HEADER: AtomicBool = AtomicBool::new(false);
+    let Some(sink) = crate::dev_env::flags().camtrace else { return };
+    if !HEADER.swap(true, Ordering::Relaxed) {
+        sink("t,h,steps,branch,rx,ry,rz,ex,ey,ez");
+    }
+    sink(&format!(
         "{t:.4},{h:.5},{steps},{branch:?},{},{},{},{},{},{}",
         rider.x, rider.y, rider.z, eye.x, eye.y, eye.z
-    );
+    ));
 }
 
 #[cfg(test)]

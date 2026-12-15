@@ -33,7 +33,7 @@ fn record(mut log: ResMut<FrameLog>) {
 }
 
 pub fn install(app: &mut App) {
-    let Some(path) = crate::dev_env::flags().frame_log.clone() else { return };
+    let Some(path) = crate::dev_env::var_os("KSPS_FRAME_LOG") else { return };
     app.insert_resource(FrameLog {
         path: path.into(),
         last: None,

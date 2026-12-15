@@ -44,7 +44,7 @@ const PALETTES: &[(&str, [f32; 3], f32)] = &[
     ("ANTARCTI", [0.441, 0.561, 0.633], 0.060),
     // TUNED: BELLS real-game frames (gfx-ref/bells, 16 frames): lower-centre water mean sRGB (76, 100, 111), HSV (0.55, 0.31, 0.44); ours (74, 99, 110)
     ("BELLS", [0.540, 0.784, 0.737], 0.060),
-    // TUNED: BELLSNIG real-game frames (gfx-ref/bells-night, 6 frames): lower-centre water mean sRGB (18, 51, 66), HSV (0.55, 0.73, 0.26); the water mesh changed after the first tune and drew (21, 72, 90) on the flat frame, so deep G and B are scaled by 0.43 (a 0.72 scale gave 22,68,84; now 21,60,74 on the flat frame) (not the CubeEnv add: KSPS_NOCUBE is brighter still)
+    // TUNED: BELLSNIG real-game frames (gfx-ref/bells-night, 6 frames): lower-centre water mean sRGB (18, 51, 66), HSV (0.55, 0.73, 0.26); the water mesh changed after the first tune and drew (21, 72, 90) on the flat frame, so deep G and B are scaled by 0.43 (a 0.72 scale gave 22,68,84; now 21,60,74 on the flat frame) (not the CubeEnv add: no sky cube is brighter still)
     ("BELLSNIG", [0.165, 0.130, 0.185], 0.060),
     // TUNED: CORTESBA real-game frames (gfx-ref/cortez-bank, 4 frames): lower-centre water mean sRGB (27, 67, 87), HSV (0.56, 0.69, 0.34); ours (29, 70, 80)
     ("CORTESBA", [1.116, 2.763, 3.000], 0.060),
@@ -125,7 +125,7 @@ pub fn palette_for(label: &str) -> WaterPalette {
         None if key.is_empty() => {}
         None => warn!("no water palette for beach {label:?}; using the default"),
     }
-    // Debug aid for tuning: KSPS_WATER_DEEP="r,g,b" and KSPS_WATER_ALBEDO.
+    // Debug aid for tuning: the `water_deep` ("r,g,b") and `water_albedo` tunings.
     if let Some(v) = &crate::dev_env::look().water_deep {
         let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         if n.len() == 3 {

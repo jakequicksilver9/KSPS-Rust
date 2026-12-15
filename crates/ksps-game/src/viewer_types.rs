@@ -167,7 +167,7 @@ impl Default for View {
             wave_break_band: false,
             // Captures are compared frame to frame, and a camera that
             // follows the board makes every pixel move whether the water
-            // does or not. KSPS_ORBIT pins it so a capture measures the
+            // does or not. The host's `orbit` switch pins it so a capture measures the
             // surface and nothing else.
             chase: !crate::dev_env::flags().orbit,
             chase_look: Vec2::ZERO,

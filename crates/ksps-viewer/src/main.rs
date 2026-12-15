@@ -18,10 +18,14 @@
 pub use ksps_game::viewer_types::*;
 pub use ksps_game::game_types::{RiderAnchor, RiderClips};
 pub use ksps_game::{
-    anim, assets, board_anim, chase_cam, data, demo, dev_env, fall, frame_log, game_types, level, mirror, input as pad, pause, sink, spray,
-    textures, underwater, wave,
+    anim, assets, board_anim, chase_cam, demo, fall, game_types, level, mirror, input as pad, pause, spray, textures,
+    underwater, wave,
 };
 mod beach_switch;
+mod data;
+mod dev_env;
+mod frame_log;
+mod sink;
 #[cfg(test)]
 mod chase_cam_replay;
 pub use assets::{load_mesh, section_mesh};
@@ -1011,14 +1015,10 @@ fn main() -> AppExit {
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().to_ascii_uppercase());
     // Engine mode, the default: the ported engine's session rides this beach
-    // (`engine_mode`). `KSPS_OLD_RIDER=1` keeps the viewer's own rider model.
+    // (`ksps_game::GamePlugin`). `KSPS_OLD_RIDER=1` keeps the viewer's own
+    // rider model.
     let old_rider =
         engine_mode::wants_old_rider(std::env::var(engine_mode::OLD_RIDER_ENV).ok().as_deref());
-    let engine = if old_rider {
-        None
-    } else {
-        engine_mode::load(&root, &stash)
-    };
     let mut app = App::new();
     app.add_plugins(DefaultPlugins
         .set(AssetPlugin {
@@ -1035,27 +1035,29 @@ fn main() -> AppExit {
             ))),
             ..default()
         }))
-        .insert_resource(Request { stash: install_stash, mesh, clip })
-        .insert_resource(data::Data(std::sync::Arc::new(data::DirData::new(&root))))
+        // What the game takes from its host, inserted before `GamePlugin`:
+        // the stash with the mesh and clip asked for, the old model's ride
+        // hooks, sessions as `engine_mode` starts them, the seed.
+        .insert_resource(Request { stash: install_stash.clone(), mesh, clip })
         .insert_resource(ride_hooks())
-        .insert_resource(GlobalAmbientLight {
-            brightness: AMBIENT_BRIGHTNESS,
-            ..default()
-        })
-        .init_resource::<View>()
+        .insert_resource(beach_switch::config())
+        .insert_resource(engine_mode::game_seed());
+    if old_rider {
+        app.insert_resource(ksps_game::NoSession);
+    }
+    beach_switch::insert_dev_runs(&mut app);
+    if let Some(s) = engine_mode::key_script_from_env() {
+        app.insert_resource(s);
+    }
+    app.add_plugins(ksps_game::GamePlugin {
+        data: std::sync::Arc::new(data::DirData::new(&root)),
+        beach: install_stash,
+        surfer: "SURFERS/KELLYSLA.ST2".into(),
+        seed: 0,
+    })
         .init_resource::<surf::Rider>()
         .init_resource::<Watch>()
-        .init_resource::<Palette>()
-        // Flip the finished picture to the real game's left-handed sense.
-        .add_plugins(mirror::MirrorPlugin)
-        .add_plugins(look::LookPlugin)
-        .add_plugins(ksps_game::input::PlayerInputPlugin)
-        .add_plugins(pause::PausePlugin)
-        .add_plugins(ksps_game::guide::GuidePlugin)
-        // The beach switch reads `Request` and the data root; it marks what
-        // `load_mesh` spawns so a beach can be taken away again.
-        .insert_resource(beach_switch::config())
-        .add_plugins(beach_switch::BeachSwitchPlugin)
+        .add_plugins(look::LookCheckPlugin)
         .add_systems(Startup, |mut hooks: ResMut<beach_switch::ForgetHooks>| {
             hooks.0.push(|world| {
                 world.remove_resource::<demo::Demo>();
@@ -1064,17 +1066,31 @@ fn main() -> AppExit {
                 world.remove_resource::<Sounds>();
             });
         })
-        .add_plugins(underwater::UnderwaterPlugin)
-        .add_systems(Startup, beach_switch::first_load)
         .add_systems(Update, capture_frames)
+        // The viewer's systems around the game's: the dev keys and the wave
+        // view's pin before the player's camera, the orbit after it, the
+        // piece isolation before the game's wave view.
+        .add_systems(
+            Update,
+            (input, engine_mode::pin_wave_view.run_if(engine_mode::engine_model))
+                .chain()
+                .before(ViewSystems::Orbit),
+        )
+        .add_systems(
+            Update,
+            orbit
+                .in_set(ViewSystems::Orbit)
+                .after(ksps_game::camera::chase_camera),
+        )
+        .add_systems(
+            Update,
+            isolate
+                .after(ViewSystems::Orbit)
+                .before(ViewSystems::WaveView),
+        )
         .add_systems(
             Update,
             (
-                input,
-                engine_mode::pin_wave_view.run_if(engine_mode::engine_model),
-                (ksps_game::camera::chase_camera, orbit).chain().in_set(ViewSystems::Orbit),
-                isolate,
-                wave_view.in_set(ViewSystems::WaveView),
                 // The old rider model's systems; engine mode replaces them.
                 // The old timeline also draws the wave under a playing demo.
                 run_timeline.run_if(engine_mode::old_wave),
@@ -1088,28 +1104,28 @@ fn main() -> AppExit {
                 rider_pose.run_if(engine_mode::old_model),
                 pad::announce,
                 pad::trace.run_if(engine_mode::old_model),
-                wave::run_foam,
-                run_spray.run_if(engine_mode::old_model),
-                run_sound,
             )
-                .chain(),
+                .chain()
+                .after(ViewSystems::WaveView)
+                .before(wave::run_foam),
         )
         .add_systems(
             Update,
-            (anim::follow_view, anim::pose)
+            (run_spray.run_if(engine_mode::old_model), run_sound)
                 .chain()
-                .run_if(resource_exists::<anim::Rig>),
+                .after(wave::run_foam),
         );
+    let engine = app.world().contains_resource::<engine_mode::EngineMode>();
     // The harness, telemetry and `KSPS_INPUT_REPLAY` as the old model reads
     // it; engine mode reads `KSPS_INPUT_REPLAY` itself.
-    let stats = if engine.is_none() {
+    let stats = if !engine {
         RideStats::from_env()
     } else {
         None
     };
     // Telemetry, when asked for. Opened after the harness so the header can
     // say what drove the ride and on what step.
-    if engine.is_none()
+    if !engine
         && let Some(t) = telemetry::Telemetry::from_env(
         &beach,
         stats.is_some(),
@@ -1123,9 +1139,8 @@ fn main() -> AppExit {
     if let Some(stats) = stats {
         app.insert_resource(stats);
     }
-    if let Some(engine) = engine {
-        let beach = engine.beach.clone();
-        engine_mode::install(&mut app, engine);
+    if engine {
+        let beach = engine_mode::install(&mut app);
         telemetry::install_engine(&mut app, &beach);
     }
     // `KSPS_WAVE_FIT=<real csv>`: fit the wave clock to a real recording and
@@ -1541,71 +1556,6 @@ fn run_spray(
         }
     }
 }
-
-/// Pick which of the two wave surfaces is shown.
-///
-/// This runs after `isolate`, which revives every labelled piece when nothing
-/// is isolated -- including both wave views at once. While a piece *is*
-/// isolated, leave the choice alone: the user asked for exactly that one.
-/// Visibility of the three wave overlays, in one query.
-///
-/// Three separate queries would each have to exclude the other two to be
-/// provably disjoint, which Bevy requires; one query with optional markers
-/// says the same thing and reads better.
-type OverlayVisibility<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static mut Visibility,
-        Option<&'static wave::MarkerOverlay>,
-        Option<&'static wave::EngineSurface>,
-        Option<&'static wave::WarpedSurface>,
-    ),
-    Without<wave::WaveSurface>,
->;
-
-fn wave_view(
-    view: Res<View>,
-    mut surfaces: Query<(&wave::WaveSurface, &mut Visibility)>,
-    // One query over all three overlays rather than three near-identical
-    // ones: separate queries would each need to exclude the other two to be
-    // provably disjoint, which Bevy requires and which reads far worse.
-    mut overlays: OverlayVisibility,
-) {
-    if view.isolate.is_some() {
-        return;
-    }
-    for (mut visibility, marker, engine, warped) in &mut overlays {
-        let shown = if marker.is_some() {
-            view.wave_markers
-        } else if engine.is_some() {
-            view.wave_surface == 2
-        } else if warped.is_some() {
-            view.wave_surface == 3
-        } else {
-            continue;
-        };
-        let want = if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *visibility != want {
-            *visibility = want;
-        }
-    }
-    for (surface, mut visibility) in &mut surfaces {
-        let want = if view.wave_surface < 2 && surface.regions == view.wave_regions {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *visibility != want {
-            *visibility = want;
-        }
-    }
-}
-
 
 /// Advance the break clock, and show which break is in effect.
 ///

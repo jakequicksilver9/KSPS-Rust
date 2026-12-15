@@ -1,4 +1,4 @@
-//! `KSPS_SWITCH_TEST=<n>`: the beach switch's memory test, and the
+//! The beach switch's memory test ([`SwitchTest`]), and the
 //! process memory figures the switch reports.
 
 use std::time::Duration;
@@ -55,10 +55,11 @@ pub(super) fn memory_note() -> String {
     })
 }
 
-/// `KSPS_SWITCH_TEST=<n>`: measure memory with one beach, with the menu's
-/// prefetch full, then switch `n` times and measure again, and exit.
+/// The switch's memory test, when the host inserts it before the switch's
+/// plugin is built: measure memory with one beach, with the menu's prefetch
+/// full, then switch `n` times and measure again, and exit.
 #[derive(Resource)]
-pub(super) struct SwitchTest {
+pub struct SwitchTest {
     switches: u32,
     done: u32,
     stage: TestStage,
@@ -79,16 +80,16 @@ enum TestStage {
 }
 
 impl SwitchTest {
-    pub(super) fn from_env() -> Option<SwitchTest> {
-        let n = crate::dev_env::var("KSPS_SWITCH_TEST").ok()?.trim().parse().ok()?;
-        Some(SwitchTest {
+    /// Switch `n` times.
+    pub fn new(n: u32) -> SwitchTest {
+        SwitchTest {
             switches: n,
             done: 0,
             stage: TestStage::Settle,
             at: Instant::now(),
             baseline: None,
             home: None,
-        })
+        }
     }
 }
 

@@ -10,9 +10,9 @@
 //! ordered after it shows that image full-window through a UI [`ImageNode`]
 //! with `flip_x`. No transform, winding, normal, light, physics, telemetry or
 //! replay code knows about it. UI drawn on top (the debug text) is not flipped,
-//! and `KSPS_CAPTURE` screenshots of the window get the flipped picture.
+//! and the viewer's capture screenshots of the window get the flipped picture.
 //!
-//! `KSPS_NO_MIRROR=1` turns it off, for comparing against older captures.
+//! The host's `no_mirror` switch turns it off, for comparing against older captures.
 
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
@@ -31,7 +31,7 @@ pub fn screen_x_sign(mirrored: bool) -> f32 {
     }
 }
 
-/// Whether the picture is being flipped, decided once from `KSPS_NO_MIRROR`.
+/// Whether the picture is being flipped, decided once from the `no_mirror` switch.
 #[derive(Resource, Clone, Debug)]
 pub struct Mirror {
     pub on: bool,

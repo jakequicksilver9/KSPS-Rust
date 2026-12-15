@@ -695,7 +695,8 @@ pub fn gamepad_input(pads: Query<&Gamepad>, mut out: ResMut<PlayerInput>) {
     merge_pad(&mut out, &PadState::of(pad), |b| pad.just_pressed(b));
 }
 
-/// Key events by tick, from `KSPS_KEY_REPLAY` (drift guard): CSV
+/// Key events by tick, for the drift guard's key-level replay (the host
+/// inserts it, from a file it reads): CSV
 /// `tick,key,down|up`, the key a `KeyCode` name. Played into
 /// `ButtonInput<KeyCode>` so [`keyboard_input`] reads them as real keys.
 #[derive(Resource)]
@@ -760,28 +761,6 @@ pub fn key_replay(
     }
 }
 
-/// `KSPS_KEY_REPLAY=<file>`.
-pub fn key_script_from_env() -> Option<KeyScript> {
-    let path = std::path::PathBuf::from(crate::dev_env::var_os("KSPS_KEY_REPLAY")?);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => {
-            error!("KSPS_KEY_REPLAY: {}: {e}", path.display());
-            return None;
-        }
-    };
-    match parse_key_script(&text) {
-        Ok(events) => {
-            info!("key script: {} events from {}", events.len(), path.display());
-            Some(KeyScript { events, cursor: 0 })
-        }
-        Err(e) => {
-            error!("KSPS_KEY_REPLAY: {}: {e}", path.display());
-            None
-        }
-    }
-}
-
 /// [`PlayerInput`] and the systems that write it, after Bevy has read the
 /// devices.
 pub struct PlayerInputPlugin;
@@ -789,9 +768,6 @@ pub struct PlayerInputPlugin;
 impl Plugin for PlayerInputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerInput>();
-        if let Some(s) = key_script_from_env() {
-            app.insert_resource(s);
-        }
         app.add_systems(
             PreUpdate,
             (key_replay, keyboard_input, gamepad_input)

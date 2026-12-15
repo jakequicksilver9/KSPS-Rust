@@ -28,7 +28,7 @@
 
 pub mod drift;
 pub mod preparation;
-mod switch_test;
+pub mod switch_test;
 mod ui;
 
 #[cfg(test)]
@@ -85,11 +85,8 @@ impl Default for SwitchConfig {
     fn default() -> SwitchConfig {
         let web = cfg!(target_arch = "wasm32");
         SwitchConfig {
-            make_session: crate::ride::fixed_session,
-            seed: || GameSeed {
-                seed: 0x2545_f491,
-                fixed: false,
-            },
+            make_session: crate::ride::fresh_session,
+            seed: crate::ride::random_game_seed,
             budget: web.then_some(WEB_BUDGET),
             prefetch_prepares: !web,
             window_title: None,
@@ -266,13 +263,12 @@ impl Plugin for BeachSwitchPlugin {
             // At the top of the frame, when no system has commands pending
             // against the beach about to be taken away.
             .add_systems(First, switch_when_ready.run_if(engine_model));
-        if let Some(d) = drift::DriftSwitch::from_env() {
-            app.insert_resource(d)
-                .add_systems(Update, drift::run.before(menu_input).run_if(engine_model));
+        // The host's dev runs, inserted before this plugin is built.
+        if app.world().contains_resource::<drift::DriftSwitch>() {
+            app.add_systems(Update, drift::run.before(menu_input).run_if(engine_model));
         }
-        if let Some(test) = switch_test::SwitchTest::from_env() {
-            app.insert_resource(test)
-                .add_systems(Update, switch_test::run.before(menu_input).run_if(engine_model));
+        if app.world().contains_resource::<switch_test::SwitchTest>() {
+            app.add_systems(Update, switch_test::run.before(menu_input).run_if(engine_model));
         }
     }
 }

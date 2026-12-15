@@ -953,7 +953,7 @@ pub fn spawn_timeline_overlay(commands: &mut Commands, timeline: &wave::Timeline
             ..default()
         },
         wave::TimelineText,
-        // `KSPS_NO_OVERLAY=1` hides it, for captures compared pixel for pixel
+        // The host's `no_overlay` switch hides it, for captures compared pixel for pixel
         // against the real game, which has no such panel.
         if crate::dev_env::flags().no_overlay {
             Visibility::Hidden

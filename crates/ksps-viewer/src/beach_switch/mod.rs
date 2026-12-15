@@ -16,3 +16,25 @@ pub fn config() -> SwitchConfig {
         ..SwitchConfig::default()
     }
 }
+
+/// The switch's dev runs, before `GamePlugin` is built:
+/// `KSPS_DRIFT_SWITCH=<id>[,<id>...]` (the drift guard's switch run, one
+/// every `KSPS_DRIFT_SWITCH_EVERY` engine ticks, default 650) and
+/// `KSPS_SWITCH_TEST=<n>` (the memory test).
+pub fn insert_dev_runs(app: &mut bevy::prelude::App) {
+    if let Ok(list) = crate::dev_env::var("KSPS_DRIFT_SWITCH") {
+        let every = crate::dev_env::var("KSPS_DRIFT_SWITCH_EVERY")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(650);
+        if let Some(d) = drift::DriftSwitch::new(&list, every) {
+            app.insert_resource(d);
+        }
+    }
+    if let Some(n) = crate::dev_env::var("KSPS_SWITCH_TEST")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+    {
+        app.insert_resource(switch_test::SwitchTest::new(n));
+    }
+}
