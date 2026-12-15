@@ -135,6 +135,11 @@ fn spawn(mut commands: Commands) {
     ));
 }
 
+/// The guide panel hides while the pause menu is open.
+pub fn panel_visibility(paused: bool) -> Visibility {
+    if paused { Visibility::Hidden } else { Visibility::Visible }
+}
+
 fn update(
     input: Res<PlayerInput>,
     real: Res<Time<Real>>,
@@ -142,8 +147,15 @@ fn update(
     pads: Query<&Gamepad>,
     mut state: ResMut<GuideState>,
     mut text: Query<&mut Text, With<GuideText>>,
-    mut hint: Query<&mut Visibility, With<HintText>>,
+    mut hint: Query<&mut Visibility, (With<HintText>, Without<GuidePanel>)>,
+    mut panel: Query<&mut Visibility, (With<GuidePanel>, Without<HintText>)>,
+    virtual_time: Res<Time<Virtual>>,
 ) {
+    // The pause menu's beach list takes the same corner.
+    let panel_vis = panel_visibility(virtual_time.is_paused());
+    for mut v in &mut panel {
+        *v = panel_vis;
+    }
     if input.guide {
         state.expanded = !state.expanded;
     }
@@ -210,6 +222,26 @@ mod tests {
         let mut h = Hint::default();
         assert!(!h.step(0.1, false, true));
         assert!(!h.step(0.1, true, false));
+    }
+
+    #[test]
+    fn panel_hides_while_the_pause_menu_is_open() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<GuideState>()
+            .init_resource::<PlayerInput>()
+            .add_systems(Update, update);
+        let panel = app.world_mut().spawn((GuidePanel, Visibility::Visible)).id();
+        app.world_mut().spawn((GuideText, Text::new(COLLAPSED)));
+        app.world_mut().spawn((HintText, Visibility::Hidden));
+        app.update();
+        assert_eq!(*app.world().get::<Visibility>(panel).unwrap(), Visibility::Visible);
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        app.update();
+        assert_eq!(*app.world().get::<Visibility>(panel).unwrap(), Visibility::Hidden);
+        app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+        app.update();
+        assert_eq!(*app.world().get::<Visibility>(panel).unwrap(), Visibility::Visible);
     }
 
     #[test]

@@ -860,6 +860,18 @@ mod player_tests {
     }
 
     #[test]
+    fn enter_is_jump_in_the_ride_and_select_in_menus() {
+        let p = keyboard_form(&keys(&[KeyCode::Enter]));
+        assert!(p.held[1]);
+        let p = keyboard_form(&keys(&[KeyCode::Space]));
+        assert!(p.held[1]);
+        let mut k = ButtonInput::<KeyCode>::default();
+        k.press(KeyCode::NumpadEnter);
+        let p = keyboard_form(&k);
+        assert!(p.held[1] && p.select);
+    }
+
+    #[test]
     fn edges_come_from_just_pressed() {
         let mut k = ButtonInput::<KeyCode>::default();
         k.press(KeyCode::KeyP);

@@ -1182,7 +1182,8 @@ fn main() -> AppExit {
 // argument count reflects the framework rather than a function doing too much.
 #[allow(clippy::too_many_arguments)]
 fn input(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys_raw: Res<ButtonInput<KeyCode>>,
+    engine: Option<Res<engine_mode::EngineMode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
@@ -1196,6 +1197,21 @@ fn input(
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    // In engine mode the game's own keys (ksps_game::bindings) are not dev
+    // hotkeys: P, V, H, W, Space and the rest do nothing here.
+    let filtered;
+    let keys: &ButtonInput<KeyCode> = if engine.is_some() {
+        let mut k = keys_raw.clone();
+        for b in ksps_game::bindings::BINDINGS {
+            for &key in b.keys {
+                k.reset(key);
+            }
+        }
+        filtered = k;
+        &filtered
+    } else {
+        &keys_raw
+    };
     if buttons.pressed(MouseButton::Left) {
         for moved in motion.read() {
             // The picture may be flipped, so a drag to screen-right is

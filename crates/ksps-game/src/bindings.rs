@@ -52,10 +52,10 @@ pub const STICK_LEFT: usize = 1;
 pub const STICK_DOWN: usize = 2;
 pub const STICK_RIGHT: usize = 3;
 
-/// [`Action::Menu`] keys: up, down, up, down, select, select.
+/// [`Action::Menu`] keys: up, down, up, down, select, select, select.
 pub const MENU_UP: [usize; 2] = [0, 2];
 pub const MENU_DOWN: [usize; 2] = [1, 3];
-pub const MENU_SELECT: [usize; 2] = [4, 5];
+pub const MENU_SELECT: [usize; 3] = [4, 5, 6];
 
 pub const BINDINGS: &[Binding] = &[
     Binding {
@@ -72,7 +72,9 @@ pub const BINDINGS: &[Binding] = &[
     },
     Binding {
         action: Action::Jump,
-        keys: &[KeyCode::ArrowDown, KeyCode::Numpad2],
+        // Space is Jump (the owner's call). Enter and keypad Enter were the original owner device's Jump keys;
+        // they stay Jump in the ride, and select in menus.
+        keys: &[KeyCode::Space, KeyCode::ArrowDown, KeyCode::Numpad2, KeyCode::Enter, KeyCode::NumpadEnter],
         pad: Some(GamepadButton::South),
         label: "Jump",
     },
@@ -133,6 +135,7 @@ pub const BINDINGS: &[Binding] = &[
             KeyCode::ArrowDown,
             KeyCode::Enter,
             KeyCode::Space,
+            KeyCode::NumpadEnter,
         ],
         pad: Some(GamepadButton::South),
         label: "Menu move / select",
@@ -157,6 +160,7 @@ pub fn key_name(k: KeyCode) -> String {
         KeyCode::Escape => "Esc".into(),
         KeyCode::Delete => "Del".into(),
         KeyCode::PageDown => "PgDn".into(),
+        KeyCode::NumpadEnter => "KP Enter".into(),
         KeyCode::Numpad2 => "KP2".into(),
         KeyCode::Numpad4 => "KP4".into(),
         KeyCode::Numpad6 => "KP6".into(),
@@ -205,7 +209,7 @@ mod tests {
         let spec: &[(Action, &[KeyCode], Option<GamepadButton>)] = &[
             (Action::Stick, &[KeyW, KeyA, KeyS, KeyD], None),
             (Action::Floater, &[ArrowUp, Numpad8], Some(P::North)),
-            (Action::Jump, &[ArrowDown, Numpad2], Some(P::South)),
+            (Action::Jump, &[Space, ArrowDown, Numpad2, Enter, NumpadEnter], Some(P::South)),
             (Action::GrabTurns, &[ArrowRight, Numpad6], Some(P::East)),
             (Action::Carve, &[ArrowLeft, Numpad4], Some(P::West)),
             (Action::SpinLeft, &[KeyQ, Delete], Some(P::LeftTrigger)),
@@ -216,7 +220,7 @@ mod tests {
             (Action::Guide, &[KeyH], None),
             (
                 Action::Menu,
-                &[KeyW, KeyS, ArrowUp, ArrowDown, Enter, Space],
+                &[KeyW, KeyS, ArrowUp, ArrowDown, Enter, Space, NumpadEnter],
                 Some(P::South),
             ),
         ];

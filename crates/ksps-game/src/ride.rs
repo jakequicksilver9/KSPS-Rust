@@ -392,11 +392,17 @@ pub fn replay_script(
     mut input: ResMut<crate::input::PlayerInput>,
     mut live: ResMut<Live>,
 ) {
-    live.scripted = false;
+    let was_scripted = std::mem::replace(&mut live.scripted, false);
     let Some(mut s) = script else {
         return;
     };
     let Some(row) = s.rows.get(s.cursor).cloned() else {
+        // The script is over: the last row does not carry on into the
+        // frame's remaining ticks.
+        if was_scripted {
+            input.stick = Vec2::ZERO;
+            input.held = [false; 8];
+        }
         return;
     };
     s.cursor += 1;
@@ -1002,11 +1008,11 @@ mod tests {
         let centred = pad(Vec2::new(0.1, -0.2), Vec2::ZERO, &[]);
         let r = real_form(Some(&centred), &keys(&[KeyCode::KeyW]));
         assert_eq!((r.stick_x, r.stick_y), (0.0, -1.0));
-        // The arrow keys are the face buttons now, and Enter is not Jump.
-        let r = real_form(None, &keys(&[KeyCode::ArrowDown]));
-        assert_eq!((r.stick_y, r.buttons), (0.0, 1 << 1));
-        let r = real_form(None, &keys(&[KeyCode::Enter]));
-        assert_eq!(r.buttons, 0);
+        // The arrow keys are the face buttons now; Space and Enter jump.
+        for k in [KeyCode::ArrowDown, KeyCode::Space, KeyCode::Enter] {
+            let r = real_form(None, &keys(&[k]));
+            assert_eq!((r.stick_y, r.buttons), (0.0, 1 << 1), "{k:?}");
+        }
     }
 
     #[derive(Resource, Default)]
