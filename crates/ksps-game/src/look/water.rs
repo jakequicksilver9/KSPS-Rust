@@ -225,7 +225,7 @@ pub fn vertex_color(tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
 }
 
 /// [`vertex_color`] in a given palette rather than the current beach's.
-pub fn vertex_color_in(palette: &WaterPalette, tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
+pub(crate) fn vertex_color_in(palette: &WaterPalette, tint: [f32; 3], y: f32, foam: f32) -> [f32; 4] {
     // Height above the still level, 0 at rest, ~1 at the crest.
     let up = (y / 6.0).clamp(-1.0, 1.0);
     // Darker in the trough, up to full colour at and above the still level.
