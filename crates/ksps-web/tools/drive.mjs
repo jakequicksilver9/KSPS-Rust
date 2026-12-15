@@ -41,7 +41,10 @@ if (mode) {
   const ctx = await br.newContext({ viewport: size, deviceScaleFactor: 1 });
   const pg = await ctx.newPage();
   const logs = [];
-  pg.on('console', m => logs.push(m.type() + ': ' + m.text()));
+  // Each console line with when it came (ms since the run began), for
+  // placing the game's own log lines on the start-up timeline.
+  const tLog = Date.now();
+  pg.on('console', m => logs.push(m.type() + ': ' + m.text() + (mode === 'budget' ? ' @' + (Date.now() - tLog) + 'ms' : '')));
   pg.on('pageerror', e => logs.push('PAGEERROR ' + e));
   // Failed loads by URL (the console only says "Failed to load resource");
   // the page has no favicon, which is not a failure.
@@ -119,9 +122,20 @@ if (mode) {
         });
       });
       await pg.bringToFront();
+      // --trace=<file>: a Chrome trace (the page's main thread, V8, the GPU
+      // process and Dawn) from navigation to --trace-secs after the first
+      // tick, for finding where start-up and in-ride stalls go.
+      const trace = arg('trace', '');
+      // Few categories: a long trace fills Chrome's buffer and stops early.
+      if (trace) await br.startTracing(pg, { path: trace, screenshots: false, categories: [
+        'devtools.timeline', 'toplevel', 'gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'webgpu'] });
       const t0 = Date.now();
       await pg.goto(url);
       const ride = await wait(async () => { const s = await st(); return s && s.tick > 0 ? s : null; }, 600000);
+      if (trace) {
+        await pg.waitForTimeout(+arg('trace-secs', '15') * 1000);
+        await br.stopTracing();
+      }
       res.firstRideMs = ride ? Date.now() - t0 : null;
       res.marks = await pg.evaluate(() => {
         const r = (v) => v === undefined ? null : Math.round(v);
@@ -140,7 +154,7 @@ if (mode) {
       // session attached (Network.enable records every response).
       if (cdp) await cdp.detach();
       if (ride) {
-        await pg.waitForTimeout(3000);
+        await pg.waitForTimeout(+arg('settle', '3000'));
         const secs = +arg('secs', '10');
         const s1 = await st();
         res.frameTime = await pg.evaluate((secs) => new Promise((done) => {
@@ -153,9 +167,16 @@ if (mode) {
             last = t;
             if (t < end) requestAnimationFrame(f);
             else {
-              const s = [...d].sort((a, b) => a - b);
-              const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))];
-              done({ wallMs: performance.now() - start, frames: d.length, meanMs: d.reduce((a, b) => a + b, 0) / d.length, p50Ms: q(0.5), p99Ms: q(0.99), maxMs: s[s.length - 1] });
+              const stats = (d) => {
+                const s = [...d].sort((a, b) => a - b);
+                const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))];
+                return { frames: d.length, meanMs: d.reduce((a, b) => a + b, 0) / d.length, p50Ms: q(0.5), p95Ms: q(0.95), p99Ms: q(0.99), maxMs: s[s.length - 1] };
+              };
+              // Frames over 250 ms (stalls), by when they ended (ms after the
+              // window opened); the stats again without them.
+              const hitches = []; let at = 0;
+              for (const x of d) { at += x; if (x > 250) hitches.push({ atMs: Math.round(at), ms: Math.round(x) }); }
+              done({ wallMs: performance.now() - start, ...stats(d), hitches, steady: stats(d.filter(x => x <= 250)) });
             }
           };
           requestAnimationFrame(f);

@@ -29,8 +29,10 @@ not gated (camera maths is not the engine's; E3 settled only the engine's).
 budgets: a clean profile (fresh context, cache disabled) under CDP
 Network.emulateNetworkConditions at --mbit (50) and 20 ms latency; passes when
 the first ride frame (page load to the first engine tick) comes in under
-FIRST_RIDE_S. Then, unthrottled, frame times at 1920x1080 over 10 s (reported:
-mean, p50, p99, max).
+FIRST_RIDE_S. Then, unthrottled, frame times at 1920x1080 over --secs (30 s;
+reported: mean, p50, p95, p99, max; and again without the stalls, frames over
+250 ms, which are listed). --trace FILE writes a Chrome trace of the start
+and the first seconds of the ride (diagnosis).
 
 nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
 navigator.gpu whatever the feature flags say, so this is the "no adapter" path
@@ -312,7 +314,10 @@ def check_replay(a, srv, out):
 
 
 def check_budgets(a, srv, out):
-    r = drive(a, "budget", srv.url(), out, [f"--mbit={a.mbit}", f"--size={a.size}", *a.drive_arg])
+    extra = [f"--mbit={a.mbit}", f"--size={a.size}", f"--secs={a.secs}"]
+    if a.trace:
+        extra.append(f"--trace={pathlib.Path(a.trace).resolve()}")
+    r = drive(a, "budget", srv.url(), out, [*extra, *a.drive_arg])
     (out / "w3-budgets.json").write_text(json.dumps(r, indent=1))
     first = r.get("firstRideMs")
     ok = first is not None and first < FIRST_RIDE_S * 1000 and not r.get("error")
@@ -326,6 +331,10 @@ def check_budgets(a, srv, out):
              f"  {a.size} (canvas {r.get('canvas')}): {ft.get('frames')} frames, mean {ft.get('meanMs') or 0:.2f} ms, "
              f"p50 {ft.get('p50Ms') or 0:.2f}, p99 {ft.get('p99Ms') or 0:.2f}, max {ft.get('maxMs') or 0:.2f} ms; "
              f"{r.get('ticksOn')} engine ticks",
+             f"  stalls (frames over 250 ms, at ms into the window): {ft.get('hitches')}",
+             f"  without the stalls: {(ft.get('steady') or {}).get('frames')} frames, mean {(ft.get('steady') or {}).get('meanMs') or 0:.2f} ms, "
+             f"p50 {(ft.get('steady') or {}).get('p50Ms') or 0:.2f}, p95 {(ft.get('steady') or {}).get('p95Ms') or 0:.2f}, "
+             f"p99 {(ft.get('steady') or {}).get('p99Ms') or 0:.2f}, max {(ft.get('steady') or {}).get('maxMs') or 0:.2f} ms",
              f"  errors: {r.get('errors')}",
              "BUDGETS PASS" if ok else "BUDGETS FAIL"]
     return ok, lines
@@ -366,6 +375,8 @@ def main():
     ap.add_argument("--seed", default="1")
     ap.add_argument("--mbit", type=float, default=MBIT)
     ap.add_argument("--size", default="1920x1080", help="the budget run's viewport")
+    ap.add_argument("--secs", type=float, default=30, help="the budget run's frame-time window, seconds")
+    ap.add_argument("--trace", help="the budget run writes a Chrome trace here (diagnosis)")
     ap.add_argument("--query", default="", help="more of the page query for a replay (`&x=y`), for diagnosis")
     ap.add_argument("--drive-arg", action="append", default=[], help="passed to drive.mjs as is (diagnosis)")
     ap.add_argument("--playwright")
