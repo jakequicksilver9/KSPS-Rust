@@ -11,6 +11,26 @@ mod tests {
     use bevy::prelude::*;
     use ksps_formats::st2;
 
+    use ksps_formats::install::Install;
+
+    /// An install whose file list is read once.
+    struct Listed {
+        files: Vec<String>,
+        inner: std::sync::Arc<dyn crate::data::GameData>,
+    }
+
+    impl Install for Listed {
+        fn files(&self) -> Vec<String> {
+            self.files.clone()
+        }
+        fn read(&self, path: &str) -> Option<std::sync::Arc<[u8]>> {
+            self.inner.read(path)
+        }
+        fn exe_tables(&self) -> Option<ksps_formats::engine::exe_tables::ExeTables> {
+            self.inner.exe_tables()
+        }
+    }
+
     #[test]
     #[ignore]
     fn measure_beach_load() {
@@ -118,9 +138,15 @@ mod tests {
         let stepped_t = t.elapsed();
         // The browser's install: the pack's derived tables over the files,
         // one item a step, the longest item of each stage.
+        // The file list is listed once, as the browser's manifest is (a
+        // directory walk per `files()` would be measured otherwise).
         let tables = crate::data::pack_tables_for(&*gdata).expect("derived tables");
+        let listed = std::sync::Arc::new(Listed {
+            files: gdata.files(),
+            inner: gdata.clone(),
+        });
         let packed: std::sync::Arc<dyn crate::data::GameData> =
-            std::sync::Arc::new(crate::data::Tabled::new(gdata.clone(), tables));
+            std::sync::Arc::new(crate::data::Tabled::new(listed, tables));
         let mut one = ksps_game::beach_switch::Preparation::new(packed, &rel);
         let mut longest: Vec<(String, std::time::Duration)> = Vec::new();
         loop {
