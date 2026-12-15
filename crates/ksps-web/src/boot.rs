@@ -168,11 +168,8 @@ async fn measure(data: &WebData, list: &str) {
         let mut longest = Longest::default();
         let t = bevy::platform::time::Instant::now();
         let outcome = loop {
-            if let Some(r) = step_items(&mut prep, &mut longest) {
+            if let Some(r) = step_items(&mut prep, &*gd, &mut longest) {
                 break r;
-            }
-            if let Some(e) = data.beach_error(beach) {
-                break Err(e.to_string());
             }
             sleep(20).await;
         };

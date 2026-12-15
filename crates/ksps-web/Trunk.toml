@@ -1,6 +1,8 @@
 # trunk build --release (crates/ksps-web): the page and the wasm into
 # target/web-dist. The pack is served apart (tools/deploy/serve_pack.py
 # locally; ?pack=<url> or web.toml's pack_url).
+# The wasm's names in the page are root-absolute ("/ksps-web-<hash>.js"):
+# deploying under a sub-path needs `trunk build --release --public-url <path>`.
 [build]
 target = "index.html"
 dist = "../../target/web-dist"

@@ -57,13 +57,16 @@ window.kspsStarted = () => {
 // traps): say so rather than freeze on the last frame.
 window.kspsExit = (why) => say(`The game stopped: ${why} Reload the page to try again.`);
 window.kspsFrame = (state) => { window.__ksps = state; };
+// Only a trap or a real error stops the page: benign events with no error
+// object (Chromium's "ResizeObserver loop completed with undelivered
+// notifications", from winit watching the canvas) are only logged.
 window.addEventListener("error", (e) => {
   console.error("page error:", e.message);
-  if (started || e.error instanceof WebAssembly.RuntimeError) window.kspsExit(e.message || "an error.");
+  if (e.error instanceof WebAssembly.RuntimeError) window.kspsExit(e.message || "an error.");
 });
 window.addEventListener("unhandledrejection", (e) => {
   console.error("page rejection:", e.reason);
-  window.kspsExit(String(e.reason && e.reason.message || e.reason));
+  if (e.reason instanceof Error) window.kspsExit(e.reason.message || String(e.reason));
 });
 
 // Keys work with no click: focus the canvas before and after init

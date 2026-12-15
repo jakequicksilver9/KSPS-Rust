@@ -533,11 +533,27 @@ mod tests {
             let stash = ksps_game::beach_stash(&*gd, beach);
             let mut prep = Preparation::new(gd.clone(), &stash);
             let mut longest = crate::measure::Longest::default();
-            let r = crate::measure::step_items(&mut prep, &mut longest);
+            let r = crate::measure::step_items(&mut prep, &*gd, &mut longest);
             assert_eq!(r, Some(Ok(())), "{beach}: {:?}", wd.error());
             eprintln!("{beach}: longest {:?}; each stage: {}", longest.worst(), longest.line());
             wd.evict_for_switch(beach, "SEBASTIAN");
         }
         assert!(!wd.ready("BEACHES/TRESTLES.ST2") && wd.ready("BEACHES/SEBASTIA.ST2"));
+    }
+
+    /// `?measure=` with a beach the pack does not have fails with a message
+    /// rather than waiting for ever.
+    #[test]
+    fn measuring_a_beach_not_in_the_pack_fails() {
+        use ksps_game::beach_switch::Preparation;
+        let a = b"aaaa".to_vec();
+        let m = manifest_of(&[("SYSTEM.ST2", &a)], 1);
+        let f = MapFetch(vec![("manifest.json".into(), m), (format!("f/{}.br", crate::loader::hash_of(&a)), a.clone())]);
+        let wd = WebData::boot("mem://pack", Arc::new(f));
+        let gd: Arc<dyn GameData> = Arc::new(wd.clone());
+        let stash = ksps_game::beach_stash(&*gd, "BOGUS");
+        let mut prep = Preparation::new(gd.clone(), &stash);
+        let r = crate::measure::step_items(&mut prep, &*gd, &mut crate::measure::Longest::default());
+        assert!(matches!(&r, Some(Err(e)) if e.contains("BOGUS")), "{r:?}");
     }
 }

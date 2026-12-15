@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use bevy::platform::time::Instant;
 use ksps_game::beach_switch::{Preparation, Step};
+use ksps_game::data::GameData;
 
 /// The longest step of each stage, in the order the stages came.
 #[derive(Clone, Debug, Default)]
@@ -36,13 +37,18 @@ impl Longest {
     }
 }
 
-/// Step `prep` one item a step (a zero budget), timing each, until it is
-/// done (`Some(Ok)`), fails (`Some(Err)`), or waits for a download (`None`:
+/// Step `prep` (over `data`) one item a step (a zero budget), timing each,
+/// until it is done (`Some(Ok)`), fails (`Some(Err)`: a file it waits for
+/// failed, e.g. a beach not in the pack), or waits for a download (`None`:
 /// call again once more has arrived). Time spent waiting is not a step.
-pub fn step_items(prep: &mut Preparation, longest: &mut Longest) -> Option<Result<(), String>> {
+pub fn step_items(prep: &mut Preparation, data: &dyn GameData, longest: &mut Longest) -> Option<Result<(), String>> {
     loop {
         if prep.waiting() {
-            return None;
+            return prep
+                .files()
+                .iter()
+                .find(|f| data.failed(f))
+                .map(|f| Err(format!("{f} could not be fetched")));
         }
         let stage = prep.stage();
         let t = Instant::now();

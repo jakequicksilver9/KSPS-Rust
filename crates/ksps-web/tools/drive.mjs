@@ -1,10 +1,10 @@
 // Drives the web build in a real headed Chromium with WebGPU (after the W0
 // spike's spikes/web0/tools/drive.mjs, with its shader-error hook).
 //
-// Needs, already running: the pack (python tools/deploy/serve_pack.py, port
+// Needs, already running (a failure-path run: no pack, or a damaged copy): the pack (python tools/deploy/serve_pack.py, port
 // 8787) and the page (trunk serve --release in crates/ksps-web, port 8080).
 //
-//   node crates/ksps-web/tools/drive.mjs <playwright-module-dir> <outdir> [chrome exe] [--measure=A,B]
+//   node crates/ksps-web/tools/drive.mjs <playwright-module-dir> <outdir> [chrome exe] [--measure=A,B] [--tag=x]
 //
 // Checks, with no click anywhere: the page reaches a ride at SEBASTIAN, keys
 // reach the rider, Esc opens the pause menu, a beach switch completes, no
@@ -16,6 +16,9 @@ const { chromium } = require('playwright');
 const out = process.argv[3];
 const exe = process.argv[4] && !process.argv[4].startsWith('--') ? process.argv[4] : undefined;
 const measure = (process.argv.find(a => a.startsWith('--measure=')) || '').slice(10);
+// --tag=x names the screenshots web-x-*.png (a failure-path run, say).
+const tag = (process.argv.find(a => a.startsWith('--tag=')) || '').slice(6);
+const shot = (name) => out + '/web-' + (tag ? tag + '-' : '') + name + '.png';
 const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure ? '&measure=' + measure : '');
 
 const b = await chromium.launch({ headless: false, executablePath: exe,
@@ -66,7 +69,7 @@ try {
   if (measure) r.measure = await p.evaluate(() => window.__kspsMeasure || null);
   if (ride) {
     await p.waitForTimeout(3000);
-    await p.screenshot({ path: out + '/web-ride.png' });
+    await p.screenshot({ path: shot('ride') });
     // Keys, no click: stick right then up, and the engine's inputs follow.
     const before = await state();
     await p.keyboard.down('KeyD');
@@ -79,13 +82,13 @@ try {
     await p.keyboard.up('KeyW');
     r.keys = { stickWithD: held.stick, stickWithW: paddled.stick, ticks: [before.tick, held.tick, paddled.tick],
       pos: [before.pos, held.pos, paddled.pos] };
-    await p.screenshot({ path: out + '/web-keyed.png' });
+    await p.screenshot({ path: shot('keyed') });
     // Pause menu, one row down, switch.
     await p.keyboard.press('Escape');
     const menu = await until(s => s && s.menuOpen && s.paused, 5000);
     r.menu = menu && { open: menu.menuOpen, cursor: menu.menuCursor, current: menu.menuCurrent, rows: menu.menu.length };
     if (menu) {
-      await p.screenshot({ path: out + '/web-menu.png' });
+      await p.screenshot({ path: shot('menu') });
       await p.keyboard.press('ArrowDown');
       await p.waitForTimeout(300);
       const s1 = await state();
@@ -100,7 +103,7 @@ try {
         await p.waitForTimeout(3000);
         const later = await state();
         r.afterSwitch.ticksOn = later.tick - sw.tick;
-        await p.screenshot({ path: out + '/web-switched.png' });
+        await p.screenshot({ path: shot('switched') });
       }
     }
   }
@@ -111,6 +114,6 @@ r.final = await text();
 r.wgslErrors = logs.filter(l => /WGSLMSG error/.test(l)).slice(0, 10);
 r.errors = logs.filter(l => /^error|PAGEERROR|ERROR/.test(l)).slice(0, 20);
 r.switchLog = logs.filter(l => /beach switch|measure /.test(l)).slice(0, 20);
-await p.screenshot({ path: out + '/web-final.png' });
+await p.screenshot({ path: shot('final') });
 console.log(JSON.stringify(r, null, 1));
 await b.close();
