@@ -620,6 +620,11 @@ fn prepared_replay_matches_plain_load_on_every_beach() {
             "{}: {images:?}",
             e.id
         );
+        // The wave's surface is answered from the record. TEAEVE alone loads
+        // its grid by the level-name fallback (`TEA EVE.WAVE`), which the
+        // preparation does not follow: a miss, computed at the swap.
+        let surface: Vec<_> = misses.iter().filter(|m| m.starts_with("value:surface/")).collect();
+        assert!(surface.is_empty() || e.id == "TEAEVE", "{}: {surface:?}", e.id);
         assert!(
             !misses.iter().any(|m| m.starts_with("value:demo/") || m.starts_with("value:oscillators/")),
             "{}: {misses:?}",

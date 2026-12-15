@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 pub mod gamemesh;
-pub mod mesh_anchor;
+pub(crate) mod mesh_anchor;
 pub mod rider;
 pub mod ripple;
 pub mod ripple_fade;

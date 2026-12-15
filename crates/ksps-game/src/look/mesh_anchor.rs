@@ -8,13 +8,17 @@
 //! (`captures/drift/perf-after.md`). One unchanging copy of such a mesh (its
 //! "anchor") sits in the same slab, so the slab is never empty. Nothing draws
 //! the anchors; what is drawn is unchanged.
+//!
+//! The anchors live for the whole session: one per vertex layout (the first
+//! mesh seen modified with it), never freed, kept across beach switches. A
+//! CPU and a GPU copy each; a handful of layouts, so bounded.
 
 use std::collections::HashSet;
 
 use bevy::mesh::{Indices, MeshVertexAttributeId, VertexFormat};
 use bevy::prelude::*;
 
-pub struct MeshAnchorPlugin;
+pub(crate) struct MeshAnchorPlugin;
 
 impl Plugin for MeshAnchorPlugin {
     fn build(&self, app: &mut App) {
