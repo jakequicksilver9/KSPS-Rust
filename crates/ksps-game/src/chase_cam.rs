@@ -6,6 +6,7 @@
 //! "Camera").
 
 use bevy::prelude::*;
+use ksps_formats::math::{cosf, sinf};
 
 /// How far behind the rider the in-ride camera sits, before the beach's own
 /// scale.
@@ -43,7 +44,7 @@ pub const CAM_YAW_DEGREES: f32 = -35.0;
 pub fn beach_cam_dir(breaks_right: bool) -> Vec3 {
     let hand = if breaks_right { -1.0 } else { 1.0 };
     let yaw = (CAM_YAW_DEGREES * hand).to_radians();
-    Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
+    Vec3::new(-sinf(yaw), 0.0, -cosf(yaw))
 }
 
 /// The eye's offset from the rider for an eased direction `dir` and the
@@ -104,6 +105,48 @@ const WIPE_DEPTH: f32 = 0.8;
 const WIPE_RATE_HOLD: f32 = 1.2;
 const WIPE_RATE_UNDER: f32 = 1.8;
 
+/// `ln(0.36787945f32)`, the spring's decay base, as the nearest `f64`.
+const LN_DECAY_BASE: f64 = -0.999_999_975_128_387;
+
+/// `0.36787945f32.powf(y)`, the same bits on every target.
+///
+/// `powf` and `cos` call the platform's maths library, and MSVC's and
+/// wasm's differ in the last bit for some arguments, which walked the web
+/// camera up to half a metre from the native one over a ride. This is
+/// `exp(y ln base)` in plain `f64` arithmetic (`+ - * /` only, which IEEE
+/// fixes everywhere): a Cody-Waite reduction by ln 2, the Taylor series on
+/// the remainder, an exact power of two, rounded once to `f32`. `cos` is
+/// [`ksps_formats::math::cosf`], built the same way.
+fn spring_decay(y: f32) -> f32 {
+    exp_f64(f64::from(y) * LN_DECAY_BASE) as f32
+}
+
+/// `e^x` for `|x|` up to 700, to about 1e-16 relative; see
+/// [`spring_decay`].
+fn exp_f64(x: f64) -> f64 {
+    /// ln 2 cut to 32 significant bits, so `k * LN2_HI` is exact.
+    const LN2_HI: f64 = 6.931_471_803_691_238_164_90e-1;
+    /// ln 2 - LN2_HI.
+    const LN2_LO: f64 = 1.908_214_929_270_587_700_02e-10;
+    const INV_LN2: f64 = 1.442_695_040_888_963_387_00;
+    /// `1.5 / EPSILON`: adding and subtracting it rounds to the nearest integer.
+    const TOINT: f64 = 1.5 / f64::EPSILON;
+    if x.is_nan() {
+        return x;
+    }
+    let x = x.clamp(-700.0, 700.0);
+    let k = (x * INV_LN2 + TOINT) - TOINT;
+    let r = (x - k * LN2_HI) - k * LN2_LO;
+    // |r| <= ln2/2: Horner on 1 + r/1 (1 + r/2 (1 + ... (1 + r/14))); the
+    // next term is below 1e-18.
+    let mut t = 1.0;
+    for n in (1..=14).rev() {
+        t = 1.0 + r * t / f64::from(n);
+    }
+    // 2^k exactly: k is within the normal exponents for |x| <= 700.
+    t * f64::from_bits(((k as i64 + 1023) as u64) << 52)
+}
+
 /// The camera spring, `FUN_004df3e0(x, h, rate, 1e6)` (CAMERA.md section 5).
 ///
 /// ```text
@@ -136,8 +179,8 @@ impl Spring {
             return x;
         }
         let dt = h.clamp(0.014, 0.1);
-        let p = 0.367_879_45f32.powf(6.928_2 * rate * dt);
-        let c = (4.0 * rate * dt).cos();
+        let p = spring_decay(6.928_2 * rate * dt);
+        let c = cosf(4.0 * rate * dt);
         let k = 1.0 - 2.0 * p * c + p * p;
         let out = self.d * k + self.y1 * (1.0 + p * p) - self.y2 * (p * p);
         self.d = x - self.y1;
@@ -641,6 +684,29 @@ pub fn trace(t: f32, h: f32, steps: u32, branch: Branch, rider: Vec3, eye: Vec3)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The spring's decay is the platform's `powf` to within an ulp over
+    /// every argument the spring can take (rate up to 10, dt 0.014..0.1),
+    /// and is exact where the answer is.
+    #[test]
+    fn spring_decay_is_powf_to_the_last_bit() {
+        assert_eq!(spring_decay(0.0), 1.0);
+        assert_eq!(exp_f64(0.0), 1.0);
+        // e to within an f64 ulp (the f32 result is what counts).
+        assert!((exp_f64(1.0) - std::f64::consts::E).abs() <= f64::EPSILON * 4.0);
+        let mut differ = 0;
+        for i in 0..=100_000 {
+            let y = 6.928_2 * 10.0 * 0.1 * i as f32 / 100_000.0;
+            let a = spring_decay(y);
+            let b = 0.367_879_45f32.powf(y);
+            let ulps = (a.to_bits() as i64 - b.to_bits() as i64).abs();
+            assert!(ulps <= 1, "y {y}: {a} against powf {b}");
+            differ += usize::from(ulps != 0);
+        }
+        // Reported, not gated: how often the platform's powf rounds the
+        // other way (MSVC's natively).
+        eprintln!("spring_decay differs from powf in the last bit at {differ} of 100001 arguments");
+    }
 
     /// `atan2(dz, dx)` in degrees, the bearing `camera.csv` tabulates.
     fn bearing_deg(d: Vec3) -> f32 {
