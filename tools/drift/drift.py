@@ -83,6 +83,9 @@ def run_viewer(binary, stash, script, name, out, switch=None, keys=False):
     frames.mkdir(parents=True)
     # Nothing inherited may steer the run: drop every KSPS_* and set what is needed.
     env = {k: v for k, v in os.environ.items() if not k.startswith("KSPS_")}
+    # The frame log is a measurement, not a steer (perf.py, frame_times.py).
+    if os.environ.get("KSPS_FRAME_LOG"):
+        env["KSPS_FRAME_LOG"] = os.environ["KSPS_FRAME_LOG"]
     env.update(
         KSPS_NO_OVERLAY="1",
         KSPS_WINDOW="1280x720",

@@ -23,3 +23,10 @@ takes.
 
 Recordings go under `captures/` (ignored). A baseline is re-recorded only in a
 commit that says why the picture is meant to change.
+
+## Performance
+
+`py tools/drift/perf.py --out <md>` writes the frame time of the SEBASTIAN carve run and
+`measure_beach_load` for three beaches. `py tools/drift/frame_times.py --runs 3 OLD NEW`
+runs several viewers in turn on the same run (guide hidden), for a before/after under
+one load. `run_viewer` passes `KSPS_FRAME_LOG` through for both.
