@@ -176,6 +176,12 @@ X = cam.x + t D.x;   Y = cam.y + t D.y
 return Y < M(0x2e).y  and  X strictly between M(0x2c).x and M(0x2d).z   (either order)
 ```
 
+The three markers' static parameters (column, row), from the initialiser's calls to
+`FUN_005b9fd0` at `0x5b9eb7`, `0x5b9ecb`, `0x5b9edf` (row pushed first, column last):
+`0x2c` = (1.0, 9.0), `0x2d` = (13.0, 9.0), `0x2e` = (10.0, 9.0). **[C]**, read for the port
+(`look/flare.rs` `M_2C..M_2E`); the same call pattern gives `0x28` = (4.6, 9.0), which the
+chase camera already uses.
+
 The line toward the sun is cut by the plane `z = M(0x2e).z`; the flare is hidden when the cut
 point is under the marker's height and inside the x window. **The window's second bound is
 `M(0x2d)`'s z (`[eax+8]` at `0x53d260`), not its x.** *Inference*: a slip in the original;
@@ -289,7 +295,7 @@ Row 22 needs `AlphaMode::Blend` (depth write off, as Bevy's blend does).
 **[C]** Each frame of the effects update on row 0:
 
 ```
-once per process (bit 1 of 0x949658):  t := 25.0          (DAT_00683fd0)
+once per process (mask 0x1, bit 0, of 0x949658):  t := 25.0          (DAT_00683fd0)
 find the first scene entity whose name equals "northernlights" (_stricmp, 0x60a640;
      entities from *(0x6ee5d0)+0x88..+0x8c, each visited once per frame via +0xd0)
 if found, by state s (0x683fd8, initial 1 in the image):
