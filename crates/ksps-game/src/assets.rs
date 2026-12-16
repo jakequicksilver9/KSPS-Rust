@@ -388,8 +388,15 @@ pub fn load_mesh(
                         ..default()
                     });
                 }
-                // The row itself, for the look's per-row branches.
-                commands.insert_resource(beach_row(&*data, stash_path));
+                // The row itself, for the look's per-row branches, and the
+                // beach's lens flare file (LOOK_COLUMNS.md 3).
+                let row = beach_row(&*data, stash_path);
+                let flare = stash
+                    .find("LENSFLARE.ENT")
+                    .and_then(|e| stash.payload(e).ok())
+                    .map(|b| crate::look::flare::FlareFile::parse(&String::from_utf8_lossy(b)));
+                commands.insert_resource(crate::look::flare::FlareSource::new(&row, flare));
+                commands.insert_resource(row);
                 // The camera's own per-beach numbers, so the in-ride view
                 // sits where this beach puts it.
                 view.cam_breaks_right = breaks_right;

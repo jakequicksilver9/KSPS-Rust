@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod flare;
 pub mod gamemesh;
 pub(crate) mod mesh_anchor;
 pub mod northern;
@@ -28,6 +29,7 @@ impl Plugin for LookPlugin {
             spray::SprayLookPlugin,
             sky::SkyLookPlugin,
             mesh_anchor::MeshAnchorPlugin,
+            flare::FlareLookPlugin,
             northern::NorthernLightsPlugin,
             outfit::OutfitPlugin,
         ));
