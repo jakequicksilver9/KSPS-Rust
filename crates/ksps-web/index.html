@@ -69,6 +69,65 @@ window.addEventListener("unhandledrejection", (e) => {
   if (e.reason instanceof Error) window.kspsExit(e.reason.message || String(e.reason));
 });
 
+// The same WGSL for the same shader on every visit, so Chrome's GPU shader
+// cache (kept across visits) finds what it compiled last time. Bevy's
+// shader composer (wesl) emits a shader's module-scope declarations in an
+// order that changes from run to run (hash-map order), and that cache is
+// keyed on the source text: each PBR variant (about a second of compiling
+// apiece on D3D12) was compiled afresh on every visit. Module-scope order
+// means nothing in WGSL, so the declarations are put in a fixed order
+// (directives first, then the rest sorted); the shader is the same
+// program. Within one visit two variants that differ only in that order
+// (the rider's fragment shader and the plain one's) become one text too.
+// Anything this does not follow (unbalanced brackets, text left over)
+// goes through as it came.
+function canonicalWgsl(code) {
+  const items = [];
+  const n = code.length;
+  let start = 0, depth = 0, paren = 0, i = 0;
+  while (i < n) {
+    const c = code[i];
+    if (c === "/" && code[i + 1] === "/") { const e = code.indexOf("\n", i); i = e < 0 ? n : e; continue; }
+    if (c === "/" && code[i + 1] === "*") {
+      let d = 1; i += 2;
+      while (i < n && d) {
+        if (code[i] === "/" && code[i + 1] === "*") { d++; i += 2; }
+        else if (code[i] === "*" && code[i + 1] === "/") { d--; i += 2; }
+        else i++;
+      }
+      continue;
+    }
+    if (c === "(") paren++;
+    else if (c === ")") paren--;
+    else if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0 && paren === 0) {
+        let j = i + 1;
+        while (j < n && /\s/.test(code[j])) j++;
+        if (code[j] === ";") i = j;
+        items.push(code.slice(start, i + 1).trim());
+        start = i + 1;
+      }
+    } else if (c === ";" && depth === 0 && paren === 0) {
+      items.push(code.slice(start, i + 1).trim());
+      start = i + 1;
+    }
+    i++;
+  }
+  if (depth !== 0 || paren !== 0 || code.slice(start).trim()) return code;
+  const directive = (s) => /^(enable|requires|diagnostic)\b/.test(s);
+  const body = items.filter((s) => !directive(s)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return [...items.filter(directive), ...body].join("\n\n") + "\n";
+}
+if (window.GPUDevice) {
+  const createShaderModule = GPUDevice.prototype.createShaderModule;
+  GPUDevice.prototype.createShaderModule = function (d) {
+    if (d && typeof d.code === "string") d = { ...d, code: canonicalWgsl(d.code) };
+    return createShaderModule.call(this, d);
+  };
+}
+
 // Keys work with no click: focus the canvas before and after init
 // (`autofocus` alone does not do it in Chromium).
 canvas.focus();
