@@ -142,6 +142,7 @@ impl WebData {
         WebData::start(pack, fetch, Loader::awaiting_manifest())
     }
 
+
     /// Over a manifest already in hand.
     pub fn with_manifest(pack: &str, manifest: Manifest, fetch: Arc<dyn Fetch>) -> WebData {
         WebData::start(pack, fetch, Loader::new(manifest))
@@ -264,8 +265,18 @@ impl Install for WebData {
 }
 
 impl GameData for WebData {
+    /// A path whose fetch failed is fetched again ([`Loader::retry`]): a
+    /// beach chosen again after its download failed tries again
+    /// (`Preparation::new` asks for its files).
     fn request(&self, path: &str) {
-        self.0.lock().loader.want(path);
+        {
+            let mut g = self.0.lock();
+            if matches!(g.loader.state(path), FileState::Failed(_)) {
+                g.loader.retry(path);
+            } else {
+                g.loader.want(path);
+            }
+        }
         self.0.pump();
     }
     /// `read()` has the bytes, as for `MemInstall` and `DirData`: the
@@ -446,6 +457,49 @@ mod tests {
             let hit = self.0.iter().find(|(k, _)| url.ends_with(k.as_str())).map(|(_, b)| b.clone());
             done(hit.ok_or(FetchError::Status(404)));
         }
+    }
+
+    /// Answers from a map of url suffix to body, or nothing while down.
+    struct FlakyFetch(Vec<(String, Vec<u8>)>, std::sync::Mutex<bool>);
+
+    impl Fetch for FlakyFetch {
+        fn fetch(&self, url: String, done: Done) {
+            if *self.1.lock().unwrap() {
+                return done(Err(FetchError::Unreachable("offline".into())));
+            }
+            let hit = self.0.iter().find(|(k, _)| url.ends_with(k.as_str())).map(|(_, b)| b.clone());
+            done(hit.ok_or(FetchError::Status(404)));
+        }
+    }
+
+    /// A beach whose download failed is fetched again when it is chosen
+    /// again (a new `Preparation` asks for its files), not failed at once.
+    #[test]
+    fn a_beach_chosen_again_after_a_failed_download_is_fetched_again() {
+        use ksps_game::assets::LoadError;
+        use ksps_game::beach_switch::{Preparation, Step};
+        use std::time::Duration;
+        let (a, b) = (b"aaaa".to_vec(), b"not a stash".to_vec());
+        let m = manifest_of(&[("SYSTEM.ST2", &a), ("BEACHES/X.ST2", &b)], 1);
+        let lh = |x: &[u8]| format!("f/{}.br", crate::loader::hash_of(x));
+        let net = Arc::new(FlakyFetch(vec![("manifest.json".into(), m), (lh(&a), a), (lh(&b), b)], Default::default()));
+        let wd = WebData::boot("mem://pack", net.clone());
+        assert!(wd.manifest_ready());
+        let data: Arc<dyn GameData> = Arc::new(wd.clone());
+        *net.1.lock().unwrap() = true;
+        let mut first = Preparation::new(data.clone(), "BEACHES/X.ST2");
+        assert!(matches!(first.step(Duration::MAX), Step::Failed(LoadError::Missing(_))), "the download failed");
+        assert!(data.failed("BEACHES/X.ST2"));
+        // The network is back; the beach is chosen again.
+        *net.1.lock().unwrap() = false;
+        let mut again = Preparation::new(data.clone(), "BEACHES/X.ST2");
+        assert!(data.ready("BEACHES/X.ST2"), "fetched again");
+        // Past the download: it fails only as these bytes are no beach.
+        assert!(matches!(again.step(Duration::MAX), Step::Failed(LoadError::NotABeach(_))));
+        // A path not failed is not fetched again.
+        *net.1.lock().unwrap() = true;
+        data.request("BEACHES/X.ST2");
+        assert!(data.ready("BEACHES/X.ST2"));
     }
 
     #[test]
