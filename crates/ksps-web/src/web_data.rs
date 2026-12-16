@@ -367,9 +367,11 @@ pub(crate) fn mark(name: &str) {
 #[cfg(target_arch = "wasm32")]
 fn trace_load(url: &str, asked: f64, body: f64, done: f64) {
     use js_sys::{Array, Object, Reflect};
+    use wasm_bindgen::JsCast;
     let g = js_sys::global();
     let list = match Reflect::get(&g, &"__kspsLoad".into()) {
-        Ok(v) if Array::is_array(&v) => Array::from(&v),
+        // (`Array::from` would copy it.)
+        Ok(v) if Array::is_array(&v) => v.unchecked_into::<Array>(),
         _ => {
             let a = Array::new();
             let _ = Reflect::set(&g, &"__kspsLoad".into(), &a);
