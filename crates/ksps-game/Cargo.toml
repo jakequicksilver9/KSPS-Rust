@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 bevy = { version = "0.20.0", default-features = false, features = [
   "std", "default_app", "bevy_window", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_ui", "bevy_text",
-  "bevy_picking", "ui_picking", "keyboard", "gamepad", "dds",
+  "bevy_picking", "ui_picking", "keyboard", "gamepad", "touch", "dds",
 ] }
 ksps-formats = { path = "../ksps-formats" }
 

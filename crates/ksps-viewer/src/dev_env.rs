@@ -55,6 +55,7 @@ pub fn dev_flags() -> DevFlags {
         no_overlay: one("KSPS_NO_OVERLAY"),
         wavelog: var_os("KSPS_WAVELOG").is_some(),
         hide_guide: one("KSPS_HIDE_GUIDE"),
+        hide_touch: one("KSPS_HIDE_TOUCH"),
     }
 }
 

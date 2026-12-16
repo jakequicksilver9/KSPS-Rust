@@ -30,6 +30,16 @@ pub struct DevFlags {
     pub wavelog: bool,
     /// No controls guide and no hint (the drift guard).
     pub hide_guide: bool,
+    /// No touch layer: no touch input, no on-screen buttons (the replay).
+    pub hide_touch: bool,
+}
+
+impl DevFlags {
+    /// The touch layer is not built: asked for, or the guide is hidden (the
+    /// drift guard's runs, which set only that).
+    pub fn touch_hidden(&self) -> bool {
+        self.hide_touch || self.hide_guide
+    }
 }
 
 /// Look-tuning switches (colours and effects tuned by eye).

@@ -21,6 +21,10 @@ impl Plugin for PausePlugin {
     }
 }
 
+/// The banner's words, and in touch mode (no Esc to name).
+pub const BANNER_KEYS: &str = "PAUSED  -  Esc / Start to resume";
+pub const BANNER_TOUCH: &str = "PAUSED";
+
 /// Marks the "PAUSED" line.
 #[derive(Component)]
 pub struct PauseBanner;
@@ -40,7 +44,7 @@ pub fn toggle(time: &mut Time<Virtual>) -> bool {
 fn spawn_banner(mut commands: Commands) {
     commands.spawn((
         PauseBanner,
-        Text::new("PAUSED  -  Esc / Start to resume"),
+        Text::new(BANNER_KEYS),
         TextFont {
             font_size: FontSize::Px(28.0),
             ..default()

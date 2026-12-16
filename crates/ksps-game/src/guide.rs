@@ -127,6 +127,14 @@ struct HintRoot;
 /// A node of the pad column: shown once a pad has been seen.
 #[derive(Component)]
 struct PadCell;
+/// The collapsed pill: not in touch mode.
+#[derive(Component)]
+struct GuidePill;
+/// The hint's keyboard bar, and its touch-mode bar.
+#[derive(Component)]
+struct KeyHintBar;
+#[derive(Component)]
+struct TouchHintBar;
 /// The colours a hint node has at full opacity, for the fade.
 #[derive(Component)]
 struct Fade {
@@ -150,16 +158,16 @@ impl Plugin for GuidePlugin {
     }
 }
 
-const PANEL_FILL: Color = Color::srgba(0.04, 0.08, 0.12, 0.72);
-const PANEL_EDGE: Color = Color::srgba(1.0, 1.0, 1.0, 0.15);
-const CAP_FILL: Color = Color::srgba(0.94, 0.96, 0.97, 0.95);
-const CAP_EDGE: Color = Color::srgba(0.50, 0.56, 0.61, 0.95);
-const CAP_TEXT: Color = Color::srgb(0.082, 0.129, 0.169);
-const LABEL: Color = Color::srgba(1.0, 1.0, 1.0, 0.88);
-const DIM: Color = Color::srgba(1.0, 1.0, 1.0, 0.55);
-const PILL_FILL: Color = Color::srgba(0.17, 0.22, 0.28, 1.0);
-const PILL_TEXT: Color = Color::srgb(0.88, 0.92, 0.95);
-const RULE: Color = Color::srgba(1.0, 1.0, 1.0, 0.22);
+pub(crate) const PANEL_FILL: Color = Color::srgba(0.04, 0.08, 0.12, 0.72);
+pub(crate) const PANEL_EDGE: Color = Color::srgba(1.0, 1.0, 1.0, 0.15);
+pub(crate) const CAP_FILL: Color = Color::srgba(0.94, 0.96, 0.97, 0.95);
+pub(crate) const CAP_EDGE: Color = Color::srgba(0.50, 0.56, 0.61, 0.95);
+pub(crate) const CAP_TEXT: Color = Color::srgb(0.082, 0.129, 0.169);
+pub(crate) const LABEL: Color = Color::srgba(1.0, 1.0, 1.0, 0.88);
+pub(crate) const DIM: Color = Color::srgba(1.0, 1.0, 1.0, 0.55);
+pub(crate) const PILL_FILL: Color = Color::srgba(0.17, 0.22, 0.28, 1.0);
+pub(crate) const PILL_TEXT: Color = Color::srgb(0.88, 0.92, 0.95);
+pub(crate) const RULE: Color = Color::srgba(1.0, 1.0, 1.0, 0.22);
 
 /// The conventional colours of the face buttons.
 pub fn face_colour(letter: char) -> Color {
@@ -305,6 +313,7 @@ fn spawn(mut c: Commands) {
     // The collapsed pill, 12 px from the corner: [H] Controls.
     let pill_root = c
         .spawn((
+            GuidePill,
             Node {
                 left: Val::Px(12.0),
                 bottom: Val::Px(12.0),
@@ -443,8 +452,33 @@ fn spawn(mut c: Commands) {
             ChildOf(root),
         ))
         .id();
+    let bar_node = || Node {
+        padding: UiRect::axes(Val::Px(16.0), Val::Px(9.0)),
+        border: UiRect::all(Val::Px(1.0)),
+        border_radius: BorderRadius::all(Val::Px(12.0)),
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(8.0),
+        ..default()
+    };
+    // In touch mode: "Left thumb steers | Pause to switch beach".
+    let touch_bar = c
+        .spawn((
+            TouchHintBar,
+            Node { display: Display::None, ..bar_node() },
+            BackgroundColor(PANEL_FILL),
+            BorderColor::all(PANEL_EDGE),
+            Fade { bg: Some(PANEL_FILL), text: None, border: Some(PANEL_EDGE) },
+            Pickable::IGNORE,
+            ChildOf(hint),
+        ))
+        .id();
+    text(&mut c, touch_bar, crate::touch::HINT_STEER, 16.0, LABEL, true);
+    rule(&mut c, touch_bar);
+    text(&mut c, touch_bar, crate::touch::HINT_PAUSE, 16.0, LABEL, true);
     let bar = c
         .spawn((
+            KeyHintBar,
             Node {
                 padding: UiRect::axes(Val::Px(16.0), Val::Px(9.0)),
                 border: UiRect::all(Val::Px(1.0)),
@@ -491,6 +525,8 @@ fn update(
     mut card: Query<&mut Visibility, (With<GuideCard>, Without<GuideRoot>, Without<HintRoot>)>,
     mut hint: Query<&mut Visibility, (With<HintRoot>, Without<GuideRoot>, Without<GuideCard>)>,
     mut pad_cells: Query<&mut Node, With<PadCell>>,
+    mut modal: Query<(&mut Node, Has<TouchHintBar>), (Or<(With<GuidePill>, With<KeyHintBar>, With<TouchHintBar>)>, Without<PadCell>)>,
+    touch: Option<Res<crate::touch::TouchMode>>,
     mut fades: Query<(&Fade, Option<&mut BackgroundColor>, Option<&mut TextColor>, Option<&mut BorderColor>)>,
     virtual_time: Res<Time<Virtual>>,
 ) {
@@ -506,8 +542,17 @@ fn update(
     if !pads.is_empty() {
         state.pad_seen = true;
     }
+    // In touch mode the buttons carry their names: no pill, no card, and
+    // the hint's touch words.
+    let touch = touch.is_some_and(|t| t.on);
+    for (mut n, touch_part) in &mut modal {
+        let want = if touch_part == touch { Display::Flex } else { Display::None };
+        if n.display != want {
+            n.display = want;
+        }
+    }
     for mut v in &mut card {
-        v.set_if_neq(shown(state.expanded));
+        v.set_if_neq(shown(state.expanded && !touch));
     }
     let want = if state.pad_seen { Display::Flex } else { Display::None };
     for mut n in &mut pad_cells {

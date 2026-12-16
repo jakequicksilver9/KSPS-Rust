@@ -25,6 +25,7 @@ pub mod ride;
 pub mod rider;
 pub mod spray;
 pub mod textures;
+pub mod touch;
 #[cfg(test)]
 pub mod test_dir;
 pub mod underwater;
@@ -133,6 +134,8 @@ impl Plugin for GamePlugin {
             .add_plugins(input::PlayerInputPlugin)
             .add_plugins(pause::PausePlugin)
             .add_plugins(guide::GuidePlugin)
+            // After the input chain's plugin: touch is its last link.
+            .add_plugins(touch::TouchPlugin)
             // The beach switch reads `Request` and `Data`; it marks what
             // `load_mesh` spawns so a beach can be taken away again.
             .add_plugins(BeachSwitchPlugin)

@@ -59,6 +59,23 @@ pub fn entries(rows: &[(String, String, String)], stashes: &[PathBuf]) -> Vec<Be
     out
 }
 
+/// A row above the beaches: Resume (touch mode) and Exit fullscreen (while
+/// fullscreen), in that order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extra {
+    Resume,
+    ExitFullscreen,
+}
+
+impl Extra {
+    pub fn label(self) -> &'static str {
+        match self {
+            Extra::Resume => "Resume",
+            Extra::ExitFullscreen => "Exit fullscreen",
+        }
+    }
+}
+
 /// The menu: the list, the highlighted row and the beach being ridden.
 #[derive(Clone, Debug, Default)]
 pub struct Menu {
@@ -66,6 +83,8 @@ pub struct Menu {
     pub cursor: usize,
     /// The row of the beach on screen, when it is one of the entries.
     pub current: Option<usize>,
+    /// The highlight is on this row above the beaches (else on `cursor`).
+    pub focus: Option<Extra>,
 }
 
 impl Menu {
@@ -77,6 +96,7 @@ impl Menu {
             cursor: current.unwrap_or(0),
             entries,
             current,
+            focus: None,
         }
     }
 
@@ -102,8 +122,55 @@ impl Menu {
         self.entries.get(self.cursor)
     }
 
+    /// Up one row over `extras` (shown above the beaches) and the beaches,
+    /// wrapping. With no extras, [`Menu::up`].
+    pub fn up_with(&mut self, extras: &[Extra]) {
+        self.drop_hidden_focus(extras);
+        let n = self.entries.len();
+        match self.focus {
+            Some(e) => {
+                let i = extras.iter().position(|x| *x == e).unwrap_or(0);
+                if i > 0 {
+                    self.focus = Some(extras[i - 1]);
+                } else if n > 0 {
+                    self.focus = None;
+                    self.cursor = n - 1;
+                }
+            }
+            None if self.cursor == 0 && !extras.is_empty() => self.focus = extras.last().copied(),
+            None => self.up(),
+        }
+    }
+
+    /// Down one row over `extras` and the beaches, wrapping.
+    pub fn down_with(&mut self, extras: &[Extra]) {
+        self.drop_hidden_focus(extras);
+        let n = self.entries.len();
+        match self.focus {
+            Some(e) => {
+                let i = extras.iter().position(|x| *x == e).unwrap_or(0);
+                if i + 1 < extras.len() {
+                    self.focus = Some(extras[i + 1]);
+                } else if n > 0 {
+                    self.focus = None;
+                    self.cursor = 0;
+                }
+            }
+            None if n > 0 && self.cursor + 1 == n && !extras.is_empty() => self.focus = extras.first().copied(),
+            None => self.down(),
+        }
+    }
+
+    /// A focus on a row no longer shown goes back to the beaches.
+    pub fn drop_hidden_focus(&mut self, extras: &[Extra]) {
+        if self.focus.is_some_and(|f| !extras.contains(&f)) {
+            self.focus = None;
+        }
+    }
+
     /// Put the cursor back on the beach on screen (the menu opens there).
     pub fn reset_cursor(&mut self) {
+        self.focus = None;
         if let Some(c) = self.current {
             self.cursor = c;
         }
@@ -168,5 +235,35 @@ mod tests {
         empty.up();
         empty.down();
         assert!(empty.highlighted().is_none());
+    }
+
+    #[test]
+    fn the_extras_sit_above_the_beaches() {
+        let mut m = Menu::new(entries(&rows(), &stashes()), Path::new("d/BEACHES/BETA.ST2"));
+        let ex = [Extra::Resume, Extra::ExitFullscreen];
+        assert_eq!(m.cursor, 0);
+        // With none, the old wrap.
+        m.up_with(&[]);
+        assert_eq!((m.cursor, m.focus), (2, None));
+        m.down_with(&[]);
+        assert_eq!((m.cursor, m.focus), (0, None));
+        m.up_with(&ex);
+        assert_eq!(m.focus, Some(Extra::ExitFullscreen));
+        m.up_with(&ex);
+        assert_eq!(m.focus, Some(Extra::Resume));
+        m.up_with(&ex);
+        assert_eq!((m.cursor, m.focus), (2, None));
+        m.down_with(&ex);
+        assert_eq!(m.focus, Some(Extra::Resume));
+        m.down_with(&ex);
+        m.down_with(&ex);
+        assert_eq!((m.cursor, m.focus), (0, None));
+        // A row that went away (touch mode off) lets the highlight go.
+        m.focus = Some(Extra::Resume);
+        m.down_with(&[Extra::ExitFullscreen]);
+        assert_eq!((m.cursor, m.focus), (1, None));
+        m.focus = Some(Extra::Resume);
+        m.reset_cursor();
+        assert_eq!(m.focus, None);
     }
 }

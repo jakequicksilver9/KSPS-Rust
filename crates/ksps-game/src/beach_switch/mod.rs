@@ -50,7 +50,7 @@ use ksps_formats::beachdata::{Beach, Field};
 use ksps_formats::engine::timeline::CHECKED_BEACHES;
 
 pub use crate::menu;
-use crate::menu::{BeachEntry, Menu};
+use crate::menu::{BeachEntry, Extra, Menu};
 pub use crate::prefetch;
 pub use crate::viewer_types::{BeachGen, BeachOwned};
 use crate::assets::LoadError;
@@ -58,6 +58,7 @@ use crate::data::{Data, GameData};
 use crate::engine_res::{Engine, engine_model};
 use crate::ride::{GameSeed, MakeSession};
 pub use preparation::{Preparation, Prepared, Step, Timings};
+pub use ui::{ExtraRow, MenuRow};
 
 /// How the host starts a session and runs preparations.
 #[derive(Resource, Clone)]
@@ -259,12 +260,17 @@ impl Plugin for BeachSwitchPlugin {
         }
         let sw = switch_for(app.world());
         app.insert_non_send(sw)
+            .init_resource::<MenuTap>()
+            .init_resource::<crate::touch::TouchMode>()
+            .init_resource::<crate::touch::TouchEnv>()
+            .init_resource::<crate::touch::TouchTaps>()
+            .init_resource::<crate::touch::FullscreenRequest>()
             .init_resource::<BeachGen>()
             .init_resource::<ForgetHooks>()
             .add_systems(Startup, ui::spawn_menu)
             .add_systems(
                 Update,
-                (menu_input, run_prefetch, drive, ui::draw_menu, watch_frames)
+                (menu_input, run_prefetch, drive, ui::style_menu, ui::draw_menu, watch_frames)
                     .chain()
                     .run_if(engine_model),
             )
@@ -308,12 +314,41 @@ fn load_marked(world: &mut World) {
 // Input, prefetch and preparing
 // ---------------------------------------------------------------------------
 
+/// A row tapped or clicked (`ui`), taken by [`menu_input`].
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub enum MenuTap {
+    #[default]
+    None,
+    Beach(usize),
+    Extra(Extra),
+}
+
+/// The rows above the beaches now: Resume in touch mode, Exit fullscreen
+/// while fullscreen.
+pub fn extras(touch: bool, fullscreen: Option<bool>) -> Vec<Extra> {
+    let mut v = Vec::new();
+    if touch {
+        v.push(Extra::Resume);
+    }
+    if fullscreen == Some(true) {
+        v.push(Extra::ExitFullscreen);
+    }
+    v
+}
+
+#[allow(clippy::too_many_arguments)]
 fn menu_input(
     mut sw: NonSendMut<BeachSwitch>,
     time: Res<Time<Virtual>>,
     input: Res<crate::input::PlayerInput>,
     data: Option<Res<Data>>,
+    mode: Res<crate::touch::TouchMode>,
+    env: Res<crate::touch::TouchEnv>,
+    mut tap: ResMut<MenuTap>,
+    mut taps: ResMut<crate::touch::TouchTaps>,
+    mut fullscreen: ResMut<crate::touch::FullscreenRequest>,
 ) {
+    let tapped = std::mem::take(&mut *tap);
     let paused = time.is_paused();
     if paused != sw.open {
         sw.open = paused;
@@ -331,15 +366,32 @@ fn menu_input(
     if !sw.open {
         return;
     }
+    let extras = extras(mode.on, env.fullscreen);
+    sw.menu.drop_hidden_focus(&extras);
     if input.menu_up {
-        sw.menu.up();
+        sw.menu.up_with(&extras);
     }
     if input.menu_down {
-        sw.menu.down();
+        sw.menu.down_with(&extras);
     }
-    if input.select {
-        let row = sw.menu.cursor;
-        sw.choose(row);
+    let chosen = match tapped {
+        MenuTap::Beach(row) if row < sw.menu.entries.len() => {
+            sw.menu.focus = None;
+            sw.menu.cursor = row;
+            Some(MenuTap::Beach(row))
+        }
+        MenuTap::Extra(e) if extras.contains(&e) => Some(MenuTap::Extra(e)),
+        _ if input.select => Some(match sw.menu.focus {
+            Some(e) => MenuTap::Extra(e),
+            None => MenuTap::Beach(sw.menu.cursor),
+        }),
+        _ => None,
+    };
+    match chosen {
+        Some(MenuTap::Beach(row)) => sw.choose(row),
+        Some(MenuTap::Extra(Extra::Resume)) => taps.pause = true,
+        Some(MenuTap::Extra(Extra::ExitFullscreen)) => fullscreen.0 = true,
+        _ => {}
     }
 }
 
