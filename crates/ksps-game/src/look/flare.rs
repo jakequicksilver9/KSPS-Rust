@@ -229,6 +229,13 @@ pub fn drawn_colour(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
     [rr, gg, bb, aa]
 }
 
+/// A colour channel as the colour struct `0x421530` takes it: `__ftol`
+/// truncates toward zero and only the low byte is kept, so a component above
+/// 1.0 wraps (300 -> 44) instead of saturating at 255.
+pub fn channel(v: f32) -> u8 {
+    v as i32 as u8
+}
+
 /// One drawn element.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sprite {
@@ -257,7 +264,7 @@ pub fn sprites(file: &FlareFile, p: Vec3, cam: Vec3, fwd: Vec3) -> Vec<Sprite> {
     let k = DEPTH / d;
     let rot = c.cos();
     let q = cam + fwd * d;
-    let ch = |x: f32| (255.0 * f * x) as u8; // __ftol truncates
+    let ch = |x: f32| channel(255.0 * f * x);
     file.flares
         .iter()
         .map(|r| {
@@ -449,6 +456,19 @@ mod tests {
         assert_eq!(colour_gain(0.75), 0.0);
         assert_eq!(colour_gain(0.7), 0.0);
         assert!((colour_gain(0.875) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_channel_keeps_the_low_byte() {
+        assert_eq!(channel(51.9), 51);
+        assert_eq!(channel(255.0), 255);
+        // A colour component of 1.2 at f = 1: 306 keeps its low byte, 50.
+        assert_eq!(channel(255.0 * 1.2), 50);
+        assert_eq!(channel(256.0), 0);
+        let f = FlareFile::parse("\"H\"\nlensflare\n speed 1\n farrange 50000\n nflares 1\nflare\n texture fl00\n size 10\n color 1.2 0 0\n chunkend\nchunkend\n");
+        let s = sprites(&f, Vec3::Z * 1000.0, Vec3::ZERO, Vec3::Z);
+        assert_eq!(s[0].colour, drawn_colour(channel(255.0 * 1.2), 0, 0, 127));
+        assert_eq!(s[0].colour[2], 100); // R 50, doubled, drawn as blue
     }
 
     #[test]
