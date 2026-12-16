@@ -315,6 +315,31 @@ if (mode) {
       res.firstRideMs = ride ? Date.now() - t0 : null;
       await pg.waitForTimeout(2000);
       await pg.screenshot({ path: out + '/prime.png' });
+    } else if (mode === 'guide') {
+      // The controls guide, one screenshot each: the hint (first ride
+      // frames), the collapsed pill, the card with keys only, the card once
+      // a pad has been seen (a faked one: navigator.getGamepads answers with
+      // a standard pad after window.__pad is set).
+      await pg.addInitScript(() => {
+        const pad = { id: 'Fake pad (STANDARD GAMEPAD)', index: 0, connected: true, mapping: 'standard', timestamp: 1,
+          axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
+        const orig = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : () => [];
+        navigator.getGamepads = () => (window.__pad ? [pad, null, null, null] : orig());
+      });
+      const tag = arg('tag', size.width + 'x' + size.height);
+      await pg.goto(url);
+      const ride = await wait(async () => { const s = await st(); return s && s.tick > 0 ? s : null; }, 600000);
+      res.firstRideMs = ride ? 1 : null;
+      await pg.waitForTimeout(1500);
+      await pg.screenshot({ path: out + '/hint-' + tag + '.png' });
+      await pg.waitForTimeout(6000);
+      await pg.screenshot({ path: out + '/collapsed-' + tag + '.png' });
+      await pg.keyboard.press('KeyH');
+      await pg.waitForTimeout(800);
+      await pg.screenshot({ path: out + '/keys-' + tag + '.png' });
+      await pg.evaluate(() => { window.__pad = true; window.dispatchEvent(new Event('gamepadconnected')); });
+      await pg.waitForTimeout(1500);
+      await pg.screenshot({ path: out + '/pad-' + tag + '.png' });
     } else if (mode === 'nowebgpu') {
       await pg.goto(url);
       await pg.waitForTimeout(3000);

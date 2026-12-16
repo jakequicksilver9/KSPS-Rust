@@ -6,6 +6,7 @@
     py tools/drift/web_check.py nowebgpu --dist DIR --out DIR
     py tools/drift/web_check.py failures --dist DIR --out DIR
     py tools/drift/web_check.py wasmpin  --dist DIR --out DIR
+    py tools/drift/web_check.py guide    --dist DIR --out DIR   (screenshots of the controls guide)
     py tools/drift/web_check.py --budgets ...   (the same as `budgets`; --replay, --no-webgpu likewise)
     py tools/drift/web_check.py test-dist --out DIR [--wasm target/wasm32-unknown-unknown/web/ksps_web.wasm]
 
@@ -433,6 +434,19 @@ def check_budget_visit(a, srv, out, more, trace="default"):
     return ok, lines
 
 
+def check_guide(a, srv, out):
+    """Screenshots of the controls guide (hint, collapsed, keys, pad), at 1280x720 and 960x600.
+    Nothing is compared: the shots are for the eye (hidden in the drift runs)."""
+    ok, lines = True, ["controls guide screenshots"]
+    for size in ("1280x720", "960x600"):
+        r = drive(a, "guide", srv.url(), out, [f"--size={size}"])
+        good = r.get("firstRideMs") is not None and not r.get("errors")
+        ok &= good
+        lines.append(f"  {size}: first tick {r.get('firstRideMs')}, errors {r.get('errors')} {'ok' if good else 'WRONG'}")
+    lines.append("GUIDE PASS" if ok else "GUIDE FAIL")
+    return ok, lines
+
+
 def check_nowebgpu(a, srv, out):
     r = drive(a, "nowebgpu", srv.url(), out)
     (out / "w3-nowebgpu.json").write_text(json.dumps(r, indent=1))
@@ -605,7 +619,7 @@ def provenance(a):
 def main():
     argv = [{"--replay": "replay", "--budgets": "budgets", "--no-webgpu": "nowebgpu"}.get(x, x) for x in sys.argv[1:]]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "wasmpin", "test-dist"])
+    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "wasmpin", "guide", "test-dist"])
     ap.add_argument("--dist", default=str(ROOT / "target" / "web-dist"))
     ap.add_argument("--pack", default=str(ROOT / "target" / "pack"))
     ap.add_argument("--out", required=True)
@@ -636,7 +650,7 @@ def main():
     srv = Servers(a)
     try:
         ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu,
-                     "failures": check_failures}[a.cmd](a, srv, out)
+                     "failures": check_failures, "guide": check_guide}[a.cmd](a, srv, out)
     finally:
         srv.stop()
     lines = provenance(a) + lines

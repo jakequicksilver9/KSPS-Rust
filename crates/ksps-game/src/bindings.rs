@@ -197,6 +197,69 @@ pub fn pad_text(b: &Binding) -> Option<String> {
     }
 }
 
+/// A key the guide leaves out: the keypad, Enter and the Del / PgDn aliases.
+/// They still work; the guide shows the main keys.
+pub fn is_legacy_key(k: KeyCode) -> bool {
+    matches!(
+        k,
+        KeyCode::Numpad2
+            | KeyCode::Numpad4
+            | KeyCode::Numpad6
+            | KeyCode::Numpad7
+            | KeyCode::Numpad8
+            | KeyCode::Numpad9
+            | KeyCode::NumpadEnter
+            | KeyCode::Enter
+            | KeyCode::Delete
+            | KeyCode::PageDown
+    )
+}
+
+/// The keys the guide shows for a row: the legacy aliases dropped, then at
+/// most two (the steer row's four are one cluster; the menu row shows its
+/// letters and Space, its arrows being Floater and Jump's keys).
+pub fn shown_keys(b: &Binding) -> Vec<KeyCode> {
+    let (max, arrows) = match b.action {
+        Action::Stick => (4, true),
+        Action::Menu => (3, false),
+        _ => (2, true),
+    };
+    b.keys
+        .iter()
+        .copied()
+        .filter(|&k| {
+            !is_legacy_key(k)
+                && (arrows || !matches!(k, KeyCode::ArrowUp | KeyCode::ArrowDown))
+        })
+        .take(max)
+        .collect()
+}
+
+/// One piece of a row's pad control, drawn as a glyph: a face button is a
+/// round coloured badge with its letter, anything else a dark pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadPart {
+    Face(char),
+    Pill(&'static str),
+}
+
+/// What the pad does for a row, as glyph parts (empty where the pad does
+/// nothing for it).
+pub fn pad_parts(b: &Binding) -> Vec<PadPart> {
+    match b.action {
+        Action::Stick => vec![PadPart::Pill("L stick")],
+        Action::Menu => vec![PadPart::Pill("D-pad"), PadPart::Face('A')],
+        _ => match b.pad {
+            Some(GamepadButton::North) => vec![PadPart::Face('Y')],
+            Some(GamepadButton::South) => vec![PadPart::Face('A')],
+            Some(GamepadButton::East) => vec![PadPart::Face('B')],
+            Some(GamepadButton::West) => vec![PadPart::Face('X')],
+            Some(p) => vec![PadPart::Pill(pad_name(p))],
+            None => vec![],
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +305,30 @@ mod tests {
             assert_eq!(r.pad, b.pad, "{a:?}");
             assert!(b.keys.contains(&r.key), "{a:?}");
         }
+    }
+    #[test]
+    fn shown_keys_drop_the_legacy_aliases() {
+        let shown = |a| shown_keys(binding(a));
+        assert_eq!(shown(Action::Stick), vec![KeyW, KeyA, KeyS, KeyD]);
+        assert_eq!(shown(Action::Jump), vec![Space, ArrowDown]);
+        assert_eq!(shown(Action::Pause), vec![Escape, KeyP]);
+        assert_eq!(shown(Action::Floater), vec![ArrowUp]);
+        assert_eq!(shown(Action::SpinLeft), vec![KeyQ]);
+        assert_eq!(shown(Action::Menu), vec![KeyW, KeyS, Space]);
+        for b in BINDINGS {
+            let keys = shown_keys(b);
+            assert!(!keys.is_empty(), "{:?}", b.action);
+            assert!(keys.iter().all(|&k| !is_legacy_key(k) && b.keys.contains(&k)));
+            assert!(keys.len() <= if b.action == Action::Stick { 4 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn pad_parts_follow_the_pad_column() {
+        for b in BINDINGS {
+            assert_eq!(pad_text(b).is_some(), !pad_parts(b).is_empty(), "{:?}", b.action);
+        }
+        assert_eq!(pad_parts(binding(Action::Jump)), vec![PadPart::Face('A')]);
+        assert_eq!(pad_parts(binding(Action::Pause)), vec![PadPart::Pill("Start")]);
     }
 }
