@@ -6,7 +6,7 @@
 use crate::bindings::{Action, BINDINGS, Binding, PadPart, binding, key_name, pad_parts, shown_keys};
 use crate::input::PlayerInput;
 use bevy::prelude::*;
-use bevy::text::{FontSize, LetterSpacing};
+use bevy::text::{FontSize, LetterSpacing, LineHeight};
 
 /// The hint's words between its keycaps. The guide's text is ASCII: the font
 /// it is drawn in (Bevy's default) has no glyph for a middle dot or a dash,
@@ -215,7 +215,8 @@ fn keycap(c: &mut Commands, parent: Entity, label: &str, hint: bool) -> Entity {
     if hint {
         c.entity(cap).insert(Fade { bg: Some(CAP_FILL), text: None, border: Some(CAP_EDGE) });
     }
-    text(c, cap, label, 14.0, CAP_TEXT, hint);
+    let t = text(c, cap, label, 14.0, CAP_TEXT, hint);
+    c.entity(t).insert((LineHeight::Px(16.0), Node { margin: UiRect::top(Val::Px(2.0)), ..default() }));
     cap
 }
 
@@ -392,13 +393,14 @@ fn spawn(mut c: Commands) {
                 ))
                 .id();
             let label = c
-                .spawn((Node { min_width: Val::Px(150.0), ..default() }, ChildOf(row)))
+                .spawn((Node { width: Val::Px(172.0), flex_shrink: 0.0, ..default() }, ChildOf(row)))
                 .id();
             text(&mut c, label, b.label, 15.0, LABEL, false);
             let keys = c
                 .spawn((
                     Node {
-                        min_width: Val::Px(122.0),
+                        width: Val::Px(122.0),
+                        flex_shrink: 0.0,
                         justify_content: JustifyContent::FlexEnd,
                         ..row_node()
                     },
@@ -411,7 +413,7 @@ fn spawn(mut c: Commands) {
             let pad = c
                 .spawn((
                     PadCell,
-                    Node { min_width: Val::Px(84.0), display: Display::None, ..row_node() },
+                    Node { width: Val::Px(84.0), flex_shrink: 0.0, justify_content: JustifyContent::FlexStart, display: Display::None, ..row_node() },
                     ChildOf(row),
                 ))
                 .id();
