@@ -160,6 +160,7 @@ fn load(
     index: Option<ResMut<crate::viewer_types::AssetIndex>>,
     state: Option<Res<SprayState>>,
     beach_gen: Option<Res<crate::viewer_types::BeachGen>>,
+    row: Option<Res<crate::viewer_types::BeachRow>>,
     mut done: Local<bool>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -212,7 +213,7 @@ fn load(
     let (mut sheet, mut bursts, mut wake) = (Handle::default(), Handle::default(), Handle::default());
     make(g, AlphaMode::Add, &mut sheet);
     make(p, AlphaMode::Add, &mut bursts);
-    make(t, AlphaMode::Add, &mut wake);
+    make(t, wake_blend(row.and_then(|r| r.index)), &mut wake);
     commands.insert_resource(SprayState {
         sheet,
         bursts,
@@ -230,6 +231,14 @@ fn load(
         particles: Vec::new(),
         seed: 0x2545_f491,
     });
+}
+
+/// The wake's blend (LOOK_COLUMNS.md 5, `0x5ae2c2`): material `+0x38 =
+/// (row != 22) + 2`. Mode 2 on row 22 is SRCALPHA / INVSRCALPHA, a white
+/// trail that covers what is under it; mode 3 elsewhere is SRCALPHA / ONE,
+/// additive. Neither writes depth (nor does Bevy's blend or add).
+pub fn wake_blend(row: Option<u32>) -> AlphaMode {
+    if row == Some(22) { AlphaMode::Blend } else { AlphaMode::Add }
 }
 
 /// The game blends gamma-space values; Bevy blends in linear light.
@@ -526,6 +535,15 @@ fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T34a: alpha-blended on row 22 (mode 2), additive elsewhere (mode 3).
+    #[test]
+    fn the_wake_blends_on_row_22_only() {
+        assert_eq!(wake_blend(Some(22)), AlphaMode::Blend);
+        for row in [Some(0), Some(9), Some(21), Some(23), None] {
+            assert_eq!(wake_blend(row), AlphaMode::Add);
+        }
+    }
 
     #[test]
     fn the_floor_strength_draws_flat_and_throws_no_burst() {
