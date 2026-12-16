@@ -25,7 +25,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::measure::{Longest, step_items};
 use crate::replay::{self, Replay};
-use crate::web_data::{BrowserFetch, WebData, page_pack_url};
+use crate::web_data::{BrowserFetch, WebData, mark, page_pack_url};
 use crate::{BEACH, SURFER, TITLE, query};
 
 /// Call the page's function `name` with `args`, if the page has it.
@@ -58,6 +58,7 @@ fn search() -> String {
 /// the page was told why it cannot.
 #[wasm_bindgen]
 pub async fn run(bc: bool) {
+    mark("run");
     ksps_game::textures::set_bc_supported(bc);
     let data = WebData::boot(&page_pack_url(), Arc::new(BrowserFetch));
     data.want_beach(BEACH);
@@ -74,6 +75,7 @@ pub async fn run(bc: bool) {
         page("kspsProgress", &[(done as f64).into(), (total as f64).into()]);
         sleep(50).await;
     }
+    mark("pack-ready");
     let (done, total) = data.progress();
     page("kspsProgress", &[(done as f64).into(), (total as f64).into()]);
     if let Some(list) = query(&search(), "measure") {
@@ -130,6 +132,7 @@ pub async fn run(bc: bool) {
         replay::after_game(&mut app);
     }
     page("kspsProgress", &[(total as f64).into(), (total as f64).into()]);
+    mark("app-built");
     app.run();
 }
 
@@ -151,9 +154,13 @@ fn publish(
         return;
     }
     *frame += 1;
+    if *frame == 1 {
+        mark("first-frame");
+    }
     // The loading screen goes once the warm-up is over.
     if !*started && warm.is_none_or(|w| w.done) {
         *started = true;
+        mark("warm-up-done");
         page("kspsStarted", &[]);
     }
     let o = Object::new();

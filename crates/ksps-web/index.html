@@ -151,13 +151,17 @@ canvas.focus();
 async function start() {
   if (!navigator.gpu) return say(NO_WEBGPU);
   let adapter = null;
+  // performance.mark("ksps:*"): the start-up trace (tools/drift/web_check.py).
+  performance.mark("ksps:adapter-asked");
   try { adapter = await navigator.gpu.requestAdapter(); } catch (e) { console.warn(e); }
+  performance.mark("ksps:adapter");
   if (!adapter) return say(NO_WEBGPU);
   const bc = adapter.features.has("texture-compression-bc");
   // Named by trunk (Trunk.toml pattern_script).
   const files = window.kspsWasm || { js: "./ksps-web.js", wasm: "./ksps-web_bg.wasm" };
   const wasm = await import(files.js);
   await wasm.default({ module_or_path: files.wasm });
+  performance.mark("ksps:wasm-in");
   canvas.focus();
   await wasm.run(bc);
   canvas.focus();

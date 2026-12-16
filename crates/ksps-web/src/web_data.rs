@@ -325,8 +325,64 @@ pub struct BrowserFetch;
 #[cfg(target_arch = "wasm32")]
 impl Fetch for BrowserFetch {
     fn fetch(&self, url: String, done: Done) {
-        wasm_bindgen_futures::spawn_local(async move { done(browser_fetch(&url).await) });
+        wasm_bindgen_futures::spawn_local(async move {
+            let asked = now_ms();
+            let res = browser_fetch(&url).await;
+            let body = now_ms();
+            done(res);
+            trace_load(&url, asked, body, now_ms());
+        });
     }
+}
+
+/// `performance.now()`: ms from navigation.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn now_ms() -> f64 {
+    use wasm_bindgen::JsCast;
+    js_sys::Reflect::get(&js_sys::global(), &"performance".into())
+        .ok()
+        .and_then(|p| {
+            let f = js_sys::Reflect::get(&p, &"now".into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
+            f.call0(&p).ok()?.as_f64()
+        })
+        .unwrap_or(0.0)
+}
+
+/// `performance.mark("ksps:<name>")`, for the start-up trace (the budget
+/// check reads them; nothing else does).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn mark(name: &str) {
+    use wasm_bindgen::JsCast;
+    if let Ok(p) = js_sys::Reflect::get(&js_sys::global(), &"performance".into())
+        && let Ok(f) = js_sys::Reflect::get(&p, &"mark".into())
+        && let Ok(f) = f.dyn_into::<js_sys::Function>()
+    {
+        let _ = f.call1(&p, &format!("ksps:{name}").into());
+    }
+}
+
+/// The loader trace: each pack file's fetch asked, its body in (decoded by
+/// the browser, copied into the wasm), and its check and install done (ms
+/// from navigation), in `window.__kspsLoad`.
+#[cfg(target_arch = "wasm32")]
+fn trace_load(url: &str, asked: f64, body: f64, done: f64) {
+    use js_sys::{Array, Object, Reflect};
+    let g = js_sys::global();
+    let list = match Reflect::get(&g, &"__kspsLoad".into()) {
+        Ok(v) if Array::is_array(&v) => Array::from(&v),
+        _ => {
+            let a = Array::new();
+            let _ = Reflect::set(&g, &"__kspsLoad".into(), &a);
+            a
+        }
+    };
+    let o = Object::new();
+    let url = url.rsplit('/').next().unwrap_or(url);
+    let _ = Reflect::set(&o, &"url".into(), &url.into());
+    for (k, v) in [("asked", asked), ("body", body), ("done", done)] {
+        let _ = Reflect::set(&o, &k.into(), &v.round().into());
+    }
+    list.push(&o);
 }
 
 #[cfg(target_arch = "wasm32")]
