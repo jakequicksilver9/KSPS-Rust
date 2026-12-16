@@ -647,3 +647,16 @@ fn prepared_replay_matches_plain_load_on_every_beach() {
     }
     eprintln!("largest preparation {:.1} MB", worst as f64 / 1048576.0);
 }
+
+/// The cleanup takes the look's per-row resources away with the beach, so a
+/// load that inserts neither (the no-scene path) does not keep the previous
+/// beach's row or lens flare.
+#[test]
+fn the_cleanup_forgets_the_row_and_the_flare() {
+    let mut world = World::new();
+    world.insert_resource(crate::viewer_types::BeachRow { index: Some(11), row: None });
+    world.insert_resource(crate::look::flare::FlareSource(None));
+    forget_beach_resources(&mut world);
+    assert!(!world.contains_resource::<crate::viewer_types::BeachRow>());
+    assert!(!world.contains_resource::<crate::look::flare::FlareSource>());
+}

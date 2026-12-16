@@ -694,6 +694,10 @@ fn forget_beach_resources(world: &mut World) {
     world.remove_resource::<AssetIndex>();
     world.remove_resource::<crate::look::rider::RiderLight>();
     world.remove_resource::<crate::wave::BreakCurves>();
+    // The look's per-row inputs: a load that takes the no-scene path
+    // inserts neither, and must not keep the last beach's row or flare.
+    world.remove_resource::<crate::viewer_types::BeachRow>();
+    world.remove_resource::<crate::look::flare::FlareSource>();
     let hooks = world.get_resource::<ForgetHooks>().map(|h| h.0.clone()).unwrap_or_default();
     for hook in hooks {
         hook(world);
