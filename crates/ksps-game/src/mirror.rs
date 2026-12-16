@@ -66,7 +66,9 @@ fn window_extent(window: &Window) -> Extent3d {
 /// image flipped on a 2D camera drawn after it.
 ///
 /// Runs every frame but acts only on a newly added [`Camera3d`]; the viewer
-/// spawns exactly one.
+/// spawns exactly one. A host's stand-in camera may come first (the
+/// browser's, drawing while the data downloads, `warm_up`): the game's
+/// camera that replaces it renders into the same image.
 pub fn setup_mirror(
     mut commands: Commands,
     mut mirror: ResMut<Mirror>,
@@ -74,12 +76,19 @@ pub fn setup_mirror(
     window: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    if !mirror.on || mirror.image.is_some() {
+    if !mirror.on {
         return;
     }
     let Some(camera) = added.iter().next() else {
         return;
     };
+    if let Some(image) = &mirror.image {
+        commands.entity(camera).insert(RenderTarget::Image(ImageRenderTarget {
+            handle: image.clone(),
+            scale_factor: 1.0,
+        }));
+        return;
+    }
     let Ok(window) = window.single() else {
         return;
     };

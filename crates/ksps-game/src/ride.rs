@@ -199,16 +199,29 @@ pub fn start_from_parts(
 /// Turn the ride on: the session (a non-send resource, inserted here on the
 /// main thread), the fixed step, the systems.
 pub fn install(app: &mut App, engine: Engine) {
+    install_systems(app);
+    insert_engine(app.world_mut(), engine);
+}
+
+/// The session in place: the engine, and [`EngineMode`], which the ride's
+/// systems wait for ([`engine_model`]).
+pub fn insert_engine(world: &mut World, engine: Engine) {
+    world.insert_non_send(engine);
+    world.init_resource::<EngineMode>();
+}
+
+/// [`install`] less the session: the fixed step, the ride's resources and
+/// systems, which wait for [`insert_engine`] (a host that starts the
+/// session later, `crate::DeferredStart`).
+pub fn install_systems(app: &mut App) {
     configure_fixed_step(app);
-    app.insert_non_send(engine)
-        .init_resource::<EngineMode>()
-        .init_resource::<Live>()
+    app.init_resource::<Live>()
         .init_resource::<TickRecord>()
         .init_resource::<crate::input::PlayerInput>()
         .init_resource::<ClipView>()
         .init_resource::<crate::board_anim::BoardPose>()
         .init_resource::<crate::board_anim::BoardClips>()
-        .add_systems(Startup, say)
+        .add_systems(Startup, say.run_if(engine_model))
         .add_systems(
             FixedUpdate,
             (replay_script, tick)
@@ -220,6 +233,7 @@ pub fn install(app: &mut App, engine: Engine) {
             Update,
             (pick_clip, crate::board_anim::pick_board, draw_rider, draw_wave)
                 .chain()
+                .run_if(engine_model)
                 .before(ViewSystems::Orbit)
                 .before(anim::follow_view),
         );

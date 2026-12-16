@@ -57,6 +57,8 @@ use crate::viewer_types::{AMBIENT_BRIGHTNESS, Palette, Request, View, ViewSystem
 /// - [`GameSeed`]: the first session's seed (else [`GamePlugin::seed`], not
 ///   fixed);
 /// - [`NoSession`]: no engine session (the viewer's old rider model rides);
+/// - [`DeferredStart`]: the data is still on its way; the game starts when
+///   it is in (the browser);
 /// - the beach switch's dev runs ([`beach_switch::drift::DriftSwitch`],
 ///   [`beach_switch::switch_test::SwitchTest`]).
 ///
@@ -101,25 +103,23 @@ pub fn beach_stash(data: &dyn GameData, beach: &str) -> String {
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         let data = self.data.clone();
-        if !app.world().contains_resource::<Request>() {
-            app.insert_resource(Request {
-                stash: beach_stash(&*data, &self.beach),
-                mesh: None,
-                clip: None,
-            });
+        let deferred = app.world_mut().remove_resource::<DeferredStart>();
+        if deferred.is_none() {
+            ask_for_the_beach(app.world_mut(), &*data, &self.beach, &self.surfer);
         }
-        let stash = app.world().resource::<Request>().stash.clone();
-        // The browser fetches what the first beach needs; natively a no-op.
-        for f in data.beach_files(&stash) {
-            data.request(&f);
-        }
-        data.request(&self.surfer);
         if !app.world().contains_resource::<RideHooks>() {
             app.insert_resource(RideHooks::game());
         }
         if !app.world().contains_resource::<SwitchConfig>() {
             app.insert_resource(SwitchConfig::default());
         }
+        // A deferred start holds the host's `Startup` aside while the game
+        // is built: what the game adds to it (the beach load and the rest)
+        // is the game's own, run when the data is in.
+        let host_startup = match deferred {
+            Some(_) => app.world_mut().resource_mut::<Schedules>().remove(Startup),
+            None => None,
+        };
         app.insert_resource(Data(data.clone()))
             .insert_resource(GlobalAmbientLight {
                 brightness: AMBIENT_BRIGHTNESS,
@@ -155,25 +155,128 @@ impl Plugin for GamePlugin {
                     .chain()
                     .run_if(resource_exists::<anim::Rig>),
             );
-        if app.world().contains_resource::<NoSession>() {
+        let session = !app.world().contains_resource::<NoSession>();
+        if let Some(deferred) = deferred {
+            // The ride's systems now; its session when the data is in.
+            if session {
+                ride::install_systems(app);
+            }
+            let startup = app.world_mut().resource_mut::<Schedules>().remove(Startup);
+            if let Some(s) = host_startup {
+                app.world_mut().resource_mut::<Schedules>().insert(s);
+            }
+            // Nothing moves before the start: the clock that every engine
+            // tick and animation reads stays at 0 until then.
+            app.world_mut().resource_mut::<Time<Virtual>>().pause();
+            app.insert_resource(PendingStart {
+                ready: deferred.ready,
+                beach: self.beach.clone(),
+                surfer: self.surfer.clone(),
+                seed: self.seed,
+                startup,
+            });
+            app.world_mut()
+                .resource_mut::<bevy::app::MainScheduleOrder>()
+                .insert_before(First, GameStart);
+            app.add_systems(GameStart, start_when_ready);
             return;
         }
         // The ride: a session on the beach, when the stash is one.
-        let seed = app
-            .world()
-            .get_resource::<GameSeed>()
-            .copied()
-            .unwrap_or(GameSeed {
-                seed: self.seed,
-                fixed: false,
-            });
-        let make = app.world().resource::<SwitchConfig>().make_session;
-        let (id, is_beach) = ride::beach_id(&*data, &assets::beach_stem(&stash));
-        match ride::start_with(&*data, &id, seed, make) {
-            Ok(engine) => ride::install(app, engine),
-            Err(e) if is_beach => error!("no session on {id} ({e})"),
-            Err(_) => {}
+        if session && let Some(engine) = start_session(app.world_mut(), &*data, self.seed) {
+            ride::install(app, engine);
         }
+    }
+}
+
+/// Inserted by a host before [`GamePlugin`] when the data is still on its
+/// way (the browser starts the app while the pack downloads, so the
+/// renderer comes up and compiles meanwhile). The game builds what needs no
+/// data; on the first frame `ready()` holds it starts as it would have at
+/// build time (the files asked for, the session, the beach switch's menu)
+/// and runs its own `Startup` systems (the beach load), before that frame's
+/// `First`. Until then [`waiting`] holds, the virtual clock is paused, and
+/// nothing of the ride runs.
+#[derive(Resource)]
+pub struct DeferredStart {
+    pub ready: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// A deferred start not made yet.
+#[derive(Resource)]
+pub struct PendingStart {
+    ready: Box<dyn Fn() -> bool + Send + Sync>,
+    beach: String,
+    surfer: String,
+    seed: u32,
+    /// The game's `Startup` systems, held out of the app's.
+    startup: Option<Schedule>,
+}
+
+/// Runs before `First`, each frame; acts once (a deferred start).
+#[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GameStart;
+
+/// A deferred start is waiting for its data.
+pub fn waiting(p: Option<Res<PendingStart>>) -> bool {
+    p.is_some()
+}
+
+/// The deferred start, on the first frame its data is in.
+fn start_when_ready(world: &mut World) {
+    if !world.get_resource::<PendingStart>().is_some_and(|p| (p.ready)()) {
+        return;
+    }
+    let Some(p) = world.remove_resource::<PendingStart>() else { return };
+    let data = world.resource::<Data>().0.clone();
+    ask_for_the_beach(world, &*data, &p.beach, &p.surfer);
+    beach_switch::menu_for_the_data(world);
+    // What stood in while the data came is gone before the beach loads.
+    warm_up::end_early(world);
+    if !world.contains_resource::<NoSession>()
+        && let Some(engine) = start_session(world, &*data, p.seed)
+    {
+        ride::insert_engine(world, engine);
+    }
+    if let Some(mut startup) = p.startup {
+        startup.run(world);
+    }
+    // With no warm-up to hold it, the clock runs from here.
+    if !world.contains_resource::<warm_up::WarmUp>() {
+        world.resource_mut::<Time<Virtual>>().unpause();
+    }
+}
+
+/// The beach's [`Request`] (unless the host gave one) and its files and the
+/// surfer's asked for (the browser fetches them; natively a no-op).
+fn ask_for_the_beach(world: &mut World, data: &dyn GameData, beach: &str, surfer: &str) {
+    if !world.contains_resource::<Request>() {
+        world.insert_resource(Request {
+            stash: beach_stash(data, beach),
+            mesh: None,
+            clip: None,
+        });
+    }
+    let stash = world.resource::<Request>().stash.clone();
+    for f in data.beach_files(&stash) {
+        data.request(&f);
+    }
+    data.request(surfer);
+}
+
+/// The first session, on the requested stash when it is a beach (`None`,
+/// logged, when that beach's session does not start).
+fn start_session(world: &mut World, data: &dyn GameData, seed: u32) -> Option<engine_res::Engine> {
+    let seed = world.get_resource::<GameSeed>().copied().unwrap_or(GameSeed { seed, fixed: false });
+    let make = world.resource::<SwitchConfig>().make_session;
+    let stash = world.resource::<Request>().stash.clone();
+    let (id, is_beach) = ride::beach_id(data, &assets::beach_stem(&stash));
+    match ride::start_with(data, &id, seed, make) {
+        Ok(engine) => Some(engine),
+        Err(e) if is_beach => {
+            error!("no session on {id} ({e})");
+            None
+        }
+        Err(_) => None,
     }
 }
 

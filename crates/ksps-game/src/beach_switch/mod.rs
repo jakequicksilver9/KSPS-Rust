@@ -235,22 +235,30 @@ pub fn checked(id: &str) -> bool {
 
 pub struct BeachSwitchPlugin;
 
+/// The switch over the beaches `Data` has, the requested one current.
+fn switch_for(world: &World) -> BeachSwitch {
+    let entries = world.get_resource::<Data>().map(|d| beach_entries(&*d.0)).unwrap_or_default();
+    let current = world
+        .get_resource::<crate::viewer_types::Request>()
+        .map(|r| PathBuf::from(&r.stash))
+        .unwrap_or_default();
+    BeachSwitch::new(Menu::new(entries, &current))
+}
+
+/// The switch made afresh once the data is in (a deferred start,
+/// `crate::DeferredStart`: when the plugin was built there was none to list).
+pub fn menu_for_the_data(world: &mut World) {
+    let sw = switch_for(world);
+    world.insert_non_send(sw);
+}
+
 impl Plugin for BeachSwitchPlugin {
     fn build(&self, app: &mut App) {
-        let entries = app
-            .world()
-            .get_resource::<Data>()
-            .map(|d| beach_entries(&*d.0))
-            .unwrap_or_default();
-        let current = app
-            .world()
-            .get_resource::<crate::viewer_types::Request>()
-            .map(|r| PathBuf::from(&r.stash))
-            .unwrap_or_default();
         if !app.world().contains_resource::<SwitchConfig>() {
             app.insert_resource(SwitchConfig::default());
         }
-        app.insert_non_send(BeachSwitch::new(Menu::new(entries, &current)))
+        let sw = switch_for(app.world());
+        app.insert_non_send(sw)
             .init_resource::<BeachGen>()
             .init_resource::<ForgetHooks>()
             .add_systems(Startup, ui::spawn_menu)

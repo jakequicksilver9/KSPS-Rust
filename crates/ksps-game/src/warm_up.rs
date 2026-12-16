@@ -29,7 +29,9 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, VisibilitySystems};
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::mesh::{Indices, MeshVertexAttribute, PrimitiveTopology};
+use bevy::render::render_resource::Face;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -86,7 +88,11 @@ pub struct WarmUpPlugin;
 
 impl Plugin for WarmUpPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, hold_clock.run_if(warming))
+        app.add_systems(
+            Update,
+            early.run_if(resource_exists::<WarmUp>).run_if(crate::waiting),
+        )
+        .add_systems(Startup, hold_clock.run_if(warming))
             .add_systems(Update, requeue.run_if(resource_exists::<WarmUp>))
             .add_systems(
                 PostUpdate,
@@ -239,6 +245,287 @@ fn warm(
         }
         w.done = true;
         info!("warm-up: {} frames, {:.1} s", w.frames, w.secs);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// While the data downloads (a deferred start, `crate::DeferredStart`)
+// ---------------------------------------------------------------------------
+
+/// What decides the render pipeline Bevy makes for a mesh drawn with a
+/// material: the mesh's vertex attributes and topology, the material's type
+/// and its pipeline key (`StandardMaterialKey`: culling, normal map,
+/// depth bias and the rest) and its alpha mode. Two meshes with one key
+/// share a pipeline; textures, colours and uniforms do not enter it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VariantKey {
+    /// `(id, name)` of each vertex attribute, by id.
+    pub attributes: Vec<(u64, String)>,
+    pub topology: String,
+    /// The water's `ExtendedMaterial` (its own fragment shader), else
+    /// `StandardMaterial`.
+    pub water: bool,
+    /// `StandardMaterialKey`'s bits.
+    pub material: u64,
+    pub alpha: String,
+}
+
+/// The key of `mesh` drawn with `material` (`water`: as the water's
+/// extended material, over `material` as its base).
+pub fn key_of(mesh: &Mesh, material: &StandardMaterial, water: bool) -> VariantKey {
+    let mut attributes: Vec<(u64, String)> = mesh
+        .attributes()
+        .map(|(a, _)| (attribute_id(a), a.name.to_string()))
+        .collect();
+    attributes.sort();
+    let alpha = match material.alpha_mode {
+        AlphaMode::Mask(_) => "Mask".to_string(),
+        a => format!("{a:?}"),
+    };
+    VariantKey {
+        attributes,
+        topology: format!("{:?}", mesh.primitive_topology()),
+        water,
+        material: bevy::pbr::StandardMaterialKey::from(material).bits(),
+        alpha,
+    }
+}
+
+fn attribute_id(a: &MeshVertexAttribute) -> u64 {
+    // `MeshVertexAttributeId` is opaque; its `Debug` is its number.
+    let d = format!("{:?}", a.id);
+    d.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(u64::MAX)
+}
+
+/// The variant of every mesh in `world` a ride draws (the viewer's overlays
+/// aside, see the module doc; a mesh with no vertices yet makes no
+/// pipeline until it fills, and the warm-up's additive quad stands in for
+/// those), with a piece's name or the entity for each, for a test's report.
+pub fn variants_in(world: &mut World) -> std::collections::BTreeMap<VariantKey, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let overlays: Vec<Entity> = world.query_filtered::<Entity, Overlay>().iter(world).collect();
+    let mut q = world.query::<(
+        Entity,
+        &Mesh3d,
+        Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&MeshMaterial3d<crate::look::ripple_fade::WaterMaterial>>,
+        Option<&crate::viewer_types::Piece>,
+        Has<EarlyStandIn>,
+    )>();
+    let items: Vec<_> = q
+        .iter(world)
+        .filter(|(e, ..)| !overlays.contains(e))
+        .map(|(e, m, s, w, p, early)| {
+            let name = p.map_or_else(|| format!("{e}"), |p| p.0.clone());
+            (m.0.clone(), s.map(|s| s.0.clone()), w.map(|w| w.0.clone()), name, early)
+        })
+        .collect();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let standard = world.resource::<Assets<StandardMaterial>>();
+    let water = world.get_resource::<Assets<crate::look::ripple_fade::WaterMaterial>>();
+    for (mesh, s, w, name, early) in items {
+        let Some(mesh) = meshes.get(&mesh) else { continue };
+        if mesh.count_vertices() == 0 {
+            continue;
+        }
+        let key = if let Some(m) = s.as_ref().and_then(|h| standard.get(h)) {
+            key_of(mesh, m, false)
+        } else if let Some(m) = w.as_ref().and_then(|h| water.and_then(|a| a.get(h))) {
+            key_of(mesh, &m.base, true)
+        } else {
+            continue;
+        };
+        let name = if early { format!("stand-in {name}") } else { name };
+        out.entry(key).or_insert(name);
+    }
+    out
+}
+
+/// What stands in while the data downloads: removed when the game starts.
+#[derive(Component)]
+pub struct EarlyStandIn;
+
+/// What of a stand-in's material enters its pipeline (the rest, unlit,
+/// fog, colours and textures, is uniforms).
+#[derive(Clone, Copy, Debug)]
+pub struct Recipe {
+    /// The water's extended material (over a standard base).
+    pub water: bool,
+    pub alpha: AlphaMode,
+    pub cull: Option<Face>,
+    pub normal_map: bool,
+}
+
+/// One pipeline variant a ride draws: a vertex layout and a material.
+#[derive(Clone, Copy, Debug)]
+pub struct StandIn {
+    pub attributes: &'static [MeshVertexAttribute],
+    pub recipe: Recipe,
+}
+
+const fn standard(attributes: &'static [MeshVertexAttribute], alpha: AlphaMode, cull: Option<Face>) -> StandIn {
+    StandIn {
+        attributes,
+        recipe: Recipe { water: false, alpha, cull, normal_map: false },
+    }
+}
+
+/// Position, normal, UV, colour: the scenery, the shadow quad, the spray.
+const PNUC: &[MeshVertexAttribute] = &[
+    Mesh::ATTRIBUTE_POSITION,
+    Mesh::ATTRIBUTE_NORMAL,
+    Mesh::ATTRIBUTE_UV_0,
+    Mesh::ATTRIBUTE_COLOR,
+];
+/// With a tangent: the wave's surfaces.
+const PNUTC: &[MeshVertexAttribute] = &[
+    Mesh::ATTRIBUTE_POSITION,
+    Mesh::ATTRIBUTE_NORMAL,
+    Mesh::ATTRIBUTE_UV_0,
+    Mesh::ATTRIBUTE_TANGENT,
+    Mesh::ATTRIBUTE_COLOR,
+];
+/// With joints: the skinned pieces.
+const PNUC_SKIN: &[MeshVertexAttribute] = &[
+    Mesh::ATTRIBUTE_POSITION,
+    Mesh::ATTRIBUTE_NORMAL,
+    Mesh::ATTRIBUTE_UV_0,
+    Mesh::ATTRIBUTE_COLOR,
+    Mesh::ATTRIBUTE_JOINT_WEIGHT,
+    Mesh::ATTRIBUTE_JOINT_INDEX,
+];
+const BACK: Option<Face> = Some(Face::Back);
+
+/// Every variant a ride at a beach draws, as `variants_in` finds them after
+/// a load and through its warm-up (the test `stand_ins_cover_the_ride` fails
+/// on one not here).
+pub const STAND_INS: &[StandIn] = &[
+    // The wave: the water (its own fragment shader, a normal map), the
+    // foam, the underside the wipe-out shows.
+    StandIn {
+        attributes: PNUTC,
+        recipe: Recipe { water: true, alpha: AlphaMode::Opaque, cull: None, normal_map: true },
+    },
+    standard(PNUTC, AlphaMode::Blend, None),
+    standard(PNUTC, AlphaMode::Opaque, None),
+    // Scenery and the rest, two-sided and culled.
+    standard(PNUC, AlphaMode::Opaque, None),
+    standard(PNUC, AlphaMode::Blend, None),
+    standard(PNUC, AlphaMode::Add, None),
+    standard(PNUC, AlphaMode::Opaque, BACK),
+    standard(PNUC, AlphaMode::Blend, BACK),
+    standard(PNUC, AlphaMode::Add, BACK),
+    standard(PNUC, AlphaMode::Mask(0.5), BACK),
+    standard(PNUC_SKIN, AlphaMode::Opaque, BACK),
+];
+
+/// The stand-in mesh: one small triangle with `attributes`, zero but for
+/// its positions.
+pub fn stand_in_mesh(attributes: &[MeshVertexAttribute]) -> Mesh {
+    use bevy::mesh::VertexAttributeValues as V;
+    use bevy::render::render_resource::VertexFormat as F;
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    for a in attributes {
+        let values = if a.id == Mesh::ATTRIBUTE_POSITION.id {
+            V::Float32x3(vec![[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0]])
+        } else if a.id == Mesh::ATTRIBUTE_JOINT_WEIGHT.id {
+            V::Float32x4(vec![[1.0, 0.0, 0.0, 0.0]; 3])
+        } else {
+            match a.format {
+                F::Float32 => V::Float32(vec![0.0; 3]),
+                F::Float32x2 => V::Float32x2(vec![[0.0; 2]; 3]),
+                F::Float32x3 => V::Float32x3(vec![[0.0, 0.0, 1.0]; 3]),
+                F::Float32x4 => V::Float32x4(vec![[1.0; 4]; 3]),
+                F::Uint32 => V::Uint32(vec![0; 3]),
+                F::Uint16x4 => V::Uint16x4(vec![[0; 4]; 3]),
+                F::Unorm8x4 => V::Unorm8x4(vec![[255; 4]; 3]),
+                f => panic!("stand-in for a {f:?} attribute ({})", a.name),
+            }
+        };
+        mesh.insert_attribute(*a, values);
+    }
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+    mesh
+}
+
+/// The stand-in material for `r`.
+pub fn stand_in_material(r: &Recipe, images: &mut Assets<Image>) -> StandardMaterial {
+    let pixel = |images: &mut Assets<Image>, format| {
+        images.add(Image::new_fill(
+            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            &[255, 255, 255, 255],
+            format,
+            RenderAssetUsages::default(),
+        ))
+    };
+    StandardMaterial {
+        base_color_texture: Some(pixel(images, TextureFormat::Rgba8UnormSrgb)),
+        normal_map_texture: r.normal_map.then(|| pixel(images, TextureFormat::Rgba8Unorm)),
+        alpha_mode: r.alpha,
+        cull_mode: r.cull,
+        ..default()
+    }
+}
+
+/// The first frame of a deferred start: a camera as the game's (the
+/// mirror sends it to its image, as it will the game's), a sun, and a
+/// stand-in for each of [`STAND_INS`] in front of it, so the renderer makes
+/// the ride's pipelines while the data is still on its way.
+#[allow(clippy::too_many_arguments)]
+fn early(
+    mut commands: Commands,
+    mut done: Local<bool>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut water: Option<ResMut<Assets<crate::look::ripple_fade::WaterMaterial>>>,
+    mut images: ResMut<Assets<Image>>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+) {
+    if std::mem::replace(&mut *done, true) {
+        return;
+    }
+    commands.spawn((Camera3d::default(), Transform::IDENTITY, EarlyStandIn));
+    commands.spawn((
+        DirectionalLight {
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(0.0, 1.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
+        EarlyStandIn,
+    ));
+    // The skinned stand-ins' one joint.
+    let joint = commands.spawn((Transform::IDENTITY, EarlyStandIn)).id();
+    let bindposes = bindposes.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+    for (i, s) in STAND_INS.iter().enumerate() {
+        let mesh = meshes.add(stand_in_mesh(s.attributes));
+        let at = Transform::from_xyz(i as f32 * 0.02 - 0.2, 0.0, -1.0);
+        let base = stand_in_material(&s.recipe, &mut images);
+        let mut e = commands.spawn((Mesh3d(mesh), at, Visibility::Visible, NoFrustumCulling, EarlyStandIn));
+        if s.attributes.iter().any(|a| a.id == Mesh::ATTRIBUTE_JOINT_INDEX.id) {
+            e.insert(SkinnedMesh {
+                inverse_bindposes: bindposes.clone(),
+                joints: vec![joint],
+            });
+        }
+        if s.recipe.water {
+            if let Some(water) = water.as_deref_mut() {
+                e.insert(MeshMaterial3d(water.add(crate::look::ripple_fade::WaterMaterial {
+                    base,
+                    extension: default(),
+                })));
+            }
+        } else {
+            e.insert(MeshMaterial3d(materials.add(base)));
+        }
+    }
+}
+
+/// The game starts: what stood in goes.
+pub fn end_early(world: &mut World) {
+    let early: Vec<Entity> = world.query_filtered::<Entity, With<EarlyStandIn>>().iter(world).collect();
+    for e in early {
+        world.despawn(e);
     }
 }
 
