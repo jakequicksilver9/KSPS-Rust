@@ -29,6 +29,10 @@ class PackHandler(http.server.SimpleHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path.endswith("/manifest.json") or path == "/manifest.json":
             self.send_header("Cache-Control", "no-cache")
+        elif posixpath.basename(path).endswith(".br") and getattr(self, "_code", 0) == 200:
+            # Named by their content's hash, so never stale: kept for a year
+            # and never revalidated, as the real host sends them.
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         super().end_headers()
 
     def do_OPTIONS(self):
