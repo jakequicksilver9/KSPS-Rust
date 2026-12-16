@@ -129,6 +129,12 @@ fn shadow(
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 4])
                 .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; 4])
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 4])
+                // White vertex colours change nothing drawn (the colour is
+                // multiplied in), but give the quad the vertex layout of the
+                // ride's other textured meshes, so it shares their shader
+                // variant: one pipeline fewer to compile (about a second in
+                // the browser).
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; 4])
                 .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3])),
         );
         let material = materials.add(StandardMaterial {
