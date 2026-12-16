@@ -74,7 +74,7 @@ if (mode) {
       const v = await pred();
       if (v) return v;
       const t = await bootText();
-      if (t && /stopped|reach|damaged|not in|could not|cannot/.test(t)) { res.stopped = t; return null; }
+      if (t && /stopped|reach|damaged|not in|could not|cannot|does not match/.test(t)) { res.stopped = t; return null; }
       await pg.waitForTimeout(100);
     }
     return null;

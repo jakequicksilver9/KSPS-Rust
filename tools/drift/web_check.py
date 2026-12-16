@@ -5,6 +5,7 @@
     py tools/drift/web_check.py budgets  --dist DIR --out DIR [--mbit 50]
     py tools/drift/web_check.py nowebgpu --dist DIR --out DIR
     py tools/drift/web_check.py failures --dist DIR --out DIR
+    py tools/drift/web_check.py wasmpin  --dist DIR --out DIR
     py tools/drift/web_check.py --budgets ...   (the same as `budgets`; --replay, --no-webgpu likewise)
     py tools/drift/web_check.py test-dist --out DIR [--wasm target/wasm32-unknown-unknown/web/ksps_web.wasm]
 
@@ -55,6 +56,20 @@ pointed at a port nothing serves), and a damaged copy of the pack (made under
 bytes, so it arrives but fails its size and hash). Passes when the page shows
 the loader's own text for each (UNREACHABLE; "...damaged...") rather than
 only that the game stopped.
+
+wasmpin: the wasm is the build's, whatever the link says (index.html,
+fetchWasm). A site is made from the dist (tools/deploy/site.py, under
+<out>/pin) whose wasm is on a "good" pack host; an "evil" pack host serves
+the real data but, as app/<the same name>, a different (valid, tiny) wasm.
+The page is served twice: on 127.0.0.2 (a loopback address Chromium treats as
+a secure context but the page does not count as local, so it stands for the
+deployed site; no hosts file needed) and on 127.0.0.1 (local). Passes when
+  - 127.0.0.2 with ?pack=<evil>: the game starts (first tick) on the good
+    host's wasm, and the evil host was never asked for app/;
+  - 127.0.0.1 with ?pack=<evil>: the wasm is fetched from the evil host (the
+    local exemption) and the page refuses it (NOT_THIS_GAME): hash mismatch;
+  - 127.0.0.2 with the good host's app/ file swapped for the evil one: refused
+    the same way.
 
 nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
 navigator.gpu whatever the feature flags say, so this is the "no adapter" path
@@ -172,14 +187,13 @@ class PageHandler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
 
-def serve_page(dist, cache, revalidate=False):
+def serve_page(dist, cache, revalidate=False, host="127.0.0.1"):
     br = {}
     for p in dist.iterdir():
         if p.suffix in (".wasm", ".js") and p.is_file():
             br["/" + p.name] = brotli_file(p, cache)
     handler = type("H", (PageHandler,), {"br": br, "revalidate": revalidate})
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()),
-                                          functools.partial(handler, directory=str(dist)))
+    srv = http.server.ThreadingHTTPServer((host, 0), functools.partial(handler, directory=str(dist)))
     # Switched between visits (`revalidate`).
     srv.handler = handler
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -468,6 +482,99 @@ def check_failures(a, srv, out):
     return ok, lines
 
 
+NOT_THIS_GAME = "The game on the server does not match this page. Reload the page to try again."
+TINY_WASM = b"\0asm\x01\0\0\0"  # a valid, empty module
+
+
+def serve_pack_logged(root, app_root=None):
+    """serve_pack.py's handler in-process (127.0.0.1, a free port), keeping
+    every path asked in `srv.asked`; app/<name> from `app_root` when given."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("serve_pack", ROOT / "tools" / "deploy" / "serve_pack.py")
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    asked = []
+
+    class H(sp.PackHandler):
+        def log_message(self, *a):
+            pass
+
+        def translate_path(self, path):
+            p = urllib.parse.urlsplit(path).path
+            asked.append(p)
+            if app_root and p.startswith("/app/"):
+                return str(pathlib.Path(app_root) / "app" / pathlib.PurePosixPath(p).name)
+            return super().translate_path(path)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=str(root)))
+    srv.asked = asked
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def brotli_bytes(data, dst):
+    js = ("const z=require('zlib'),fs=require('fs');"
+          "fs.writeFileSync(process.argv[1],z.brotliCompressSync(Buffer.from(process.argv[2],'hex')));")
+    subprocess.run(["node", "-e", js, str(dst), data.hex()], check=True)
+
+
+def check_wasmpin(a, out):
+    dist, pack = pathlib.Path(a.dist).resolve(), pathlib.Path(a.pack).resolve()
+    pin = out / "pin"
+    shutil.rmtree(pin, ignore_errors=True)
+    good = pin / "good"
+    good.mkdir(parents=True)
+    shutil.copy(pack / "manifest.json", good / "manifest.json")
+    servers = []
+    try:
+        g = serve_pack_logged(good)
+        servers.append(g)
+        good_url = f"http://127.0.0.1:{g.server_port}"
+        subprocess.run([sys.executable, str(ROOT / "tools" / "deploy" / "site.py"), "--dist", str(dist),
+                        "--pack", str(good), "--out", str(pin / "site"), "--pack-url", good_url], check=True)
+        name = next((good / "app").glob("*.wasm")).name
+        (pin / "evil" / "app").mkdir(parents=True)
+        brotli_bytes(TINY_WASM, pin / "evil" / "app" / name)
+        e = serve_pack_logged(pack, app_root=pin / "evil")
+        servers.append(e)
+        evil_url = f"http://127.0.0.1:{e.server_port}"
+        cache = out / "br-cache"
+        far = serve_page(pin / "site", cache, host="127.0.0.2")
+        near = serve_page(pin / "site", cache, host="127.0.0.1")
+        servers += [far, near]
+        ok, lines = True, [f"the wasm is the build's (good host {good_url}, evil host {evil_url})"]
+        app = f"/app/{name}"
+
+        (out / "pin-far").mkdir(parents=True, exist_ok=True)
+        r = drive(a, "prime", f"http://127.0.0.2:{far.server_port}/?pack={evil_url}", out / "pin-far")
+        evil_app = [p for p in e.asked if p.startswith("/app/")]
+        good_ok = r.get("firstRideMs") is not None and app in g.asked and not evil_app
+        ok &= good_ok
+        lines.append(f"  127.0.0.2 ?pack=evil: first tick at {r.get('firstRideMs')} ms, good host asked {app in g.asked} for "
+                     f"the wasm, evil host asked for app/: {evil_app}; errors {r.get('errors')} {'ok' if good_ok else 'WRONG'}")
+
+        (out / "pin-near").mkdir(parents=True, exist_ok=True)
+        n = len(e.asked)
+        r = drive(a, "message", f"http://127.0.0.1:{near.server_port}/?pack={evil_url}", out / "pin-near")
+        asked = app in e.asked[n:]
+        near_ok = r.get("message") == NOT_THIS_GAME and asked
+        ok &= near_ok
+        lines.append(f"  127.0.0.1 ?pack=evil: evil host asked for the wasm {asked}; page: {r.get('message')!r} "
+                     f"{'ok' if near_ok else 'WRONG'}")
+
+        shutil.copy(pin / "evil" / "app" / name, good / "app" / name)
+        (out / "pin-swapped").mkdir(parents=True, exist_ok=True)
+        r = drive(a, "message", f"http://127.0.0.2:{far.server_port}/?pack={evil_url}", out / "pin-swapped")
+        sw_ok = r.get("message") == NOT_THIS_GAME
+        ok &= sw_ok
+        lines.append(f"  127.0.0.2, the good host's wasm swapped: page: {r.get('message')!r} {'ok' if sw_ok else 'WRONG'}")
+    finally:
+        for s in servers:
+            s.shutdown()
+    lines.append("WASMPIN PASS" if ok else "WASMPIN FAIL")
+    return ok, lines
+
+
 def test_dist(a):
     """A dist from a plain `cargo build --profile web` (no wasm-opt): wasm-bindgen
     output plus the page, which loads ./ksps-web.js when trunk named nothing."""
@@ -498,7 +605,7 @@ def provenance(a):
 def main():
     argv = [{"--replay": "replay", "--budgets": "budgets", "--no-webgpu": "nowebgpu"}.get(x, x) for x in sys.argv[1:]]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "test-dist"])
+    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "wasmpin", "test-dist"])
     ap.add_argument("--dist", default=str(ROOT / "target" / "web-dist"))
     ap.add_argument("--pack", default=str(ROOT / "target" / "pack"))
     ap.add_argument("--out", required=True)
@@ -520,6 +627,12 @@ def main():
         return test_dist(a)
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if a.cmd == "wasmpin":
+        ok, lines = check_wasmpin(a, out)
+        lines = provenance(a) + lines
+        print("\n".join(lines))
+        (out / "run-wasmpin.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return 0 if ok else 1
     srv = Servers(a)
     try:
         ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu,

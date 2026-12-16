@@ -44,6 +44,24 @@ mod tests {
         assert!(!INDEX_HTML.contains("Kelly Slater"));
     }
 
+    /// The deployed wasm comes from the build's pack host (`?pack=` moves it
+    /// only on a local page) and runs only if its SHA-256 is the build's
+    /// (`tools/drift/web_check.py wasmpin` runs it in a browser).
+    #[test]
+    fn the_page_runs_only_the_builds_wasm() {
+        let at = INDEX_HTML.find("async function fetchWasm").expect("fetchWasm");
+        let f = &INDEX_HTML[at..];
+        let f = &f[..f.find("\n}").expect("its end")];
+        assert!(INDEX_HTML.contains(r#"const LOCAL_PAGE = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);"#));
+        assert!(f.contains(r#"const q = LOCAL_PAGE ? new URLSearchParams(location.search).get("pack") : null;"#));
+        assert_eq!(f.matches("location.search").count(), 1, "the query is read once, behind LOCAL_PAGE");
+        assert!(f.contains(r#"if (!/^[0-9a-f]{64}$/.test(app.sha256 || ""))"#), "no hash, no wasm");
+        assert!(f.contains(r#"hex(await crypto.subtle.digest("SHA-256", bytes))"#));
+        assert!(f.contains("if (got !== app.sha256)"));
+        let check = f.find("if (got !== app.sha256)").unwrap();
+        assert!(!f[..check].contains("return module"), "the module is handed on after the check only");
+    }
+
     #[test]
     fn query_values() {
         assert_eq!(query("?pack=x&measure=JAWS,INDOOR", "measure").as_deref(), Some("JAWS,INDOOR"));

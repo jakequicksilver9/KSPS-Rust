@@ -13,7 +13,9 @@ the repo; the owner does each step.
   writes `target/site` (what Pages gets: the page and the js, no file over
   25 MiB, asserted) and puts the wasm, brotli-compressed, in the pack as
   `target/pack/app/<hashed name>.wasm`. The page it writes names that file on
-  the pack host (`pack_url` from `web.toml`, or `?pack=`).
+  the pack host (`pack_url` from `web.toml`) with its SHA-256; the page runs
+  it only if the bytes match. `?pack=` does not move the wasm unless the page
+  itself is on localhost/127.0.0.1 (the wasm is the page's own code).
 - Output directory: `target/site` (the repo's, not `crates/ksps-web/dist`;
   Pages has no build step for this, so upload that directory: `wrangler pages
   deploy target/site` by the owner)
@@ -43,5 +45,6 @@ the repo; the owner does each step.
 
 `crates/ksps-web/web.toml` holds the one constant, `pack_url` (now
 `https://kspsfiles.org/v1`; the path part matches `--prefix`). A page URL
-`?pack=<url>` overrides it, e.g. `?pack=http://127.0.0.1:8787` with
-`python tools/deploy/serve_pack.py` for local work.
+`?pack=<url>` overrides it for the data, e.g. `?pack=http://127.0.0.1:8787` with
+`python tools/deploy/serve_pack.py` for local work (and for the wasm only on a
+local page).

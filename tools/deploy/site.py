@@ -8,13 +8,16 @@ Pages refuses any file over 25 MiB and the wasm is about 36 MB, so it is not
 part of the site: it is brotli-compressed (quality 11) into
 <pack>/app/<its hashed name>.wasm, where upload_pack.sh sends it to the pack's
 bucket with `Content-Type: application/wasm` and `Content-Encoding: br`. The
-site's index.html is the trunk one with `app: {file, size, pack}` added to
-`window.kspsWasm`; the page then loads <pack>/app/<name> (`?pack=<url>`
-overrides the pack, as for the data). Run after `trunk build --release`.
+site's index.html is the trunk one with `app: {file, size, pack, sha256}`
+added to `window.kspsWasm`; the page then loads <pack>/app/<name> and runs it
+only if the SHA-256 of its (decoded) bytes is `sha256`. `?pack=<url>` moves
+the data but not the wasm, unless the page itself is on localhost/127.0.0.1
+(index.html, fetchWasm). Run after `trunk build --release`.
 Older app/ files in the pack are left alone (a page still open may name one).
 Asserts that no file in the output is over 25 MiB. Needs node (zlib).
 """
 import argparse
+import hashlib
 import pathlib
 import re
 import shutil
@@ -70,9 +73,10 @@ def main():
             shutil.copy2(p, out / p.name)
 
     html = (dist / "index.html").read_text(encoding="utf-8")
-    app = {"file": f"app/{wasm.name}", "size": wasm.stat().st_size}
+    app = {"file": f"app/{wasm.name}", "size": wasm.stat().st_size,
+           "sha256": hashlib.sha256(wasm.read_bytes()).hexdigest()}
     html, n = re.subn(r'(window\.kspsWasm = \{[^}]*?wasm: "[^"]+")(\s*\})',
-                      lambda m: f'{m.group(1)}, app: {{ file: "{app["file"]}", size: {app["size"]}, pack: "{url}" }}{m.group(2)}',
+                      lambda m: f'{m.group(1)}, app: {{ file: "{app["file"]}", size: {app["size"]}, pack: "{url}", sha256: "{app["sha256"]}" }}{m.group(2)}',
                       html, count=1)
     if n != 1:
         sys.exit(f"{dist / 'index.html'}: no window.kspsWasm = {{ ... wasm: ... }} (Trunk.toml pattern_script)")
@@ -87,7 +91,7 @@ def main():
         sys.exit("over Pages' 25 MiB per-file limit: " + ", ".join(f"{p} {s}" for p, s in big))
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"site {out}: {sum(1 for p in out.rglob('*') if p.is_file())} files, {total} B, none over 25 MiB")
-    print(f"wasm {wasm.name} {app['size']} B -> {dst} ({dst.stat().st_size} B brotli), page loads it from {url}/{app['file']}")
+    print(f"wasm {wasm.name} {app['size']} B -> {dst} ({dst.stat().st_size} B brotli), page loads it from {url}/{app['file']}, sha256 {app['sha256']}")
 
 
 if __name__ == "__main__":
