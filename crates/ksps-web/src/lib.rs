@@ -1,7 +1,7 @@
 //! The browser build: the page (`index.html`) checks for WebGPU and loads
 //! the wasm, [`boot`] fetches what the first ride needs over the pack's
-//! loader ([`web_data::WebData`]) with a progress bar on the page, then
-//! starts the game (`ksps_game::GamePlugin`).
+//! loader ([`web_data::WebData`]) with a progress bar on the page and runs
+//! the game (`ksps_game::GamePlugin`), which starts once that is in.
 
 #[cfg(target_arch = "wasm32")]
 pub mod boot;

@@ -3,11 +3,13 @@
 //! `index.html` has checked for WebGPU and read the adapter's BC texture
 //! support before it loads the wasm; it calls [`run`] with that answer and
 //! provides the page functions this calls (`kspsProgress`, `kspsMessage`,
-//! `kspsStarted`, `kspsExit`, `kspsFrame`). The progress bar is the page's:
-//! the app is only built once shared + SEBASTIAN + the surfer are in,
-//! because `GamePlugin` starts the session while it is built. The screen
-//! stays up (`kspsStarted` comes later) while the ride's render pipelines
-//! are made (`ksps_game::warm_up`).
+//! `kspsStarted`, `kspsExit`, `kspsFrame`). The progress bar is the page's.
+//! The app is built and runs as soon as the wasm is in, while shared +
+//! SEBASTIAN + the surfer download (`ksps_game::DeferredStart`): the
+//! renderer comes up and makes the ride's render pipelines on stand-ins
+//! meanwhile (`ksps_game::warm_up`), and the game starts on the first frame
+//! its files are in. The screen stays up (`kspsStarted` comes later) until
+//! the warm-up is over.
 
 use std::sync::Arc;
 
@@ -20,7 +22,7 @@ use ksps_game::data::GameData;
 use ksps_game::engine_res::Engine;
 use ksps_game::ride::{self, TickRecord};
 use ksps_game::warm_up::WarmUp;
-use ksps_game::{GamePlugin, beach_stash};
+use ksps_game::{DeferredStart, GamePlugin, beach_stash};
 use wasm_bindgen::prelude::*;
 
 use crate::measure::{Longest, step_items};
@@ -51,35 +53,25 @@ fn search() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
 
-/// Fetch shared + SEBASTIAN + the surfer with the page's progress bar, then
-/// build and run the game. `bc`: the WebGPU adapter offers
-/// `texture-compression-bc` (else every DXT texture is decoded to RGBA8).
-/// Returns once the game runs (the browser drives its frames), or after
-/// the page was told why it cannot.
+/// Start fetching shared + SEBASTIAN + the surfer, with the page's progress
+/// bar, and build and run the game, which starts once they are in. `bc`:
+/// the WebGPU adapter offers `texture-compression-bc` (else every DXT
+/// texture is decoded to RGBA8). Returns once the app runs (the browser
+/// drives its frames), or after the page was told why it cannot.
 #[wasm_bindgen]
 pub async fn run(bc: bool) {
     mark("run");
     ksps_game::textures::set_bc_supported(bc);
     let data = WebData::boot(&page_pack_url(), Arc::new(BrowserFetch));
     data.want_beach(BEACH);
-    loop {
-        if let Some(e) = data.beach_error(BEACH) {
-            warn!("boot: {e}");
-            page("kspsMessage", &[e.message().into()]);
+    // `?measure=` (diagnosis) measures with the files in, before the app.
+    if let Some(list) = query(&search(), "measure") {
+        if !progress(&data).await {
             return;
         }
-        if data.beach_ready(BEACH) {
-            break;
-        }
-        let (done, total) = data.progress();
-        page("kspsProgress", &[(done as f64).into(), (total as f64).into()]);
-        sleep(50).await;
-    }
-    mark("pack-ready");
-    let (done, total) = data.progress();
-    page("kspsProgress", &[(done as f64).into(), (total as f64).into()]);
-    if let Some(list) = query(&search(), "measure") {
         measure(&data, &list).await;
+    } else {
+        wasm_bindgen_futures::spawn_local(progress_until_in(data.clone()));
     }
 
     let mut app = App::new();
@@ -118,22 +110,62 @@ pub async fn run(bc: bool) {
         return;
     }
     // The ride's pipelines are made behind the loading screen, before the
-    // first engine tick (ksps_game::warm_up); the page hides its screen
-    // when that is over (`publish`).
+    // first engine tick (ksps_game::warm_up), on stand-ins while the files
+    // download; the page hides its screen when that is over (`publish`).
     app.insert_resource(WarmUp::default());
+    let gate = data.clone();
+    app.insert_resource(DeferredStart {
+        ready: Box::new(move || gate.beach_ready(BEACH)),
+    });
+    app.insert_resource(Pack(data.clone()));
     app.add_plugins(GamePlugin {
         data: Arc::new(data),
         beach: BEACH.into(),
         surfer: SURFER.into(),
         seed: ride::random_seed(),
     })
-    .add_systems(Last, publish);
+    .add_systems(Last, (stop_on_a_failed_fetch, publish).chain());
     if replay.is_some() {
         replay::after_game(&mut app);
     }
-    page("kspsProgress", &[(total as f64).into(), (total as f64).into()]);
     mark("app-built");
     app.run();
+}
+
+/// The pack, for the app's systems.
+#[derive(Resource)]
+struct Pack(WebData);
+
+/// The page's progress bar until the start's files are in (true) or one
+/// failed (false, and the page says why).
+async fn progress(data: &WebData) -> bool {
+    loop {
+        if let Some(e) = data.beach_error(BEACH) {
+            warn!("boot: {e}");
+            page("kspsMessage", &[e.message().into()]);
+            return false;
+        }
+        let (done, total) = data.progress();
+        page("kspsProgress", &[(done as f64).into(), (total as f64).into()]);
+        if data.beach_ready(BEACH) {
+            mark("pack-ready");
+            return true;
+        }
+        sleep(50).await;
+    }
+}
+
+async fn progress_until_in(data: WebData) {
+    progress(&data).await;
+}
+
+/// A start whose files cannot be had stops the app (the page already says
+/// why, `progress`): nothing is left to warm up for.
+fn stop_on_a_failed_fetch(pack: Res<Pack>, mut exit: MessageWriter<AppExit>, mut stopped: Local<bool>) {
+    if !*stopped && pack.0.beach_error(BEACH).is_some() {
+        *stopped = true;
+        exit.write(AppExit::error());
+    }
 }
 
 /// Each frame: tell the page the game is alive, with what the rider and
