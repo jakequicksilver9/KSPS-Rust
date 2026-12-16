@@ -123,7 +123,7 @@ These override anything above where they differ.
 
 1. **No camera or rear-view buttons** on the touch layout. The touch screen has no CAM or REAR. Keyboard C and V are unchanged.
 2. **No spin buttons** on the touch layout, to cut clutter. The right cluster is Floater, Carve, Grab and Jump only, in the pad's diamond. Keyboard Q/E and pad bumpers are unchanged.
-3. **Fullscreen for everyone:** a "Fullscreen" item in the pause menu on every platform, including computers (Fullscreen API on the canvas's container; toggles; label follows the state). Where the browser refuses (iPhone Safari), the item is hidden.
+3. **Fullscreen for everyone:** a "Fullscreen" button on screen, in the bottom-right corner, on every platform including computers, in the guide's style. It is a 44x44 button on touch screens and a small pill on desktops. It shows while not fullscreen and hides once fullscreen. "Exit fullscreen" is an item in the pause menu, shown only while fullscreen. Where the browser has no Fullscreen API (iPhone Safari), neither appears. On touch screens the right-hand button cluster sits clear of the corner button.
 4. **Phones in portrait:** the game pauses under a "turn your phone sideways" panel and resumes in landscape. Tablets play either way.
 5. **Unsupported devices:** the no-WebGPU message adds a short device-specific line (for example, update iOS/iPadOS to 26 or later; on Android use Chrome; on Firefox for Android use Chrome).
 6. **Steering:** 8 directions, as the design says (no objection from the owner).
