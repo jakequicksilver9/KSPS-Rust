@@ -158,9 +158,12 @@ if (window.GPUDevice) {
 // serve), it is the page's own file.
 // Not fetch(url, {integrity}): Chromium resolves such a fetch only once the
 // whole body is in and checked, so the download would show no progress and
-// compiling could not overlap it. Instead the bytes are compiled as they
-// come (compiling runs nothing) and hashed; the module is handed on only
-// when the hash matches.
+// compiling could not overlap it. Instead the fetch's own Response is
+// compiled as it comes (compiling runs nothing) while a clone of it is
+// counted (progress) and hashed; the module is handed on only when the hash
+// matches. Compiling the fetch's Response itself, not a new Response made
+// from its body, keeps its URL: Chrome's compiled-wasm cache is keyed by it,
+// so a returning visit takes the compiled code from there.
 const LOCAL_PAGE = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 const NOT_THIS_GAME = "The game on the server does not match this page. Reload the page to try again.";
 const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -177,31 +180,43 @@ async function fetchWasm(files) {
   if (!r.ok) { console.error("wasm", url, r.status); say(CANT_REACH); throw new Error("wasm " + r.status); }
   const total = (app && app.size) || 0; // decoded bytes (Content-Length is the brotli's)
   if (!r.body) { say(CANT_REACH); throw new Error("wasm: no body"); }
+  // compileStreaming needs Content-Type application/wasm; without it the
+  // module is compiled from the hashed bytes instead (no streaming, no cache).
+  const streaming = (r.headers.get("Content-Type") || "").split(";")[0].trim() === "application/wasm";
+  const copy = r.clone();
+  const compiled = streaming ? WebAssembly.compileStreaming(r) : null;
+  // Not awaited before the hash: a refused module's failure is not reported twice.
+  if (compiled) compiled.catch(() => {});
   const chunks = [];
   let done = 0;
-  const body = r.body.pipeThrough(new TransformStream({
-    transform(chunk, ctl) {
-      done += chunk.length;
-      if (app) chunks.push(chunk);
+  const reader = copy.body.getReader();
+  try {
+    for (;;) {
+      const { value, done: end } = await reader.read();
+      if (end) break;
+      done += value.length;
+      if (app || !streaming) chunks.push(value);
       window.kspsProgress(done, total, "the game");
-      ctl.enqueue(chunk);
-    },
-  }));
-  const compiled = WebAssembly.compileStreaming(new Response(body, {
-    status: 200, headers: { "Content-Type": r.headers.get("Content-Type") || "application/wasm" } }));
-  if (!app) return compiled;
-  // Compiled means every byte was read (and kept in `chunks`).
-  const module = await compiled;
-  const bytes = new Uint8Array(done);
-  let at = 0;
-  for (const c of chunks) { bytes.set(c, at); at += c.length; }
-  const got = hex(await crypto.subtle.digest("SHA-256", bytes));
-  if (got !== app.sha256) {
-    console.error("wasm", url, "sha256", got, "the build's", app.sha256);
-    say(NOT_THIS_GAME);
-    throw new Error("the wasm is not this build's");
+    }
+  } catch (e) { console.error(e); say(CANT_REACH); throw e; }
+  let bytes = null;
+  if (app || !streaming) {
+    bytes = new Uint8Array(done);
+    let at = 0;
+    for (const c of chunks) { bytes.set(c, at); at += c.length; }
+    chunks.length = 0;
   }
-  return module;
+  if (app) {
+    const got = hex(await crypto.subtle.digest("SHA-256", bytes));
+    if (got !== app.sha256) {
+      console.error("wasm", url, "sha256", got, "the build's", app.sha256);
+      say(NOT_THIS_GAME);
+      throw new Error("the wasm is not this build's");
+    }
+  }
+  // Both reads saw the same bytes (one fetch, its body teed), so the module
+  // compiled from the one is the module of the bytes hashed from the other.
+  return compiled || WebAssembly.compile(bytes);
 }
 
 // Keys work with no click: focus the canvas before and after init

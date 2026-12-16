@@ -29,7 +29,10 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 //   --mode=prime    --url=<page> --profile=<dir>  load the page to the first tick, unthrottled,
 //                   unmeasured (fills a kept profile's HTTP cache for a returning visit)
 // Few categories: a long trace fills Chrome's buffer and stops early.
-const TRACE_CATS = ['devtools.timeline', 'toplevel', 'gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'webgpu'];
+// v8.wasm: whether the wasm came from Chrome's compiled-code cache
+// (wasm.GetNativeModuleFromCache and wasm.Deserialize on a hit;
+// wasm.SerializeModule when the compiled code is written to it).
+const TRACE_CATS = ['devtools.timeline', 'toplevel', 'gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'webgpu', 'v8.wasm'];
 const arg = (k, d) => { const a = process.argv.find(x => x.startsWith('--' + k + '=')); return a ? a.slice(k.length + 3) : d; };
 const mode = arg('mode', '');
 if (mode) {
