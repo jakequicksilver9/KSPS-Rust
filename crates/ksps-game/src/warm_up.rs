@@ -9,6 +9,12 @@
 //! later the first wipe-out (the underwater set, the bubbles, the wave seen
 //! from below), froze the page for seconds.
 //!
+//! Not drawn: the viewer's wave overlays (the authored grid in its two
+//! colourings, the engine surface, the marker path, the break band), which
+//! no ride shows; each would cost a pipeline variant of its own (the grid
+//! and the marker path have no UVs, the band no vertex colours), about a
+//! second apiece in Chrome.
+//!
 //! What: from the first frame, with the virtual clock paused (no engine
 //! tick, nothing moves), every mesh is drawn: the hidden ones are shown and
 //! none is frustum-culled, and two stand-ins draw what does not exist yet
@@ -90,6 +96,14 @@ fn hold_clock(mut time: ResMut<Time<Virtual>>) {
 #[derive(Component)]
 struct Proxy;
 
+/// The viewer's wave overlays: hidden in a ride, so not drawn here.
+type Overlay = Or<(
+    With<crate::wave::WaveSurface>,
+    With<crate::wave::EngineSurface>,
+    With<crate::wave::MarkerOverlay>,
+    With<crate::wave::BreakBand>,
+)>;
+
 /// On the game's first frame every mesh is queued for drawing again, as on
 /// a run's first frame without a warm-up: Bevy keeps a blended mesh's place
 /// in the draw order from the frame it was queued (its centre then), and
@@ -111,6 +125,7 @@ fn warm(
     real: Res<Time<Real>>,
     mut time: ResMut<Time<Virtual>>,
     mut meshes_q: Query<(Entity, &mut Visibility, Option<Ref<NoFrustumCulling>>), (With<Mesh3d>, Without<Proxy>)>,
+    overlays: Query<(), Overlay>,
     water: Query<(&Mesh3d, &crate::viewer_types::Piece), With<crate::wave::WarpedSurface>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -173,6 +188,9 @@ fn warm(
     // Every mesh drawn, wherever it is (meshes spawned since are caught
     // the next frame).
     for (e, mut vis, unculled) in &mut meshes_q {
+        if overlays.contains(e) {
+            continue;
+        }
         if *vis == Visibility::Hidden {
             *vis = Visibility::Visible;
             if !w.shown.contains(&e) {
