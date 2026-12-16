@@ -22,6 +22,17 @@ pub const NO_WEBGPU: &str = "This needs WebGPU: current Chrome, Edge, Safari or 
 /// The page.
 pub const INDEX_HTML: &str = include_str!("../index.html");
 
+/// The game's developer switches on the web (not a replay, which sets its
+/// own): the defaults, but no debug panel (the rolled timeline's report,
+/// `ksps_game::assets::spawn_timeline_overlay`); the page shows only the
+/// game and its controls guide.
+pub fn web_flags() -> ksps_game::dev_env::DevFlags {
+    ksps_game::dev_env::DevFlags {
+        no_overlay: true,
+        ..Default::default()
+    }
+}
+
 /// The value of `key` in a page query (`search`, with or without the
 /// leading `?`), if given and not empty. No percent-decoding.
 pub fn query(search: &str, key: &str) -> Option<String> {
@@ -60,6 +71,13 @@ mod tests {
         assert!(f.contains("if (got !== app.sha256)"));
         let check = f.find("if (got !== app.sha256)").unwrap();
         assert!(!f[..check].contains("return module"), "the module is handed on after the check only");
+    }
+
+    #[test]
+    fn the_web_shows_no_debug_panel() {
+        let f = web_flags();
+        assert!(f.no_overlay);
+        assert!(!f.hide_guide, "the controls guide stays");
     }
 
     #[test]

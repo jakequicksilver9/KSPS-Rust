@@ -311,6 +311,7 @@ if (mode) {
       const ride = await wait(async () => { const s = await st(); return s && s.tick > 0 ? s : null; }, 600000);
       res.firstRideMs = ride ? Date.now() - t0 : null;
       await pg.waitForTimeout(2000);
+      await pg.screenshot({ path: out + '/prime.png' });
     } else if (mode === 'nowebgpu') {
       await pg.goto(url);
       await pg.waitForTimeout(3000);

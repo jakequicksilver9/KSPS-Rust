@@ -120,6 +120,9 @@ pub async fn run(bc: bool) {
         page("kspsMessage", &[format!("The replay cannot start: {e}").into()]);
         return;
     }
+    if replay.is_none() && !ksps_game::dev_env::set(crate::web_flags(), default()) {
+        warn!("boot: the developer switches were read before the page set them");
+    }
     // The ride's pipelines are made behind the loading screen, before the
     // first engine tick (ksps_game::warm_up), on stand-ins while the files
     // download; the page hides its screen when that is over (`publish`).
