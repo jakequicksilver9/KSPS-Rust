@@ -6,10 +6,12 @@
 #
 # Output (always exactly three lines):
 #   REBASE: ok <old> -> <new> onto <plan> | CONFLICT (aborted; lane head <sha> unchanged) | <reason>
-#   GATE: pass | FAIL (exit N, log <path>) | skipped
+#   GATE: pass (<counts>; log <path>) | FAIL (exit N, <counts>; log <path>) | skipped
 #   HEAD: <lane head sha> <lane branch>
 # Exit: 0 clean + gate passed; 1 rebase conflict (aborted); 2 gate failed (the rebase is
 # kept: the lane's commits are intact, only rebased); 3 usage or a dirty/missing worktree.
+# Each landing keeps its own log, <worktree>/.superpowers/lane/land-gate-<new head>-<time>.log;
+# <counts> sums its cargo `test result:` lines (passed, failed, ignored, over how many runs).
 # The controller then runs `git merge --ff-only <lane-branch>` in the main checkout.
 set -u
 wt=${1:-}; plan=${2:-}; gate=${3:-}
@@ -38,13 +40,21 @@ fi
 new=$(g rev-parse --short HEAD)
 printf 'REBASE: ok %s -> %s onto %s\n' "$old" "$new" "$plan"
 wt=$(cd "$wt" && pwd)
-log="$wt/.superpowers/lane/land-gate.log"
+log="$wt/.superpowers/lane/land-gate-$new-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$(dirname "$log")"
 ( cd "$wt" && KSPS_REQUIRE_DATA=1 bash -c "$gate" ) >"$log" 2>&1
 rc=$?
+counts=$(grep -E '^test result:' "$log" | awk '
+  { for (i = 1; i < NF; i++) {
+      if ($(i + 1) ~ /^passed/) p += $i
+      if ($(i + 1) ~ /^failed/) f += $i
+      if ($(i + 1) ~ /^ignored/) ig += $i }
+    n++ }
+  END { if (n) printf "tests: %d passed, %d failed, %d ignored over %d runs", p, f, ig, n
+        else printf "no test result lines" }')
 if [ $rc -eq 0 ]; then
-  printf 'GATE: pass\nHEAD: %s %s\n' "$new" "$branch"
+  printf 'GATE: pass (%s; log %s)\nHEAD: %s %s\n' "$counts" "$log" "$new" "$branch"
   exit 0
 fi
-printf 'GATE: FAIL (exit %s, log %s)\nHEAD: %s %s\n' "$rc" "$log" "$new" "$branch"
+printf 'GATE: FAIL (exit %s, %s; log %s)\nHEAD: %s %s\n' "$rc" "$counts" "$log" "$new" "$branch"
 exit 2
