@@ -455,7 +455,12 @@ pub fn load(
     // loop below by `spawn_region`.
     out.skipped_region = terrain.region_mesh().map(str::to_string);
 
+    // The first scene entity named `northernlights`, which row 0's effects
+    // update cycles (`look::northern`).
+    let mut northern_seen = false;
     for placement in scene.geometry() {
+        let northern = !northern_seen && placement.name.eq_ignore_ascii_case("northernlights");
+        northern_seen |= northern;
         // The entity file names the mesh; without it there is nothing to draw.
         let Some(entry) = stash.find(&placement.entity_file()) else {
             out.missing.push(placement.entity_file());
@@ -534,13 +539,20 @@ pub fn load(
                         material_for(&texture, flags, op, soft, index, images, materials)
                     })
                     .clone();
-                commands.spawn((
-                    Mesh3d(meshes.add(converted)),
-                    MeshMaterial3d(material),
-                    Transform::from_matrix(world),
-                    crate::viewer_types::Piece(format!("{} ({})", placement.kind, mesh_name)),
-                    section_info(&texture, parsed.as_ref()),
-                ));
+                let piece = commands
+                    .spawn((
+                        Mesh3d(meshes.add(converted)),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_matrix(world),
+                        crate::viewer_types::Piece(format!("{} ({})", placement.kind, mesh_name)),
+                        section_info(&texture, parsed.as_ref()),
+                    ))
+                    .id();
+                if northern {
+                    commands
+                        .entity(piece)
+                        .insert(crate::look::northern::NorthernLightsNode { loaded: material, flags });
+                }
             }
         }
     }
