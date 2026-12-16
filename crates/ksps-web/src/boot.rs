@@ -117,24 +117,20 @@ pub async fn run(bc: bool) {
     app.insert_resource(DeferredStart {
         ready: Box::new(move || gate.beach_ready(BEACH)),
     });
-    app.insert_resource(Pack(data.clone()));
+    crate::first_files::guard(&mut app, data.clone(), BEACH, |m| page("kspsMessage", &[m.into()]));
     app.add_plugins(GamePlugin {
         data: Arc::new(data),
         beach: BEACH.into(),
         surfer: SURFER.into(),
         seed: ride::random_seed(),
     })
-    .add_systems(Last, (stop_on_a_failed_fetch, publish).chain());
+    .add_systems(Last, publish.after(crate::first_files::Guarded));
     if replay.is_some() {
         replay::after_game(&mut app);
     }
     mark("app-built");
     app.run();
 }
-
-/// The pack, for the app's systems.
-#[derive(Resource)]
-struct Pack(WebData);
 
 /// The page's progress bar until the start's files are in (true) or one
 /// failed (false, and the page says why).
@@ -157,15 +153,6 @@ async fn progress(data: &WebData) -> bool {
 
 async fn progress_until_in(data: WebData) {
     progress(&data).await;
-}
-
-/// A start whose files cannot be had stops the app (the page already says
-/// why, `progress`): nothing is left to warm up for.
-fn stop_on_a_failed_fetch(pack: Res<Pack>, mut exit: MessageWriter<AppExit>, mut stopped: Local<bool>) {
-    if !*stopped && pack.0.beach_error(BEACH).is_some() {
-        *stopped = true;
-        exit.write(AppExit::error());
-    }
 }
 
 /// Each frame: tell the page the game is alive, with what the rider and

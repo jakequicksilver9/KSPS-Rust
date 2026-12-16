@@ -5,6 +5,7 @@
 
 #[cfg(target_arch = "wasm32")]
 pub mod boot;
+pub mod first_files;
 pub mod loader;
 pub mod measure;
 pub mod replay;
