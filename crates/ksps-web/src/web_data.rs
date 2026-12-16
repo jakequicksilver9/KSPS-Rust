@@ -16,7 +16,7 @@ use ksps_formats::engine::exe_tables::ExeTables;
 use ksps_formats::install::{Install, MemInstall};
 use ksps_game::data::GameData;
 
-use crate::loader::{FetchError, FileState, Loader, MANIFEST, Manifest, TABLES};
+use crate::loader::{FetchError, FileState, Loader, MANIFEST, TABLES};
 
 /// The build's `web.toml`.
 pub const WEB_TOML: &str = include_str!("../web.toml");
@@ -35,10 +35,7 @@ pub trait Fetch: Send + Sync {
 /// without the leading `?`) when given, else `web.toml`'s `pack_url`.
 /// No trailing slash.
 pub fn pack_url(web_toml: &str, search: &str) -> String {
-    let from_query = search.trim_start_matches('?').split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        (k == "pack" && !v.is_empty()).then(|| percent_decode(v))
-    });
+    let from_query = crate::query(search, "pack").map(|v| percent_decode(&v));
     let url = from_query.unwrap_or_else(|| {
         web_toml
             .lines()
@@ -143,10 +140,6 @@ impl WebData {
     }
 
 
-    /// Over a manifest already in hand.
-    pub fn with_manifest(pack: &str, manifest: Manifest, fetch: Arc<dyn Fetch>) -> WebData {
-        WebData::start(pack, fetch, Loader::new(manifest))
-    }
 
     fn start(pack: &str, fetch: Arc<dyn Fetch>, loader: Loader) -> WebData {
         let s = Arc::new(Shared {
@@ -316,7 +309,7 @@ impl GameData for WebData {
     }
     /// The files a load of `stash` needs beyond the shared files and the
     /// surfers (which are fetched at boot and never dropped): the manifest's
-    /// list for the beach whose stash it is ([`Manifest::beach_of_stash`])
+    /// list for the beach whose stash it is ([`crate::loader::Manifest::beach_of_stash`])
     /// less those, else just the stash. The tables are shared, so never in
     /// it: they are never `ready()` as a file and a preparation waiting on
     /// them would wait for ever.

@@ -292,6 +292,13 @@ impl Plugin for FlareLookPlugin {
     }
 }
 
+/// Drop the live flare (the pause menu's beach switch; its entities are
+/// beach-owned, the switch despawns them): a beach with no flare source
+/// does not keep driving the last beach's.
+pub fn forget(world: &mut World) {
+    world.remove_resource::<Flare>();
+}
+
 /// The live flare: the file, the sun, the state and one entity per record.
 #[derive(Resource)]
 struct Flare {

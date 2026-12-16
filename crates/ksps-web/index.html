@@ -46,7 +46,7 @@ window.kspsMessage = say;
 window.kspsProgress = (done, total, what = "the beach") => {
   if (stopped) return;
   fill.style.width = (total > 0 ? (100 * done) / total : 0) + "%";
-  text.textContent = total > 0 ? `Loading the beach… ${mb(done)} of ${mb(total)} MB` : "Loading…";
+  text.textContent = total > 0 ? `Loading ${what}… ${mb(done)} of ${mb(total)} MB` : `Loading ${what}…`;
 };
 window.kspsStarted = () => {
   if (stopped) return;

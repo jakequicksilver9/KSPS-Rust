@@ -698,6 +698,10 @@ fn forget_beach_resources(world: &mut World) {
     // inserts neither, and must not keep the last beach's row or flare.
     world.remove_resource::<crate::viewer_types::BeachRow>();
     world.remove_resource::<crate::look::flare::FlareSource>();
+    crate::look::flare::forget(world);
+    // A beach with no shipped demo inserts none: the last beach's must not
+    // stay (its recording would play, or name the surfer, on this one).
+    world.remove_resource::<crate::demo::Demo>();
     let hooks = world.get_resource::<ForgetHooks>().map(|h| h.0.clone()).unwrap_or_default();
     for hook in hooks {
         hook(world);
