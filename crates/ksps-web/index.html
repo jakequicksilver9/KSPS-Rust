@@ -40,9 +40,10 @@ function say(msg) {
   boot.classList.add("stopped");
   text.textContent = msg;
 }
+const CANT_REACH = "Can't reach the game data right now.";
 const mb = (b) => (b / 1048576).toFixed(1);
 window.kspsMessage = say;
-window.kspsProgress = (done, total) => {
+window.kspsProgress = (done, total, what = "the beach") => {
   if (stopped) return;
   fill.style.width = (total > 0 ? (100 * done) / total : 0) + "%";
   text.textContent = total > 0 ? `Loading the beach… ${mb(done)} of ${mb(total)} MB` : "Loading…";
@@ -145,6 +146,35 @@ if (window.GPUDevice) {
   };
 }
 
+// The wasm. Deployed (tools/deploy/site.py), the site is too small for it
+// (Pages' 25 MiB per file): it is on the pack's host, <pack>/app/<name>, sent
+// brotli (Content-Encoding) with Content-Type application/wasm, and the pack
+// is `?pack=<url>` when given, as for the data. Not deployed (trunk serve),
+// it is the page's own file. Either way a Response for
+// WebAssembly.instantiateStreaming, with the download in the progress bar.
+async function fetchWasm(files) {
+  let url = files.wasm;
+  const app = files.app;
+  if (app) {
+    const q = new URLSearchParams(location.search).get("pack");
+    url = (q || app.pack).replace(/\/+$/, "") + "/" + app.file;
+  }
+  let r;
+  try { r = await fetch(url); } catch (e) { console.error(e); say(CANT_REACH); throw e; }
+  if (!r.ok) { console.error("wasm", url, r.status); say(CANT_REACH); throw new Error("wasm " + r.status); }
+  const total = (app && app.size) || 0; // decoded bytes (Content-Length is the brotli's)
+  if (!r.body) return r;
+  let done = 0;
+  const body = r.body.pipeThrough(new TransformStream({
+    transform(chunk, ctl) {
+      done += chunk.length;
+      window.kspsProgress(done, total, "the game");
+      ctl.enqueue(chunk);
+    },
+  }));
+  return new Response(body, { status: 200, headers: { "Content-Type": r.headers.get("Content-Type") || "application/wasm" } });
+}
+
 // Keys work with no click: focus the canvas before and after init
 // (`autofocus` alone does not do it in Chromium).
 canvas.focus();
@@ -159,8 +189,8 @@ async function start() {
   const bc = adapter.features.has("texture-compression-bc");
   // Named by trunk (Trunk.toml pattern_script).
   const files = window.kspsWasm || { js: "./ksps-web.js", wasm: "./ksps-web_bg.wasm" };
-  const wasm = await import(files.js);
-  await wasm.default({ module_or_path: files.wasm });
+  const [wasm, bytes] = await Promise.all([import(files.js), fetchWasm(files)]);
+  await wasm.default({ module_or_path: bytes });
   performance.mark("ksps:wasm-in");
   canvas.focus();
   await wasm.run(bc);

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Serve the asset pack (target/pack) locally for the browser build.
 
-The pack's host sends every f/<hash>.br with `Content-Encoding: br`, so the
+The pack's host sends every f/<hash>.br and app/<name>.wasm (the site's
+wasm, application/wasm) with `Content-Encoding: br`, so the
 browser decodes it and the game sees the raw file; this does the same, plus
 CORS so a page on another port (`trunk serve`) may fetch it. Point the page
 at it with `?pack=http://127.0.0.1:8787`.
@@ -18,6 +19,11 @@ import posixpath
 import urllib.parse
 
 
+def _is_app(path):
+    """app/<hashed name>.wasm: the site's wasm, stored brotli-compressed."""
+    return path.startswith("/app/") and path.endswith(".wasm")
+
+
 class PackHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -29,7 +35,7 @@ class PackHandler(http.server.SimpleHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path.endswith("/manifest.json") or path == "/manifest.json":
             self.send_header("Cache-Control", "no-cache")
-        elif posixpath.basename(path).endswith(".br") and getattr(self, "_code", 0) == 200:
+        elif (posixpath.basename(path).endswith(".br") or _is_app(path)) and getattr(self, "_code", 0) == 200:
             # Named by their content's hash, so never stale: kept for a year
             # and never revalidated, as the real host sends them.
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
@@ -42,13 +48,15 @@ class PackHandler(http.server.SimpleHTTPRequestHandler):
     def guess_type(self, path):
         if path.endswith(".br"):
             return "application/octet-stream"
+        if path.endswith(".wasm"):
+            return "application/wasm"
         if path.endswith(".json"):
             return "application/json"
         return super().guess_type(path)
 
     def send_head(self):
         path = urllib.parse.urlsplit(self.path).path
-        if posixpath.basename(path).endswith(".br"):
+        if posixpath.basename(path).endswith(".br") or _is_app(path):
             # SimpleHTTPRequestHandler has no hook for extra headers on one
             # file; send them from here and let it serve the bytes.
             self._br = True

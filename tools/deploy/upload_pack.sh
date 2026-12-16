@@ -4,6 +4,9 @@
 #   tools/deploy/upload_pack.sh [--dry-run] [--prefix v1] [--pack DIR] <bucket>
 #
 # f/<hash>.br  -> Content-Encoding: br, immutable, one year
+# app/*.wasm   -> the site's wasm (tools/deploy/site.py puts it, brotli, in the
+#                  pack): Content-Type application/wasm, Content-Encoding: br,
+#                  immutable, one year. Uploaded before manifest.json.
 # manifest.json -> Cache-Control: no-cache, uploaded LAST so a live manifest
 #                  never names a file that is not there yet.
 # --prefix is the key prefix in the bucket (match the path in web.toml's
@@ -23,7 +26,7 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1 ;;
     --prefix) prefix="${2:?--prefix needs a value}"; shift ;;
     --pack) pack="${2:?--pack needs a value}"; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -45,8 +48,14 @@ put() { # put <key> <file> <content-type> <cache-control> [content-encoding]
   else npx wrangler "${args[@]}"; fi
 }
 
+apps=("$pack"/app/*.wasm)
+[ ${#apps[@]} -gt 0 ] || echo "note: $pack/app has no .wasm (run tools/deploy/site.py); the site's wasm will not be on the pack" >&2
+
 for f in "${files[@]}"; do
   put "f/$(basename "$f")" "$f" application/octet-stream "public, max-age=31536000, immutable" br
 done
+for f in "${apps[@]}"; do
+  put "app/$(basename "$f")" "$f" application/wasm "public, max-age=31536000, immutable" br
+done
 put manifest.json "$pack/manifest.json" application/json "no-cache"
-echo "done: ${#files[@]} files + manifest.json to $bucket${prefix:+/$prefix}$([ "$dry" = 1 ] && echo ' (dry run)')" >&2
+echo "done: ${#files[@]} files + ${#apps[@]} app wasm + manifest.json to $bucket${prefix:+/$prefix}$([ "$dry" = 1 ] && echo ' (dry run)')" >&2
