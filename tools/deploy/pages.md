@@ -19,13 +19,13 @@ the repo; the owner does each step.
   first). `f/*.br` go up first with `Content-Encoding: br` and a one-year
   immutable cache; `manifest.json` goes last with `no-cache`.
 - CORS: `wrangler r2 bucket cors set <bucket> --file tools/deploy/r2-cors.json`
-  after replacing `ksps.io` with the site's real origin.
+  (its origin is the site, https://ksps.io).
 - Serve the bucket on its own custom domain (not the site's), so the site's
   cookies and cache rules never apply to it.
 
 ## Pointing the page at the pack
 
-`crates/ksps-web/web.toml` holds the one constant, `pack_url` (placeholder
+`crates/ksps-web/web.toml` holds the one constant, `pack_url` (now
 `https://kspsfiles.org/v1`; the path part matches `--prefix`). A page URL
 `?pack=<url>` overrides it, e.g. `?pack=http://127.0.0.1:8787` with
 `python tools/deploy/serve_pack.py` for local work.
