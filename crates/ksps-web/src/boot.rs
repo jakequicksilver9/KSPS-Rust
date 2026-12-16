@@ -27,7 +27,10 @@ use wasm_bindgen::prelude::*;
 
 use crate::measure::{Longest, step_items};
 use crate::replay::{self, Replay};
-use crate::web_data::{BrowserFetch, WebData, mark, page_pack_url};
+use crate::web_data::{BrowserFetch, WebData, mark, now_ms, page_pack_url};
+
+/// The longest the page waits for the manifest before building the app.
+const MANIFEST_WAIT_MS: f64 = 250.0;
 use crate::{BEACH, SURFER, TITLE, query};
 
 /// Call the page's function `name` with `args`, if the page has it.
@@ -64,6 +67,14 @@ pub async fn run(bc: bool) {
     ksps_game::textures::set_bc_supported(bc);
     let data = WebData::boot(&page_pack_url(), Arc::new(BrowserFetch));
     data.want_beach(BEACH);
+    // The manifest's answer in before the app's build takes the main
+    // thread (about 0.3 s), so the files' fetches start now rather than
+    // after it: a short wait, at most MANIFEST_WAIT_MS.
+    let t = now_ms();
+    while !data.manifest_ready() && data.error().is_none() && now_ms() - t < MANIFEST_WAIT_MS {
+        sleep(5).await;
+    }
+    mark("manifest-wait-over");
     // `?measure=` (diagnosis) measures with the files in, before the app.
     if let Some(list) = query(&search(), "measure") {
         if !progress(&data).await {
