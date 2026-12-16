@@ -333,7 +333,12 @@ fn build(
     // The session's generator word: the two draws run on a copy.
     let seed = engine.as_ref().and_then(|e| e.session.seeds().first().copied()).unwrap_or(0);
     let (acc, _) = initial_acc(seed, file.losfreq);
-    let quad = meshes.add(Rectangle::new(1.0, 1.0));
+    // White vertex colours: the material's colour does the tint, and the
+    // layout (position, normal, uv, colour) is the spray's, whose additive
+    // pipeline the warm-up's stand-ins already make.
+    let mut quad = Mesh::from(Rectangle::new(1.0, 1.0));
+    quad.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; 4]);
+    let quad = meshes.add(quad);
     let mut textures: std::collections::HashMap<String, Option<Handle<Image>>> = Default::default();
     let mut elements = Vec::new();
     for r in &file.flares {

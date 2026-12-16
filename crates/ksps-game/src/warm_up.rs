@@ -335,8 +335,14 @@ pub fn variants_in(world: &mut World) -> std::collections::BTreeMap<VariantKey, 
         } else {
             continue;
         };
-        let name = if early { format!("stand-in {name}") } else { name };
-        out.entry(key).or_insert(name);
+        // A key a stand-in draws is named by it, whatever order the query
+        // visits entities in (the shadow quad shares one stand-in's key, and
+        // came first once the look added archetypes).
+        if early {
+            out.insert(key, format!("stand-in {name}"));
+        } else {
+            out.entry(key).or_insert(name);
+        }
     }
     out
 }
