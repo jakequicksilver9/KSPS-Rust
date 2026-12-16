@@ -116,7 +116,24 @@ function canonicalWgsl(code) {
     i++;
   }
   if (depth !== 0 || paren !== 0 || code.slice(start).trim()) return code;
-  const directive = (s) => /^(enable|requires|diagnostic)\b/.test(s);
+  // An item keeps the comments before it (block comments nest in WGSL):
+  // look past them.
+  const uncommented = (s) => {
+    let i = 0;
+    for (;;) {
+      while (i < s.length && /\s/.test(s[i])) i++;
+      if (s.startsWith("//", i)) { const e = s.indexOf("\n", i); i = e < 0 ? s.length : e; continue; }
+      if (s.startsWith("/*", i)) {
+        let d = 1; i += 2;
+        while (i < s.length && d) {
+          if (s.startsWith("/*", i)) { d++; i += 2; } else if (s.startsWith("*/", i)) { d--; i += 2; } else i++;
+        }
+        continue;
+      }
+      return s.slice(i);
+    }
+  };
+  const directive = (s) => /^(enable|requires|diagnostic)\b/.test(uncommented(s));
   const body = items.filter((s) => !directive(s)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return [...items.filter(directive), ...body].join("\n\n") + "\n";
 }
