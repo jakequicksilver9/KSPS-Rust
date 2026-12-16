@@ -388,6 +388,8 @@ pub fn load_mesh(
                         ..default()
                     });
                 }
+                // The row itself, for the look's per-row branches.
+                commands.insert_resource(beach_row(&*data, stash_path));
                 // The camera's own per-beach numbers, so the in-ride view
                 // sits where this beach puts it.
                 view.cam_breaks_right = breaks_right;
@@ -1057,6 +1059,23 @@ pub fn beach_camera(data: &dyn Install, stash_path: &str) -> Option<[f32; 4]> {
 }
 
 
+
+/// The stash's `BEACHDATA.DAT` row and its index (the level word), matched
+/// as [`beach_camera`] matches it.
+pub fn beach_row(data: &dyn Install, stash_path: &str) -> BeachRow {
+    let stem = beach_stem(stash_path);
+    let Some(table) = beachdata_in(data) else {
+        return BeachRow::default();
+    };
+    let at = table
+        .iter()
+        .position(|b| b.stash().eq_ignore_ascii_case(&stem))
+        .or_else(|| table.iter().position(|b| b.id().eq_ignore_ascii_case(&stem)));
+    match at {
+        Some(i) => BeachRow { index: Some(i as u32), row: Some(table[i].clone()) },
+        None => BeachRow::default(),
+    }
+}
 
 pub fn beach_breaks_right(data: &dyn Install, stash_path: &str) -> bool {
     let stem = beach_stem(stash_path);

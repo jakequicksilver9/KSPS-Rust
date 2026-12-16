@@ -236,6 +236,13 @@ pub fn spawn_rider(
     };
     let mut cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
     let mut sections = 0usize;
+    // Every section's material id, in mesh order: the outfit's hide lists
+    // look sections up by it (`look::outfit`).
+    let mesh_ids: std::sync::Arc<[u32]> = mesh
+        .sections
+        .iter()
+        .map(|s| crate::look::outfit::material_id(&bytes, s.material_offset))
+        .collect();
     for section in &mesh.sections {
         let Some(converted) = section_mesh(&file, mesh, section) else {
             continue;
@@ -262,10 +269,18 @@ pub fn spawn_rider(
                 })
             })
             .clone();
+        // Its outfit tag (column 42, `look::outfit`): the material id and,
+        // for an `.IFL` texture, the frames.
+        let outfit = crate::look::outfit::RiderSection {
+            index: section.index,
+            mesh_ids: mesh_ids.clone(),
+            frames: if texture.is_empty() { Vec::new() } else { index.ifl_frames(&texture) },
+        };
         commands.spawn((
             Mesh3d(meshes.add(converted)),
             MeshMaterial3d(material),
             Transform::IDENTITY,
+            outfit,
             skin.clone(),
             // A skinned mesh keeps the bounding box of its bind pose, so once
             // the joints are carried out to the board the renderer culls it

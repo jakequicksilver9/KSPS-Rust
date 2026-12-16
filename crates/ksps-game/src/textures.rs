@@ -149,6 +149,19 @@ impl TextureIndex {
         self.read(&key).map(<[u8]>::to_vec)
     }
 
+    /// Whether `name` resolves to an image of its own (a `.DDS` or `.TGA`),
+    /// before any `.IFL` list is tried.
+    pub fn has_image(&self, name: &str) -> bool {
+        let stem = name.to_ascii_uppercase();
+        ["DDS", "TGA"].iter().any(|ext| self.by_key.contains_key(&format!("{stem}.{ext}")))
+    }
+
+    /// The `.IFL` frames of a texture that is a list, as [`Self::variants`];
+    /// empty when the name resolves to an image of its own.
+    pub fn ifl_frames(&mut self, name: &str) -> Vec<String> {
+        if self.has_image(name) { Vec::new() } else { self.variants(name) }
+    }
+
     pub fn variants(&mut self, name: &str) -> Vec<String> {
         let key = format!("{}.IFL", name.to_ascii_uppercase());
         let Some(bytes) = self.read(&key) else {

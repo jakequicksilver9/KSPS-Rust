@@ -23,6 +23,31 @@ pub struct BeachOwned;
 #[derive(Resource, Default)]
 pub struct BeachGen(pub u64);
 
+/// The loaded beach's `BEACHDATA.DAT` row and its index in the table, the
+/// session's level word `[*0x71bff4 + 0x268]` (LOOK_COLUMNS.md). Inserted by
+/// every beach load (`assets::load_mesh`); both `None` for a stash the table
+/// does not list. The look reads its per-row branches from it.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct BeachRow {
+    pub index: Option<u32>,
+    pub row: Option<ksps_formats::beachdata::Beach>,
+}
+
+impl BeachRow {
+    /// Column `n` as the parser reads a `%d` column.
+    pub fn int(&self, n: usize) -> Option<i32> {
+        match self.row.as_ref()?.fields.get(n)? {
+            ksps_formats::beachdata::Field::Int(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Column `n` as the parser reads a `%f` column.
+    pub fn float(&self, n: usize) -> Option<f32> {
+        self.row.as_ref()?.float(n)
+    }
+}
+
 
 /// What the viewer was asked to show, resolved before Bevy starts so a bad
 /// path fails immediately with a clear message rather than on a blank window.
