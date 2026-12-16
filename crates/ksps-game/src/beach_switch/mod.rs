@@ -358,8 +358,16 @@ fn start_preparing(data: &Arc<dyn GameData>, stash: &str, budget: Option<Duratio
     SlotState::Task(task)
 }
 
-fn run_prefetch(mut sw: NonSendMut<BeachSwitch>, data: Option<Res<Data>>, cfg: Res<SwitchConfig>) {
-    if !sw.open {
+fn run_prefetch(
+    mut sw: NonSendMut<BeachSwitch>,
+    data: Option<Res<Data>>,
+    cfg: Res<SwitchConfig>,
+    warm: Option<Res<crate::warm_up::WarmUp>>,
+) {
+    // The warm-up holds the clock too, but no one opened the menu: nothing
+    // is fetched for it (the browser's start would download beaches it then
+    // drops).
+    if !sw.open || warm.is_some_and(|w| w.holds_clock()) {
         return;
     }
     let Some(data) = data else { return };

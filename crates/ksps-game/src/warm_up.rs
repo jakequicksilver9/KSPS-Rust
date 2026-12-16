@@ -64,6 +64,14 @@ pub struct WarmUp {
     proxies: Vec<Entity>,
 }
 
+impl WarmUp {
+    /// The warm-up holds the virtual clock: from its start until the frame
+    /// after it is over, when the clock runs again.
+    pub fn holds_clock(&self) -> bool {
+        !self.resumed
+    }
+}
+
 /// Whether the game runs as usual: no warm-up asked for, or it is over.
 pub fn idle(w: Option<Res<WarmUp>>) -> bool {
     w.is_none_or(|w| w.done)
