@@ -641,8 +641,10 @@ pub fn rider_cam_inputs(
             row0_x: r.rot[0][0],
         })
     });
-    // `level != 6` is not applied: the viewer has no level index here.
-    let duck_dive = matches!(r.state, 0x47 | 0x48) && f32_at(pl, 0x1848) > chase_cam::DUCK_MIN;
+    // The level word comes with the wave build; without it the row test
+    // cannot be applied (LOOK_COLUMNS.md 1).
+    let row = wave.and_then(|(setup, _)| setup.level);
+    let duck_dive = chase_cam::duck_dive(r.state, f32_at(pl, 0x1848), row);
     chase_cam::CamInputs {
         rider: node,
         mode: u32_at(pl, 0x34),
@@ -654,6 +656,7 @@ pub fn rider_cam_inputs(
         pelvis: node,
         tube,
         duck_dive,
+        row,
     }
 }
 

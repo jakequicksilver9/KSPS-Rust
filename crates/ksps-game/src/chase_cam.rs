@@ -232,9 +232,22 @@ pub struct CamInputs {
     /// What the tube branch reads of the wave; `None` without a wave (the
     /// branch is then off).
     pub tube: Option<TubeInputs>,
-    /// State `0x47`/`0x48` with `P+0x1848 > 0.75`: the duck dive, which runs
-    /// the tube branch (CAMERA.md 11.5).
+    /// State `0x47`/`0x48` with `P+0x1848 > 0.75`, not on row 6: the duck
+    /// dive, which runs the tube branch (CAMERA.md 11.5). See [`duck_dive`].
     pub duck_dive: bool,
+    /// The beach's BEACHDATA row, the level word `[*0x71bff4 + 0x268]`;
+    /// `None` when not known (a recording replayed without its wave build).
+    pub row: Option<u32>,
+}
+
+/// Whether the duck-dive camera branch runs (LOOK_COLUMNS.md 1, `0x4e18db..
+/// 0x4e1905`): state `0x47` or `0x48`, `P+0x1848 > 0.75` (strict), and the
+/// level is not row 6 (`cmp edi, 6` at `0x4e1902`). On row 6 the update falls
+/// through to the tube test and the rest of the chain: no tube-point eye, no
+/// z cap, no look offset (confirmed live, LOOK_COLUMNS L1). An unknown row
+/// keeps the branch, as before the row was an input.
+pub fn duck_dive(state: u32, ratio: f32, row: Option<u32>) -> bool {
+    matches!(state, 0x47 | 0x48) && ratio > DUCK_MIN && row != Some(6)
 }
 
 /// The wave's side of `FUN_004e08f0` (CAMERA.md 11.2): the grid's x bounds
@@ -292,6 +305,7 @@ impl CamInputs {
             pelvis: rider,
             tube: None,
             duck_dive: false,
+            row: None,
         }
     }
 }
@@ -844,5 +858,44 @@ mod tests {
         // Short of the midpoint: the default branch.
         let short = CamInputs { rider: Vec3::new(20.0, 0.5, 5.0), ..inp };
         assert_eq!(c.update(&short, 1.0 / 60.0, &b, |t| t).1, Branch::Default);
+    }
+    /// T30: the duck dive runs the tube branch on every row but 6, where the
+    /// camera falls through to the riding (default) branch (LOOK_COLUMNS.md 1,
+    /// live L1).
+    #[test]
+    fn row_6_skips_the_duck_dive_branch() {
+        assert!(duck_dive(0x47, 0.8, Some(5)));
+        assert!(duck_dive(0x48, 0.8, None));
+        assert!(!duck_dive(0x47, 0.8, Some(6)));
+        assert!(!duck_dive(0x48, 0.8, Some(6)));
+        // The threshold is strict, and other states never dive.
+        assert!(!duck_dive(0x47, DUCK_MIN, Some(5)));
+        assert!(!duck_dive(0x4a, 0.9, Some(5)));
+
+        let b = CamBeach { right: true, scale: 0.97, rate: 0.95 };
+        let tube = TubeInputs {
+            xlo: -50.0,
+            xhi: 50.0,
+            s115: 1.0,
+            s116: 2.0,
+            s118: 1.0,
+            s119: 2.0,
+            s120: 6.0,
+            row0_x: 1.0,
+        };
+        let rider = Vec3::new(0.0, 0.5, 5.0);
+        let on = |row| {
+            let inp = CamInputs {
+                tube: Some(tube),
+                duck_dive: duck_dive(0x47, 0.8, row),
+                row,
+                ..CamInputs::riding(rider)
+            };
+            let mut c = BeachCam::default();
+            c.reset(&inp, &b, |t| t);
+            c.update(&inp, 1.0 / 60.0, &b, |t| t).1
+        };
+        assert_eq!(on(Some(9)), Branch::Tube);
+        assert_eq!(on(Some(6)), Branch::Default);
     }
 }
