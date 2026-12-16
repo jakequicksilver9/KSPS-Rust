@@ -97,6 +97,8 @@ fn through_the_warm_up(app: &mut App, seen: &mut BTreeMap<VariantKey, String>) {
     for _ in 0..600 {
         app.update();
         seen.extend(warm_up::variants_in(app.world_mut()));
+        let other = warm_up::other_materials(app.world_mut());
+        assert!(other.is_empty(), "meshes drawn with a material the stand-ins cannot key: {other:?}");
         if app.world().resource::<WarmUp>().done {
             app.update();
             return;

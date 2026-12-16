@@ -341,6 +341,28 @@ pub fn variants_in(world: &mut World) -> std::collections::BTreeMap<VariantKey, 
     out
 }
 
+/// The meshes a ride draws (as [`variants_in`] counts them) with a
+/// material that is neither `StandardMaterial` nor the water's: their
+/// variants are not keyed here, so no stand-in can be checked against them.
+pub fn other_materials(world: &mut World) -> Vec<String> {
+    let overlays: Vec<Entity> = world.query_filtered::<Entity, Overlay>().iter(world).collect();
+    let mut q = world.query_filtered::<(Entity, &Mesh3d, Option<&crate::viewer_types::Piece>), (
+        Without<MeshMaterial3d<StandardMaterial>>,
+        Without<MeshMaterial3d<crate::look::ripple_fade::WaterMaterial>>,
+    )>();
+    let items: Vec<_> = q
+        .iter(world)
+        .filter(|(e, ..)| !overlays.contains(e))
+        .map(|(e, m, p)| (m.0.clone(), p.map_or_else(|| format!("{e}"), |p| p.0.clone())))
+        .collect();
+    let meshes = world.resource::<Assets<Mesh>>();
+    items
+        .into_iter()
+        .filter(|(m, _)| meshes.get(m).is_some_and(|m| m.count_vertices() > 0))
+        .map(|(_, n)| n)
+        .collect()
+}
+
 /// What stands in while the data downloads: removed when the game starts.
 #[derive(Component)]
 pub struct EarlyStandIn;
