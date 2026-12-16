@@ -25,6 +25,8 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 //   --mode=replay   --url=<page?replay=..&capture=1>  telemetry, camera trace and frames into <outdir>
 //   --mode=budget   --url=<page>  first ride frame on a clean cache under --mbit throttling, then frame times
 //   --mode=nowebgpu --url=<page>  WebGPU off: the page's message, and no wasm fetched
+//   --mode=prime    --url=<page> --profile=<dir>  load the page to the first tick, unthrottled,
+//                   unmeasured (fills a kept profile's HTTP cache for a returning visit)
 // Few categories: a long trace fills Chrome's buffer and stops early.
 const TRACE_CATS = ['devtools.timeline', 'toplevel', 'gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'webgpu'];
 const arg = (k, d) => { const a = process.argv.find(x => x.startsWith('--' + k + '=')); return a ? a.slice(k.length + 3) : d; };
@@ -42,7 +44,7 @@ if (mode) {
   // cache on, so a second run with the same dir is a returning visit (HTTP
   // cache, compiled wasm and Chrome's GPU shader cache all warm). Without
   // it, a fresh context is a clean profile: nothing cached.
-  const profile = mode === 'budget' ? arg('profile', '') : '';
+  const profile = mode === 'budget' || mode === 'prime' ? arg('profile', '') : '';
   const br = profile ? null : await chromium.launch({ headless: false, executablePath: exe, args: gpuArgs });
   // A kept profile has no Browser to trace from: --trace then asks Chrome
   // for a start-up trace (the same categories, --trace-secs plus 40 s from launch).
@@ -113,14 +115,17 @@ if (mode) {
       const mbit = +arg('mbit', '50');
       const latency = +arg('latency', '20');
       // --mbit=0: no throttling (and no CDP session at all).
+      // --nocache=1: the cache off in a kept profile too (a first visit, as
+      // a fresh profile has it).
+      const nocache = !profile || !!arg('nocache', '');
       const cdp = mbit > 0 ? await ctx.newCDPSession(pg) : null;
       if (cdp) {
         await cdp.send('Network.enable');
-        if (!profile) await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+        if (nocache) await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
         await cdp.send('Network.emulateNetworkConditions', { offline: false, latency,
           downloadThroughput: mbit * 1e6 / 8, uploadThroughput: mbit * 1e6 / 8 });
       }
-      res.throttle = { mbit, latencyMs: cdp ? latency : 0, cacheDisabled: !!cdp && !profile, freshProfile: !profile, profile: profile || null };
+      res.throttle = { mbit, latencyMs: cdp ? latency : 0, cacheDisabled: !!cdp && nocache, freshProfile: !profile, profile: profile || null };
       // --pipelines=1: every shader module and pipeline the page asks
       // WebGPU for (label, when, the WGSL's hash and the descriptor's
       // states), as <outdir>/pipelines.json, and each distinct WGSL as
@@ -210,8 +215,20 @@ if (mode) {
           packLast: r(f.length ? Math.max(...f.map(e => e.responseEnd)) : undefined),
           firstProgress: r(window.__marks.progress), appBuilt: r(window.__marks.started), firstTick: r(performance.now()) };
       });
+      // The loader trace: every resource with its timing (ms from
+      // navigation: start, request sent, first byte, last byte; bytes on
+      // the wire and decoded), and the game's own marks (`window.__kspsLoad`:
+      // each pack file's fetch, body, check and install, from the wasm).
+      res.resources = await pg.evaluate(() => performance.getEntriesByType('resource').map(e => ({
+        n: e.name.split('/').pop().split('?')[0].slice(0, 32), start: Math.round(e.startTime),
+        req: Math.round(e.requestStart), first: Math.round(e.responseStart), end: Math.round(e.responseEnd),
+        wire: e.transferSize, dec: e.decodedBodySize })));
+      res.load = await pg.evaluate(() => window.__kspsLoad || null);
+      // The page's and the game's start-up marks (performance.mark 'ksps:*').
+      res.pageMarks = await pg.evaluate(() => Object.fromEntries(performance.getEntriesByType('mark')
+        .filter(m => m.name.startsWith('ksps:')).map(m => [m.name.slice(5), Math.round(m.startTime)])));
       res.beach = ride && ride.beach;
-      res.bytes = await pg.evaluate(() => performance.getEntriesByType('resource')
+      res.bytes =await pg.evaluate(() => performance.getEntriesByType('resource')
         .reduce((a, e) => ({ wire: a.wire + e.transferSize, decoded: a.decoded + e.decodedBodySize }), { wire: 0, decoded: 0 }));
       res.wasm = await pg.evaluate(() => performance.getEntriesByType('resource').filter(e => e.name.endsWith('.wasm'))
         .map(e => ({ wire: e.transferSize, decoded: e.decodedBodySize, ms: Math.round(e.duration) })));
@@ -279,6 +296,12 @@ if (mode) {
         res.canvas = await pg.evaluate(() => { const c = document.getElementById('bevy'); return [c.width, c.height]; });
         await pg.screenshot({ path: out + '/budget-1080p.png' });
       }
+    } else if (mode === 'prime') {
+      const t0 = Date.now();
+      await pg.goto(url);
+      const ride = await wait(async () => { const s = await st(); return s && s.tick > 0 ? s : null; }, 600000);
+      res.firstRideMs = ride ? Date.now() - t0 : null;
+      await pg.waitForTimeout(2000);
     } else if (mode === 'nowebgpu') {
       await pg.goto(url);
       await pg.waitForTimeout(3000);

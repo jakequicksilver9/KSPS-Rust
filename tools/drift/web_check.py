@@ -35,13 +35,16 @@ the longest frame after the responsive one are reported. Then, unthrottled,
 frame times at 1920x1080 over --secs (30 s; reported: mean, p50, p95, p99, max; and again without the stalls, frames over
 250 ms, which are listed). --trace FILE writes a Chrome trace of the start
 and the first seconds of the ride (diagnosis). --visits 2 measures a
-returning visit as well: both runs share one browser profile kept on disk
-(<out>/profile, made afresh), its HTTP cache on (the page server then lets
-the browser keep the page and the wasm and revalidate them, as the site's
-host does, instead of `no-store`), so the second run starts with the HTTP
-cache, Chrome's compiled wasm and its GPU shader cache warm (--trace: Chrome's
-start-up trace of each, FILE.visit<n>.json). Each visit's budget is
-reported; the gate is the first visit's. --drive-arg=--pipelines=1 writes
+returning visit as well: the runs share one browser profile kept on disk
+(<out>/profile, made afresh). Visit 1 is set up as a lone run is (the page
+`no-store`, the cache disabled over CDP); then an unmeasured, unthrottled
+load fills the profile's HTTP cache (the page server now lets the browser
+keep the page and the wasm and revalidate them, as the site's host does),
+and visit 2 starts with the HTTP cache, Chrome's compiled wasm and its GPU
+shader cache warm (--trace: Chrome's start-up trace of each,
+FILE.visit<n>.json). Each visit's budget is reported; the gate is the first
+visit's. Each run lists every resource's timing and the page's and the
+game's start-up marks (`ksps:*`) in its w3-budgets.json (the loader trace). --drive-arg=--pipelines=1 writes
 every shader module and pipeline the page made (<out>[/visit<n>]/pipelines.json
 and wgsl/), for finding which pipeline variants the start-up compiles.
 
@@ -169,6 +172,8 @@ def serve_page(dist, cache, revalidate=False):
     handler = type("H", (PageHandler,), {"br": br, "revalidate": revalidate})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()),
                                           functools.partial(handler, directory=str(dist)))
+    # Switched between visits (`revalidate`).
+    srv.handler = handler
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -227,8 +232,7 @@ class Servers:
         pack = pathlib.Path(a.pack).resolve()
         if not (pack / "manifest.json").is_file():
             sys.exit(f"{pack}: no manifest.json")
-        self.page = serve_page(self.dist, pathlib.Path(a.out).resolve() / "br-cache",
-                               revalidate=getattr(a, "visits", 1) > 1)
+        self.page = serve_page(self.dist, pathlib.Path(a.out).resolve() / "br-cache")
         self.pack, self.pack_port = serve_pack(pack)
 
     def url(self, query=""):
@@ -350,7 +354,18 @@ def check_budgets(a, srv, out):
     for v in range(1, a.visits + 1):
         vout = out / f"visit{v}"
         vout.mkdir(parents=True, exist_ok=True)
-        vok, vlines = check_budget_visit(a, srv, vout, [f"--profile={profile}"],
+        more = [f"--profile={profile}"]
+        if v == 1:
+            # As a lone run: nothing kept, the cache off.
+            srv.page.handler.revalidate = False
+            more.append("--nocache=1")
+        else:
+            srv.page.handler.revalidate = True
+            if v == 2:
+                prime = drive(a, "prime", srv.url(), vout, [f"--profile={profile}"])
+                lines.append(f"(unmeasured load filling the HTTP cache: first tick at {prime.get('firstRideMs')} ms, "
+                             f"errors {prime.get('errors')})")
+        vok, vlines = check_budget_visit(a, srv, vout, more,
                                           trace=a.trace and f"{a.trace}.visit{v}.json")
         ok = ok and vok if v == 1 else ok
         lines += [f"visit {v} (profile {profile}):"] + ["  " + x for x in vlines]
@@ -378,6 +393,11 @@ def check_budget_visit(a, srv, out, more, trace="default"):
              f"{ftt.get('maxFrameAfterResponsiveMs')} ms over {ftt.get('framesAfterResponsive')} frames",
              f"  transferred: {r.get('bytes')}, wasm {r.get('wasm')}",
              f"  marks (ms from navigation): {r.get('marks')}",
+             f"  page and game marks (ms from navigation): {r.get('pageMarks')}",
+             "  resources (start, first byte, last byte ms; wire bytes): " + "; ".join(
+                 f"{e['n'][:16]} {e['start']}/{e['first']}/{e['end']} {e['wire']}" for e in (r.get('resources') or [])),
+             "  pack files in the game (fetch asked, body in, checked and installed ms): " + "; ".join(
+                 f"{e.get('url', '?')[-19:]} {e.get('asked')}/{e.get('body')}/{e.get('done')}" for e in (r.get('load') or [])),
              f"  game frames over the frame-time window: {r.get('gameFrames')}",
              f"  {a.size} (canvas {r.get('canvas')}): {ft.get('frames')} frames, mean {ft.get('meanMs') or 0:.2f} ms, "
              f"p50 {ft.get('p50Ms') or 0:.2f}, p99 {ft.get('p99Ms') or 0:.2f}, max {ft.get('maxMs') or 0:.2f} ms; "
@@ -414,6 +434,20 @@ def test_dist(a):
     return 0
 
 
+def provenance(a):
+    """Which commit and which dist a run used (each run's first lines)."""
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        return r.stdout.strip()
+    head = git("rev-parse", "--short=10", "HEAD") or "?"
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    dist = pathlib.Path(a.dist).resolve()
+    wasm = sorted(dist.glob("*.wasm"))
+    w = ", ".join(f"{x.name} {x.stat().st_size} B, built {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(x.stat().st_mtime))}"
+                  for x in wasm) or "no wasm"
+    return [f"commit {head}{' (working tree differs)' if dirty else ''}", f"dist {dist}: {w}"]
+
+
 def main():
     argv = [{"--replay": "replay", "--budgets": "budgets", "--no-webgpu": "nowebgpu"}.get(x, x) for x in sys.argv[1:]]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -444,7 +478,9 @@ def main():
         ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu}[a.cmd](a, srv, out)
     finally:
         srv.stop()
+    lines = provenance(a) + lines
     print("\n".join(lines))
+    (out / f"run-{a.cmd}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0 if ok else 1
 
 
