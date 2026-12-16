@@ -4,6 +4,7 @@
     py tools/drift/web_check.py replay   --dist DIR --out DIR [--base B] [--input carve] [--seed 1]
     py tools/drift/web_check.py budgets  --dist DIR --out DIR [--mbit 50]
     py tools/drift/web_check.py nowebgpu --dist DIR --out DIR
+    py tools/drift/web_check.py failures --dist DIR --out DIR
     py tools/drift/web_check.py --budgets ...   (the same as `budgets`; --replay, --no-webgpu likewise)
     py tools/drift/web_check.py test-dist --out DIR [--wasm target/wasm32-unknown-unknown/web/ksps_web.wasm]
 
@@ -47,6 +48,13 @@ visit's. Each run lists every resource's timing and the page's and the
 game's start-up marks (`ksps:*`) in its w3-budgets.json (the loader trace). --drive-arg=--pipelines=1 writes
 every shader module and pipeline the page made (<out>[/visit<n>]/pipelines.json
 and wgsl/), for finding which pipeline variants the start-up compiles.
+
+failures: the start's files cannot be had, twice: no pack server (the page
+pointed at a port nothing serves), and a damaged copy of the pack (made under
+<out>/damaged: SEBASTIAN's stash replaced by a valid brotli stream of other
+bytes, so it arrives but fails its size and hash). Passes when the page shows
+the loader's own text for each (UNREACHABLE; "...damaged...") rather than
+only that the game stopped.
 
 nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
 navigator.gpu whatever the feature flags say, so this is the "no adapter" path
@@ -421,6 +429,45 @@ def check_nowebgpu(a, srv, out):
     return ok, lines
 
 
+UNREACHABLE = "Can't reach the game data right now."
+DAMAGED = "The game data on the server is damaged"
+
+
+def damaged_pack(pack, out):
+    """A copy of the pack whose SEBASTIAN stash is a valid brotli stream of
+    other bytes (the copy's f/ links nothing: the files are copied)."""
+    dst = out / "damaged"
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(pack, dst)
+    m = json.loads((dst / "manifest.json").read_text())
+    entry = next(v for k, v in m["files"].items() if k.upper() == "BEACHES/SEBASTIA.ST2")
+    js = ("const z=require('zlib'),fs=require('fs');"
+          "fs.writeFileSync(process.argv[1],z.brotliCompressSync(Buffer.from('not the stash')));")
+    subprocess.run(["node", "-e", js, str(dst / "f" / (entry["hash"] + ".br"))], check=True)
+    return dst
+
+
+def check_failures(a, srv, out):
+    ok, lines = True, ["the start's files cannot be had"]
+    dead = free_port()
+    url = f"http://127.0.0.1:{srv.page.server_port}/?pack=http://127.0.0.1:{dead}"
+    for d in ("no-pack", "damaged-run"):
+        (out / d).mkdir(parents=True, exist_ok=True)
+    r = drive(a, "message", url, out / "no-pack")
+    good = r.get("message") == UNREACHABLE
+    ok &= good
+    lines.append(f"  no pack server: {r.get('message')!r} {'ok' if good else 'WRONG'}")
+    srv.pack.kill()
+    srv.pack.wait()
+    srv.pack, srv.pack_port = serve_pack(damaged_pack(pathlib.Path(a.pack).resolve(), out))
+    r = drive(a, "message", srv.url(), out / "damaged-run")
+    good = (r.get("message") or "").startswith(DAMAGED)
+    ok &= good
+    lines.append(f"  damaged pack: {r.get('message')!r} {'ok' if good else 'WRONG'}")
+    lines.append("FAILURES PASS" if ok else "FAILURES FAIL")
+    return ok, lines
+
+
 def test_dist(a):
     """A dist from a plain `cargo build --profile web` (no wasm-opt): wasm-bindgen
     output plus the page, which loads ./ksps-web.js when trunk named nothing."""
@@ -451,7 +498,7 @@ def provenance(a):
 def main():
     argv = [{"--replay": "replay", "--budgets": "budgets", "--no-webgpu": "nowebgpu"}.get(x, x) for x in sys.argv[1:]]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "test-dist"])
+    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "test-dist"])
     ap.add_argument("--dist", default=str(ROOT / "target" / "web-dist"))
     ap.add_argument("--pack", default=str(ROOT / "target" / "pack"))
     ap.add_argument("--out", required=True)
@@ -475,7 +522,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     srv = Servers(a)
     try:
-        ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu}[a.cmd](a, srv, out)
+        ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu,
+                     "failures": check_failures}[a.cmd](a, srv, out)
     finally:
         srv.stop()
     lines = provenance(a) + lines

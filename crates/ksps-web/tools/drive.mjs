@@ -25,6 +25,7 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 //   --mode=replay   --url=<page?replay=..&capture=1>  telemetry, camera trace and frames into <outdir>
 //   --mode=budget   --url=<page>  first ride frame on a clean cache under --mbit throttling, then frame times
 //   --mode=nowebgpu --url=<page>  WebGPU off: the page's message, and no wasm fetched
+//   --mode=message  --url=<page>  a start that cannot be had: the page's message
 //   --mode=prime    --url=<page> --profile=<dir>  load the page to the first tick, unthrottled,
 //                   unmeasured (fills a kept profile's HTTP cache for a returning visit)
 // Few categories: a long trace fills Chrome's buffer and stops early.
@@ -296,6 +297,14 @@ if (mode) {
         res.canvas = await pg.evaluate(() => { const c = document.getElementById('bevy'); return [c.width, c.height]; });
         await pg.screenshot({ path: out + '/budget-1080p.png' });
       }
+    } else if (mode === 'message') {
+      // A start that cannot be had: the page's text once it stops (60 s at most).
+      await pg.goto(url);
+      const end = Date.now() + 60000;
+      while (Date.now() < end && !(await pg.evaluate(() => document.getElementById('boot').classList.contains('stopped'))))
+        await pg.waitForTimeout(200);
+      res.message = await bootText();
+      await pg.screenshot({ path: out + '/message.png' });
     } else if (mode === 'prime') {
       const t0 = Date.now();
       await pg.goto(url);
