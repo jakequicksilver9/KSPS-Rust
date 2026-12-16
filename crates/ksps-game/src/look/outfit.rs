@@ -125,6 +125,12 @@ fn apply(
     }
     // The override is -1 in free surf (live L3); the surfer field is taken
     // as non-zero and the alternate-model flag as clear (see the module).
+    // A beach missing from the table (no row, or no column 42) reads -1: an
+    // outfit of neither 0 nor 1, so no section is hidden and no frame is set,
+    // and the rider's `.IFL` textures run on the global clock (cycling
+    // `_T_` / `_W_`). That differs from the old port, which drew frame 0
+    // everywhere. The account does not say what the original does there (its
+    // level word always indexes a row), so it is left as this reading gives.
     let v = outfit(-1, row.int(COLUMN).unwrap_or(-1));
     let frame = ifl_frame(v, false, 1);
     *clocked = frame.is_none();
