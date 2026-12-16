@@ -7,7 +7,7 @@
 # manifest.json -> Cache-Control: no-cache, uploaded LAST so a live manifest
 #                  never names a file that is not there yet.
 # --prefix is the key prefix in the bucket (match the path in web.toml's
-# pack_url, e.g. https://PACK-DOMAIN.example/v1 -> --prefix v1).
+# pack_url, e.g. https://kspsfiles.org/v1 -> --prefix v1).
 # --dry-run prints each wrangler command and runs nothing.
 #
 # Files are named by content hash, so re-putting one is harmless; wrangler has

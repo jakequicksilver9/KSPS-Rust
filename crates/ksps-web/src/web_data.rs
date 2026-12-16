@@ -450,10 +450,10 @@ mod tests {
 
     #[test]
     fn pack_url_from_toml_or_query() {
-        assert_eq!(pack_url(WEB_TOML, ""), "https://PACK-DOMAIN.example/v1");
+        assert_eq!(pack_url(WEB_TOML, ""), "https://kspsfiles.org/v1");
         assert_eq!(pack_url(WEB_TOML, "?x=1&pack=http%3A%2F%2F127.0.0.1%3A8787%2F"), "http://127.0.0.1:8787");
         assert_eq!(pack_url(WEB_TOML, "?pack=http://h/p"), "http://h/p");
-        assert_eq!(pack_url(WEB_TOML, "?pack="), "https://PACK-DOMAIN.example/v1");
+        assert_eq!(pack_url(WEB_TOML, "?pack="), "https://kspsfiles.org/v1");
     }
 
     #[test]

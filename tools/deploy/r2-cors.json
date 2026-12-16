@@ -1,6 +1,6 @@
 [
   {
-    "AllowedOrigins": ["https://SITE-DOMAIN.example"],
+    "AllowedOrigins": ["https://ksps.io"],
     "AllowedMethods": ["GET", "HEAD"],
     "AllowedHeaders": ["*"],
     "MaxAgeSeconds": 86400
