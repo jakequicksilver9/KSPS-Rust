@@ -464,7 +464,7 @@ fn spawn(mut c: Commands) {
         column_gap: Val::Px(8.0),
         ..default()
     };
-    // In touch mode: "Left thumb steers | Pause to switch beach".
+    // In touch mode: "Hold up to paddle | FLOAT to stand".
     let touch_bar = c
         .spawn((
             TouchHintBar,
@@ -476,9 +476,9 @@ fn spawn(mut c: Commands) {
             ChildOf(hint),
         ))
         .id();
-    text(&mut c, touch_bar, crate::touch::HINT_STEER, 16.0, LABEL, true);
+    text(&mut c, touch_bar, crate::touch::HINT_PADDLE, 16.0, LABEL, true);
     rule(&mut c, touch_bar);
-    text(&mut c, touch_bar, crate::touch::HINT_PAUSE, 16.0, LABEL, true);
+    text(&mut c, touch_bar, crate::touch::HINT_STAND, 16.0, LABEL, true);
     let bar = c
         .spawn((
             KeyHintBar,
@@ -531,6 +531,7 @@ fn update(
     mut modal: Query<(&mut Node, Has<TouchHintBar>), (Or<(With<GuidePill>, With<KeyHintBar>, With<TouchHintBar>)>, Without<PadCell>)>,
     mut hint_node: Query<&mut Node, (With<HintRoot>, Without<PadCell>, Without<GuidePill>, Without<KeyHintBar>, Without<TouchHintBar>)>,
     touch: Option<Res<crate::touch::TouchMode>>,
+    env: Option<Res<crate::touch::TouchEnv>>,
     mut fades: Query<(&Fade, Option<&mut BackgroundColor>, Option<&mut TextColor>, Option<&mut BorderColor>)>,
     virtual_time: Res<Time<Virtual>>,
 ) {
@@ -558,8 +559,10 @@ fn update(
     for mut v in &mut card {
         v.set_if_neq(shown(state.expanded && !touch));
     }
-    // In touch mode the hint goes to the top, clear of the thumbs' corners.
-    let (top, bottom) = if touch { (Val::Px(HINT_TOUCH_TOP), Val::Auto) } else { (Val::Auto, Val::Px(24.0)) };
+    // In touch mode the hint goes to the top (inside the safe area), clear
+    // of the thumbs' corners.
+    let safe_top = env.map_or(0.0, |e| e.safe.top);
+    let (top, bottom) = if touch { (Val::Px(HINT_TOUCH_TOP + safe_top), Val::Auto) } else { (Val::Auto, Val::Px(24.0)) };
     for mut n in &mut hint_node {
         if n.top != top || n.bottom != bottom {
             n.top = top;

@@ -17,20 +17,27 @@
 //! engine's ride.rs, `FUN_004cd8c0`) has one class that needs two face
 //! buttons together: Grab held while Floater is pressed (class 5, a grab-rail
 //! maneuver). Floater and Grab are diagonal neighbours in the diamond, so the
-//! empty corner cell between them is a chord: a finger there holds both, and
-//! a thumb on Grab can slide up into it. The trick table needs no chord (its
-//! two-button rows are presses in order within a window, which a sliding or
-//! second finger gives).
+//! empty corner cell between them holds a chord chip: a finger on it holds
+//! both, and a thumb on Grab can slide up onto it. The trick table needs no
+//! chord (its two-button rows are presses in order within a window, which a
+//! sliding or second finger gives).
 //!
 //! **Touch mode** is on at the start when the primary pointer is coarse (the
-//! host says so in [`TouchEnv`]), else at the first touch; a key or a pad
-//! turns it off, and the controls guide comes back. In touch mode the guide's
-//! pill and card are hidden (the buttons carry their names) and its hint
-//! reads [`HINT_STEER`] | [`HINT_PAUSE`].
+//! host says so in [`TouchEnv`]), else at the first touch; a key, a pad
+//! button or a pad stick newly pushed turns it off, and the controls guide
+//! comes back. In touch mode the guide's pill and card are hidden (the
+//! buttons carry their names; the pause menu's "Controls" row says what they
+//! do, [`CONTROLS`]) and its hint reads [`HINT_PADDLE`] | [`HINT_STAND`].
 //!
 //! **Phones held upright** ([`TouchEnv::phone_portrait`], the host's call:
-//! a coarse pointer, portrait, under 600 CSS px wide) pause under a "turn
-//! your phone sideways" panel and resume when turned.
+//! a coarse pointer, portrait, a screen under 600 CSS px on its short side)
+//! pause under a "turn your phone sideways" panel and resume when turned.
+//! That pause is not the player's: it opens no menu ([`PortraitHold`]).
+//!
+//! **Fullscreen** is entered by the host, not here: the corner button's
+//! place is published ([`TouchShown::corner`]) and the page hit-tests its
+//! own pointer release against it, so the Fullscreen API is called inside
+//! the release's own event handler.
 use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;
 use bevy::text::FontSize;
@@ -38,40 +45,73 @@ use bevy::window::PrimaryWindow;
 
 use crate::input::{PlayerInput, STICK_THRESHOLD};
 
-/// A button's side, CSS px (Bevy UI px are CSS px).
+/// A button's side, CSS px (Bevy UI px are CSS px), on a phone.
 pub const BUTTON: f32 = 64.0;
 /// The gap between buttons.
 pub const GAP: f32 = 8.0;
 /// One cell of the 3x3 grid: a button and a gap.
 pub const CELL: f32 = BUTTON + GAP;
-/// The grid's right and bottom edges sit this far inside the safe area.
+/// The grid's right edge sits this far inside the safe area.
 pub const GRID_IN: f32 = 16.0;
+/// The grid's bottom edge sits this far inside the safe area on a phone
+/// (Jump's centre 72 px up, where a thumb rests).
+pub const GRID_BOTTOM: f32 = 40.0;
+/// A tablet: the window's short side at least this (CSS px). Its cluster is
+/// [`TABLET_SCALE`] the size and [`TABLET_RAISE`] higher than a phone's.
+pub const TABLET_SHORT: f32 = 700.0;
+pub const TABLET_SCALE: f32 = 1.25;
+pub const TABLET_RAISE: f32 = 60.0;
+/// The chord chip's drawn side and its round hit area's diameter.
+pub const CHORD: f32 = 44.0;
+pub const CHORD_HIT: f32 = 50.0;
 /// The pause button's side, and how far in from the top right it sits.
 pub const PAUSE: f32 = 44.0;
 pub const PAUSE_IN: f32 = 12.0;
 /// The Fullscreen corner button: 44x44 on touch screens (a pill on a
 /// desktop), this far in from the bottom right.
 pub const CORNER_IN: f32 = 12.0;
+/// A finger that landed on the corner button and moves this far off it is a
+/// button finger (it slides onto Jump).
+pub const SLIDE: f32 = 10.0;
 /// The desktop pill's word.
 pub const FULLSCREEN: &str = "Fullscreen";
 /// The stick's travel: the base follows a thumb dragged past it.
 pub const STICK_R: f32 = 56.0;
+/// Within this of where the thumb landed the stick is centred; past it the
+/// direction is the nearest of eight (45 degree sectors).
+pub const DEAD_ZONE: f32 = 17.0;
 /// The base's and the knob's diameters.
 pub const BASE: f32 = 112.0;
 pub const KNOB: f32 = 48.0;
 /// The stick zone: this share of the screen's width from the left.
 pub const STICK_ZONE: f32 = 0.45;
-/// The stick zone starts this far in from the left (iOS's back swipe) and
-/// from the top (the notification pull).
+/// The stick zone starts this far down from the top (the notification
+/// pull); a thumb in the left edge strip still takes the stick, its base
+/// this far in.
 pub const ZONE_IN: f32 = 24.0;
 /// The rest ring's centre, in from the left and the bottom.
 pub const REST: f32 = 96.0;
-/// Opacity of a button nobody presses.
-pub const REST_ALPHA: f32 = 0.35;
+/// A button nobody presses: its fill's and its edge's opacity (the label is
+/// the guide's label colour).
+pub const REST_FILL: f32 = 0.48;
+pub const REST_EDGE: f32 = 0.35;
+/// The buttons' and the chord's label sizes, px (a tablet's scaled).
+pub const LABEL_PX: f32 = 14.0;
+pub const CHORD_PX: f32 = 12.0;
 
 /// The hint's two parts in touch mode (ASCII, as the guide's text is).
-pub const HINT_STEER: &str = "Left thumb steers";
-pub const HINT_PAUSE: &str = "Pause to switch beach";
+pub const HINT_PADDLE: &str = "Hold up to paddle";
+pub const HINT_STAND: &str = "FLOAT to stand";
+/// The pause menu's "Controls" view: what the stick and each button do
+/// (bindings.rs' labels; input.rs: up paddles, Floater stands a paddling
+/// rider up).
+pub const CONTROLS: [&str; 5] = [
+    "Stick: steer; hold up to paddle",
+    "FLOAT: stand up (a paddling rider); floater",
+    "CARVE: hold and turn to carve / snap",
+    "GRAB: hold and turn for a grab turn",
+    "JUMP: jump.   F+G: Floater and Grab together",
+];
 /// The portrait panel's text.
 pub const TURN: &str = "Turn your phone sideways";
 pub const TURN_SUB: &str = "The ride waits until you do.";
@@ -83,7 +123,7 @@ pub enum TouchButton {
     Carve,
     Grab,
     Jump,
-    /// The corner between Floater and Grab: both.
+    /// The chip in the corner between Floater and Grab: both.
     FloaterGrab,
 }
 
@@ -124,9 +164,9 @@ impl TouchButton {
         }
     }
 
-    /// The drawn size: the chord is a smaller chip in its corner.
+    /// The drawn size on a phone: the chord is a smaller chip in its corner.
     pub fn size(self) -> f32 {
-        if self == TouchButton::FloaterGrab { 40.0 } else { BUTTON }
+        if self == TouchButton::FloaterGrab { CHORD } else { BUTTON }
     }
 }
 
@@ -147,10 +187,14 @@ pub struct TouchEnv {
     pub coarse: bool,
     pub safe: Insets,
     /// Whether the page is fullscreen; `None` where the Fullscreen API is
-    /// not offered (iPhone Safari, the native viewer): no menu item.
+    /// not offered (iPhone Safari, the native viewer): no corner button and
+    /// no menu item.
     pub fullscreen: Option<bool>,
     /// A phone held upright: the ride waits under a panel.
     pub phone_portrait: bool,
+    /// Counts the times the page lost the fingers (hidden, or the window
+    /// blurred): each change lets go of every finger down.
+    pub release: u32,
 }
 
 /// Whether the touch layer is showing and the guide is in its touch form.
@@ -159,10 +203,9 @@ pub struct TouchMode {
     pub on: bool,
 }
 
-/// Asked of the host: toggle fullscreen (the corner button enters it, the
-/// pause menu's "Exit fullscreen" leaves it). The host takes it (sets it
-/// false) and calls the Fullscreen API, in the frame after the click, inside
-/// the browser's user-activation window.
+/// Asked of the host: leave fullscreen (the pause menu's "Exit
+/// fullscreen"). The host takes it (sets it false). Entering is the page's
+/// own (on the corner button's release, [`TouchShown::corner`]).
 #[derive(Resource, Debug, Clone, Copy, Default)]
 pub struct FullscreenRequest(pub bool);
 
@@ -173,23 +216,58 @@ pub struct TouchTaps {
     pub pause: bool,
 }
 
+/// The clock is paused for the portrait panel, not by the player: the pause
+/// menu stays shut (and fetches nothing).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct PortraitHold(pub bool);
+
+/// What is on screen after the frame's layout, for the host: the corner
+/// button's rect (CSS px) while it shows, and whether the portrait panel
+/// shows.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct TouchShown {
+    pub corner: Option<Rect>,
+    pub panel: bool,
+}
+
 /// Where everything is, from the window's size and the safe area.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TouchLayout {
     pub size: Vec2,
     pub safe: Insets,
-    /// The Fullscreen corner button is showing.
-    pub corner: bool,
+    /// The Fullscreen corner button's rect, while it shows.
+    pub corner: Option<Rect>,
+    /// The cluster's scale (1, or [`TABLET_SCALE`] on a tablet).
+    pub scale: f32,
+    /// The grid's bottom edge above the safe area.
+    pub lift: f32,
 }
 
 impl TouchLayout {
     pub fn new(size: Vec2, safe: Insets) -> TouchLayout {
-        TouchLayout { size, safe, corner: false }
+        let tablet = size.min_element() >= TABLET_SHORT;
+        TouchLayout {
+            size,
+            safe,
+            corner: None,
+            scale: if tablet { TABLET_SCALE } else { 1.0 },
+            lift: if tablet { GRID_BOTTOM + TABLET_RAISE } else { GRID_BOTTOM },
+        }
+    }
+
+    /// The window is a tablet's.
+    pub fn tablet(&self) -> bool {
+        self.scale > 1.0
+    }
+
+    /// A cell's side here.
+    pub fn cell(&self) -> f32 {
+        CELL * self.scale
     }
 
     /// The Fullscreen corner button's top-left corner (touch size). It sits
-    /// in the diamond's empty bottom-right cell, clear of Jump's and Grab's
-    /// cells (28 px each way).
+    /// in the diamond's empty bottom-right cell's corner, clear of Jump and
+    /// Grab.
     pub fn corner_origin(&self) -> Vec2 {
         Vec2::new(
             self.size.x - self.safe.right - CORNER_IN - PAUSE,
@@ -197,33 +275,43 @@ impl TouchLayout {
         )
     }
 
+    /// The corner button's rect in touch mode.
+    pub fn corner_rect(&self) -> Rect {
+        Rect::from_corners(self.corner_origin(), self.corner_origin() + Vec2::splat(PAUSE))
+    }
+
     /// On the corner button (when it shows).
     pub fn on_corner(&self, p: Vec2) -> bool {
-        let o = self.corner_origin();
-        self.corner && p.x >= o.x && p.y >= o.y && p.x <= o.x + PAUSE && p.y <= o.y + PAUSE
+        self.corner.is_some_and(|r| r.contains(p))
     }
 
     /// The grid's top-left corner.
     pub fn grid_origin(&self) -> Vec2 {
-        let grid = 3.0 * BUTTON + 2.0 * GAP;
+        let grid = (3.0 * BUTTON + 2.0 * GAP) * self.scale;
         Vec2::new(
             self.size.x - self.safe.right - GRID_IN - grid,
-            self.size.y - self.safe.bottom - GRID_IN - grid,
+            self.size.y - self.safe.bottom - self.lift - grid,
         )
     }
 
     /// The centre of grid cell `(col, row)`.
     pub fn cell_centre(&self, (c, r): (u32, u32)) -> Vec2 {
-        self.grid_origin() + Vec2::new(c as f32 * CELL + BUTTON / 2.0, r as f32 * CELL + BUTTON / 2.0)
+        let half = BUTTON * self.scale / 2.0;
+        self.grid_origin() + Vec2::new(c as f32 * self.cell() + half, r as f32 * self.cell() + half)
     }
 
-    /// The button a point is on. Each button owns its whole cell, half the
-    /// gap included, so the cells tile the grid and a sliding thumb goes
-    /// from one button straight to the next.
+    /// The button a point is on. Each of the four owns its whole cell, half
+    /// the gap included, so the cells tile the diamond and a sliding thumb
+    /// goes from one button straight to the next; the chord chip is a
+    /// [`CHORD_HIT`] circle.
     pub fn button_at(&self, p: Vec2) -> Option<TouchButton> {
         TouchButton::ALL.into_iter().find(|b| {
-            let d = (p - self.cell_centre(b.cell())).abs();
-            d.x <= CELL / 2.0 && d.y <= CELL / 2.0
+            let d = p - self.cell_centre(b.cell());
+            if *b == TouchButton::FloaterGrab {
+                d.length() <= CHORD_HIT * self.scale / 2.0
+            } else {
+                d.x.abs() <= self.cell() / 2.0 && d.y.abs() <= self.cell() / 2.0
+            }
         })
     }
 
@@ -239,17 +327,24 @@ impl TouchLayout {
         p.x >= o.x && p.y >= o.y && p.x <= e.x && p.y <= e.y
     }
 
-    /// In the stick's zone: the left 45 %, clear of the left edge and the top.
+    /// In the stick's zone: the left 45 % (the edge strip included), clear
+    /// of the top.
     pub fn in_stick_zone(&self, p: Vec2) -> bool {
-        p.x >= self.safe.left + ZONE_IN
+        p.x >= 0.0
             && p.x <= self.size.x * STICK_ZONE
             && p.y >= self.safe.top + ZONE_IN
             && p.y <= self.size.y - self.safe.bottom
     }
 
+    /// Where a stick's base goes for a thumb landing at `p`: there, or
+    /// [`ZONE_IN`] in from the safe area's left edge.
+    pub fn stick_base(&self, p: Vec2) -> Vec2 {
+        Vec2::new(p.x.max(self.safe.left + ZONE_IN), p.y)
+    }
+
     /// The rest ring's centre.
     pub fn rest(&self) -> Vec2 {
-        Vec2::new(self.safe.left + REST, self.size.y - self.safe.bottom - REST)
+        Vec2::new(self.safe.left + REST, self.size.y - self.safe.bottom - REST - (self.lift - GRID_BOTTOM))
     }
 }
 
@@ -264,30 +359,59 @@ pub struct TouchPoint {
 enum Role {
     Stick,
     Pause,
-    /// On the Fullscreen corner button: picking's click takes it.
+    /// On the Fullscreen corner button (the page takes its release); moved
+    /// off it, a button finger.
     Corner,
     Buttons,
+    /// Down through a pause or a lost focus: ignored until it lifts.
+    Dead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Finger {
+    id: u64,
+    role: Role,
+    /// Where it landed.
+    at: Vec2,
+    /// It landed in the stick zone.
+    zone: bool,
 }
 
 /// The fingers being followed, and the stick's base.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct TouchState {
-    fingers: Vec<(u64, Role)>,
+    fingers: Vec<Finger>,
     /// The stick's base, while a finger holds it.
     pub base: Option<Vec2>,
+    /// The stick finger's offset from the base when it landed (a thumb in
+    /// the edge strip, its base clamped in): the stick reads from there.
+    grip: Vec2,
     /// The knob's place.
     pub knob: Vec2,
     /// Which buttons are down, in [`TouchButton::ALL`] order.
     pub pressed: [bool; 5],
-    /// A finger has touched the screen (the rest ring goes).
+    /// The stick has been used (the rest ring goes).
     pub used: bool,
 }
 
 impl TouchState {
-    /// Let go of every finger (a pause, the portrait panel).
-    pub fn clear(&mut self) {
-        let used = self.used;
-        *self = TouchState { used, ..default() };
+    /// Let go of every finger in `points` (a pause, the portrait panel, a
+    /// lost focus): each is ignored until it lifts.
+    pub fn release_all(&mut self, points: &[TouchPoint]) {
+        for p in points {
+            match self.fingers.iter_mut().find(|f| f.id == p.id) {
+                Some(f) => f.role = Role::Dead,
+                None => self.fingers.push(Finger { id: p.id, role: Role::Dead, at: p.pos, zone: false }),
+            }
+        }
+        self.fingers.retain(|f| points.iter().any(|p| p.id == f.id));
+        self.base = None;
+        self.pressed = [false; 5];
+    }
+
+    /// Fingers being followed (dead ones too).
+    pub fn fingers(&self) -> usize {
+        self.fingers.len()
     }
 }
 
@@ -301,65 +425,94 @@ pub struct TouchOut {
     pub pause: bool,
 }
 
-fn quantise(v: f32) -> f32 {
-    if v > STICK_THRESHOLD {
-        1.0
-    } else if v < -STICK_THRESHOLD {
-        -1.0
-    } else {
-        0.0
+/// The stick's reading for a thumb `d` from the base (screen px, +y down):
+/// centred within [`DEAD_ZONE`], else the nearest of eight directions, each
+/// axis -1, 0 or 1 (+y up).
+pub fn direction(d: Vec2) -> Vec2 {
+    if d.length() < DEAD_ZONE {
+        return Vec2::ZERO;
     }
+    let step = std::f32::consts::FRAC_PI_4;
+    let sector = ((-d.y).atan2(d.x) / step).round();
+    let a = sector * step;
+    Vec2::new(a.cos().round(), a.sin().round())
 }
 
-/// The touch mapping on plain data: `points` are every finger down now.
+/// The touch mapping on plain data: `points` are every finger down now (and
+/// any lifted this frame, at their last place).
 ///
 /// A new finger is classed once, where it lands: on the pause button it
-/// pauses (once); in the stick zone, if no finger holds the stick, it is the
-/// stick; anywhere else it presses whatever button is under it, every frame,
-/// so it can slide between buttons. The stick's base is where its finger
-/// landed and follows a finger dragged past [`STICK_R`]; each axis counts
-/// as pushed past half the travel ([`STICK_THRESHOLD`]), so the stick is
-/// 8-way, as the pad is here.
+/// pauses (once); on the corner button it waits (the page takes a release
+/// there) and becomes a button finger once it slides [`SLIDE`] off it; in
+/// the stick zone, if no finger holds the stick, it is the stick; anywhere
+/// else it presses whatever button is under it, every frame, so it can
+/// slide between buttons. When the stick's finger lifts, a finger that
+/// landed in the stick zone and is on no button takes the stick over. The
+/// stick's base is where its finger landed (clamped in from the left edge)
+/// and follows a finger dragged past [`STICK_R`]; the reading is 8-way
+/// ([`direction`]).
 pub fn touch_form(points: &[TouchPoint], layout: &TouchLayout, state: &mut TouchState) -> TouchOut {
     let mut out = TouchOut::default();
-    state.fingers.retain(|(id, _)| points.iter().any(|p| p.id == *id));
-    if !state.fingers.iter().any(|(_, r)| *r == Role::Stick) {
+    state.fingers.retain(|f| points.iter().any(|p| p.id == f.id));
+    if !state.fingers.iter().any(|f| f.role == Role::Stick) {
         state.base = None;
     }
     state.pressed = [false; 5];
+    // The stick lifted: a finger in the zone, on no button, takes it.
+    if state.base.is_none() {
+        let free = state.fingers.iter_mut().find(|f| {
+            f.role == Role::Buttons
+                && f.zone
+                && points.iter().any(|p| p.id == f.id && layout.button_at(p.pos).is_none())
+        });
+        if let Some(f) = free {
+            let pos = points.iter().find(|p| p.id == f.id).map_or(f.at, |p| p.pos);
+            f.role = Role::Stick;
+            let base = layout.stick_base(pos);
+            state.base = Some(base);
+            state.grip = pos - base;
+        }
+    }
     for p in points {
-        let role = match state.fingers.iter().find(|(id, _)| *id == p.id) {
-            Some((_, r)) => *r,
+        let i = match state.fingers.iter().position(|f| f.id == p.id) {
+            Some(i) => i,
             None => {
-                state.used = true;
-                let r = if layout.on_pause(p.pos) {
+                let zone = layout.in_stick_zone(p.pos);
+                let role = if layout.on_pause(p.pos) {
                     out.pause = true;
                     Role::Pause
                 } else if layout.on_corner(p.pos) {
                     Role::Corner
-                } else if state.base.is_none() && layout.in_stick_zone(p.pos) {
-                    state.base = Some(p.pos);
+                } else if state.base.is_none() && zone {
+                    let base = layout.stick_base(p.pos);
+                    state.base = Some(base);
+                    state.grip = p.pos - base;
+                    state.used = true;
                     Role::Stick
                 } else {
                     Role::Buttons
                 };
-                state.fingers.push((p.id, r));
-                r
+                state.fingers.push(Finger { id: p.id, role, at: p.pos, zone });
+                state.fingers.len() - 1
             }
         };
-        match role {
+        let f = &mut state.fingers[i];
+        if f.role == Role::Corner && !layout.on_corner(p.pos) && (p.pos - f.at).length() > SLIDE {
+            f.role = Role::Buttons;
+        }
+        match f.role {
             Role::Stick => {
                 let mut base = state.base.unwrap_or(p.pos);
-                let mut d = p.pos - base;
+                let mut d = p.pos - state.grip - base;
                 if d.length() > STICK_R {
-                    base = p.pos - d.normalize() * STICK_R;
-                    d = p.pos - base;
+                    base += d - d.normalize() * STICK_R;
+                    d = p.pos - state.grip - base;
                 }
                 state.base = Some(base);
-                state.knob = p.pos;
-                out.stick = Vec2::new(quantise(d.x / STICK_R), quantise(-d.y / STICK_R));
+                state.knob = base + d;
+                out.stick = direction(d);
             }
-            Role::Pause | Role::Corner => {}
+            Role::Pause | Role::Corner | Role::Dead => {}
             Role::Buttons => {
                 if let Some(b) = layout.button_at(p.pos) {
                     let i = TouchButton::ALL.iter().position(|x| *x == b).unwrap_or(0);
@@ -389,52 +542,87 @@ pub fn merge_touch(p: &mut PlayerInput, t: &TouchOut) {
     p.pause |= t.pause;
 }
 
+/// What [`touch_input`] keeps between frames.
+#[derive(Default)]
+pub struct TouchSeen {
+    /// A pad stick was past the threshold.
+    pad_pushed: bool,
+    /// [`TouchEnv::release`] last seen.
+    release: u32,
+}
+
+/// Every finger down now, and those lifted this frame (a tap that lands and
+/// lifts within one frame is still seen, at its last place).
+pub fn touch_points(touches: &Touches) -> Vec<TouchPoint> {
+    touches
+        .iter()
+        .chain(touches.iter_just_released())
+        .map(|t| TouchPoint { id: t.id(), pos: t.position() })
+        .collect()
+}
+
 /// The last system of the [`PlayerInput`] chain: touch mode on a touch, off
 /// on a key or a pad, and the fingers' input added while the ride runs.
 #[allow(clippy::too_many_arguments)]
 pub fn touch_input(
     touches: Res<Touches>,
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
     pads: Query<&Gamepad>,
     window: Query<&Window, With<PrimaryWindow>>,
     env: Res<TouchEnv>,
+    shown: Option<Res<TouchShown>>,
     time: Res<Time<Virtual>>,
+    mut seen: Local<TouchSeen>,
     mut mode: ResMut<TouchMode>,
     mut state: ResMut<TouchState>,
     mut taps: ResMut<TouchTaps>,
     mut out: ResMut<PlayerInput>,
 ) {
+    // A pad stick turns touch mode off when newly pushed, not while held
+    // (else a touch would turn it on for one frame only).
+    let pushed = pads.iter().any(|p| {
+        p.left_stick().abs().max_element() > STICK_THRESHOLD || p.right_stick().abs().max_element() > STICK_THRESHOLD
+    });
+    let pad_edge = pads.iter().any(|p| p.get_just_pressed().next().is_some()) || (pushed && !seen.pad_pushed);
+    seen.pad_pushed = pushed;
     if touches.any_just_pressed() {
         mode.set_if_neq(TouchMode { on: true });
-    } else if keys.get_just_pressed().next().is_some() || pads.iter().any(pad_used) {
+    } else if keys.get_just_pressed().next().is_some() || pad_edge {
         mode.set_if_neq(TouchMode { on: false });
     }
     if std::mem::take(&mut taps.pause) {
         out.pause = true;
     }
-    // In the menu, or under the portrait panel, the fingers are the menu's.
-    if time.is_paused() || env.phone_portrait {
-        if !state.fingers.is_empty() {
-            state.clear();
-        }
-        return;
+    let points = touch_points(&touches);
+    // The page lost the fingers (hidden, blurred): none of them counts.
+    if env.release != seen.release {
+        seen.release = env.release;
+        state.release_all(&points);
     }
-    if touches.iter().next().is_none() && state.fingers.is_empty() {
+    // In the menu, or under the portrait panel, the fingers are the menu's;
+    // any still down after it are ignored until they lift.
+    if time.is_paused() || env.phone_portrait {
+        if !points.is_empty() || state.fingers() > 0 {
+            state.release_all(&points);
+        }
         return;
     }
     let Ok(w) = window.single() else { return };
     let mut layout = TouchLayout::new(Vec2::new(w.width(), w.height()), env.safe);
-    layout.corner = env.fullscreen == Some(false);
-    let points: Vec<TouchPoint> = touches.iter().map(|t| TouchPoint { id: t.id(), pos: t.position() }).collect();
+    // The pause button takes a mouse click too (a coarse-primary computer).
+    if mode.on
+        && mouse.is_some_and(|m| m.just_pressed(MouseButton::Left))
+        && w.cursor_position().is_some_and(|c| layout.on_pause(c))
+    {
+        out.pause = true;
+    }
+    if points.is_empty() && state.fingers() == 0 {
+        return;
+    }
+    layout.corner = shown.and_then(|s| s.corner);
     let t = touch_form(&points, &layout, &mut state);
     merge_touch(&mut out, &t);
-}
-
-/// A pad in use: a button pressed, or a stick pushed past the threshold.
-fn pad_used(pad: &Gamepad) -> bool {
-    pad.get_just_pressed().next().is_some()
-        || pad.left_stick().abs().max_element() > STICK_THRESHOLD
-        || pad.right_stick().abs().max_element() > STICK_THRESHOLD
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +636,7 @@ fn portrait_pause(
     pending: Option<Res<crate::PendingStart>>,
     warm: Option<Res<crate::warm_up::WarmUp>>,
     mut time: ResMut<Time<Virtual>>,
-    mut ours: Local<bool>,
+    mut hold: ResMut<PortraitHold>,
 ) {
     if pending.is_some() || warm.is_some_and(|w| !w.done) {
         return;
@@ -456,10 +644,10 @@ fn portrait_pause(
     if env.phone_portrait {
         if !time.is_paused() {
             time.pause();
-            *ours = true;
+            hold.set_if_neq(PortraitHold(true));
         }
-    } else if *ours {
-        *ours = false;
+    } else if hold.0 {
+        hold.set_if_neq(PortraitHold(false));
         if time.is_paused() {
             time.unpause();
         }
@@ -496,16 +684,18 @@ struct CornerWord;
 #[derive(Component)]
 struct CornerIcon;
 
-fn ask_fullscreen(click: On<PointerClick>, mut req: ResMut<FullscreenRequest>) {
-    if click.button == PointerButton::Primary {
-        req.0 = true;
-    }
-}
-
 use crate::guide::{CAP_FILL, CAP_TEXT, LABEL, PANEL_EDGE, PANEL_FILL};
 
 fn faded(c: Color, a: f32) -> Color {
     c.with_alpha(c.alpha() * a)
+}
+
+/// A resting button's fill and edge.
+fn rest_fill() -> Color {
+    PANEL_FILL.with_alpha(REST_FILL)
+}
+fn rest_edge() -> Color {
+    PANEL_EDGE.with_alpha(REST_EDGE)
 }
 
 fn circle(size: f32) -> Node {
@@ -570,18 +760,18 @@ fn spawn(mut c: Commands) {
             .spawn((
                 ButtonNode(i),
                 circle(b.size()),
-                BackgroundColor(faded(PANEL_FILL, REST_ALPHA)),
-                BorderColor::all(faded(PANEL_EDGE, REST_ALPHA)),
+                BackgroundColor(rest_fill()),
+                BorderColor::all(rest_edge()),
                 Pickable::IGNORE,
                 ChildOf(root),
             ))
             .id();
-        let px = if b == TouchButton::FloaterGrab { 10.0 } else { 13.0 };
+        let px = if b == TouchButton::FloaterGrab { CHORD_PX } else { LABEL_PX };
         c.spawn((
             ButtonLabel(i),
             Text::new(b.label()),
             TextFont { font_size: FontSize::Px(px), ..default() },
-            TextColor(faded(LABEL, REST_ALPHA * 2.0)),
+            TextColor(LABEL),
             Pickable::IGNORE,
             ChildOf(n),
         ));
@@ -615,8 +805,8 @@ fn spawn(mut c: Commands) {
             ChildOf(p),
         ));
     }
-    // The Fullscreen corner button: picking's click (on release, which is
-    // when a touch gives the page its user activation).
+    // The Fullscreen corner button. The page takes its release (its rect
+    // is published, TouchShown), so nothing here listens for it.
     let corner = c
         .spawn((
             CornerButton,
@@ -634,9 +824,9 @@ fn spawn(mut c: Commands) {
             BackgroundColor(PANEL_FILL),
             BorderColor::all(PANEL_EDGE),
             GlobalZIndex(6),
+            Pickable::IGNORE,
             Visibility::Hidden,
         ))
-        .observe(ask_fullscreen)
         .id();
     c.spawn((
         CornerWord,
@@ -683,23 +873,20 @@ fn spawn(mut c: Commands) {
             Visibility::Hidden,
         ))
         .id();
-    // A phone on its side: a rounded outline with an arrow's worth of hint.
-    let phone = c
-        .spawn((
-            Node {
-                width: Val::Px(36.0),
-                height: Val::Px(64.0),
-                border: UiRect::all(Val::Px(3.0)),
-                border_radius: BorderRadius::all(Val::Px(7.0)),
-                margin: UiRect::bottom(Val::Px(8.0)),
-                ..default()
-            },
-            BorderColor::all(Color::srgb(0.43, 0.76, 0.91)),
-            UiTransform { rotation: Rot2::degrees(-90.0), ..default() },
-            ChildOf(panel),
-        ))
-        .id();
-    let _ = phone;
+    // A phone on its side.
+    c.spawn((
+        Node {
+            width: Val::Px(36.0),
+            height: Val::Px(64.0),
+            border: UiRect::all(Val::Px(3.0)),
+            border_radius: BorderRadius::all(Val::Px(7.0)),
+            margin: UiRect::bottom(Val::Px(8.0)),
+            ..default()
+        },
+        BorderColor::all(Color::srgb(0.43, 0.76, 0.91)),
+        UiTransform { rotation: Rot2::degrees(-90.0), ..default() },
+        ChildOf(panel),
+    ));
     c.spawn((
         Text::new(TURN),
         TextFont { font_size: FontSize::Px(22.0), ..default() },
@@ -714,6 +901,8 @@ fn spawn(mut c: Commands) {
     ));
 }
 
+/// Put a node's centre at `centre`, `size` across (written only on a
+/// difference).
 fn place(n: &mut Node, centre: Vec2, size: f32) {
     let (l, t) = (Val::Px(centre.x - size / 2.0), Val::Px(centre.y - size / 2.0));
     if n.left != l {
@@ -721,6 +910,10 @@ fn place(n: &mut Node, centre: Vec2, size: f32) {
     }
     if n.top != t {
         n.top = t;
+    }
+    if n.width != Val::Px(size) {
+        n.width = Val::Px(size);
+        n.height = Val::Px(size);
     }
 }
 
@@ -739,10 +932,10 @@ fn draw(
         Query<(&mut Node, &mut Visibility), (With<StickBase>, Without<TouchRoot>, Without<PortraitPanel>)>,
         Query<(&mut Node, &mut Visibility), (With<StickKnob>, Without<TouchRoot>, Without<PortraitPanel>, Without<StickBase>)>,
         Query<(&mut Node, &mut Visibility), (With<RestRing>, Without<TouchRoot>, Without<PortraitPanel>, Without<StickBase>, Without<StickKnob>)>,
-        Query<(&mut Node, &mut Visibility), (With<CornerButton>, Without<TouchRoot>, Without<PortraitPanel>)>,
-        Query<(&mut Node, Has<CornerWord>), Or<(With<CornerWord>, With<CornerIcon>)>>,
+        Query<(&mut Node, &mut Visibility, &mut BackgroundColor, &mut BorderColor), (With<CornerButton>, Without<TouchRoot>, Without<PortraitPanel>)>,
+        Query<(&mut Node, Has<CornerWord>, Option<&mut BorderColor>), Or<(With<CornerWord>, With<CornerIcon>)>>,
     )>,
-    mut labels: Query<(&ButtonLabel, &mut TextColor)>,
+    mut labels: Query<(&ButtonLabel, &mut TextColor, &mut TextFont)>,
     mut banner: Query<&mut Text, With<crate::pause::PauseBanner>>,
 ) {
     // Every frame (the banner may be spawned after the mode last changed:
@@ -757,9 +950,14 @@ fn draw(
     for mut v in &mut panel {
         v.set_if_neq(if env.phone_portrait { Visibility::Visible } else { Visibility::Hidden });
     }
-    let corner_on = env.fullscreen == Some(false) && !env.phone_portrait;
-    for (mut n, mut v) in &mut nodes.p5() {
+    // The corner: a touch button at the resting buttons' opacity, or the
+    // desktop's opaque pill.
+    let corner_on = corner_shows(&env);
+    let (fill, line, icon) = if mode.on { (rest_fill(), rest_edge(), LABEL) } else { (PANEL_FILL, PANEL_EDGE, LABEL) };
+    for (mut n, mut v, mut bg, mut edge) in &mut nodes.p5() {
         v.set_if_neq(if corner_on { Visibility::Visible } else { Visibility::Hidden });
+        bg.set_if_neq(BackgroundColor(fill));
+        edge.set_if_neq(BorderColor::all(line));
         let (r, b) = (Val::Px(env.safe.right + CORNER_IN), Val::Px(env.safe.bottom + CORNER_IN));
         let (w, h, pad) = if mode.on {
             (Val::Px(PAUSE), Val::Px(PAUSE), UiRect::ZERO)
@@ -774,10 +972,13 @@ fn draw(
             n.padding = pad;
         }
     }
-    for (mut n, word) in &mut nodes.p6() {
+    for (mut n, word, edge) in &mut nodes.p6() {
         let want = if word != mode.on { Display::Flex } else { Display::None };
         if n.display != want {
             n.display = want;
+        }
+        if let Some(mut e) = edge {
+            e.set_if_neq(BorderColor::all(icon));
         }
     }
     let show = mode.on && !time.is_paused() && !env.phone_portrait;
@@ -791,18 +992,18 @@ fn draw(
     let layout = TouchLayout::new(Vec2::new(w.width(), w.height()), env.safe);
     for (b, mut n, mut bg, mut edge) in &mut nodes.p0() {
         let tb = TouchButton::ALL[b.0];
-        place(&mut n, layout.cell_centre(tb.cell()), tb.size());
-        let (fill, line) = if state.pressed[b.0] {
-            (faded(CAP_FILL, 0.9), CAP_FILL)
-        } else {
-            (faded(PANEL_FILL, REST_ALPHA), faded(PANEL_EDGE, REST_ALPHA * 2.0))
-        };
+        place(&mut n, layout.cell_centre(tb.cell()), tb.size() * layout.scale);
+        let (fill, line) = if state.pressed[b.0] { (faded(CAP_FILL, 0.9), CAP_FILL) } else { (rest_fill(), rest_edge()) };
         bg.set_if_neq(BackgroundColor(fill));
         edge.set_if_neq(BorderColor::all(line));
     }
-    for (l, mut t) in &mut labels {
-        let c = if state.pressed[l.0] { CAP_TEXT } else { faded(LABEL, REST_ALPHA * 2.0) };
+    for (l, mut t, mut f) in &mut labels {
+        let c = if state.pressed[l.0] { CAP_TEXT } else { LABEL };
         t.set_if_neq(TextColor(c));
+        let px = if TouchButton::ALL[l.0] == TouchButton::FloaterGrab { CHORD_PX } else { LABEL_PX } * layout.scale;
+        if f.font_size != FontSize::Px(px) {
+            f.font_size = FontSize::Px(px);
+        }
     }
     for mut n in &mut nodes.p1() {
         place(&mut n, layout.pause_origin() + Vec2::splat(PAUSE / 2.0), PAUSE);
@@ -824,10 +1025,37 @@ fn draw(
             place(&mut n, k, KNOB);
         }
     }
+    // The rest ring until the stick is first used.
     for (mut n, mut v) in &mut nodes.p4() {
-        v.set_if_neq(vis(!state.used));
+        v.set_if_neq(vis(!state.used && !held));
         place(&mut n, layout.rest(), BASE);
     }
+}
+
+/// The Fullscreen corner button shows: the page has the Fullscreen API, is
+/// not fullscreen, and no portrait panel covers it.
+pub fn corner_shows(env: &TouchEnv) -> bool {
+    env.fullscreen == Some(false) && !env.phone_portrait
+}
+
+/// After the layout: the corner button's rect and whether the portrait
+/// panel shows, for the host ([`TouchShown`]).
+#[allow(clippy::type_complexity)]
+fn measure_shown(
+    corner: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<CornerButton>>,
+    panel: Query<&InheritedVisibility, With<PortraitPanel>>,
+    mut shown: ResMut<TouchShown>,
+) {
+    let corner = corner.iter().find_map(|(n, at, vis)| {
+        if !vis.get() || n.size.x <= 0.0 {
+            return None;
+        }
+        let k = n.inverse_scale_factor;
+        let (c, s) = (at.translation * k, n.size * k);
+        Some(Rect::from_center_size(c, s))
+    });
+    let panel = panel.iter().any(|v| v.get());
+    shown.set_if_neq(TouchShown { corner, panel });
 }
 
 /// The touch layer. Not built when the host hides it (the replay, the drift
@@ -839,7 +1067,9 @@ impl Plugin for TouchPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TouchEnv>()
             .init_resource::<FullscreenRequest>()
-            .init_resource::<TouchTaps>();
+            .init_resource::<TouchTaps>()
+            .init_resource::<PortraitHold>()
+            .init_resource::<TouchShown>();
         if crate::dev_env::flags().touch_hidden() {
             app.init_resource::<TouchMode>();
             return;
@@ -855,13 +1085,20 @@ impl Plugin for TouchPlugin {
                     .after(bevy::input::InputSystems)
                     .run_if(crate::warm_up::idle),
             )
-            .add_systems(Update, (portrait_pause, draw));
+            .add_systems(Update, (portrait_pause, draw))
+            .add_systems(
+                PostUpdate,
+                measure_shown
+                    .after(bevy::ui::UiSystems::Layout)
+                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::input::touch::{TouchInput, TouchPhase};
 
     fn layout() -> TouchLayout {
         TouchLayout::new(Vec2::new(844.0, 390.0), Insets { left: 44.0, right: 44.0, bottom: 21.0, top: 0.0 })
@@ -871,11 +1108,17 @@ mod tests {
         TouchPoint { id, pos: Vec2::new(x, y) }
     }
 
+    fn at(id: u64, p: Vec2) -> TouchPoint {
+        TouchPoint { id, pos: p }
+    }
+
     #[test]
     fn the_grid_sits_in_the_safe_corner() {
         let l = layout();
-        // 3 * 64 + 2 * 8 = 208, 16 px inside the safe area.
-        assert_eq!(l.grid_origin(), Vec2::new(844.0 - 44.0 - 16.0 - 208.0, 390.0 - 21.0 - 16.0 - 208.0));
+        assert!(!l.tablet());
+        // 3 * 64 + 2 * 8 = 208, 16 px in from the right and 40 up from the
+        // bottom of the safe area.
+        assert_eq!(l.grid_origin(), Vec2::new(844.0 - 44.0 - 16.0 - 208.0, 390.0 - 21.0 - 40.0 - 208.0));
         let o = l.grid_origin();
         assert_eq!(l.cell_centre((1, 0)), o + Vec2::new(72.0 + 32.0, 32.0));
         for b in TouchButton::ALL {
@@ -885,8 +1128,37 @@ mod tests {
         for cell in [(1, 1), (0, 0), (0, 2), (2, 2)] {
             assert_eq!(l.button_at(l.cell_centre(cell)), None, "{cell:?}");
         }
+        // The chord is a circle: its cell's corners press nothing.
+        let fg = l.cell_centre(TouchButton::FloaterGrab.cell());
+        assert_eq!(l.button_at(fg + Vec2::new(24.0, 0.0)), Some(TouchButton::FloaterGrab));
+        assert_eq!(l.button_at(fg + Vec2::new(30.0, -30.0)), None);
         assert!(l.on_pause(l.pause_origin() + Vec2::splat(22.0)));
         assert!(!l.on_pause(Vec2::new(400.0, 200.0)));
+    }
+
+    #[test]
+    fn the_smallest_phone_fits() {
+        // 568x320 (an iPhone SE turned): the grid is below the pause button
+        // and right of the stick zone.
+        let l = TouchLayout::new(Vec2::new(568.0, 320.0), Insets::default());
+        let o = l.grid_origin();
+        assert!(o.y >= l.pause_origin().y + PAUSE + 6.0, "{o:?}");
+        assert!(o.x > 568.0 * STICK_ZONE, "{o:?}");
+        assert!(l.button_at(l.pause_origin() + Vec2::splat(PAUSE / 2.0)).is_none());
+    }
+
+    #[test]
+    fn a_tablet_is_bigger_and_higher() {
+        let l = TouchLayout::new(Vec2::new(1180.0, 820.0), Insets::default());
+        let p = layout();
+        assert!(l.tablet());
+        assert_eq!(l.scale, TABLET_SCALE);
+        assert_eq!(l.grid_origin().y, 820.0 - (GRID_BOTTOM + TABLET_RAISE) - 208.0 * TABLET_SCALE);
+        for b in TouchButton::ALL {
+            assert_eq!(l.button_at(l.cell_centre(b.cell())), Some(b), "{b:?}");
+        }
+        assert_eq!(l.cell(), CELL * TABLET_SCALE);
+        assert!(!p.tablet() && TouchLayout::new(Vec2::new(1024.0, 699.0), Insets::default()).scale == 1.0);
     }
 
     #[test]
@@ -901,8 +1173,35 @@ mod tests {
         assert_eq!(TouchButton::Jump.cell(), (1, 2));
         assert_eq!(TouchButton::Carve.cell(), (0, 1));
         assert_eq!(TouchButton::Grab.cell(), (2, 1));
+        // Four buttons and the chord: no camera, rear-view or spin.
+        assert_eq!(TouchButton::ALL.len(), 5);
         for b in TouchButton::ALL {
             assert!(b.label().is_ascii());
+            for bit in b.bits() {
+                assert!(*bit < 4, "{b:?} holds a non-face bit {bit}");
+            }
+        }
+    }
+
+    #[test]
+    fn eight_sectors_past_a_radial_dead_zone() {
+        assert_eq!(direction(Vec2::new(16.0, 0.0)), Vec2::ZERO);
+        assert_eq!(direction(Vec2::new(12.0, -12.0)), Vec2::ZERO);
+        assert_eq!(direction(Vec2::new(18.0, 0.0)), Vec2::new(1.0, 0.0));
+        // Screen y is down: a thumb pushed up reads +y.
+        assert_eq!(direction(Vec2::new(0.0, -30.0)), Vec2::new(0.0, 1.0));
+        assert_eq!(direction(Vec2::new(-30.0, 30.0)), Vec2::new(-1.0, -1.0));
+        // 21.8 degrees is right; 33.7 is up-right; 67.5 + 1 is up.
+        assert_eq!(direction(Vec2::new(30.0, -12.0)), Vec2::new(1.0, 0.0));
+        assert_eq!(direction(Vec2::new(30.0, -20.0)), Vec2::new(1.0, 1.0));
+        let a = 68.5f32.to_radians();
+        assert_eq!(direction(Vec2::new(a.cos(), -a.sin()) * 40.0), Vec2::new(0.0, 1.0));
+        // Every reading is -1, 0 or 1 on each axis.
+        for deg in 0..360 {
+            let r = (deg as f32).to_radians();
+            let v = direction(Vec2::new(r.cos(), r.sin()) * 30.0);
+            assert!(v.x.abs() <= 1.0 && v.y.abs() <= 1.0 && v != Vec2::ZERO);
+            assert_eq!(v, v.round());
         }
     }
 
@@ -914,14 +1213,15 @@ mod tests {
         let o = touch_form(&[pt(1, 200.0, 250.0)], &l, &mut s);
         assert_eq!(o.stick, Vec2::ZERO);
         assert_eq!(s.base, Some(Vec2::new(200.0, 250.0)));
-        // Under half the travel: still centred.
-        let o = touch_form(&[pt(1, 225.0, 250.0)], &l, &mut s);
+        assert!(s.used);
+        // Inside the dead zone: still centred.
+        let o = touch_form(&[pt(1, 212.0, 250.0)], &l, &mut s);
         assert_eq!(o.stick, Vec2::ZERO);
         // Right and up (screen y down): +x, +y.
         let o = touch_form(&[pt(1, 240.0, 210.0)], &l, &mut s);
         assert_eq!(o.stick, Vec2::new(1.0, 1.0));
         // Dragged far left: the base follows, the stick is full left.
-        let o = touch_form(&[pt(1, 20.0 + 44.0, 250.0)], &l, &mut s);
+        let o = touch_form(&[pt(1, 64.0, 250.0)], &l, &mut s);
         assert_eq!(o.stick.x, -1.0);
         let b = s.base.unwrap();
         assert!(((Vec2::new(64.0, 250.0) - b).length() - STICK_R).abs() < 1e-3, "{b:?}");
@@ -932,19 +1232,44 @@ mod tests {
     }
 
     #[test]
+    fn the_edge_strip_takes_the_stick_with_its_base_clamped_in() {
+        let l = layout();
+        let mut s = TouchState::default();
+        // Landing 10 px from the screen's edge (inside the 44 px notch side).
+        let o = touch_form(&[pt(1, 10.0, 250.0)], &l, &mut s);
+        assert_eq!(o.stick, Vec2::ZERO, "a thumb that lands is centred");
+        assert_eq!(s.base, Some(Vec2::new(44.0 + ZONE_IN, 250.0)));
+        let o = touch_form(&[pt(1, 32.0, 250.0)], &l, &mut s);
+        assert_eq!(o.stick, Vec2::new(1.0, 0.0));
+        // The knob is drawn off the clamped base by the thumb's travel.
+        assert_eq!(s.knob, Vec2::new(44.0 + ZONE_IN + 22.0, 250.0));
+    }
+
+    #[test]
+    fn the_rest_ring_stays_until_the_stick_is_used() {
+        let l = layout();
+        let mut s = TouchState::default();
+        let jump = l.cell_centre(TouchButton::Jump.cell());
+        touch_form(&[at(1, jump)], &l, &mut s);
+        touch_form(&[], &l, &mut s);
+        assert!(!s.used, "a button press keeps the ring");
+        touch_form(&[pt(2, 200.0, 250.0)], &l, &mut s);
+        assert!(s.used);
+    }
+
+    #[test]
     fn buttons_hold_while_touched_and_slide() {
         let l = layout();
         let mut s = TouchState::default();
         let jump = l.cell_centre(TouchButton::Jump.cell());
         let grab = l.cell_centre(TouchButton::Grab.cell());
-        let o = touch_form(&[pt(7, jump.x, jump.y)], &l, &mut s);
+        let o = touch_form(&[at(7, jump)], &l, &mut s);
         assert!(o.held[1] && o.held.iter().filter(|h| **h).count() == 1);
         // The same finger slides onto Grab.
-        let o = touch_form(&[pt(7, grab.x, grab.y)], &l, &mut s);
+        let o = touch_form(&[at(7, grab)], &l, &mut s);
         assert!(o.held[2] && !o.held[1]);
-        // Up into the corner: Floater and Grab together.
-        let corner = l.cell_centre((2, 0));
-        let o = touch_form(&[pt(7, corner.x, corner.y)], &l, &mut s);
+        // Up onto the chord: Floater and Grab together.
+        let o = touch_form(&[at(7, l.cell_centre((2, 0)))], &l, &mut s);
         assert!(o.held[0] && o.held[2]);
         // A finger that lands on a button is never the stick, even if it
         // slides into the stick zone.
@@ -958,33 +1283,83 @@ mod tests {
         let mut s = TouchState::default();
         let jump = l.cell_centre(TouchButton::Jump.cell());
         touch_form(&[pt(1, 200.0, 250.0)], &l, &mut s);
-        let o = touch_form(&[pt(1, 260.0, 250.0), pt(2, jump.x, jump.y)], &l, &mut s);
+        let o = touch_form(&[pt(1, 260.0, 250.0), at(2, jump)], &l, &mut s);
         assert_eq!(o.stick, Vec2::new(1.0, 0.0));
         assert!(o.held[1]);
         // A second finger in the stick zone, while the stick is held, is a
         // button finger (on no button).
-        let o = touch_form(&[pt(1, 260.0, 250.0), pt(2, jump.x, jump.y), pt(3, 150.0, 300.0)], &l, &mut s);
+        let o = touch_form(&[pt(1, 260.0, 250.0), at(2, jump), pt(3, 150.0, 300.0)], &l, &mut s);
         assert_eq!(o.stick, Vec2::new(1.0, 0.0));
         assert_eq!(o.held.iter().filter(|h| **h).count(), 1);
+        // The first lifts: the second takes the stick over where it is.
+        let o = touch_form(&[at(2, jump), pt(3, 150.0, 300.0)], &l, &mut s);
+        assert_eq!(o.stick, Vec2::ZERO);
+        assert_eq!(s.base, Some(Vec2::new(150.0, 300.0)));
+        let o = touch_form(&[at(2, jump), pt(3, 150.0, 260.0)], &l, &mut s);
+        assert_eq!(o.stick, Vec2::new(0.0, 1.0));
+        assert!(o.held[1]);
     }
 
     #[test]
     fn the_corner_button_is_clear_of_the_cluster() {
-        let mut l = layout();
-        l.corner = true;
-        let o = l.corner_origin();
-        let corners = [o, o + Vec2::new(PAUSE, 0.0), o + Vec2::new(0.0, PAUSE), o + Vec2::splat(PAUSE)];
-        for b in TouchButton::ALL {
-            let c = l.cell_centre(b.cell());
-            for p in corners {
-                let d = (p - c).abs();
-                assert!(d.x > CELL / 2.0 + 20.0 || d.y > CELL / 2.0 + 20.0, "{b:?} near the corner button");
+        for size in [Vec2::new(844.0, 390.0), Vec2::new(568.0, 320.0), Vec2::new(1180.0, 820.0)] {
+            let mut l = TouchLayout::new(size, Insets::default());
+            l.corner = Some(l.corner_rect());
+            let o = l.corner_origin();
+            let corners = [o, o + Vec2::new(PAUSE, 0.0), o + Vec2::new(0.0, PAUSE), o + Vec2::splat(PAUSE)];
+            for b in TouchButton::ALL {
+                let c = l.cell_centre(b.cell());
+                for p in corners {
+                    let d = (p - c).abs();
+                    assert!(d.x > l.cell() / 2.0 + 4.0 || d.y > l.cell() / 2.0 + 4.0, "{b:?} near the corner at {size:?}");
+                }
+                assert!(l.button_at(p_mid(&l)).is_none());
             }
         }
-        // A finger on it presses nothing (picking's click takes it).
+        // A finger on it presses nothing (the page takes its release).
+        let mut l = layout();
+        l.corner = Some(l.corner_rect());
         let mut s = TouchState::default();
-        let p = o + Vec2::splat(PAUSE / 2.0);
-        assert_eq!(touch_form(&[pt(9, p.x, p.y)], &l, &mut s), TouchOut::default());
+        let p = p_mid(&l);
+        assert_eq!(touch_form(&[at(9, p)], &l, &mut s), TouchOut::default());
+        // A little wobble on it: still nothing.
+        assert_eq!(touch_form(&[at(9, p + Vec2::new(-6.0, 0.0))], &l, &mut s), TouchOut::default());
+        // Slid off onto Jump: Jump.
+        let jump = l.cell_centre(TouchButton::Jump.cell());
+        assert!(touch_form(&[at(9, jump)], &l, &mut s).held[1]);
+    }
+
+    fn p_mid(l: &TouchLayout) -> Vec2 {
+        l.corner_origin() + Vec2::splat(PAUSE / 2.0)
+    }
+
+    #[test]
+    fn the_corner_is_the_real_rect_not_a_guess() {
+        // A desktop pill (112x32) on a touchscreen laptop: its left third
+        // is the corner, not Jump.
+        let mut l = TouchLayout::new(Vec2::new(1280.0, 720.0), Insets::default());
+        let pill = Rect::new(1280.0 - 12.0 - 112.0, 720.0 - 12.0 - 32.0, 1280.0 - 12.0, 720.0 - 12.0);
+        l.corner = Some(pill);
+        let mut s = TouchState::default();
+        let left = Vec2::new(pill.min.x + 8.0, pill.min.y + 4.0);
+        assert_eq!(touch_form(&[at(1, left)], &l, &mut s), TouchOut::default());
+        // The pill then shrinks to the touch size (touch mode came on): the
+        // finger that did not move stays the corner's.
+        l.corner = Some(l.corner_rect());
+        assert_eq!(touch_form(&[at(1, left)], &l, &mut s), TouchOut::default());
+    }
+
+    #[test]
+    fn the_corner_shows_only_with_the_api_and_windowed() {
+        let mut env = TouchEnv::default();
+        assert!(!corner_shows(&env), "no Fullscreen API (iPhone Safari, native)");
+        env.fullscreen = Some(false);
+        assert!(corner_shows(&env));
+        env.fullscreen = Some(true);
+        assert!(!corner_shows(&env), "fullscreen: hidden");
+        env.fullscreen = Some(false);
+        env.phone_portrait = true;
+        assert!(!corner_shows(&env));
     }
 
     #[test]
@@ -992,9 +1367,38 @@ mod tests {
         let l = layout();
         let mut s = TouchState::default();
         let p = l.pause_origin() + Vec2::splat(20.0);
-        assert!(touch_form(&[pt(4, p.x, p.y)], &l, &mut s).pause);
-        assert!(!touch_form(&[pt(4, p.x, p.y)], &l, &mut s).pause);
-        assert!(touch_form(&[pt(5, p.x, p.y)], &l, &mut s).pause);
+        assert!(touch_form(&[at(4, p)], &l, &mut s).pause);
+        assert!(!touch_form(&[at(4, p)], &l, &mut s).pause);
+        assert!(touch_form(&[at(5, p)], &l, &mut s).pause);
+    }
+
+    #[test]
+    fn released_fingers_are_ignored_until_they_lift() {
+        let l = layout();
+        let mut s = TouchState::default();
+        let jump = l.cell_centre(TouchButton::Jump.cell());
+        touch_form(&[pt(1, 200.0, 250.0)], &l, &mut s);
+        assert!(touch_form(&[pt(1, 260.0, 250.0), at(2, jump)], &l, &mut s).held[1]);
+        s.release_all(&[pt(1, 260.0, 250.0), at(2, jump)]);
+        // Still down: they press nothing and the stick is free.
+        let o = touch_form(&[pt(1, 260.0, 250.0), at(2, jump)], &l, &mut s);
+        assert_eq!(o, TouchOut::default());
+        assert!(s.base.is_none());
+        // Lifted and down again: they count.
+        touch_form(&[], &l, &mut s);
+        assert!(touch_form(&[at(2, jump)], &l, &mut s).held[1]);
+    }
+
+    #[test]
+    fn a_cancelled_finger_lets_go() {
+        // A cancelled touch leaves Touches (and is not among the released):
+        // the next frame's points lack it.
+        let l = layout();
+        let mut s = TouchState::default();
+        let jump = l.cell_centre(TouchButton::Jump.cell());
+        assert!(touch_form(&[at(3, jump)], &l, &mut s).held[1]);
+        assert_eq!(touch_form(&[], &l, &mut s), TouchOut::default());
+        assert_eq!(s.fingers(), 0);
     }
 
     #[test]
@@ -1013,15 +1417,21 @@ mod tests {
     }
 
     #[test]
-    fn hint_and_panel_text_is_ascii() {
-        for s in [HINT_STEER, HINT_PAUSE, TURN, TURN_SUB] {
+    fn hint_controls_and_panel_text_is_ascii() {
+        for s in [HINT_PADDLE, HINT_STAND, TURN, TURN_SUB].into_iter().chain(CONTROLS) {
             assert!(s.is_ascii(), "{s}");
+        }
+        // Every button is explained.
+        let all = CONTROLS.join(" ");
+        for b in TouchButton::ALL {
+            assert!(all.contains(b.label()), "{b:?}");
         }
     }
 
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
+            .add_message::<TouchInput>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Touches>()
             .init_resource::<PlayerInput>()
@@ -1029,8 +1439,22 @@ mod tests {
             .init_resource::<TouchMode>()
             .init_resource::<TouchState>()
             .init_resource::<TouchTaps>()
-            .add_systems(PreUpdate, (crate::input::keyboard_input, touch_input).chain());
+            .add_systems(
+                PreUpdate,
+                (bevy::input::touch::touch_screen_input_system, crate::input::keyboard_input, touch_input).chain(),
+            );
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
         app
+    }
+
+    fn finger(app: &mut App, id: u64, phase: TouchPhase, p: Vec2) {
+        let window = app.world_mut().query_filtered::<Entity, With<PrimaryWindow>>().single(app.world()).unwrap();
+        app.world_mut().write_message(TouchInput { phase, position: p, window, force: None, id });
+    }
+
+    fn jump_at(app: &mut App) -> Vec2 {
+        let w = app.world_mut().query::<&Window>().single(app.world()).unwrap().clone();
+        TouchLayout::new(Vec2::new(w.width(), w.height()), Insets::default()).cell_centre(TouchButton::Jump.cell())
     }
 
     /// With no finger down, the chain's output is the keyboard's alone.
@@ -1063,5 +1487,40 @@ mod tests {
         assert!(app.world().resource::<PlayerInput>().pause);
         app.update();
         assert!(!app.world().resource::<PlayerInput>().pause);
+    }
+
+    #[test]
+    fn a_tap_within_one_frame_is_seen() {
+        let mut app = app();
+        let jump = jump_at(&mut app);
+        finger(&mut app, 1, TouchPhase::Started, jump);
+        finger(&mut app, 1, TouchPhase::Ended, jump);
+        app.update();
+        assert!(app.world().resource::<PlayerInput>().held[1], "the tap pressed Jump for its frame");
+        assert!(app.world().resource::<TouchMode>().on);
+        app.update();
+        assert!(!app.world().resource::<PlayerInput>().held[1]);
+    }
+
+    #[test]
+    fn the_page_losing_focus_lets_go() {
+        let mut app = app();
+        let jump = jump_at(&mut app);
+        finger(&mut app, 1, TouchPhase::Started, jump);
+        app.update();
+        assert!(app.world().resource::<PlayerInput>().held[1]);
+        // No end ever comes; the page says it lost the fingers.
+        app.world_mut().resource_mut::<TouchEnv>().release += 1;
+        app.update();
+        assert!(!app.world().resource::<PlayerInput>().held[1]);
+        app.update();
+        assert!(!app.world().resource::<PlayerInput>().held[1]);
+        // A cancel (CDP touchCancel) lets go the same way.
+        finger(&mut app, 2, TouchPhase::Started, jump);
+        app.update();
+        assert!(app.world().resource::<PlayerInput>().held[1]);
+        finger(&mut app, 2, TouchPhase::Canceled, jump);
+        app.update();
+        assert!(!app.world().resource::<PlayerInput>().held[1]);
     }
 }

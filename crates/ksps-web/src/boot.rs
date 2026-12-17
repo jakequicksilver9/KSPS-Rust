@@ -17,11 +17,11 @@ use bevy::asset::AssetMetaCheck;
 use bevy::prelude::*;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use js_sys::{Array, Function, Object, Promise, Reflect};
-use ksps_game::beach_switch::{BeachSwitch, ExtraRow, MenuRow, Preparation};
+use ksps_game::beach_switch::{BeachSwitch, ControlsCard, ExtraRow, MenuList, MenuRow, Preparation};
 use ksps_game::data::GameData;
 use ksps_game::engine_res::Engine;
 use ksps_game::ride::{self, TickRecord};
-use ksps_game::touch::{FullscreenRequest, Insets, TouchEnv, TouchMode};
+use ksps_game::touch::{FullscreenRequest, Insets, TouchEnv, TouchMode, TouchShown};
 use ksps_game::warm_up::WarmUp;
 use ksps_game::{DeferredStart, GamePlugin, beach_stash};
 use wasm_bindgen::prelude::*;
@@ -178,11 +178,13 @@ fn read_env(seen: &mut f64) -> Option<TouchEnv> {
         safe: Insets { top: at(0), right: at(1), bottom: at(2), left: at(3) },
         fullscreen: if fs.is_null() || fs.is_undefined() { None } else { Some(fs.is_truthy()) },
         phone_portrait: get("portrait").is_truthy(),
+        release: get("release").as_f64().unwrap_or(0.0) as u32,
     })
 }
 
-/// Each frame: the page's screen into [`TouchEnv`], and a fullscreen ask
-/// to the page.
+/// Each frame: the page's screen into [`TouchEnv`], and the menu's "Exit
+/// fullscreen" to the page (which enters fullscreen itself, on the corner
+/// button's release: `cornerRect`, [`publish`]).
 fn sync_env(mut seen: ResMut<EnvVersion>, mut env: ResMut<TouchEnv>, mut req: ResMut<FullscreenRequest>) {
     if let Some(e) = read_env(&mut seen.0) {
         env.set_if_neq(e);
@@ -228,7 +230,10 @@ fn publish(
     time: Res<Time<Virtual>>,
     touch: Option<Res<TouchMode>>,
     env: Option<Res<TouchEnv>>,
+    shown: Option<Res<TouchShown>>,
     rows: Query<(Option<&MenuRow>, Option<&ExtraRow>, &ComputedNode, &UiGlobalTransform, &InheritedVisibility)>,
+    card: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<ControlsCard>>,
+    list: Query<(&ComputedNode, &UiGlobalTransform), With<MenuList>>,
     mut exits: MessageReader<AppExit>,
 ) {
     if let Some(e) = exits.read().next() {
@@ -266,6 +271,14 @@ fn publish(
         set("fullscreen", env.fullscreen.map_or(JsValue::NULL, JsValue::from));
         set("portrait", env.phone_portrait.into());
     }
+    // The Fullscreen corner button's rect while it shows (the page enters
+    // fullscreen on a release there), and whether the portrait panel shows.
+    if let Some(s) = shown {
+        let rect = s.corner.map_or(JsValue::NULL, |r| css_rect(r.min, r.size()).into());
+        set("cornerRect", rect);
+        set("cornerShown", s.corner.is_some().into());
+        set("portraitPanel", s.panel.into());
+    }
     // Where each shown menu row is (CSS px: x, y, width, height), for the
     // browser checks' taps: beach rows by index, then the extra rows by name.
     if sw.as_ref().is_some_and(|s| s.open) {
@@ -285,10 +298,21 @@ fn publish(
             let _ = Reflect::set(&rects, &key.into(), &r);
         }
         set("menuRects", rects.into());
+        let controls = card.iter().find(|(n, _, v)| v.get() && n.size.x > 0.0).map(|(n, at, _)| {
+            let k = n.inverse_scale_factor;
+            css_rect(at.translation * k - n.size * k / 2.0, n.size * k)
+        });
+        set("controlsRect", controls.map_or(JsValue::NULL, JsValue::from));
+        // The rows' scrolling view: a row outside it is clipped.
+        if let Ok((n, at)) = list.single() {
+            let k = n.inverse_scale_factor;
+            set("listRect", css_rect(at.translation * k - n.size * k / 2.0, n.size * k).into());
+        }
     }
     if let Some(sw) = sw {
         set("menuFocus", sw.menu.focus.map_or(JsValue::NULL, |f| f.label().into()));
         set("menuOpen", sw.open.into());
+        set("menuControls", sw.controls.into());
         set("menuCursor", (sw.menu.cursor as u32).into());
         set("menuCurrent", sw.menu.current.map_or(JsValue::NULL, |c| (c as u32).into()));
         set(
@@ -297,6 +321,11 @@ fn publish(
         );
     }
     page("kspsFrame", &[o.into()]);
+}
+
+/// A rect as the page reads one: `[x, y, width, height]`, CSS px.
+fn css_rect(min: Vec2, size: Vec2) -> Array {
+    [min.x, min.y, size.x, size.y].iter().map(|&v| JsValue::from(v)).collect()
 }
 
 /// `?measure=JAWS,INDOOR`: prepare each beach one item a step and log the

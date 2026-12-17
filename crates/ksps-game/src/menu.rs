@@ -59,11 +59,13 @@ pub fn entries(rows: &[(String, String, String)], stashes: &[PathBuf]) -> Vec<Be
     out
 }
 
-/// A row above the beaches: Resume (touch mode) and Exit fullscreen (while
-/// fullscreen), in that order.
+/// A row above the beaches: Resume and Controls (touch mode) and Exit
+/// fullscreen (while fullscreen), in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extra {
     Resume,
+    /// What the touch controls do ([`crate::touch::CONTROLS`]).
+    Controls,
     ExitFullscreen,
 }
 
@@ -71,6 +73,7 @@ impl Extra {
     pub fn label(self) -> &'static str {
         match self {
             Extra::Resume => "Resume",
+            Extra::Controls => "Controls",
             Extra::ExitFullscreen => "Exit fullscreen",
         }
     }

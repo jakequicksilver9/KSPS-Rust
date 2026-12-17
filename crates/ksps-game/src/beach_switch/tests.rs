@@ -660,3 +660,78 @@ fn the_cleanup_forgets_the_row_and_the_flare() {
     assert!(!world.contains_resource::<crate::viewer_types::BeachRow>());
     assert!(!world.contains_resource::<crate::look::flare::FlareSource>());
 }
+
+#[test]
+fn extras_follow_touch_mode_and_fullscreen() {
+    use crate::menu::Extra;
+    // No Fullscreen API (iPhone Safari, native): never Exit fullscreen.
+    assert_eq!(extras(false, None), Vec::<Extra>::new());
+    assert_eq!(extras(true, None), vec![Extra::Resume, Extra::Controls]);
+    // Windowed: no Exit either.
+    assert_eq!(extras(true, Some(false)), vec![Extra::Resume, Extra::Controls]);
+    assert_eq!(extras(false, Some(false)), Vec::<Extra>::new());
+    assert_eq!(extras(false, Some(true)), vec![Extra::ExitFullscreen]);
+    assert_eq!(extras(true, Some(true)), vec![Extra::Resume, Extra::Controls, Extra::ExitFullscreen]);
+}
+
+#[test]
+fn the_touch_list_scrolls_inside_its_content() {
+    // 30 rows of 46 px in a 200 px view: 0 to 1180.
+    let content = 30.0 * ui::ROW_STEP - 2.0;
+    assert_eq!(ui::clamp_scroll(-40.0, content, 200.0), 0.0);
+    assert_eq!(ui::clamp_scroll(5000.0, content, 200.0), content - 200.0);
+    assert_eq!(ui::clamp_scroll(300.0, content, 200.0), 300.0);
+    // Content shorter than the view: no scroll at all.
+    assert_eq!(ui::clamp_scroll(50.0, 150.0, 200.0), 0.0);
+    // The current beach mid-view, or as near as the ends allow.
+    assert_eq!(ui::scroll_to(0, content, 200.0), 0.0);
+    assert_eq!(ui::scroll_to(10, content, 200.0), 10.0 * ui::ROW_STEP - (200.0 - ui::TOUCH_ROW) / 2.0);
+    assert_eq!(ui::scroll_to(29, content, 200.0), content - 200.0);
+}
+
+#[test]
+fn a_portrait_pause_opens_no_menu() {
+    let Some(root) = data_root() else { return };
+    let gate = Gate::new(&root);
+    let mut app = app(&gate, web());
+    // The panel's pause: the clock stops, the menu stays shut.
+    app.world_mut().insert_resource(crate::touch::PortraitHold(true));
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    for _ in 0..3 {
+        app.update();
+    }
+    let sw = app.world().get_non_send::<BeachSwitch>().unwrap();
+    assert!(!sw.open, "the portrait pause opened the menu");
+    assert!(sw.held_rows().is_empty(), "the portrait pause fetched beaches");
+    // Turned back, the player pauses: the menu opens.
+    app.world_mut().insert_resource(crate::touch::PortraitHold(false));
+    app.update();
+    assert!(app.world().get_non_send::<BeachSwitch>().unwrap().open);
+}
+
+#[test]
+fn the_controls_row_shows_the_controls_and_a_tap_goes_back() {
+    use crate::menu::Extra;
+    let Some(root) = data_root() else { return };
+    let gate = Gate::new(&root);
+    let mut app = app(&gate, web());
+    app.world_mut().resource_mut::<crate::touch::TouchMode>().on = true;
+    open_menu(&mut app);
+    *app.world_mut().resource_mut::<MenuTap>() = MenuTap::Extra(Extra::Controls);
+    app.update();
+    assert!(app.world().get_non_send::<BeachSwitch>().unwrap().controls);
+    // A beach tap behind the view does nothing while it shows.
+    *app.world_mut().resource_mut::<MenuTap>() = MenuTap::Beach(row(&app, B));
+    app.update();
+    let sw = app.world().get_non_send::<BeachSwitch>().unwrap();
+    assert!(sw.controls && sw.chosen.is_none());
+    *app.world_mut().resource_mut::<MenuTap>() = MenuTap::CloseControls;
+    app.update();
+    assert!(!app.world().get_non_send::<BeachSwitch>().unwrap().controls);
+    // Closing the menu closes the view too.
+    *app.world_mut().resource_mut::<MenuTap>() = MenuTap::Extra(Extra::Controls);
+    app.update();
+    app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+    app.update();
+    assert!(!app.world().get_non_send::<BeachSwitch>().unwrap().controls);
+}

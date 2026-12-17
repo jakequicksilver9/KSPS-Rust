@@ -44,7 +44,7 @@ function deviceLine(ua, touchPoints) {
     if (/Firefox/.test(ua)) return "Firefox for Android has no WebGPU yet: open this page in Chrome.";
     return "On Android: use current Chrome, on Android 12 or later.";
   }
-  if (/Firefox/.test(ua)) return "Update Firefox to its latest version, or use Chrome or Edge.";
+  if (/Firefox/.test(ua)) return "Firefox has no WebGPU on some systems yet: update it, or use Chrome or Edge.";
   if (/Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Edg/.test(ua)) return "On a Mac: update to macOS 26 or later, or use Chrome.";
   return "Update your browser, or use current Chrome or Edge.";
 }
@@ -52,11 +52,15 @@ window.kspsDeviceLine = deviceLine;
 // What the game asks of the page about the screen (read by the wasm when
 // `v` changes): a coarse pointer (phones, tablets), the safe-area insets,
 // fullscreen (null where the Fullscreen API is not offered, as on iPhone),
-// and a phone held upright (coarse, portrait, under 600 CSS px wide).
+// a phone held upright (coarse, portrait, a screen under 600 CSS px on its
+// short side: an iPad in Split View is narrow but not a phone), and
+// `release`, counting the times the page lost its fingers (hidden or
+// blurred, where the browser may send no pointercancel).
 const coarse = matchMedia("(pointer: coarse)");
 const fsEnabled = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
-window.kspsEnv = { v: 0 };
+function canvas_el() { return document.getElementById("bevy"); }
+window.kspsEnv = { v: 0, release: 0 };
 function envUpdate() {
   const cs = getComputedStyle(document.getElementById("safe"));
   const px = (k) => parseFloat(cs[k]) || 0;
@@ -64,20 +68,44 @@ function envUpdate() {
   e.coarse = coarse.matches;
   e.safe = [px("paddingTop"), px("paddingRight"), px("paddingBottom"), px("paddingLeft")];
   e.fullscreen = fsEnabled ? !!fsElement() : null;
-  e.portrait = coarse.matches && innerHeight > innerWidth && innerWidth < 600;
+  e.portrait = coarse.matches && innerHeight > innerWidth && Math.min(screen.width, screen.height) < 600;
   e.v++;
 }
 envUpdate();
 for (const ev of ["resize", "orientationchange", "fullscreenchange", "webkitfullscreenchange"])
   (ev.endsWith("fullscreenchange") ? document : window).addEventListener(ev, envUpdate);
 coarse.addEventListener("change", envUpdate);
-// The game's corner button and its menu's "Exit fullscreen" (in the frame
-// after the click, inside the click's user activation). A phone going
-// fullscreen also locks landscape where the browser allows it (Android).
+const lostFingers = () => { window.kspsEnv.release++; envUpdate(); };
+window.addEventListener("blur", lostFingers);
+window.addEventListener("pagehide", lostFingers);
+document.addEventListener("visibilitychange", () => { if (document.hidden) lostFingers(); });
+// Enter fullscreen from the game's corner button (its rect, CSS px, is in
+// window.__ksps.cornerRect while it shows), inside this page's own
+// pointerup handler, where every browser grants the Fullscreen API. A press
+// that lands on the button and lifts on it (or within a few px of where it
+// was then: the button can change size as touch mode comes on) is a click.
+const onRect = (e, r, slop) => r && e.clientX >= r[0] - slop && e.clientX <= r[0] + r[2] + slop &&
+  e.clientY >= r[1] - slop && e.clientY <= r[1] + r[3] + slop;
+const cornerDown = new Map();
+canvas_el().addEventListener("pointerdown", (e) => {
+  const r = window.__ksps && window.__ksps.cornerRect;
+  if (e.button === 0 && onRect(e, r, 0)) cornerDown.set(e.pointerId, r);
+});
+canvas_el().addEventListener("pointerup", (e) => {
+  const r = cornerDown.get(e.pointerId);
+  cornerDown.delete(e.pointerId);
+  if (r && onRect(e, r, 8) && !fsElement()) window.kspsToggleFullscreen();
+});
+canvas_el().addEventListener("pointercancel", (e) => cornerDown.delete(e.pointerId));
+// The corner button (above) and the pause menu's "Exit fullscreen" (the
+// game asks in the frame after the tap; leaving needs no user activation).
+// A phone going fullscreen also locks landscape where the browser allows
+// it (Android).
 window.kspsToggleFullscreen = () => {
   if (!fsEnabled) return;
   if (fsElement()) {
-    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    Promise.resolve((document.exitFullscreen || document.webkitExitFullscreen).call(document))
+      .catch((e) => console.warn("exit fullscreen:", e));
     return;
   }
   const el = document.documentElement;

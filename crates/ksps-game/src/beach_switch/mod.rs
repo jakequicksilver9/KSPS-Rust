@@ -58,7 +58,7 @@ use crate::data::{Data, GameData};
 use crate::engine_res::{Engine, engine_model};
 use crate::ride::{GameSeed, MakeSession};
 pub use preparation::{Preparation, Prepared, Step, Timings};
-pub use ui::{ExtraRow, MenuRow};
+pub use ui::{ControlsCard, ExtraRow, MenuList, MenuRow};
 
 /// How the host starts a session and runs preparations.
 #[derive(Resource, Clone)]
@@ -130,8 +130,10 @@ impl Slot {
 pub struct BeachSwitch {
     pub menu: Menu,
     slots: Vec<Slot>,
-    /// Whether the menu is showing (the clock is paused).
+    /// Whether the menu is showing (the clock is paused by the player).
     pub open: bool,
+    /// The menu shows what the touch controls do, in place of its rows.
+    pub controls: bool,
     /// The row chosen, waiting for its preparation.
     pub chosen: Option<usize>,
     /// Rows whose last preparation or session start failed.
@@ -150,6 +152,7 @@ impl BeachSwitch {
             menu,
             slots: Vec::new(),
             open: false,
+            controls: false,
             chosen: None,
             failed: HashSet::new(),
             watch: None,
@@ -265,12 +268,13 @@ impl Plugin for BeachSwitchPlugin {
             .init_resource::<crate::touch::TouchEnv>()
             .init_resource::<crate::touch::TouchTaps>()
             .init_resource::<crate::touch::FullscreenRequest>()
+            .init_resource::<crate::touch::PortraitHold>()
             .init_resource::<BeachGen>()
             .init_resource::<ForgetHooks>()
             .add_systems(Startup, ui::spawn_menu)
             .add_systems(
                 Update,
-                (menu_input, run_prefetch, drive, ui::style_menu, ui::draw_menu, watch_frames)
+                (menu_input, run_prefetch, drive, ui::style_menu, ui::draw_menu, ui::scroll_menu, watch_frames)
                     .chain()
                     .run_if(engine_model),
             )
@@ -321,14 +325,17 @@ pub enum MenuTap {
     None,
     Beach(usize),
     Extra(Extra),
+    /// The controls view was tapped: back to the rows.
+    CloseControls,
 }
 
-/// The rows above the beaches now: Resume in touch mode, Exit fullscreen
-/// while fullscreen.
+/// The rows above the beaches now: Resume and Controls in touch mode, Exit
+/// fullscreen while fullscreen.
 pub fn extras(touch: bool, fullscreen: Option<bool>) -> Vec<Extra> {
     let mut v = Vec::new();
     if touch {
         v.push(Extra::Resume);
+        v.push(Extra::Controls);
     }
     if fullscreen == Some(true) {
         v.push(Extra::ExitFullscreen);
@@ -347,11 +354,14 @@ fn menu_input(
     mut tap: ResMut<MenuTap>,
     mut taps: ResMut<crate::touch::TouchTaps>,
     mut fullscreen: ResMut<crate::touch::FullscreenRequest>,
+    hold: Option<Res<crate::touch::PortraitHold>>,
 ) {
     let tapped = std::mem::take(&mut *tap);
-    let paused = time.is_paused();
+    // The portrait panel's pause is not the player's: no menu, no fetching.
+    let paused = time.is_paused() && !hold.is_some_and(|h| h.0);
     if paused != sw.open {
         sw.open = paused;
+        sw.controls = false;
         if paused {
             sw.menu.reset_cursor();
         } else {
@@ -368,6 +378,13 @@ fn menu_input(
     }
     let extras = extras(mode.on, env.fullscreen);
     sw.menu.drop_hidden_focus(&extras);
+    // The controls view: a tap, or a menu key, goes back to the rows.
+    if sw.controls {
+        if !mode.on || tapped == MenuTap::CloseControls || input.select || input.menu_up || input.menu_down {
+            sw.controls = false;
+        }
+        return;
+    }
     if input.menu_up {
         sw.menu.up_with(&extras);
     }
@@ -390,6 +407,7 @@ fn menu_input(
     match chosen {
         Some(MenuTap::Beach(row)) => sw.choose(row),
         Some(MenuTap::Extra(Extra::Resume)) => taps.pause = true,
+        Some(MenuTap::Extra(Extra::Controls)) => sw.controls = true,
         Some(MenuTap::Extra(Extra::ExitFullscreen)) => fullscreen.0 = true,
         _ => {}
     }

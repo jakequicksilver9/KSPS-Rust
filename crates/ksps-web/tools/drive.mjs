@@ -27,8 +27,9 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 //   --mode=nowebgpu --url=<page>  WebGPU off: the page's message, and no wasm fetched
 //   --mode=message  --url=<page>  a start that cannot be had: the page's message
 //   --mode=touch    --url=<page>  touch controls (Playwright touch emulation, CDP multi-touch):
-//                   landscape 844x390 ride, pause, beach tap, fullscreen; portrait 390x844 panel;
-//                   desktop 1280x720 corner button and pause menu. Screenshots into <outdir>.
+//                   landscape 844x390 ride, cancel, pause, Controls, beach tap, fullscreen; 667x375 ride;
+//                   portrait 390x844 panel; tablet 1180x820 and upright; no Fullscreen API;
+//                   desktop 1280x720 corner pill and pause menu. Screenshots into <outdir>.
 //   --mode=prime    --url=<page> --profile=<dir>  load the page to the first tick, unthrottled,
 //                   unmeasured (fills a kept profile's HTTP cache for a returning visit)
 // Few categories: a long trace fills Chrome's buffer and stops early.
@@ -351,6 +352,15 @@ if (mode) {
       res.navigatorGpu = await pg.evaluate(() => !!navigator.gpu);
       res.message = await bootText();
       res.deviceLine = await pg.evaluate(() => document.getElementById('boot-sub').textContent);
+      // The page's device lines for other devices' user agents.
+      res.deviceLines = await pg.evaluate(() => Object.fromEntries([
+        ['iphone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1', 5],
+        ['ipad', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15', 5],
+        ['androidChrome', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36', 5],
+        ['androidFirefox', 'Mozilla/5.0 (Android 14; Mobile; rv:120.0) Gecko/120.0 Firefox/120.0', 5],
+        ['firefox', 'Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0', 0],
+        ['macSafari', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15', 0],
+      ].map(([k, ua, tp]) => [k, window.kspsDeviceLine(ua, tp)])));
       res.wasmFetched = await pg.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.endsWith('.wasm')));
       await pg.screenshot({ path: out + '/nowebgpu.png' });
     }
@@ -367,20 +377,21 @@ if (mode) {
   process.exit(0);
 }
 
-// --mode=touch: three contexts on the one browser. Each phase's facts go in
-// the result; web_check.py judges them.
+// --mode=touch: a context per phase on the one browser. Each phase's facts
+// go in the result; web_check.py judges them.
 async function touchRun(br, url, fs) {
   const r = {};
-  const W = 844, H = 390;
-  // The layout's numbers (ksps_game::touch), with no safe-area insets.
-  const grid = { x: W - 16 - 208, y: H - 16 - 208 };
-  const cell = (c, row) => ({ x: grid.x + c * 72 + 32, y: grid.y + row * 72 + 32 });
-  const jump = cell(1, 2);
-  const pauseAt = { x: W - 12 - 22, y: 12 + 22 };
-  const cornerAt = { x: W - 12 - 22, y: H - 12 - 22 };
-  async function open(opts) {
+  // The layout's numbers (ksps_game::touch, a phone, no safe-area insets):
+  // the grid 16 px in from the right and 40 up from the bottom.
+  const phone = (W, H) => {
+    const grid = { x: W - 16 - 208, y: H - 40 - 208 };
+    const cell = (c, row) => ({ x: grid.x + c * 72 + 32, y: grid.y + row * 72 + 32 });
+    return { jump: cell(1, 2), pauseAt: { x: W - 12 - 22, y: 12 + 22 }, cornerAt: { x: W - 12 - 22, y: H - 12 - 22 } };
+  };
+  async function open(opts, init) {
     const ctx = await br.newContext(opts);
     const pg = await ctx.newPage();
+    if (init) await pg.addInitScript(init);
     const logs = [];
     pg.on('console', m => logs.push(m.type() + ': ' + m.text()));
     pg.on('pageerror', e => logs.push('PAGEERROR ' + e));
@@ -390,21 +401,75 @@ async function touchRun(br, url, fs) {
       while (Date.now() < end) { const s = await st(); if (s && pred(s)) return s; await pg.waitForTimeout(100); }
       return null;
     };
-    return { ctx, pg, logs, st, until };
+    const bootGone = async (ms) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) { if (await pg.evaluate(() => document.getElementById('boot').hidden)) return true; await pg.waitForTimeout(200); }
+      return false;
+    };
+    return { ctx, pg, logs, st, until, bootGone };
   }
   // The page has no favicon: its 404 is not a failure (as elsewhere here).
   const errs = (logs) => logs.filter(l => /^error|PAGEERROR|ERROR/.test(l) && !/Failed to load resource/.test(l)).slice(0, 10);
   const dump = (name, logs) => fs.writeFileSync(out + '/console-touch-' + name + '.txt', logs.join('\n') + '\n');
-  // --phases=landscape,portrait,desktop (all by default).
-  const phases = arg('phases', 'landscape,portrait,desktop').split(',');
+  const shot = (name) => out + '/touch-' + name + '.png';
+  // --phases=... (all by default).
+  const phases = arg('phases', 'landscape,small,portrait,tablet,nofs,desktop').split(',');
   // Multi-touch over CDP: each event lists every finger down.
   const touch = async (cdp, type, pts) => cdp.send('Input.dispatchTouchEvent', { type,
     touchPoints: pts.map(p => ({ x: p.x, y: p.y, id: p.id, radiusX: 8, radiusY: 8, force: 1 })) });
   const tap = async (cdp, pg, p) => { await touch(cdp, 'touchStart', [{ ...p, id: 9 }]); await pg.waitForTimeout(80); await touch(cdp, 'touchEnd', []); };
+  const mid = (rect) => ({ x: rect[0] + rect[2] / 2, y: rect[1] + rect[3] / 2 });
+  // A row wholly inside the menu's scrolling view (else it is clipped).
+  const inList = (m, rect) => !!rect && !!m.listRect && rect[1] >= m.listRect[1] - 0.5 &&
+    rect[1] + rect[3] <= m.listRect[1] + m.listRect[3] + 0.5;
+  // Drag the menu's list down (a finger's scroll) until its top rows show.
+  async function scrollTop(cdp, pg, st) {
+    for (let n = 0; n < 4; n++) {
+      const m = await st();
+      if (!m || !m.listRect || inList(m, (m.menuRects || {}).Resume)) return;
+      const x = m.listRect[0] + m.listRect[2] / 2, y0 = m.listRect[1] + 10;
+      await touch(cdp, 'touchStart', [{ x, y: y0, id: 7 }]);
+      for (let i = 1; i <= 10; i++) {
+        await pg.waitForTimeout(30);
+        await touch(cdp, 'touchMove', [{ x, y: y0 + i * (m.listRect[3] - 20) / 10, id: 7 }]);
+      }
+      await touch(cdp, 'touchEnd', []);
+      await pg.waitForTimeout(300);
+    }
+  }
   const mobile = { isMobile: true, hasTouch: true, deviceScaleFactor: 1 };
+  // Every menu row's height (touch rows are 44 px), and the rows' order.
+  const rowFacts = (m) => {
+    const rects = m.menuRects || {};
+    const keys = Object.keys(rects);
+    const byY = keys.slice().sort((a, b) => rects[a][1] - rects[b][1]);
+    return { rows: keys, heights: keys.map(k => rects[k][3]), order: byY.slice(0, 3) };
+  };
+  // Steer right with the left thumb while the right holds Jump: the tick
+  // records (stick x and the Jump bit together in one record).
+  async function steerAndJump(cdp, pg, st, jump) {
+    const stick = { x: 200, y: 250, id: 1 };
+    await touch(cdp, 'touchStart', [stick]);
+    await pg.waitForTimeout(60);
+    const right = { x: 270, y: 250, id: 1 };
+    await touch(cdp, 'touchMove', [right]);
+    await pg.waitForTimeout(60);
+    await touch(cdp, 'touchStart', [right, { ...jump, id: 2 }]);
+    let during = null, both = false;
+    for (let i = 0; i < 12; i++) {
+      await pg.waitForTimeout(100);
+      await touch(cdp, 'touchMove', [{ ...right, x: right.x + (i % 2) }, { ...jump, id: 2 }]);
+      during = await st();
+      both ||= during.stick[0] === 1 && (during.buttons & 2) !== 0;
+    }
+    return { during, both, end: async () => touch(cdp, 'touchEnd', []) };
+  }
 
-  // Landscape: ride, steer + jump together, pause, a beach row, fullscreen.
+  // Landscape 844x390: ride, steer + jump, a cancel, pause, the menu and its
+  // Controls view, a beach row, fullscreen and back.
   if (phases.includes('landscape')) {
+    const W = 844, H = 390;
+    const { jump, pauseAt, cornerAt } = phone(W, H);
     const { ctx, pg, logs, st, until } = await open({ ...mobile, viewport: { width: W, height: H } });
     const cdp = await ctx.newCDPSession(pg);
     await pg.goto(url);
@@ -412,71 +477,93 @@ async function touchRun(br, url, fs) {
     const L = r.landscape = { firstTick: !!ride };
     if (ride) {
       await pg.waitForTimeout(2500);
-      const s0 = await st();
+      // No touch for 1.2 s: how the rider moves on his own.
+      const i0 = await st();
+      await pg.waitForTimeout(1200);
+      const i1 = await st();
+      L.idle = { ticks: i1.tick - i0.tick, from: i0.pos, to: i1.pos };
+      const s0 = i1;
       L.touchModeAtStart = s0.touchMode;
       L.fullscreenAtStart = s0.fullscreen;
-      L.before = { tick: s0.tick, pos: s0.pos, stick: s0.stick, buttons: s0.buttons };
-      // Left thumb lands, drags right; right thumb holds Jump.
-      const stick = { x: 200, y: 250, id: 1 };
-      await touch(cdp, 'touchStart', [stick]);
-      await pg.waitForTimeout(60);
-      const right = { x: 270, y: 250, id: 1 };
-      await touch(cdp, 'touchMove', [right]);
-      await pg.waitForTimeout(60);
-      await touch(cdp, 'touchStart', [right, { ...jump, id: 2 }]);
-      let during = null, sawJump = false, sawRight = false;
-      for (let i = 0; i < 12; i++) {
-        await pg.waitForTimeout(100);
-        await touch(cdp, 'touchMove', [{ ...right, x: right.x + (i % 2) }, { ...jump, id: 2 }]);
-        during = await st();
-        sawJump ||= (during.buttons & 2) !== 0;
-        sawRight ||= during.stick[0] === 1;
-      }
-      await pg.screenshot({ path: out + '/t1-landscape-riding.png' });
-      await touch(cdp, 'touchEnd', []);
+      L.cornerShownAtStart = s0.cornerShown;
+      L.cornerRect = s0.cornerRect;
+      const sj = await steerAndJump(cdp, pg, st, jump);
+      await pg.screenshot({ path: shot('landscape-844x390') });
+      L.touched = { ticks: sj.during.tick - s0.tick, from: s0.pos, to: sj.during.pos };
+      L.stickAndJumpInOneRecord = sj.both;
+      await sj.end();
       await pg.waitForTimeout(300);
       const after = await st();
-      L.during = { tick: during.tick, pos: during.pos, stick: during.stick, buttons: during.buttons };
       L.after = { stick: after.stick, buttons: after.buttons };
-      L.sawJump = sawJump;
-      L.sawStickRight = sawRight;
+      // A finger on Jump, then cancelled: Jump lets go.
+      await touch(cdp, 'touchStart', [{ ...jump, id: 3 }]);
+      L.jumpHeld = !!(await until(s => (s.buttons & 2) !== 0, 2000));
+      await touch(cdp, 'touchCancel', []);
+      L.cancelLetsGo = !!(await until(s => (s.buttons & 2) === 0, 2000));
+      await pg.waitForTimeout(300);
       // The pause button.
       await tap(cdp, pg, pauseAt);
-      const menu = await until(s => s.menuOpen && s.paused, 5000);
+      const menu = await until(s => s.menuOpen && s.paused && s.menuRects, 5000);
       L.pauseOpensMenu = !!menu;
       if (menu) {
-        await pg.waitForTimeout(400);
+        await pg.waitForTimeout(600);
         const m = await st();
-        L.menuRows = Object.keys(m.menuRects || {});
-        L.resumeFirst = !!(m.menuRects && m.menuRects.Resume) &&
-          Object.entries(m.menuRects).every(([k, v]) => k === 'Resume' || v[1] > m.menuRects.Resume[1]);
-        L.resumeHeight = m.menuRects && m.menuRects.Resume && m.menuRects.Resume[3];
-        await pg.screenshot({ path: out + '/t1-pause-menu-touch.png' });
+        const f = rowFacts(m);
+        L.menuRows = f.rows;
+        L.rowHeights = f.heights;
+        L.firstRows = f.order;
+        L.noExitWhenWindowed = !m.menuRects['Exit fullscreen'];
+        // Opened scrolled to the beach being ridden: its row on screen.
+        L.currentRowOnScreen = inList(m, m.menuRects[String(m.menuCurrent)]);
+        await pg.screenshot({ path: shot('pause-menu') });
+        // Scrolled back to the top: Resume and Controls show.
+        await scrollTop(cdp, pg, st);
+        const mt = await st();
+        L.scrollsToTop = inList(mt, mt.menuRects.Resume) && inList(mt, mt.menuRects.Controls);
+        // Controls: the view, then a tap goes back.
+        if (L.scrollsToTop) {
+          await tap(cdp, pg, mid(mt.menuRects.Controls));
+          const c = await until(s => s.menuControls && s.controlsRect, 3000);
+          L.controlsShows = !!c;
+          await pg.waitForTimeout(300);
+          await pg.screenshot({ path: shot('controls') });
+          if (c) {
+            await tap(cdp, pg, mid(c.controlsRect));
+            L.controlsBack = !!(await until(s => s.menuOpen && !s.menuControls, 3000));
+          }
+        }
+        await pg.waitForTimeout(300);
+        const m2 = await st();
         // A beach row that is on screen and not the one ridden.
-        const rows = Object.entries(m.menuRects).filter(([k, v]) => /^\d+$/.test(k) && +k !== m.menuCurrent && v[1] > 0 && v[1] + v[3] < H - 60);
+        const rows = Object.entries(m2.menuRects).filter(([k, v]) => /^\d+$/.test(k) && +k !== m2.menuCurrent && inList(m2, v));
         const [k, rect] = rows[0] || [];
-        L.tapRow = k === undefined ? null : { row: +k, id: m.menu[+k], rect };
+        L.tapRow = k === undefined ? null : { row: +k, id: m2.menu[+k], rect };
         if (rect) {
-          await tap(cdp, pg, { x: rect[0] + rect[2] / 2, y: rect[1] + rect[3] / 2 });
-          const sw = await until(s => !s.menuOpen && s.beach && s.beach !== m.beach && s.tick > 0, 300000);
+          await tap(cdp, pg, mid(rect));
+          const sw = await until(s => !s.menuOpen && s.beach && s.beach !== m2.beach && s.tick > 0, 300000);
           L.switchedTo = sw && sw.beach;
         }
       }
-      // Fullscreen: the corner button, then the menu's Exit item.
+      // Fullscreen: the corner button (the page's own pointerup), then the
+      // menu's Exit item.
       await pg.waitForTimeout(1500);
       await tap(cdp, pg, cornerAt);
       const fs1 = await until(s => s.fullscreen === true, 4000);
       L.cornerEntersFullscreen = !!fs1;
       if (fs1) {
+        L.cornerHiddenWhenFullscreen = !!(await until(s => s.fullscreen === true && s.cornerShown === false && s.cornerRect === null, 3000));
         await pg.waitForTimeout(600);
         await tap(cdp, pg, pauseAt);
-        const m2 = await until(s => s.menuOpen && s.menuRects && s.menuRects['Exit fullscreen'], 5000);
-        L.exitItemWhileFullscreen = !!m2;
-        await pg.screenshot({ path: out + '/t1-pause-menu-fullscreen.png' });
-        if (m2) {
-          const e = m2.menuRects['Exit fullscreen'];
-          await tap(cdp, pg, { x: e[0] + e[2] / 2, y: e[1] + e[3] / 2 });
+        let m3 = await until(s => s.menuOpen && s.menuRects && s.menuRects['Exit fullscreen'], 5000);
+        L.exitItemWhileFullscreen = !!m3;
+        if (m3) {
+          await pg.waitForTimeout(400);
+          await scrollTop(cdp, pg, st);
+          m3 = await st();
+          await pg.screenshot({ path: shot('pause-menu-fullscreen') });
+          await tap(cdp, pg, mid(m3.menuRects['Exit fullscreen']));
           L.exitLeavesFullscreen = !!(await until(s => s.fullscreen === false, 4000));
+          L.cornerBackWhenWindowed = !!(await until(s => s.fullscreen === false && s.cornerShown === true, 3000));
         }
       }
     }
@@ -485,28 +572,104 @@ async function touchRun(br, url, fs) {
     await ctx.close();
   }
 
-  // Portrait phone: the turn-sideways panel, and the ride resumes turned.
+  // The smallest phone in the spec's range turned (667x375): riding.
+  if (phases.includes('small')) {
+    const W = 667, H = 375;
+    const { jump } = phone(W, H);
+    const { ctx, pg, logs, st, until } = await open({ ...mobile, viewport: { width: W, height: H } });
+    const cdp = await ctx.newCDPSession(pg);
+    await pg.goto(url);
+    const S = r.small = { firstTick: !!(await until(s => s.tick > 0, 600000)) };
+    if (S.firstTick) {
+      await pg.waitForTimeout(2500);
+      const sj = await steerAndJump(cdp, pg, st, jump);
+      S.stickAndJumpInOneRecord = sj.both;
+      await pg.screenshot({ path: shot('landscape-667x375') });
+      await sj.end();
+    }
+    S.errors = errs(logs);
+    dump('small', logs);
+    await ctx.close();
+  }
+
+  // Portrait phone: the turn-sideways panel over a ride that waits, no
+  // menu; turned, the ride runs again.
   if (phases.includes('portrait')) {
-    const { ctx, pg, logs, st, until } = await open({ ...mobile, viewport: { width: 390, height: 844 } });
+    const { ctx, pg, logs, st, until, bootGone } = await open({ ...mobile, viewport: { width: 390, height: 844 } });
     await pg.goto(url);
     const P = r.portrait = {};
-    const s = await until(s => s.portrait && s.frame > 30, 600000);
-    P.portraitSeen = !!s;
-    const paused = await until(s => s.portrait && s.paused && s.beach, 600000);
-    P.pausedUpright = !!paused;
+    // The loading screen gone: the warm-up (which holds the clock too) is over.
+    P.bootHidden = await bootGone(600000);
     await pg.waitForTimeout(1500);
-    P.bootHidden = await pg.evaluate(() => document.getElementById('boot').hidden);
-    await pg.screenshot({ path: out + '/t1-portrait-panel.png' });
-    const t0 = (await st()).tick;
+    const a = await st();
+    P.panelShown = !!a && a.portrait === true && a.portraitPanel === true;
+    await pg.screenshot({ path: shot('portrait-panel') });
+    await pg.waitForTimeout(2000);
+    const b = await st();
+    P.waits = !!a && !!b && b.paused === true && b.tick === a.tick && b.portraitPanel === true;
+    P.noMenu = !!a && !!b && !a.menuOpen && !b.menuOpen;
+    P.ticks = [a && a.tick, b && b.tick];
     await pg.setViewportSize({ width: 844, height: 390 });
-    const on = await until(s => !s.portrait && !s.paused && s.tick > t0 + 10, 60000);
+    const on = await until(s => !s.portrait && !s.paused && s.portraitPanel === false && s.tick > (b ? b.tick : 0) + 10, 60000);
     P.resumesSideways = !!on;
     P.errors = errs(logs);
     dump('portrait', logs);
     await ctx.close();
   }
 
-  // Desktop: no touch; the corner pill, and the pause menu.
+  // A tablet (1180x820): the bigger, higher cluster; held upright it keeps
+  // playing (no panel).
+  if (phases.includes('tablet')) {
+    const T = r.tablet = {};
+    for (const [w, h, name] of [[1180, 820, 'landscape'], [820, 1180, 'upright']]) {
+      const { ctx, pg, logs, st, until } = await open({ ...mobile, viewport: { width: w, height: h } });
+      await pg.goto(url);
+      const ride = await until(s => s.tick > 0, 600000);
+      const t = T[name] = { firstTick: !!ride };
+      if (ride) {
+        await pg.waitForTimeout(2500);
+        const a = await st();
+        await pg.waitForTimeout(1500);
+        const b = await st();
+        t.touchMode = b.touchMode;
+        t.plays = b.portrait === false && b.portraitPanel === false && !b.paused && b.tick > a.tick;
+        if (name === 'landscape') await pg.screenshot({ path: shot('tablet-1180x820') });
+      }
+      t.errors = errs(logs);
+      dump('tablet-' + name, logs);
+      await ctx.close();
+    }
+  }
+
+  // No Fullscreen API (as iPhone Safari): no corner button, no Exit item.
+  if (phases.includes('nofs')) {
+    const W = 844, H = 390;
+    const { pauseAt } = phone(W, H);
+    const { ctx, pg, logs, st, until } = await open({ ...mobile, viewport: { width: W, height: H } }, () => {
+      for (const k of ['fullscreenEnabled', 'webkitFullscreenEnabled'])
+        Object.defineProperty(Document.prototype, k, { get: () => undefined, configurable: true });
+    });
+    const cdp = await ctx.newCDPSession(pg);
+    await pg.goto(url);
+    const ride = await until(s => s.tick > 0, 600000);
+    const N = r.nofs = { firstTick: !!ride };
+    if (ride) {
+      await pg.waitForTimeout(2500);
+      const s = await st();
+      N.fullscreen = s.fullscreen;
+      N.cornerShown = s.cornerShown;
+      await tap(cdp, pg, pauseAt);
+      const m = await until(s => s.menuOpen && s.menuRects, 5000);
+      N.menuRows = m && Object.keys(m.menuRects);
+      N.noExit = !!m && !m.menuRects['Exit fullscreen'];
+    }
+    N.errors = errs(logs);
+    dump('nofs', logs);
+    await ctx.close();
+  }
+
+  // Desktop: no touch; the corner pill (clicked: the page's pointerup), the
+  // pause menu, and its Exit item clicked.
   if (phases.includes('desktop')) {
     const { ctx, pg, logs, st, until } = await open({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
     await pg.goto(url);
@@ -517,17 +680,17 @@ async function touchRun(br, url, fs) {
       const s = await st();
       D.touchMode = s.touchMode;
       D.fullscreen = s.fullscreen;
-      await pg.screenshot({ path: out + '/t1-desktop-corner.png' });
+      D.cornerRect = s.cornerRect;
+      await pg.screenshot({ path: shot('desktop-corner') });
       await pg.keyboard.press('Escape');
       const m = await until(s => s.menuOpen && s.menuRects, 5000);
       D.menuRows = m && Object.keys(m.menuRects);
       D.noExitWhenWindowed = !!m && !m.menuRects['Exit fullscreen'];
-      await pg.screenshot({ path: out + '/t1-desktop-pause-menu.png' });
+      await pg.screenshot({ path: shot('desktop-pause-menu') });
       await pg.keyboard.press('Escape');
       await until(s => !s.menuOpen, 5000);
-      // The pill with the mouse (moved there first, so the game's pointer
-      // is over it before the press).
-      await pg.mouse.move(1280 - 12 - 40, 720 - 12 - 15);
+      const c = s.cornerRect ? mid(s.cornerRect) : { x: 1280 - 12 - 40, y: 720 - 12 - 15 };
+      await pg.mouse.move(c.x, c.y);
       await pg.waitForTimeout(200);
       await pg.mouse.down();
       await pg.waitForTimeout(80);
@@ -535,11 +698,21 @@ async function touchRun(br, url, fs) {
       const f = await until(s => s.fullscreen === true, 4000);
       D.pillEntersFullscreen = !!f;
       if (f) {
+        D.cornerHiddenWhenFullscreen = !!(await until(s => s.cornerShown === false, 3000));
         await pg.waitForTimeout(600);
         await pg.keyboard.press('KeyP');
         const m2 = await until(s => s.menuOpen && s.menuRects && s.menuRects['Exit fullscreen'], 5000);
         D.exitItemWhileFullscreen = !!m2;
-        await pg.screenshot({ path: out + '/t1-desktop-pause-menu-fullscreen.png' });
+        await pg.screenshot({ path: shot('desktop-pause-menu-fullscreen') });
+        if (m2) {
+          const e = mid(m2.menuRects['Exit fullscreen']);
+          await pg.mouse.move(e.x, e.y);
+          await pg.waitForTimeout(150);
+          await pg.mouse.down();
+          await pg.waitForTimeout(80);
+          await pg.mouse.up();
+          D.exitLeavesFullscreen = !!(await until(s => s.fullscreen === false, 4000));
+        }
       }
     }
     D.errors = errs(logs);

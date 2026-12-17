@@ -76,19 +76,27 @@ deployed site; no hosts file needed) and on 127.0.0.1 (local). Passes when
 touch: Playwright's touch emulation (isMobile, hasTouch; multi-touch through
 CDP Input.dispatchTouchEvent). Landscape 844x390: touch mode is on at the
 start (coarse pointer); a left thumb dragged right and a right thumb on Jump
-together reach the engine (stick x 1 and the Jump bit in the published tick
-record, and the rider moves); the pause button opens the menu with Resume
-first in 44 px rows; a tapped beach row switches beach; the Fullscreen corner
-button enters fullscreen and the menu then offers Exit fullscreen, which
-leaves it. Portrait 390x844: the ride waits under the turn-sideways panel and
-runs again once the viewport is turned. Desktop 1280x720 (no touch): touch
-mode off, the corner pill shown (fullscreen false), no Exit item while
-windowed, and the pill clicked enters fullscreen. Screenshots: <out>/t1-*.png.
+reach the engine in one tick record (stick x 1 and the Jump bit), and the
+rider then moves otherwise than in the no-touch second before; a cancelled
+finger lets go; the pause button opens the menu with Resume and Controls
+first, every row 44 px, no Exit item while windowed, the current beach's row
+on screen; Controls shows its view and a tap goes back; a tapped beach row
+switches beach; the Fullscreen corner button (the page's own pointerup)
+enters fullscreen and hides, and the menu then offers Exit fullscreen, which
+leaves it (the corner comes back). 667x375: steer and jump reach the engine.
+Portrait 390x844: once the loading screen is gone the panel shows (published
+from the panel itself), the ride waits (paused, no tick for 2 s) with no menu,
+and runs again once turned. A tablet (1180x820, and upright) keeps playing. No
+Fullscreen API: no corner button and no Exit item. Desktop 1280x720 (no
+touch): touch mode off, the corner pill shown, no Exit item while windowed,
+the pill clicked enters fullscreen and hides, and Exit, clicked, leaves.
+Screenshots: <out>/touch-*.png.
 
 nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
 navigator.gpu whatever the feature flags say, so this is the "no adapter" path
 of the page's check); passes when the page shows the WebGPU message with a
-device line under it and fetched no wasm.
+device line under it (the one for Chromium here; the page's lines for other
+devices' user agents are checked too) and fetched no wasm.
 
 Needs: node, Playwright's node module (--playwright DIR or KSPS_PLAYWRIGHT: the
 directory holding node_modules/playwright) and its Chromium (--chrome, else the
@@ -460,53 +468,106 @@ def check_guide(a, srv, out):
     return ok, lines
 
 
+def moved_differently(L):
+    """The rider's velocity under the touch run differs from the no-touch
+    run's just before it (steering right turned him)."""
+    def vel(run):
+        run = run or {}
+        a, b, n = run.get("from"), run.get("to"), run.get("ticks") or 0
+        if not a or not b or n <= 0:
+            return None
+        return [(y - x) / n for x, y in zip(a, b)]
+    v0, v1 = vel(L.get("idle")), vel(L.get("touched"))
+    if v0 is None or v1 is None:
+        return False, None
+    d = sum((x - y) ** 2 for x, y in zip(v0, v1)) ** 0.5
+    scale = max(sum(x * x for x in v0) ** 0.5, 1e-6)
+    return d > 0.01 * scale, round(d / scale, 4)
+
+
 def check_touch(a, srv, out):
     r = drive(a, "touch", srv.url(), out, a.drive_arg)
-    (out / "t1-touch.json").write_text(json.dumps(r, indent=1))
+    (out / "touch.json").write_text(json.dumps(r, indent=1))
     t = r.get("touch") or {}
-    L, P, D = t.get("landscape") or {}, t.get("portrait") or {}, t.get("desktop") or {}
-    before, during = L.get("before") or {}, L.get("during") or {}
-    moved = before.get("pos") != during.get("pos") and (during.get("tick") or 0) > (before.get("tick") or 0)
+    L, S, P, D = (t.get(k) or {} for k in ("landscape", "small", "portrait", "desktop"))
+    T, N = t.get("tablet") or {}, t.get("nofs") or {}
+    TL, TU = T.get("landscape") or {}, T.get("upright") or {}
+    differs, ratio = moved_differently(L)
+    heights = L.get("rowHeights") or []
+    after = L.get("after") or {}
     checks = [
         ("landscape: touch mode on at the start", L.get("touchModeAtStart") is True),
-        ("landscape: steer + jump together reach the engine (stick right, Jump bit, rider moves)",
-         bool(L.get("sawStickRight") and L.get("sawJump") and moved)),
-        ("landscape: fingers up, nothing held", (L.get("after") or {}).get("stick") == [0, 0]
-         and not (L.get("after") or {}).get("buttons")),
+        ("landscape: stick right and Jump together in one tick record", L.get("stickAndJumpInOneRecord") is True),
+        (f"landscape: the rider moves otherwise than with no touch (velocity change {ratio})", differs),
+        ("landscape: fingers up, nothing held", after.get("stick") == [0, 0] and not after.get("buttons")),
+        ("landscape: a cancelled finger lets go of Jump", L.get("jumpHeld") is True and L.get("cancelLetsGo") is True),
         ("landscape: the pause button opens the menu", L.get("pauseOpensMenu") is True),
-        ("landscape: Resume first, 44 px rows", bool(L.get("resumeFirst")) and (L.get("resumeHeight") or 0) >= 43.5),
+        ("landscape: Resume, then Controls, first", (L.get("firstRows") or [])[:2] == ["Resume", "Controls"]),
+        ("landscape: every menu row 44 px (+-1)", bool(heights) and all(abs(h - 44) <= 1 for h in heights)),
+        ("landscape: no Exit fullscreen while windowed", L.get("noExitWhenWindowed") is True),
+        ("landscape: the menu opens on the current beach's row (inside the list's view)", L.get("currentRowOnScreen") is True),
+        ("landscape: a drag scrolls the list back to Resume and Controls", L.get("scrollsToTop") is True),
+        ("landscape: Controls shows what the buttons do; a tap goes back",
+         L.get("controlsShows") is True and L.get("controlsBack") is True),
         ("landscape: a tapped beach row switches beach",
          bool(L.get("tapRow")) and L.get("switchedTo") == (L.get("tapRow") or {}).get("id")),
         ("landscape: the corner button shows (fullscreen false) and enters fullscreen",
-         L.get("fullscreenAtStart") is False and L.get("cornerEntersFullscreen") is True),
-        ("landscape: Exit fullscreen in the menu while fullscreen, and it leaves",
-         L.get("exitItemWhileFullscreen") is True and L.get("exitLeavesFullscreen") is True),
-        ("portrait: the ride waits under the panel", P.get("pausedUpright") is True and P.get("bootHidden") is True),
-        ("portrait: turned sideways, the ride runs again", P.get("resumesSideways") is True),
-        ("desktop: touch mode off, corner pill (fullscreen false)", D.get("touchMode") is False and D.get("fullscreen") is False),
+         L.get("fullscreenAtStart") is False and L.get("cornerShownAtStart") is True and L.get("cornerEntersFullscreen") is True),
+        ("landscape: the corner button hides once fullscreen", L.get("cornerHiddenWhenFullscreen") is True),
+        ("landscape: Exit fullscreen in the menu while fullscreen, and it leaves (the corner comes back)",
+         L.get("exitItemWhileFullscreen") is True and L.get("exitLeavesFullscreen") is True
+         and L.get("cornerBackWhenWindowed") is True),
+        ("667x375: steer + jump reach the engine", S.get("stickAndJumpInOneRecord") is True),
+        ("portrait: the loading screen gone, the panel shows", P.get("bootHidden") is True and P.get("panelShown") is True),
+        ("portrait: the ride waits (paused, no tick for 2 s), no menu", P.get("waits") is True and P.get("noMenu") is True),
+        ("portrait: turned sideways, the ride runs again (panel gone)", P.get("resumesSideways") is True),
+        ("tablet 1180x820: touch mode, playing", TL.get("touchMode") is True and TL.get("plays") is True),
+        ("tablet upright 820x1180: keeps playing, no panel", TU.get("plays") is True),
+        ("no Fullscreen API: no corner button, no Exit item",
+         N.get("firstTick") is True and N.get("fullscreen") is None and N.get("cornerShown") is False and N.get("noExit") is True),
+        ("desktop: touch mode off, corner pill (fullscreen false)", D.get("touchMode") is False and D.get("fullscreen") is False
+         and bool(D.get("cornerRect"))),
         ("desktop: no Exit item while windowed", D.get("noExitWhenWindowed") is True),
-        ("desktop: the pill enters fullscreen; Exit in the menu", D.get("pillEntersFullscreen") is True
-         and D.get("exitItemWhileFullscreen") is True),
-        ("no page errors", not (r.get("error") or L.get("errors") or P.get("errors") or D.get("errors"))),
+        ("desktop: the pill enters fullscreen and hides; Exit in the menu, clicked, leaves",
+         D.get("pillEntersFullscreen") is True and D.get("cornerHiddenWhenFullscreen") is True
+         and D.get("exitItemWhileFullscreen") is True and D.get("exitLeavesFullscreen") is True),
     ]
+    phase_errors = [x.get("errors") for x in (L, S, P, TL, TU, N, D) if x.get("errors")]
+    checks.append(("no page errors", not (r.get("error") or phase_errors)))
     ok = all(c for _, c in checks)
     lines = ["touch controls (emulated)"] + [f"  {name}: {'ok' if c else 'WRONG'}" for name, c in checks]
-    lines.append(f"  landscape before {before}, during {during}; tapped {L.get('tapRow')} -> {L.get('switchedTo')}")
-    lines.append(f"  menu rows (touch) {L.get('menuRows')}; desktop {D.get('menuRows')}")
-    if r.get("error") or L.get("errors") or P.get("errors") or D.get("errors"):
-        lines.append(f"  errors: {r.get('error')} {L.get('errors')} {P.get('errors')} {D.get('errors')}")
+    lines.append(f"  landscape idle {L.get('idle')}, touched {L.get('touched')}; tapped {L.get('tapRow')} -> {L.get('switchedTo')}")
+    lines.append(f"  menu rows (touch) {L.get('menuRows')} heights {sorted(set(heights))}; no API {N.get('menuRows')}; desktop {D.get('menuRows')}")
+    lines.append(f"  portrait ticks {P.get('ticks')}")
+    if r.get("error") or phase_errors:
+        lines.append(f"  errors: {r.get('error')} {phase_errors}")
     lines.append("TOUCH PASS" if ok else "TOUCH FAIL")
     return ok, lines
+
+
+# The device line Chromium on Windows gets, and the page's lines for others'
+# user agents (index.html deviceLine).
+DEVICE_LINES = {
+    "here": "Update your browser, or use current Chrome or Edge.",
+    "iphone": "On iPhone and iPad: update to iOS or iPadOS 26 or later.",
+    "ipad": "On iPhone and iPad: update to iOS or iPadOS 26 or later.",
+    "androidChrome": "On Android: use current Chrome, on Android 12 or later.",
+    "androidFirefox": "Firefox for Android has no WebGPU yet: open this page in Chrome.",
+    "firefox": "Firefox has no WebGPU on some systems yet: update it, or use Chrome or Edge.",
+    "macSafari": "On a Mac: update to macOS 26 or later, or use Chrome.",
+}
 
 
 def check_nowebgpu(a, srv, out):
     r = drive(a, "nowebgpu", srv.url(), out)
     (out / "w3-nowebgpu.json").write_text(json.dumps(r, indent=1))
-    ok = (r.get("message") == NO_WEBGPU and bool(r.get("deviceLine")) and not r.get("wasmFetched")
-          and not r.get("errors"))
+    lines_ok = r.get("deviceLine") == DEVICE_LINES["here"] and all(
+        (r.get("deviceLines") or {}).get(k) == v for k, v in DEVICE_LINES.items() if k != "here")
+    ok = (r.get("message") == NO_WEBGPU and lines_ok and not r.get("wasmFetched") and not r.get("errors"))
     lines = ["no WebGPU",
              f"  navigator.gpu: {r.get('navigatorGpu')}; message: {r.get('message')!r}; wasm fetched: {r.get('wasmFetched')}",
-             f"  device line: {r.get('deviceLine')!r}",
+             f"  device line: {r.get('deviceLine')!r} {'ok' if r.get('deviceLine') == DEVICE_LINES['here'] else 'WRONG'}",
+             f"  other devices' lines: {'ok' if lines_ok else 'WRONG ' + json.dumps(r.get('deviceLines'))}",
              "NOWEBGPU PASS" if ok else "NOWEBGPU FAIL"]
     return ok, lines
 

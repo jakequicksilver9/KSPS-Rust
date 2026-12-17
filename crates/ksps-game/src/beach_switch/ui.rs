@@ -2,24 +2,46 @@
 //! chosen beach is prepared.
 //!
 //! Every row can be tapped or clicked ([`MenuTap`]). In touch mode the list
-//! is a scrolling column of 44 px rows (drag to scroll) with "Resume" first;
-//! "Exit fullscreen" shows above the beaches while the page is fullscreen.
-//! With neither (the native viewer, a keyboard) the panel is as it was.
+//! is a scrolling column of 44 px rows on faint backgrounds (drag to scroll;
+//! a thumb on the right shows where the list is), opened scrolled to the
+//! beach being ridden, with "Resume" and "Controls" first; "Exit fullscreen"
+//! shows above the beaches while the page is fullscreen. "Controls" shows
+//! what the touch controls do in place of the rows ([`ControlsCard`]); a
+//! tap goes back. With neither (the native viewer, a keyboard) the panel is
+//! as it was.
 
 use bevy::prelude::*;
 use bevy::text::FontSize;
 
 use super::{BeachSwitch, MenuTap};
 use crate::menu::Extra;
-use crate::touch::{TouchEnv, TouchMode};
+use crate::touch::{CONTROLS, TouchEnv, TouchMode};
 
 /// The header's words.
 pub const HEADER_KEYS: &str = "Beach  -  up / down, Enter / A to go";
 pub const HEADER_TOUCH: &str = "Beach  -  tap to go";
 /// A touch row's height, CSS px.
 pub const TOUCH_ROW: f32 = 44.0;
+/// A touch row and the gap under it.
+pub const ROW_STEP: f32 = TOUCH_ROW + 2.0;
 /// A drag longer than this is a scroll, not a tap.
 const TAP_SLOP: f32 = 10.0;
+/// A touch row's faint background.
+const ROW_FILL: Color = Color::srgba(1.0, 1.0, 1.0, 0.06);
+/// The corner button and its gap: the panel stops above it while it shows.
+const CORNER_ROOM: f32 = 44.0 + 8.0;
+
+/// A list scrolled to `y` (CSS px) kept inside its content: from 0 to the
+/// content's height less the view's.
+pub fn clamp_scroll(y: f32, content: f32, view: f32) -> f32 {
+    y.clamp(0.0, (content - view).max(0.0))
+}
+
+/// The scroll that puts touch row `index` (counting the rows above the
+/// beaches) mid-view.
+pub fn scroll_to(index: usize, content: f32, view: f32) -> f32 {
+    clamp_scroll(index as f32 * ROW_STEP - (view - TOUCH_ROW) / 2.0, content, view)
+}
 
 /// A row's text: the cursor mark, the name, `beta` for a beach not yet
 /// checked against the real game, and what the row is.
@@ -49,7 +71,15 @@ pub(super) struct MenuHeader;
 
 /// The rows' column (scrolls in touch mode).
 #[derive(Component)]
-pub(super) struct MenuList;
+pub struct MenuList;
+
+/// The scroll thumb beside the touch list.
+#[derive(Component)]
+pub(super) struct ScrollThumb;
+
+/// What the touch controls do, shown in place of the rows; a tap closes it.
+#[derive(Component)]
+pub struct ControlsCard;
 
 #[derive(Component)]
 pub struct ExtraRow(pub Extra);
@@ -115,13 +145,16 @@ pub(super) fn spawn_menu(mut commands: Commands, sw: NonSend<BeachSwitch>) {
     commands
         .entity(list)
         .observe(|_: On<PointerPress>, mut drag: ResMut<MenuDrag>| drag.0 = 0.0)
-        .observe(move |d: On<PointerDrag>, mut drag: ResMut<MenuDrag>, mut scroll: Query<&mut ScrollPosition>| {
-            drag.0 += d.delta.length();
-            if let Ok(mut s) = scroll.get_mut(list) {
-                s.0.y = (s.0.y - d.delta.y).max(0.0);
-            }
-        });
-    for e in [Extra::Resume, Extra::ExitFullscreen] {
+        .observe(
+            move |d: On<PointerDrag>, mut drag: ResMut<MenuDrag>, mut scroll: Query<(&mut ScrollPosition, &ComputedNode)>| {
+                drag.0 += d.delta.length();
+                if let Ok((mut s, n)) = scroll.get_mut(list) {
+                    let k = n.inverse_scale_factor;
+                    s.0.y = clamp_scroll(s.0.y - d.delta.y, n.content_size.y * k, n.size.y * k);
+                }
+            },
+        );
+    for e in [Extra::Resume, Extra::Controls, Extra::ExitFullscreen] {
         commands
             .spawn((
                 ExtraRow(e),
@@ -132,6 +165,7 @@ pub(super) fn spawn_menu(mut commands: Commands, sw: NonSend<BeachSwitch>) {
                 },
                 TextColor(Color::WHITE),
                 Node { display: Display::None, ..default() },
+                BackgroundColor(Color::NONE),
                 ChildOf(list),
             ))
             .observe(move |c: On<PointerClick>, drag: Res<MenuDrag>, mut tap: ResMut<MenuTap>| {
@@ -150,6 +184,7 @@ pub(super) fn spawn_menu(mut commands: Commands, sw: NonSend<BeachSwitch>) {
                     ..default()
                 },
                 TextColor(ROW_COLOUR),
+                BackgroundColor(Color::NONE),
                 ChildOf(list),
             ))
             .observe(move |c: On<PointerClick>, drag: Res<MenuDrag>, mut tap: ResMut<MenuTap>| {
@@ -158,6 +193,51 @@ pub(super) fn spawn_menu(mut commands: Commands, sw: NonSend<BeachSwitch>) {
                 }
             });
     }
+    // The controls view (touch mode's "Controls" row).
+    let card = commands
+        .spawn((
+            ControlsCard,
+            Node {
+                display: Display::None,
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(6.0)),
+                ..default()
+            },
+            ChildOf(panel),
+        ))
+        .observe(|c: On<PointerClick>, drag: Res<MenuDrag>, mut tap: ResMut<MenuTap>| {
+            if tapped(&drag, &c) {
+                *tap = MenuTap::CloseControls;
+            }
+        })
+        .id();
+    for line in CONTROLS.iter().copied().chain(["", "Tap to go back"]) {
+        commands.spawn((
+            Text::new(line),
+            TextFont {
+                font_size: FontSize::Px(15.0),
+                ..default()
+            },
+            TextColor(if line.starts_with("Tap") { CURRENT } else { ROW_COLOUR }),
+            Pickable::IGNORE,
+            ChildOf(card),
+        ));
+    }
+    commands.spawn((
+        ScrollThumb,
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(3.0),
+            width: Val::Px(3.0),
+            display: Display::None,
+            border_radius: BorderRadius::all(Val::Px(1.5)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.35)),
+        Pickable::IGNORE,
+        ChildOf(panel),
+    ));
     let status = commands
         .spawn((
             Node {
@@ -209,15 +289,22 @@ pub(super) fn spawn_menu(mut commands: Commands, sw: NonSend<BeachSwitch>) {
 pub(super) fn style_menu(
     mode: Res<TouchMode>,
     env: Res<TouchEnv>,
-    mut done: Local<Option<(bool, [i32; 4])>>,
+    touches: Option<Res<Touches>>,
+    mut done: Local<Option<(bool, bool, [i32; 4])>>,
     mut panel: Query<&mut Node, (With<MenuPanel>, Without<MenuList>, Without<MenuRow>, Without<ExtraRow>)>,
     mut list: Query<(&mut Node, &mut ScrollPosition), (With<MenuList>, Without<MenuRow>, Without<ExtraRow>)>,
-    mut rows: Query<(&mut Node, &mut TextFont), (Or<(With<MenuRow>, With<ExtraRow>)>, Without<MenuHeader>)>,
+    mut rows: Query<(&mut Node, &mut TextFont, &mut BackgroundColor), (Or<(With<MenuRow>, With<ExtraRow>)>, Without<MenuHeader>)>,
     mut header: Query<&mut Text, With<MenuHeader>>,
 ) {
     let safe = env.safe;
-    let key = (mode.on, [safe.top, safe.right, safe.bottom, safe.left].map(|v| v as i32));
+    let corner = crate::touch::corner_shows(&env);
+    let key = (mode.on, corner, [safe.top, safe.right, safe.bottom, safe.left].map(|v| v as i32));
     if *done == Some(key) {
+        return;
+    }
+    // Not while a finger is down: the first touch on a touchscreen laptop
+    // turns touch mode on, and the rows must not move under that tap.
+    if touches.is_some_and(|t| t.iter().next().is_some()) {
         return;
     }
     // The keyboard's look is left untouched until touch mode is first on.
@@ -231,8 +318,8 @@ pub(super) fn style_menu(
         if touch {
             n.top = Val::Px(safe.top + 12.0);
             n.right = Val::Px(safe.right + 12.0);
-            // Clear of the Fullscreen corner button.
-            n.bottom = Val::Px(safe.bottom + 12.0 + 44.0 + 8.0);
+            // Clear of the Fullscreen corner button while it shows.
+            n.bottom = Val::Px(safe.bottom + 12.0 + if corner { CORNER_ROOM } else { 0.0 });
             n.max_width = Val::Percent(60.0);
         } else {
             n.top = Val::Px(40.0);
@@ -255,7 +342,8 @@ pub(super) fn style_menu(
             s.0 = Vec2::ZERO;
         }
     }
-    for (mut n, mut f) in &mut rows {
+    for (mut n, mut f, mut bg) in &mut rows {
+        bg.0 = if touch { ROW_FILL } else { Color::NONE };
         let (px, pad) = if touch { (17.0, (TOUCH_ROW - 20.0) / 2.0) } else { (15.0, 0.0) };
         f.font_size = FontSize::Px(px);
         n.padding = UiRect::axes(Val::Px(if touch { 6.0 } else { 0.0 }), Val::Px(pad));
@@ -360,3 +448,77 @@ pub(super) fn draw_menu(
     }
 }
 
+
+/// While the menu is open in touch mode: the list kept inside its content,
+/// scrolled to the beach being ridden when the menu opens (or touch mode
+/// comes on), the scroll thumb, and the controls view in place of the rows.
+#[allow(clippy::type_complexity)]
+pub(super) fn scroll_menu(
+    sw: NonSend<BeachSwitch>,
+    mode: Res<TouchMode>,
+    env: Res<TouchEnv>,
+    // Open, touch mode, and frames left to scroll to the current beach (the
+    // layout may follow a restyle a frame late).
+    mut was: Local<(bool, bool, u8)>,
+    panel: Query<(&ComputedNode, &UiGlobalTransform), (With<MenuPanel>, Without<MenuList>)>,
+    mut list: Query<
+        (&mut Node, &mut ScrollPosition, &ComputedNode, &UiGlobalTransform),
+        (With<MenuList>, Without<ScrollThumb>, Without<ControlsCard>),
+    >,
+    mut thumb: Query<&mut Node, (With<ScrollThumb>, Without<MenuList>, Without<ControlsCard>)>,
+    mut card: Query<&mut Node, (With<ControlsCard>, Without<MenuList>, Without<ScrollThumb>)>,
+) {
+    let touch = mode.on;
+    if sw.open && (!was.0 || (touch && !was.1)) {
+        was.2 = 3;
+    }
+    was.0 = sw.open;
+    was.1 = touch;
+    let controls = sw.open && sw.controls;
+    let shown = |on: bool| if on { Display::Flex } else { Display::None };
+    for mut n in &mut card {
+        if n.display != shown(controls) {
+            n.display = shown(controls);
+        }
+    }
+    let Ok((mut ln, mut s, cn, at)) = list.single_mut() else { return };
+    if ln.display != shown(!controls) {
+        ln.display = shown(!controls);
+    }
+    let k = cn.inverse_scale_factor;
+    let (content, view) = (cn.content_size.y * k, cn.size.y * k);
+    let mut bar = None;
+    if sw.open && touch && !controls && view > 0.0 {
+        let y = if was.2 > 0 {
+            was.2 -= 1;
+            let above = super::extras(true, env.fullscreen).len();
+            scroll_to(above + sw.menu.current.unwrap_or(0), content, view)
+        } else {
+            clamp_scroll(s.0.y, content, view)
+        };
+        if s.0.y != y {
+            s.0.y = y;
+        }
+        if content > view + 1.0
+            && let Ok((pn, pat)) = panel.single()
+        {
+            let pk = pn.inverse_scale_factor;
+            let top = (at.translation.y * k - view / 2.0) - (pat.translation.y * pk - pn.size.y * pk / 2.0);
+            let h = (view * view / content).max(16.0);
+            bar = Some((top + y / (content - view) * (view - h), h));
+        }
+    }
+    for mut n in &mut thumb {
+        match bar {
+            Some((top, h)) => {
+                if n.display != Display::Flex || n.top != Val::Px(top) || n.height != Val::Px(h) {
+                    n.display = Display::Flex;
+                    n.top = Val::Px(top);
+                    n.height = Val::Px(h);
+                }
+            }
+            None if n.display != Display::None => n.display = Display::None,
+            None => {}
+        }
+    }
+}

@@ -1211,6 +1211,13 @@ fn input(
     pads: Query<&bevy::input::gamepad::Gamepad>,
     palette: Res<Palette>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    // A press that lands on a pause-menu row: its drag is the row's click,
+    // not an orbit.
+    (hover, mut press_on_menu, menu_rows): (
+        Option<Res<bevy::picking::hover::HoverMap>>,
+        Local<bool>,
+        Query<(), Or<(With<ksps_game::beach_switch::MenuRow>, With<ksps_game::beach_switch::ExtraRow>, With<ksps_game::beach_switch::ControlsCard>)>>,
+    ),
 ) {
     // In engine mode the game's own keys (ksps_game::bindings) are not dev
     // hotkeys: P, V, H, W, Space and the rest do nothing here.
@@ -1227,7 +1234,15 @@ fn input(
     } else {
         &keys_raw
     };
-    if buttons.pressed(MouseButton::Left) {
+    if buttons.just_pressed(MouseButton::Left) {
+        *press_on_menu = hover
+            .as_ref()
+            .and_then(|h| h.get(&bevy::picking::pointer::PointerId::Mouse))
+            .is_some_and(|h| h.keys().any(|e| menu_rows.contains(*e)));
+    }
+    if buttons.pressed(MouseButton::Left) && *press_on_menu {
+        motion.clear();
+    } else if buttons.pressed(MouseButton::Left) {
         for moved in motion.read() {
             // The picture may be flipped, so a drag to screen-right is
             // world-left; the sign keeps the orbit following the cursor.
