@@ -1,0 +1,17 @@
+// The site (ksps.io): a Worker with static assets only (Cloudflare Pages is now
+// part of Workers). Deploy, after site.py and the pack upload:
+//   npx wrangler deploy -c tools/deploy/wrangler.jsonc
+// The pack is not here: it is the R2 bucket ksps-pack on kspsfiles.org.
+{
+  "name": "ksps",
+  "compatibility_date": "2026-12-10",
+  "assets": {
+    "directory": "../../target/site"
+  },
+  // No *.workers.dev address: the site is only at ksps.io.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "ksps.io", "custom_domain": true }
+  ]
+}

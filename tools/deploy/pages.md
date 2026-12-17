@@ -16,9 +16,11 @@ the repo; the owner does each step.
   the pack host (`pack_url` from `web.toml`) with its SHA-256; the page runs
   it only if the bytes match. `?pack=` does not move the wasm unless the page
   itself is on localhost/127.0.0.1 (the wasm is the page's own code).
-- Output directory: `target/site` (the repo's, not `crates/ksps-web/dist`;
-  Pages has no build step for this, so upload that directory: `wrangler pages
-  deploy target/site` by the owner)
+- Output directory: `target/site` (the repo's, not `crates/ksps-web/dist`).
+  Cloudflare Pages is now part of Workers: the site is the Worker `ksps`
+  (static assets only, custom domain ksps.io, no workers.dev address), deployed
+  with `npx wrangler deploy -c tools/deploy/wrangler.jsonc`. Keep `target/site`
+  to the page and the js: wrangler serves everything in it.
 - Run `site.py` before `upload_pack.sh`: the wasm goes up with the pack.
 - `trunk serve` still works as is: not deployed, the page loads its own
   same-origin wasm.
