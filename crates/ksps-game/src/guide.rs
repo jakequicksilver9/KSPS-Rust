@@ -18,6 +18,9 @@ pub const HINT_GUIDE: &str = "Controls";
 pub const HINT_SECS: f32 = 6.0;
 /// The hint fades out over its last this-many seconds.
 pub const HINT_FADE_SECS: f32 = 0.4;
+/// In touch mode the hint sits this far from the top (the buttons own the
+/// bottom corners).
+pub const HINT_TOUCH_TOP: f32 = 12.0;
 /// The collapsed pill's word (next to the H keycap).
 pub const COLLAPSED: &str = "Controls";
 
@@ -526,6 +529,7 @@ fn update(
     mut hint: Query<&mut Visibility, (With<HintRoot>, Without<GuideRoot>, Without<GuideCard>)>,
     mut pad_cells: Query<&mut Node, With<PadCell>>,
     mut modal: Query<(&mut Node, Has<TouchHintBar>), (Or<(With<GuidePill>, With<KeyHintBar>, With<TouchHintBar>)>, Without<PadCell>)>,
+    mut hint_node: Query<&mut Node, (With<HintRoot>, Without<PadCell>, Without<GuidePill>, Without<KeyHintBar>, Without<TouchHintBar>)>,
     touch: Option<Res<crate::touch::TouchMode>>,
     mut fades: Query<(&Fade, Option<&mut BackgroundColor>, Option<&mut TextColor>, Option<&mut BorderColor>)>,
     virtual_time: Res<Time<Virtual>>,
@@ -553,6 +557,14 @@ fn update(
     }
     for mut v in &mut card {
         v.set_if_neq(shown(state.expanded && !touch));
+    }
+    // In touch mode the hint goes to the top, clear of the thumbs' corners.
+    let (top, bottom) = if touch { (Val::Px(HINT_TOUCH_TOP), Val::Auto) } else { (Val::Auto, Val::Px(24.0)) };
+    for mut n in &mut hint_node {
+        if n.top != top || n.bottom != bottom {
+            n.top = top;
+            n.bottom = bottom;
+        }
     }
     let want = if state.pad_seen { Display::Flex } else { Display::None };
     for mut n in &mut pad_cells {

@@ -259,7 +259,9 @@ pub(super) fn style_menu(
         let (px, pad) = if touch { (17.0, (TOUCH_ROW - 20.0) / 2.0) } else { (15.0, 0.0) };
         f.font_size = FontSize::Px(px);
         n.padding = UiRect::axes(Val::Px(if touch { 6.0 } else { 0.0 }), Val::Px(pad));
-        n.min_height = if touch { Val::Px(TOUCH_ROW) } else { Val::Auto };
+        // A fixed height in touch mode (padding inside it): a minimum height
+        // on a text node came out 24 px taller than asked.
+        n.height = if touch { Val::Px(TOUCH_ROW) } else { Val::Auto };
         n.flex_shrink = 0.0;
     }
     for mut t in &mut header {
