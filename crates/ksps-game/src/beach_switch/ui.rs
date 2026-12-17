@@ -15,7 +15,7 @@ use bevy::text::FontSize;
 
 use super::{BeachSwitch, MenuTap};
 use crate::menu::Extra;
-use crate::touch::{CONTROLS, TouchEnv, TouchMode};
+use crate::touch::{CONTROLS, Say, TouchEnv, TouchMode};
 
 /// The header's words.
 pub const HEADER_KEYS: &str = "Beach  -  up / down, Enter / A to go";
@@ -212,17 +212,44 @@ pub(super) fn spawn_menu(mut commands: Commands, sw: NonSend<BeachSwitch>) {
             }
         })
         .id();
-    for line in CONTROLS.iter().copied().chain(["", "Tap to go back"]) {
-        commands.spawn((
-            Text::new(line),
-            TextFont {
-                font_size: FontSize::Px(15.0),
-                ..default()
-            },
-            TextColor(if line.starts_with("Tap") { CURRENT } else { ROW_COLOUR }),
-            Pickable::IGNORE,
-            ChildOf(card),
-        ));
+    // Each line in a row: words, and the buttons' symbols drawn among them.
+    let words = |s: &'static str| [Say::Text(s)];
+    let back = words("Tap to go back");
+    let blank = words("");
+    for line in CONTROLS.iter().copied().chain([&blank[..], &back[..]]) {
+        let row = commands
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(7.0),
+                    min_height: Val::Px(18.0),
+                    ..default()
+                },
+                Pickable::IGNORE,
+                ChildOf(card),
+            ))
+            .id();
+        for piece in line {
+            match *piece {
+                Say::Text(t) => {
+                    commands.spawn((
+                        Text::new(t),
+                        TextFont {
+                            font_size: FontSize::Px(15.0),
+                            ..default()
+                        },
+                        TextColor(if t.starts_with("Tap") { CURRENT } else { ROW_COLOUR }),
+                        Pickable::IGNORE,
+                        ChildOf(row),
+                    ));
+                }
+                Say::Button(b) => {
+                    let shape = crate::face_symbol::Shape::of(b);
+                    crate::face_symbol::spawn(&mut commands, row, shape, 16.0, shape.colour());
+                }
+            }
+        }
     }
     commands.spawn((
         ScrollThumb,

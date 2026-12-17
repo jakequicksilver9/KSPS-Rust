@@ -3,7 +3,9 @@
 //!
 //! A floating stick under the left thumb (anywhere in the left 45 % of the
 //! screen), four held buttons in the pad's diamond under the right (Floater
-//! top, Carve left, Grab right, Jump bottom), and a pause button top right.
+//! top, Carve left, Grab right, Jump bottom), marked with the PlayStation
+//! face symbols in those places (triangle, square, circle, cross:
+//! [`crate::face_symbol`]), and a pause button top right.
 //! No camera, rear-view or spin buttons on touch: the keyboard and the pad
 //! keep those.
 //!
@@ -16,18 +18,18 @@
 //! **Two buttons at once.** The rider's input classifier (`classify` in the
 //! engine's ride.rs, `FUN_004cd8c0`) has one class that needs two face
 //! buttons together: Grab held while Floater is pressed (class 5, a grab-rail
-//! maneuver). Floater and Grab are diagonal neighbours in the diamond, so the
-//! empty corner cell between them holds a chord chip: a finger on it holds
-//! both, and a thumb on Grab can slide up onto it. The trick table needs no
-//! chord (its two-button rows are presses in order within a window, which a
-//! sliding or second finger gives).
+//! maneuver). That takes two fingers on touch: one holds Grab (circle) while
+//! another presses Floater (triangle). The trick table needs no chord (its
+//! two-button rows are presses in order within a window, which a sliding or
+//! second finger gives).
 //!
 //! **Touch mode** is on at the start when the primary pointer is coarse (the
 //! host says so in [`TouchEnv`]), else at the first touch; a key, a pad
 //! button or a pad stick newly pushed turns it off, and the controls guide
 //! comes back. In touch mode the guide's pill and card are hidden (the
-//! buttons carry their names; the pause menu's "Controls" row says what they
-//! do, [`CONTROLS`]) and its hint reads [`HINT_PADDLE`] | [`HINT_STAND`].
+//! buttons carry their symbols; the pause menu's "Controls" row says what
+//! they do, [`CONTROLS`]) and its hint reads [`HINT_PADDLE`] | triangle
+//! [`HINT_STAND`].
 //!
 //! **Phones held upright** ([`TouchEnv::phone_portrait`], the host's call:
 //! a coarse pointer, portrait, a screen under 600 CSS px on its short side)
@@ -61,9 +63,6 @@ pub const GRID_BOTTOM: f32 = 40.0;
 pub const TABLET_SHORT: f32 = 700.0;
 pub const TABLET_SCALE: f32 = 1.25;
 pub const TABLET_RAISE: f32 = 60.0;
-/// The chord chip's drawn side and its round hit area's diameter.
-pub const CHORD: f32 = 44.0;
-pub const CHORD_HIT: f32 = 50.0;
 /// The pause button's side, and how far in from the top right it sits.
 pub const PAUSE: f32 = 44.0;
 pub const PAUSE_IN: f32 = 12.0;
@@ -95,22 +94,37 @@ pub const REST: f32 = 96.0;
 /// the guide's label colour).
 pub const REST_FILL: f32 = 0.48;
 pub const REST_EDGE: f32 = 0.35;
-/// The buttons' and the chord's label sizes, px (a tablet's scaled).
-pub const LABEL_PX: f32 = 14.0;
-pub const CHORD_PX: f32 = 12.0;
+/// The side of a button's symbol, px (a tablet's scaled).
+pub const SYMBOL_PX: f32 = 26.0;
 
-/// The hint's two parts in touch mode (ASCII, as the guide's text is).
+/// The hint's two parts in touch mode (ASCII, as the guide's text is): the
+/// second follows Floater's symbol ([`HINT_STAND_BUTTON`]).
 pub const HINT_PADDLE: &str = "Hold up to paddle";
-pub const HINT_STAND: &str = "FLOAT to stand";
+pub const HINT_STAND: &str = "to stand";
+pub const HINT_STAND_BUTTON: TouchButton = TouchButton::Floater;
+
+/// A piece of a line of the Controls view: words, or a button's symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Say {
+    Text(&'static str),
+    Button(TouchButton),
+}
+
 /// The pause menu's "Controls" view: what the stick and each button do
 /// (bindings.rs' labels; input.rs: up paddles, Floater stands a paddling
-/// rider up).
-pub const CONTROLS: [&str; 5] = [
-    "Stick: steer; hold up to paddle",
-    "FLOAT: stand up (a paddling rider); floater",
-    "CARVE: hold and turn to carve / snap",
-    "GRAB: hold and turn for a grab turn",
-    "JUMP: jump.   F+G: Floater and Grab together",
+/// rider up), each button named by its symbol.
+pub const CONTROLS: [&[Say]; 6] = [
+    &[Say::Text("Stick: steer; hold up to paddle")],
+    &[Say::Button(TouchButton::Floater), Say::Text("stand up (a paddling rider); floater")],
+    &[Say::Button(TouchButton::Carve), Say::Text("hold and turn to carve / snap")],
+    &[Say::Button(TouchButton::Grab), Say::Text("hold and turn for a grab turn")],
+    &[Say::Button(TouchButton::Jump), Say::Text("jump")],
+    &[
+        Say::Text("Floater and grab together: hold"),
+        Say::Button(TouchButton::Grab),
+        Say::Text("and press"),
+        Say::Button(TouchButton::Floater),
+    ],
 ];
 /// The portrait panel's text.
 pub const TURN: &str = "Turn your phone sideways";
@@ -123,13 +137,10 @@ pub enum TouchButton {
     Carve,
     Grab,
     Jump,
-    /// The chip in the corner between Floater and Grab: both.
-    FloaterGrab,
 }
 
 impl TouchButton {
-    pub const ALL: [TouchButton; 5] =
-        [TouchButton::Floater, TouchButton::Carve, TouchButton::Grab, TouchButton::Jump, TouchButton::FloaterGrab];
+    pub const ALL: [TouchButton; 4] = [TouchButton::Floater, TouchButton::Carve, TouchButton::Grab, TouchButton::Jump];
 
     /// Bits in [`crate::input::REAL_BUTTONS`] order.
     pub fn bits(self) -> &'static [usize] {
@@ -138,35 +149,28 @@ impl TouchButton {
             TouchButton::Jump => &[1],
             TouchButton::Grab => &[2],
             TouchButton::Carve => &[3],
-            TouchButton::FloaterGrab => &[0, 2],
         }
     }
 
-    /// The grid cell: column, row (the pad's diamond, the chord top right).
+    /// The grid cell: column, row (the pad's diamond).
     pub fn cell(self) -> (u32, u32) {
         match self {
             TouchButton::Floater => (1, 0),
             TouchButton::Carve => (0, 1),
             TouchButton::Grab => (2, 1),
             TouchButton::Jump => (1, 2),
-            TouchButton::FloaterGrab => (2, 0),
         }
     }
 
-    /// What the button shows: the action's name.
+    /// The action's name (logs and tests; the button shows its symbol,
+    /// [`crate::face_symbol::Shape::of`]).
     pub fn label(self) -> &'static str {
         match self {
             TouchButton::Floater => "FLOAT",
             TouchButton::Carve => "CARVE",
             TouchButton::Grab => "GRAB",
             TouchButton::Jump => "JUMP",
-            TouchButton::FloaterGrab => "F+G",
         }
-    }
-
-    /// The drawn size on a phone: the chord is a smaller chip in its corner.
-    pub fn size(self) -> f32 {
-        if self == TouchButton::FloaterGrab { CHORD } else { BUTTON }
     }
 }
 
@@ -302,16 +306,12 @@ impl TouchLayout {
 
     /// The button a point is on. Each of the four owns its whole cell, half
     /// the gap included, so the cells tile the diamond and a sliding thumb
-    /// goes from one button straight to the next; the chord chip is a
-    /// [`CHORD_HIT`] circle.
+    /// goes from one button straight to the next; the corner cells are
+    /// empty.
     pub fn button_at(&self, p: Vec2) -> Option<TouchButton> {
         TouchButton::ALL.into_iter().find(|b| {
             let d = p - self.cell_centre(b.cell());
-            if *b == TouchButton::FloaterGrab {
-                d.length() <= CHORD_HIT * self.scale / 2.0
-            } else {
-                d.x.abs() <= self.cell() / 2.0 && d.y.abs() <= self.cell() / 2.0
-            }
+            d.x.abs() <= self.cell() / 2.0 && d.y.abs() <= self.cell() / 2.0
         })
     }
 
@@ -389,7 +389,7 @@ pub struct TouchState {
     /// The knob's place.
     pub knob: Vec2,
     /// Which buttons are down, in [`TouchButton::ALL`] order.
-    pub pressed: [bool; 5],
+    pub pressed: [bool; 4],
     /// The stick has been used (the rest ring goes).
     pub used: bool,
 }
@@ -406,7 +406,7 @@ impl TouchState {
         }
         self.fingers.retain(|f| points.iter().any(|p| p.id == f.id));
         self.base = None;
-        self.pressed = [false; 5];
+        self.pressed = [false; 4];
     }
 
     /// Fingers being followed (dead ones too).
@@ -457,7 +457,7 @@ pub fn touch_form(points: &[TouchPoint], layout: &TouchLayout, state: &mut Touch
     if !state.fingers.iter().any(|f| f.role == Role::Stick) {
         state.base = None;
     }
-    state.pressed = [false; 5];
+    state.pressed = [false; 4];
     // The stick lifted: a finger in the zone, on no button, takes it.
     if state.base.is_none() {
         let free = state.fingers.iter_mut().find(|f| {
@@ -663,7 +663,11 @@ struct TouchRoot;
 #[derive(Component)]
 struct ButtonNode(usize);
 #[derive(Component)]
-struct ButtonLabel(usize);
+/// A part of button `.0`'s symbol, and how it carries its colour.
+struct ButtonLabel(usize, crate::face_symbol::Stroke);
+/// Button `.0`'s symbol's box (scaled with the layout).
+#[derive(Component)]
+struct ButtonSymbol;
 #[derive(Component)]
 struct PauseNode;
 #[derive(Component)]
@@ -684,7 +688,7 @@ struct CornerWord;
 #[derive(Component)]
 struct CornerIcon;
 
-use crate::guide::{CAP_FILL, CAP_TEXT, LABEL, PANEL_EDGE, PANEL_FILL};
+use crate::guide::{CAP_FILL, LABEL, PANEL_EDGE, PANEL_FILL};
 
 fn faded(c: Color, a: f32) -> Color {
     c.with_alpha(c.alpha() * a)
@@ -759,22 +763,19 @@ fn spawn(mut c: Commands) {
         let n = c
             .spawn((
                 ButtonNode(i),
-                circle(b.size()),
+                circle(BUTTON),
                 BackgroundColor(rest_fill()),
                 BorderColor::all(rest_edge()),
                 Pickable::IGNORE,
                 ChildOf(root),
             ))
             .id();
-        let px = if b == TouchButton::FloaterGrab { CHORD_PX } else { LABEL_PX };
-        c.spawn((
-            ButtonLabel(i),
-            Text::new(b.label()),
-            TextFont { font_size: FontSize::Px(px), ..default() },
-            TextColor(LABEL),
-            Pickable::IGNORE,
-            ChildOf(n),
-        ));
+        let shape = crate::face_symbol::Shape::of(b);
+        let (symbol, parts) = crate::face_symbol::spawn(&mut c, n, shape, SYMBOL_PX, shape.colour());
+        c.entity(symbol).insert(ButtonSymbol);
+        for (e, stroke) in parts {
+            c.entity(e).insert(ButtonLabel(i, stroke));
+        }
     }
     // The pause button: two bars.
     let p = c
@@ -934,8 +935,9 @@ fn draw(
         Query<(&mut Node, &mut Visibility), (With<RestRing>, Without<TouchRoot>, Without<PortraitPanel>, Without<StickBase>, Without<StickKnob>)>,
         Query<(&mut Node, &mut Visibility, &mut BackgroundColor, &mut BorderColor), (With<CornerButton>, Without<TouchRoot>, Without<PortraitPanel>)>,
         Query<(&mut Node, Has<CornerWord>, Option<&mut BorderColor>), Or<(With<CornerWord>, With<CornerIcon>)>>,
+        Query<(&ButtonLabel, &mut BackgroundColor, &mut BorderColor)>,
     )>,
-    mut labels: Query<(&ButtonLabel, &mut TextColor, &mut TextFont)>,
+    mut symbols: Query<&mut UiTransform, With<ButtonSymbol>>,
     mut banner: Query<&mut Text, With<crate::pause::PauseBanner>>,
 ) {
     // Every frame (the banner may be spawned after the mode last changed:
@@ -992,17 +994,27 @@ fn draw(
     let layout = TouchLayout::new(Vec2::new(w.width(), w.height()), env.safe);
     for (b, mut n, mut bg, mut edge) in &mut nodes.p0() {
         let tb = TouchButton::ALL[b.0];
-        place(&mut n, layout.cell_centre(tb.cell()), tb.size() * layout.scale);
+        place(&mut n, layout.cell_centre(tb.cell()), BUTTON * layout.scale);
         let (fill, line) = if state.pressed[b.0] { (faded(CAP_FILL, 0.9), CAP_FILL) } else { (rest_fill(), rest_edge()) };
         bg.set_if_neq(BackgroundColor(fill));
         edge.set_if_neq(BorderColor::all(line));
     }
-    for (l, mut t, mut f) in &mut labels {
-        let c = if state.pressed[l.0] { CAP_TEXT } else { LABEL };
-        t.set_if_neq(TextColor(c));
-        let px = if TouchButton::ALL[l.0] == TouchButton::FloaterGrab { CHORD_PX } else { LABEL_PX } * layout.scale;
-        if f.font_size != FontSize::Px(px) {
-            f.font_size = FontSize::Px(px);
+    for (l, mut bg, mut edge) in &mut nodes.p7() {
+        let shape = crate::face_symbol::Shape::of(TouchButton::ALL[l.0]);
+        let c = if state.pressed[l.0] { shape.pressed_colour() } else { shape.colour() };
+        match l.1 {
+            crate::face_symbol::Stroke::Fill => {
+                bg.set_if_neq(BackgroundColor(c));
+            }
+            crate::face_symbol::Stroke::Line => {
+                edge.set_if_neq(BorderColor::all(c));
+            }
+        }
+    }
+    let scale = Vec2::splat(layout.scale);
+    for mut t in &mut symbols {
+        if t.scale != scale {
+            t.scale = scale;
         }
     }
     for mut n in &mut nodes.p1() {
@@ -1124,14 +1136,11 @@ mod tests {
         for b in TouchButton::ALL {
             assert_eq!(l.button_at(l.cell_centre(b.cell())), Some(b), "{b:?}");
         }
-        // The centre cell and three corners press nothing.
-        for cell in [(1, 1), (0, 0), (0, 2), (2, 2)] {
+        // The centre cell and the four corners press nothing (no chord chip
+        // top right).
+        for cell in [(1, 1), (0, 0), (2, 0), (0, 2), (2, 2)] {
             assert_eq!(l.button_at(l.cell_centre(cell)), None, "{cell:?}");
         }
-        // The chord is a circle: its cell's corners press nothing.
-        let fg = l.cell_centre(TouchButton::FloaterGrab.cell());
-        assert_eq!(l.button_at(fg + Vec2::new(24.0, 0.0)), Some(TouchButton::FloaterGrab));
-        assert_eq!(l.button_at(fg + Vec2::new(30.0, -30.0)), None);
         assert!(l.on_pause(l.pause_origin() + Vec2::splat(22.0)));
         assert!(!l.on_pause(Vec2::new(400.0, 200.0)));
     }
@@ -1173,10 +1182,12 @@ mod tests {
         assert_eq!(TouchButton::Jump.cell(), (1, 2));
         assert_eq!(TouchButton::Carve.cell(), (0, 1));
         assert_eq!(TouchButton::Grab.cell(), (2, 1));
-        // Four buttons and the chord: no camera, rear-view or spin.
-        assert_eq!(TouchButton::ALL.len(), 5);
+        // Four buttons, one face button each: no chord, camera, rear-view or
+        // spin.
+        assert_eq!(TouchButton::ALL.len(), 4);
         for b in TouchButton::ALL {
             assert!(b.label().is_ascii());
+            assert_eq!(b.bits().len(), 1, "{b:?}");
             for bit in b.bits() {
                 assert!(*bit < 4, "{b:?} holds a non-face bit {bit}");
             }
@@ -1268,9 +1279,9 @@ mod tests {
         // The same finger slides onto Grab.
         let o = touch_form(&[at(7, grab)], &l, &mut s);
         assert!(o.held[2] && !o.held[1]);
-        // Up onto the chord: Floater and Grab together.
+        // Up into the empty corner where the chord chip was: nothing.
         let o = touch_form(&[at(7, l.cell_centre((2, 0)))], &l, &mut s);
-        assert!(o.held[0] && o.held[2]);
+        assert!(o.held.iter().all(|h| !h));
         // A finger that lands on a button is never the stick, even if it
         // slides into the stick zone.
         let o = touch_form(&[pt(7, 100.0, 250.0)], &l, &mut s);
@@ -1418,14 +1429,38 @@ mod tests {
 
     #[test]
     fn hint_controls_and_panel_text_is_ascii() {
-        for s in [HINT_PADDLE, HINT_STAND, TURN, TURN_SUB].into_iter().chain(CONTROLS) {
+        let words = CONTROLS.iter().flat_map(|l| l.iter()).filter_map(|s| match s {
+            Say::Text(t) => Some(*t),
+            Say::Button(_) => None,
+        });
+        for s in [HINT_PADDLE, HINT_STAND, TURN, TURN_SUB].into_iter().chain(words) {
             assert!(s.is_ascii(), "{s}");
+            // The symbols are drawn, never written.
+            assert!(!s.contains("FLOAT") && !s.contains("F+G"), "{s}");
         }
-        // Every button is explained.
-        let all = CONTROLS.join(" ");
+        // Every button is explained by its symbol at the start of a line,
+        // and the two-finger floater-grab names circle and triangle.
         for b in TouchButton::ALL {
-            assert!(all.contains(b.label()), "{b:?}");
+            assert!(CONTROLS.iter().any(|l| l.first() == Some(&Say::Button(b))), "{b:?}");
         }
+        assert!(CONTROLS.iter().any(|l| {
+            l.contains(&Say::Button(TouchButton::Grab)) && l.contains(&Say::Button(TouchButton::Floater))
+        }));
+        assert_eq!(HINT_STAND_BUTTON, TouchButton::Floater);
+    }
+
+    #[test]
+    fn floater_and_grab_take_two_fingers() {
+        let l = layout();
+        let mut s = TouchState::default();
+        let grab = l.cell_centre(TouchButton::Grab.cell());
+        let floater = l.cell_centre(TouchButton::Floater.cell());
+        let o = touch_form(&[at(1, grab)], &l, &mut s);
+        assert!(o.held[2] && !o.held[0]);
+        // Circle held, triangle pressed: both bits in one frame.
+        let o = touch_form(&[at(1, grab), at(2, floater)], &l, &mut s);
+        assert!(o.held[0] && o.held[2]);
+        assert_eq!(s.pressed, [true, false, true, false]);
     }
 
     fn app() -> App {

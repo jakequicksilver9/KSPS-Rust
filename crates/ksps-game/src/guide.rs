@@ -279,6 +279,19 @@ fn row_node() -> Node {
 }
 
 /// A thin vertical rule between the hint's parts.
+/// A touch button's symbol in a hint (it fades with the hint).
+fn touch_symbol(c: &mut Commands, parent: Entity, b: crate::touch::TouchButton, side: f32) {
+    use crate::face_symbol::{Shape, Stroke, spawn};
+    let shape = Shape::of(b);
+    let colour = shape.colour();
+    for (e, stroke) in spawn(c, parent, shape, side, colour).1 {
+        c.entity(e).insert(match stroke {
+            Stroke::Fill => Fade { bg: Some(colour), text: None, border: None },
+            Stroke::Line => Fade { bg: None, text: None, border: Some(colour) },
+        });
+    }
+}
+
 fn rule(c: &mut Commands, parent: Entity) {
     c.spawn((
         Node {
@@ -464,7 +477,7 @@ fn spawn(mut c: Commands) {
         column_gap: Val::Px(8.0),
         ..default()
     };
-    // In touch mode: "Hold up to paddle | FLOAT to stand".
+    // In touch mode: "Hold up to paddle | <triangle> to stand".
     let touch_bar = c
         .spawn((
             TouchHintBar,
@@ -478,6 +491,7 @@ fn spawn(mut c: Commands) {
         .id();
     text(&mut c, touch_bar, crate::touch::HINT_PADDLE, 16.0, LABEL, true);
     rule(&mut c, touch_bar);
+    touch_symbol(&mut c, touch_bar, crate::touch::HINT_STAND_BUTTON, 16.0);
     text(&mut c, touch_bar, crate::touch::HINT_STAND, 16.0, LABEL, true);
     let bar = c
         .spawn((

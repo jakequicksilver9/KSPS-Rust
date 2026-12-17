@@ -57,6 +57,20 @@ fn search() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
 
+/// The beach the game starts on: [`BEACH`], or a replay's `&beach=<id>`
+/// (a developer switch: the same script on another beach, to compare two
+/// runs of the page with each other; the native baseline is SEBASTIAN's).
+fn start_beach() -> &'static str {
+    static START: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    START.get_or_init(|| {
+        let q = search();
+        match query(&q, "beach") {
+            Some(b) if query(&q, "replay").is_some() => b.to_ascii_uppercase(),
+            _ => BEACH.to_string(),
+        }
+    })
+}
+
 /// Start fetching shared + SEBASTIAN + the surfer, with the page's progress
 /// bar, and build and run the game, which starts once they are in. `bc`:
 /// the WebGPU adapter offers `texture-compression-bc` (else every DXT
@@ -66,8 +80,14 @@ fn search() -> String {
 pub async fn run(bc: bool) {
     mark("run");
     ksps_game::textures::set_bc_supported(bc);
+    // `?plainwater=1` (a developer switch): the water's standard shader, not
+    // ripple_fade.wesl, to tell whether a browser refuses that one.
+    if query(&search(), "plainwater").is_some_and(|v| v == "1") {
+        ksps_game::look::ripple_fade::set_plain(true);
+    }
+    web_sys::console::log_1(&format!("textures: BC {}", if bc { "on the GPU" } else { "decoded to RGBA8" }).into());
     let data = WebData::boot(&page_pack_url(), Arc::new(BrowserFetch));
-    data.want_beach(BEACH);
+    data.want_beach(start_beach());
     // The manifest's answer in before the app's build takes the main
     // thread (about 0.3 s), so the files' fetches start now rather than
     // after it: a short wait, at most MANIFEST_WAIT_MS.
@@ -115,7 +135,7 @@ pub async fn run(bc: bool) {
     // `?replay=<input>&seed=<n>&capture=1`: the drift check's test mode.
     let replay = Replay::from_query(&search());
     if let Some(r) = &replay
-        && let Err(e) = replay::install(&mut app, r, BEACH)
+        && let Err(e) = replay::install(&mut app, r, start_beach())
     {
         warn!("replay: {e}");
         page("kspsMessage", &[format!("The replay cannot start: {e}").into()]);
@@ -136,12 +156,12 @@ pub async fn run(bc: bool) {
         .add_systems(First, sync_env);
     let gate = data.clone();
     app.insert_resource(DeferredStart {
-        ready: Box::new(move || gate.beach_ready(BEACH)),
+        ready: Box::new(move || gate.beach_ready(start_beach())),
     });
-    crate::first_files::guard(&mut app, data.clone(), BEACH, |m| page("kspsMessage", &[m.into()]));
+    crate::first_files::guard(&mut app, data.clone(), start_beach(), |m| page("kspsMessage", &[m.into()]));
     app.add_plugins(GamePlugin {
         data: Arc::new(data),
-        beach: BEACH.into(),
+        beach: start_beach().into(),
         surfer: SURFER.into(),
         seed: ride::random_seed(),
     })
@@ -198,14 +218,14 @@ fn sync_env(mut seen: ResMut<EnvVersion>, mut env: ResMut<TouchEnv>, mut req: Re
 /// failed (false, and the page says why).
 async fn progress(data: &WebData) -> bool {
     loop {
-        if let Some(e) = data.beach_error(BEACH) {
+        if let Some(e) = data.beach_error(start_beach()) {
             warn!("boot: {e}");
             page("kspsMessage", &[e.message().into()]);
             return false;
         }
         let (done, total) = data.progress();
         page("kspsProgress", &[(done as f64).into(), (total as f64).into()]);
-        if data.beach_ready(BEACH) {
+        if data.beach_ready(start_beach()) {
             mark("pack-ready");
             return true;
         }

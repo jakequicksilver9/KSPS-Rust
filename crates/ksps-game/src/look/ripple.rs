@@ -62,8 +62,9 @@ pub fn tilt_texel(rgba: [u8; 4], scale: f32) -> [u8; 4] {
     [((t * 0.5 + 0.5) * 255.0).round() as u8, 128, rgba[2], 255]
 }
 
-/// Rewrite a BC1 normal-map frame (top mip) as an RGBA8 tilt map, or `None`
-/// when it is not a BC1 image with its data.
+/// Rewrite a normal-map frame (top mip; BC1, or RGBA8 where the GPU takes
+/// no BC textures) as an RGBA8 tilt map, or `None` when it is neither, or
+/// has no data.
 pub fn tilt_map(src: &Image, scale: f32) -> Option<Image> {
     maps(src, scale).map(|m| m.0)
 }
@@ -91,32 +92,47 @@ pub const GLOW: [f32; 3] = [0.05, 0.09, 0.10];
 pub const LIT: f32 = 0.5;
 
 fn maps(src: &Image, scale: f32) -> Option<(Image, Image)> {
-    use TextureFormat::{Bc1RgbaUnorm, Bc1RgbaUnormSrgb};
-    if !matches!(src.texture_descriptor.format, Bc1RgbaUnorm | Bc1RgbaUnormSrgb) {
-        return None;
-    }
+    use TextureFormat::{Bc1RgbaUnorm, Bc1RgbaUnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
     let (w, h) = (src.width() as usize, src.height() as usize);
     let data = src.data.as_ref()?;
-    let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
-    if w < 4 || h < 4 || data.len() < bw * bh * 8 {
-        return None;
-    }
     let mut out = vec![0u8; w * h * 4];
     let mut glow = vec![255u8; w * h * 4];
-    for by in 0..bh {
-        for bx in 0..bw {
-            let o = (by * bw + bx) * 8;
-            let px = bc1_block(&data[o..o + 8]);
-            for (i, p) in px.iter().enumerate() {
-                let (x, y) = (bx * 4 + i % 4, by * 4 + i / 4);
-                if x < w && y < h {
-                    let at = (y * w + x) * 4;
-                    let t = tilt_texel(*p, scale);
-                    out[at..at + 4].copy_from_slice(&t);
-                    glow[at..at + 3].fill(t[0]);
+    let mut put = |x: usize, y: usize, p: [u8; 4]| {
+        let at = (y * w + x) * 4;
+        let t = tilt_texel(p, scale);
+        out[at..at + 4].copy_from_slice(&t);
+        glow[at..at + 3].fill(t[0]);
+    };
+    match src.texture_descriptor.format {
+        Bc1RgbaUnorm | Bc1RgbaUnormSrgb => {
+            let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+            if w < 4 || h < 4 || data.len() < bw * bh * 8 {
+                return None;
+            }
+            for by in 0..bh {
+                for bx in 0..bw {
+                    let o = (by * bw + bx) * 8;
+                    let px = bc1_block(&data[o..o + 8]);
+                    for (i, p) in px.iter().enumerate() {
+                        let (x, y) = (bx * 4 + i % 4, by * 4 + i / 4);
+                        if x < w && y < h {
+                            put(x, y, *p);
+                        }
+                    }
                 }
             }
         }
+        // A GPU with no BC textures: the frame came decoded
+        // (`textures::decode_bc_to_rgba`), the top mip first.
+        Rgba8Unorm | Rgba8UnormSrgb => {
+            if w < 4 || h < 4 || data.len() < w * h * 4 {
+                return None;
+            }
+            for (i, p) in data[..w * h * 4].chunks_exact(4).enumerate() {
+                put(i % w, i / w, [p[0], p[1], p[2], p[3]]);
+            }
+        }
+        _ => return None,
     }
     let make = |data: Vec<u8>| {
         let mut img = Image::new(
@@ -176,6 +192,39 @@ mod tests {
         let t = tilt_texel([v, v, 200, 255], 0.5); // -> 0.2 -> red 0.6
         let want = (0.6 * 255.0f32).round() as i32;
         assert!((t[0] as i32 - want).abs() <= 2, "{t:?}");
+    }
+
+    /// A GPU with no BC textures gets the normal map decoded to RGBA8: the
+    /// tilt and glow maps come out as from the BC1 bytes (a GPU decode's
+    /// rounding apart), so the ripple shows there too.
+    #[test]
+    fn rgba_frames_make_the_same_maps_as_bc1() {
+        let mut bytes = vec![0u8; 0x80];
+        bytes[..4].copy_from_slice(b"DDS ");
+        bytes[0x04..0x08].copy_from_slice(&124u32.to_le_bytes());
+        bytes[0x08..0x0C].copy_from_slice(&0x1007u32.to_le_bytes());
+        bytes[0x4C..0x50].copy_from_slice(&32u32.to_le_bytes());
+        bytes[0x6C..0x70].copy_from_slice(&0x1000u32.to_le_bytes());
+        bytes[0x0C..0x10].copy_from_slice(&8u32.to_le_bytes());
+        bytes[0x10..0x14].copy_from_slice(&8u32.to_le_bytes());
+        bytes[0x50..0x54].copy_from_slice(&4u32.to_le_bytes());
+        bytes[0x54..0x58].copy_from_slice(b"DXT1");
+        // Four blocks of normal-map-like endpoints, mixed indices.
+        for (c0, c1, bits) in [(0x8410u16, 0x6B4Du16, 0x1B1B_E4E4u32), (0x9CD3, 0x7BEF, 0xFF00_AA55), (0x8C51, 0x8410, 0x0123_4567), (0xA514, 0x630C, 0x89AB_CDEF)] {
+            bytes.extend_from_slice(&c0.to_le_bytes());
+            bytes.extend_from_slice(&c1.to_le_bytes());
+            bytes.extend_from_slice(&bits.to_le_bytes());
+        }
+        let bc = crate::textures::decode_bytes_for(&bytes, "wtcnormal.dds", true).unwrap();
+        let rgba = crate::textures::decode_bytes_for(&bytes, "wtcnormal.dds", false).unwrap();
+        assert_ne!(bc.texture_descriptor.format, rgba.texture_descriptor.format);
+        for (a, b) in [(tilt_map(&bc, 1.3), tilt_map(&rgba, 1.3)), (glow_map(&bc, 1.3), glow_map(&rgba, 1.3))] {
+            let (a, b) = (a.expect("from BC1"), b.expect("from RGBA8"));
+            let (a, b) = (a.data.unwrap(), b.data.unwrap());
+            assert_eq!(a.len(), b.len());
+            let worst = a.iter().zip(&b).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
+            assert!(worst <= 4, "worst channel difference {worst}");
+        }
     }
 
     #[test]

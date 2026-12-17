@@ -27,7 +27,7 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 //   --mode=nowebgpu --url=<page>  WebGPU off: the page's message, and no wasm fetched
 //   --mode=message  --url=<page>  a start that cannot be had: the page's message
 //   --mode=touch    --url=<page>  touch controls (Playwright touch emulation, CDP multi-touch):
-//                   landscape 844x390 ride, cancel, pause, Controls, beach tap, fullscreen; 667x375 ride;
+//                   landscape 844x390 ride, cancel, floater+grab, pause, Controls, beach tap, fullscreen; 667x375 ride;
 //                   portrait 390x844 panel; tablet 1180x820 and upright; no Fullscreen API;
 //                   desktop 1280x720 corner pill and pause menu. Screenshots into <outdir>.
 //   --mode=prime    --url=<page> --profile=<dir>  load the page to the first tick, unthrottled,
@@ -386,7 +386,10 @@ async function touchRun(br, url, fs) {
   const phone = (W, H) => {
     const grid = { x: W - 16 - 208, y: H - 40 - 208 };
     const cell = (c, row) => ({ x: grid.x + c * 72 + 32, y: grid.y + row * 72 + 32 });
-    return { jump: cell(1, 2), pauseAt: { x: W - 12 - 22, y: 12 + 22 }, cornerAt: { x: W - 12 - 22, y: H - 12 - 22 } };
+    // The diamond: triangle (Floater) top, circle (Grab) right, cross (Jump)
+    // bottom; the top right corner cell is empty (no chord chip).
+    return { jump: cell(1, 2), floater: cell(1, 0), grab: cell(2, 1), emptyCorner: cell(2, 0),
+      pauseAt: { x: W - 12 - 22, y: 12 + 22 }, cornerAt: { x: W - 12 - 22, y: H - 12 - 22 } };
   };
   async function open(opts, init) {
     const ctx = await br.newContext(opts);
@@ -469,7 +472,7 @@ async function touchRun(br, url, fs) {
   // Controls view, a beach row, fullscreen and back.
   if (phases.includes('landscape')) {
     const W = 844, H = 390;
-    const { jump, pauseAt, cornerAt } = phone(W, H);
+    const { jump, floater, grab, emptyCorner, pauseAt, cornerAt } = phone(W, H);
     const { ctx, pg, logs, st, until } = await open({ ...mobile, viewport: { width: W, height: H } });
     const cdp = await ctx.newCDPSession(pg);
     await pg.goto(url);
@@ -500,6 +503,24 @@ async function touchRun(br, url, fs) {
       L.jumpHeld = !!(await until(s => (s.buttons & 2) !== 0, 2000));
       await touch(cdp, 'touchCancel', []);
       L.cancelLetsGo = !!(await until(s => (s.buttons & 2) === 0, 2000));
+      await pg.waitForTimeout(300);
+      // Floater and Grab together take two fingers: circle held, then
+      // triangle pressed (bits 0 and 2 in one tick record).
+      await touch(cdp, 'touchStart', [{ ...grab, id: 4 }]);
+      await pg.waitForTimeout(150);
+      await touch(cdp, 'touchStart', [{ ...grab, id: 4 }, { ...floater, id: 5 }]);
+      L.floaterGrabTwoFingers = !!(await until(s => (s.buttons & 5) === 5, 2000));
+      await touch(cdp, 'touchEnd', []);
+      await until(s => (s.buttons & 15) === 0, 2000);
+      await pg.waitForTimeout(300);
+      // The corner where the chord chip was presses nothing (over ticks).
+      const e0 = await st();
+      await touch(cdp, 'touchStart', [{ ...emptyCorner, id: 6 }]);
+      let pressed = 0;
+      for (let i = 0; i < 6; i++) { await pg.waitForTimeout(100); pressed |= (await st()).buttons & 15; }
+      const e1 = await st();
+      L.emptyCornerPressesNothing = e1.tick > e0.tick && pressed === 0;
+      await touch(cdp, 'touchEnd', []);
       await pg.waitForTimeout(300);
       // The pause button.
       await tap(cdp, pg, pauseAt);

@@ -32,6 +32,14 @@ pub struct RippleFade {
 }
 
 static SHADER: OnceLock<Handle<Shader>> = OnceLock::new();
+static PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draw the water with the standard fragment shader, not `ripple_fade.wesl`
+/// (no distance fade): a host's switch for finding which shader a browser
+/// refuses (the page's `?plainwater=1`). Call before the app is built.
+pub fn set_plain(plain: bool) {
+    PLAIN.store(plain, std::sync::atomic::Ordering::Relaxed);
+}
 
 impl MaterialExtension for RippleFade {
     fn fragment_shader() -> ShaderRef {
@@ -50,9 +58,13 @@ pub struct RippleFadePlugin;
 
 impl Plugin for RippleFadePlugin {
     fn build(&self, app: &mut App) {
-        let shader = Shader::from_wesl(include_str!("ripple_fade.wesl"), "ripple_fade.wesl");
-        let handle = app.world_mut().resource_mut::<Assets<Shader>>().add(shader);
-        let _ = SHADER.set(handle);
+        if PLAIN.load(std::sync::atomic::Ordering::Relaxed) {
+            info!("water: the standard fragment shader (no ripple fade)");
+        } else {
+            let shader = Shader::from_wesl(include_str!("ripple_fade.wesl"), "ripple_fade.wesl");
+            let handle = app.world_mut().resource_mut::<Assets<Shader>>().add(shader);
+            let _ = SHADER.set(handle);
+        }
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default());
         if crate::dev_env::look().frametime {
             app.add_systems(Update, log_frame_time);

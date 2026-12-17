@@ -151,7 +151,18 @@ window.kspsStarted = () => {
 };
 // The game stopped (Bevy quits the app on a WGPU validation error, a panic
 // traps): say so rather than freeze on the last frame.
-window.kspsExit = (why) => say(`The game stopped: ${why} Reload the page to try again.`);
+// A shader that does not compile: the browser's own messages (line and
+// column in the WGSL as sent, and that line), logged in full and the first
+// named on the screen, so a report says where (createShaderModule below).
+const shaderInfo = [];
+const shaderErrors = [];
+const moduleNames = new WeakMap();
+window.kspsExit = async (why) => {
+  await Promise.race([Promise.allSettled(shaderInfo), new Promise((r) => setTimeout(r, 1500))]);
+  for (const e of shaderErrors) console.error("shader error:", e);
+  const first = shaderErrors.length ? ` (${shaderErrors[0].split("\n")[0]})` : "";
+  say(`The game stopped: ${why}${first} Reload the page to try again.`);
+};
 window.kspsFrame = (state) => { window.__ksps = state; };
 // Only a trap or a real error stops the page: benign events with no error
 // object (Chromium's "ResizeObserver loop completed with undelivered
@@ -233,12 +244,65 @@ function canonicalWgsl(code) {
   const body = items.filter((s) => !directive(s)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return [...items.filter(directive), ...body].join("\n\n") + "\n";
 }
+// Every WebGPU validation error in full, as the browser words it (the
+// renderer sees it too, and stops the game: kspsExit).
+if (window.GPUAdapter) {
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...a) {
+    const device = await requestDevice.apply(this, a);
+    device.addEventListener("uncapturederror", (e) => console.error("WebGPU error:", e.error && e.error.message));
+    device.lost.then((i) => console.error("WebGPU device lost:", i.reason, i.message));
+    return device;
+  };
+}
 if (window.GPUDevice) {
   const createShaderModule = GPUDevice.prototype.createShaderModule;
   GPUDevice.prototype.createShaderModule = function (d) {
     if (d && typeof d.code === "string") d = { ...d, code: canonicalWgsl(d.code) };
-    return createShaderModule.call(this, d);
+    const m = createShaderModule.call(this, d);
+    // What the module is, for a refused pipeline's message (Bevy gives its
+    // modules no label): its size, its entry points, and whether it is the
+    // water's own shader (ripple_fade.wesl).
+    if (m && d && typeof d.code === "string") {
+      const entries = [...d.code.matchAll(/@(vertex|fragment|compute)[^f]*fn\s+(\w+)/g)].map((x) => x[2]).join("+");
+      moduleNames.set(m, `${d.code.length} B ${entries || "?"}${d.code.includes("ripple_fade") ? " (ripple_fade water)" : ""}`);
+    }
+    if (m && m.getCompilationInfo) {
+      shaderInfo.push(m.getCompilationInfo().then((info) => {
+        const lines = d && typeof d.code === "string" ? d.code.split("\n") : [];
+        for (const x of info.messages) {
+          if (x.type !== "error") continue;
+          const at = `${d.label || "shader"} line ${x.lineNum}:${x.linePos}: ${x.message}`;
+          const src = lines[x.lineNum - 1];
+          const e = src === undefined ? at : `${at}\n  ${src.trim()}`;
+          shaderErrors.push(e);
+          console.error("WGSL", e);
+        }
+      }).catch(() => {}));
+    }
+    return m;
   };
+  // A pipeline the browser refuses, named: its label and its shaders' (a
+  // browser that gives no line, as Safari, still says which). The error is
+  // the page's to report then: the game stops at its first use of it.
+  for (const name of ["createRenderPipeline", "createComputePipeline"]) {
+    const create = GPUDevice.prototype[name];
+    if (!create) continue;
+    GPUDevice.prototype[name] = function (d) {
+      this.pushErrorScope("validation");
+      const p = create.call(this, d);
+      this.popErrorScope().then((e) => {
+        if (!e) return;
+        const mods = [d.vertex, d.fragment, d.compute].filter(Boolean)
+          .map((s) => `${(s.module && (s.module.label || moduleNames.get(s.module))) || "?"}:${s.entryPoint || ""}`).join(", ");
+        const what = `pipeline ${d.label || "(no label)"} [${mods}]: ${e.message}`;
+        console.error("WebGPU", what);
+        shaderErrors.push(what);
+        window.kspsExit("a shader this browser refuses.");
+      }).catch(() => {});
+      return p;
+    };
+  }
 }
 
 // The wasm. Deployed (tools/deploy/site.py), the site is too small for it
@@ -325,7 +389,22 @@ async function start() {
   try { adapter = await navigator.gpu.requestAdapter(); } catch (e) { console.warn(e); }
   performance.mark("ksps:adapter");
   if (!adapter) return say(NO_WEBGPU);
-  const bc = adapter.features.has("texture-compression-bc");
+  // ?nobc=1 (a developer switch): decode the DXT textures to RGBA8 as a GPU
+  // with no BC textures (most phones) has them, to compare on a desktop.
+  const nobc = new URLSearchParams(location.search).get("nobc") === "1";
+  const bc = adapter.features.has("texture-compression-bc") && !nobc;
+  // What differs between GPUs (a phone's report names it): the adapter, its
+  // optional features and the limits the renderer leans on.
+  try {
+    const i = adapter.info || {};
+    const L = adapter.limits;
+    console.log("adapter:", [i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(" / ") || "(no info)",
+      "| features:", [...adapter.features].sort().join(" "),
+      "| limits: tex2d", L.maxTextureDimension2D, "storage buffers/stage", L.maxStorageBuffersPerShaderStage,
+      "storage textures/stage", L.maxStorageTexturesPerShaderStage, "samplers/stage", L.maxSamplersPerShaderStage,
+      "sampled textures/stage", L.maxSampledTexturesPerShaderStage, "uniform buffer", L.maxUniformBufferBindingSize,
+      "color attachment bytes", L.maxColorAttachmentBytesPerSample, "| BC", bc ? "on the GPU" : (nobc ? "off (?nobc=1)" : "absent"));
+  } catch (e) { console.warn(e); }
   // Named by trunk (Trunk.toml pattern_script).
   const files = window.kspsWasm || { js: "./ksps-web.js", wasm: "./ksps-web_bg.wasm" };
   const [wasm, module] = await Promise.all([import(files.js), fetchWasm(files)]);

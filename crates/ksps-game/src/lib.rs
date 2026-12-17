@@ -10,6 +10,7 @@ pub mod data;
 pub mod demo;
 pub mod dev_env;
 pub mod engine_res;
+pub mod face_symbol;
 pub mod fall;
 pub mod game_types;
 pub mod guide;

@@ -78,7 +78,9 @@ CDP Input.dispatchTouchEvent). Landscape 844x390: touch mode is on at the
 start (coarse pointer); a left thumb dragged right and a right thumb on Jump
 reach the engine in one tick record (stick x 1 and the Jump bit), and the
 rider then moves otherwise than in the no-touch second before; a cancelled
-finger lets go; the pause button opens the menu with Resume and Controls
+finger lets go; a finger on Grab (circle) and another on Floater (triangle)
+hold both bits in one record, and the empty top right cell (no F+G chip)
+presses nothing; the pause button opens the menu with Resume and Controls
 first, every row 44 px, no Exit item while windowed, the current beach's row
 on screen; Controls shows its view and a tap goes back; a tapped beach row
 switches beach; the Fullscreen corner button (the page's own pointerup)
@@ -501,6 +503,8 @@ def check_touch(a, srv, out):
         (f"landscape: the rider moves otherwise than with no touch (velocity change {ratio})", differs),
         ("landscape: fingers up, nothing held", after.get("stick") == [0, 0] and not after.get("buttons")),
         ("landscape: a cancelled finger lets go of Jump", L.get("jumpHeld") is True and L.get("cancelLetsGo") is True),
+        ("landscape: Floater + Grab with two fingers (circle held, triangle pressed)", L.get("floaterGrabTwoFingers") is True),
+        ("landscape: the empty corner (no F+G chip) presses nothing", L.get("emptyCornerPressesNothing") is True),
         ("landscape: the pause button opens the menu", L.get("pauseOpensMenu") is True),
         ("landscape: Resume, then Controls, first", (L.get("firstRows") or [])[:2] == ["Resume", "Controls"]),
         ("landscape: every menu row 44 px (+-1)", bool(heights) and all(abs(h - 44) <= 1 for h in heights)),

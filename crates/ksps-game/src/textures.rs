@@ -443,8 +443,10 @@ pub fn decode_bytes_for(bytes: &[u8], label: &str, bc: bool) -> Option<Image> {
     }
 }
 
-/// A DXT1, DXT3 or DXT5 DDS decoded to RGBA8 (sRGB), base level only; `None`
-/// for anything else (uncompressed DDS goes through Bevy as it is).
+/// A DXT1, DXT3 or DXT5 DDS decoded to RGBA8 (sRGB), with every mip level
+/// the file has (what the BC upload has: the GPU then samples the same
+/// chain); `None` for anything else (uncompressed DDS goes through Bevy as
+/// it is).
 pub fn decode_bc_to_rgba(bytes: &[u8]) -> Option<Image> {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     if bytes.len() < 0x80 || &bytes[..4] != b"DDS " {
@@ -452,6 +454,8 @@ pub fn decode_bc_to_rgba(bytes: &[u8]) -> Option<Image> {
     }
     let u32_at = |off: usize| u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
     let (h, w) = (u32_at(0x0C) as usize, u32_at(0x10) as usize);
+    // DDPF_FOURCC. A cube map gives its first face (its levels come first),
+    // as a 2D image: the water reads CUBEENV itself (`water::CubeEnv`).
     if u32_at(0x50) & 0x4 == 0 || w == 0 || h == 0 {
         return None;
     }
@@ -461,8 +465,42 @@ pub fn decode_bc_to_rgba(bytes: &[u8]) -> Option<Image> {
         b"DXT5" => (16, 5),
         _ => return None,
     };
+    // DDSD_MIPMAPCOUNT, as Bevy's reader (ddsfile) takes it.
+    let levels = if u32_at(0x08) & 0x2_0000 != 0 { u32_at(0x1C).max(1) as usize } else { 1 };
+    let mut at = 0x80;
+    let mut rgba = Vec::new();
+    let mut kept = 0u32;
+    for m in 0..levels.min(32) {
+        let (lw, lh) = ((w >> m).max(1), (h >> m).max(1));
+        let size = lw.div_ceil(4) * lh.div_ceil(4) * block;
+        let Some(data) = bytes.get(at..at + size) else { break };
+        rgba.extend_from_slice(&decode_level(data, lw, lh, block, kind));
+        at += size;
+        kept += 1;
+        if lw == 1 && lh == 1 {
+            break;
+        }
+    }
+    if kept == 0 {
+        return None;
+    }
+    let base = w * h * 4;
+    let mut image = Image::new(
+        Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        rgba[..base].to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(rgba);
+    image.texture_descriptor.mip_level_count = kept;
+    image.sampler = sampler();
+    Some(image)
+}
+
+/// One mip level's blocks decoded to `w` x `h` RGBA8.
+fn decode_level(data: &[u8], w: usize, h: usize, block: usize, kind: u8) -> Vec<u8> {
     let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
-    let data = bytes.get(0x80..0x80 + bw * bh * block)?;
     let mut rgba = vec![0u8; w * h * 4];
     for by in 0..bh {
         for bx in 0..bw {
@@ -487,15 +525,7 @@ pub fn decode_bc_to_rgba(bytes: &[u8]) -> Option<Image> {
             }
         }
     }
-    let mut image = Image::new(
-        Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = sampler();
-    Some(image)
+    rgba
 }
 
 fn rgb565(c: u16) -> [u8; 3] {
@@ -601,7 +631,7 @@ mod tests {
             return testdata::skip("the game folder");
         };
         let data = crate::data::DirData::new(&game.join("Game/Data"));
-        let (mut decoded, mut conservative) = (0usize, Vec::new());
+        let (mut decoded, mut conservative, mut short_chain) = (0usize, Vec::new(), 0usize);
         for stash in find_stashes(&data) {
             let Ok(entries) = read_index(&data, &stash) else { continue };
             for (key, l) in entries {
@@ -618,6 +648,17 @@ mod tests {
                     continue;
                 }
                 let image = decode_bc_to_rgba(&bytes).unwrap_or_else(|| panic!("{stash} {key}: no decode"));
+                // The same mip chain as the BC upload (Bevy's DDS reader), and
+                // every level's texels.
+                let bc = decode_bytes_for(&bytes, &key, true).unwrap_or_else(|| panic!("{stash} {key}: no BC image"));
+                let levels = image.texture_descriptor.mip_level_count;
+                assert_eq!(levels, bc.texture_descriptor.mip_level_count, "{stash} {key}: mip levels");
+                let (w, h) = (image.width() as usize, image.height() as usize);
+                let texels: usize = (0..levels as usize).map(|m| (w >> m).max(1) * (h >> m).max(1)).sum();
+                assert_eq!(image.data.as_ref().unwrap().len(), texels * 4, "{stash} {key}: data");
+                if levels < 32 - (w.max(h) as u32).leading_zeros() {
+                    short_chain += 1;
+                }
                 let rgba = image.data.as_ref().unwrap();
                 let transparent = rgba.chunks_exact(4).any(|p| p[3] != 255);
                 let uses = uses_alpha(&bytes);
@@ -629,11 +670,36 @@ mod tests {
             }
         }
         eprintln!(
-            "{decoded} DXT textures decoded; {} called blended with an opaque base level, e.g. {:?}",
+            "{decoded} DXT textures decoded ({short_chain} with a mip chain short of 1x1, as their files have it); \
+             {} called blended with an opaque base level, e.g. {:?}",
             conservative.len(),
             conservative.iter().take(5).collect::<Vec<_>>()
         );
         assert!(decoded > 5000, "{decoded}");
+    }
+
+    #[test]
+    fn every_mip_level_is_decoded() {
+        // 8x4 DXT1 with three levels (8x4, 4x2, 2x1): red, green, blue.
+        let mut b = Vec::new();
+        for _ in 0..2 {
+            b.extend_from_slice(&[0x00, 0xF8, 0, 0, 0, 0, 0, 0]);
+        }
+        b.extend_from_slice(&[0xE0, 0x07, 0, 0, 0, 0, 0, 0]);
+        b.extend_from_slice(&[0x1F, 0x00, 0, 0, 0, 0, 0, 0]);
+        let mut bytes = dds(b"DXT1", 8, 4, &b);
+        bytes[0x08..0x0C].copy_from_slice(&0x2_0000u32.to_le_bytes());
+        bytes[0x1C..0x20].copy_from_slice(&3u32.to_le_bytes());
+        let image = decode_bc_to_rgba(&bytes).unwrap();
+        assert_eq!(image.texture_descriptor.mip_level_count, 3);
+        let d = image.data.as_ref().unwrap();
+        assert_eq!(d.len(), (32 + 8 + 2) * 4);
+        assert_eq!(&d[..4], &[255, 0, 0, 255]);
+        assert_eq!(&d[32 * 4..32 * 4 + 4], &[0, 255, 0, 255]);
+        assert_eq!(&d[40 * 4..40 * 4 + 4], &[0, 0, 255, 255]);
+        // No mip count flag: the base level only, as Bevy's reader takes it.
+        bytes[0x08..0x0C].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(decode_bc_to_rgba(&bytes).unwrap().texture_descriptor.mip_level_count, 1);
     }
 
     #[test]
