@@ -745,12 +745,13 @@ fn draw(
     mut labels: Query<(&ButtonLabel, &mut TextColor)>,
     mut banner: Query<&mut Text, With<crate::pause::PauseBanner>>,
 ) {
-    if mode.is_changed() {
-        for mut t in &mut banner {
-            let want = if mode.on { crate::pause::BANNER_TOUCH } else { crate::pause::BANNER_KEYS };
-            if t.0 != want {
-                t.0 = want.to_string();
-            }
+    // Every frame (the banner may be spawned after the mode last changed:
+    // a deferred start runs the game's Startup late); written only on a
+    // difference.
+    let want = if mode.on { crate::pause::BANNER_TOUCH } else { crate::pause::BANNER_KEYS };
+    for mut t in &mut banner {
+        if t.0 != want {
+            t.0 = want.to_string();
         }
     }
     for mut v in &mut panel {
