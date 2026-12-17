@@ -72,6 +72,9 @@ pub const CORNER_IN: f32 = 12.0;
 /// A finger that landed on the corner button and moves this far off it is a
 /// button finger (it slides onto Jump).
 pub const SLIDE: f32 = 10.0;
+/// How far from a button's centre a press still counts, in cells: the
+/// drawn button is small to hit while watching the screen.
+pub const REACH: f32 = 1.5;
 /// The desktop pill's word.
 pub const FULLSCREEN: &str = "Fullscreen";
 /// The stick's travel: the base follows a thumb dragged past it.
@@ -306,13 +309,39 @@ impl TouchLayout {
 
     /// The button a point is on. Each of the four owns its whole cell, half
     /// the gap included, so the cells tile the diamond and a sliding thumb
-    /// goes from one button straight to the next; the corner cells are
-    /// empty.
+    /// goes from one button straight to the next. Past its cells the
+    /// reach is generous ([`REACH`] cells): the nearest button centre wins
+    /// (ties go to the first in [`TouchButton::ALL`]), so the empty corner
+    /// cells and a margin round the diamond count. The margin never takes
+    /// the pause button, the Fullscreen corner button, the stick zone or
+    /// anything off the window.
     pub fn button_at(&self, p: Vec2) -> Option<TouchButton> {
-        TouchButton::ALL.into_iter().find(|b| {
+        let half = self.cell() / 2.0;
+        let inside = TouchButton::ALL.into_iter().find(|b| {
             let d = p - self.cell_centre(b.cell());
-            d.x.abs() <= self.cell() / 2.0 && d.y.abs() <= self.cell() / 2.0
-        })
+            d.x.abs() <= half && d.y.abs() <= half
+        });
+        if inside.is_some() {
+            return inside;
+        }
+        // The diamond's hollow centre stays dead (all four are as near).
+        let c = p - self.cell_centre((1, 1));
+        if c.x.abs() <= half && c.y.abs() <= half {
+            return None;
+        }
+        let on_window = p.x >= 0.0 && p.y >= 0.0 && p.x <= self.size.x && p.y <= self.size.y;
+        if !on_window || self.on_pause(p) || self.on_corner(p) || self.in_stick_zone(p) {
+            return None;
+        }
+        let reach = REACH * self.cell();
+        let mut best: Option<(f32, TouchButton)> = None;
+        for b in TouchButton::ALL {
+            let d = p.distance(self.cell_centre(b.cell()));
+            if d <= reach && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, b));
+            }
+        }
+        best.map(|(_, b)| b)
     }
 
     /// The pause button's top-left corner.
@@ -1136,13 +1165,86 @@ mod tests {
         for b in TouchButton::ALL {
             assert_eq!(l.button_at(l.cell_centre(b.cell())), Some(b), "{b:?}");
         }
-        // The centre cell and the four corners press nothing (no chord chip
-        // top right).
-        for cell in [(1, 1), (0, 0), (2, 0), (0, 2), (2, 2)] {
-            assert_eq!(l.button_at(l.cell_centre(cell)), None, "{cell:?}");
-        }
+        // The hollow centre presses nothing; a corner cell goes to a
+        // neighbour (see the reach tests).
+        assert_eq!(l.button_at(l.cell_centre((1, 1))), None);
         assert!(l.on_pause(l.pause_origin() + Vec2::splat(22.0)));
         assert!(!l.on_pause(Vec2::new(400.0, 200.0)));
+    }
+
+    #[test]
+    fn a_press_a_little_outside_a_button_still_counts() {
+        let l = layout();
+        let off = 40.0; // 8 px past the drawn edge (32) and 4 past the cell
+        for (b, d) in [
+            (TouchButton::Floater, Vec2::new(0.0, -off)),
+            (TouchButton::Jump, Vec2::new(0.0, off + 20.0)),
+            (TouchButton::Carve, Vec2::new(-off - 20.0, 0.0)),
+            (TouchButton::Grab, Vec2::new(off + 20.0, 0.0)),
+        ] {
+            assert_eq!(l.button_at(l.cell_centre(b.cell()) + d), Some(b), "{b:?}");
+        }
+        // Past the reach: nothing.
+        let far = l.cell_centre(TouchButton::Floater.cell()) - Vec2::new(0.0, REACH * l.cell() + 1.0);
+        assert_eq!(l.button_at(far), None);
+        assert_eq!(l.button_at(Vec2::new(500.0, 100.0)), None);
+    }
+
+    #[test]
+    fn corner_cells_go_to_the_nearer_neighbour_and_ties_are_stable() {
+        let l = layout();
+        // Top-left corner cell, nudged toward Carve and then toward Floater.
+        let tl = l.cell_centre((0, 0));
+        assert_eq!(l.button_at(tl + Vec2::new(-6.0, 6.0)), Some(TouchButton::Carve));
+        assert_eq!(l.button_at(tl + Vec2::new(6.0, -6.0)), Some(TouchButton::Floater));
+        let br = l.cell_centre((2, 2));
+        assert_eq!(l.button_at(br + Vec2::new(6.0, -6.0)), Some(TouchButton::Grab));
+        assert_eq!(l.button_at(br + Vec2::new(-6.0, 6.0)), Some(TouchButton::Jump));
+        // Exactly between two: the same answer every time.
+        let tie = (l.cell_centre((1, 0)) + l.cell_centre((0, 1))) / 2.0 + Vec2::new(-0.0, 0.0);
+        let first = l.button_at(tie);
+        assert!(first.is_some());
+        for _ in 0..4 {
+            assert_eq!(l.button_at(tie), first);
+        }
+    }
+
+    #[test]
+    fn the_reach_never_takes_pause_corner_stick_or_the_edge() {
+        for (size, safe) in [
+            (Vec2::new(844.0, 390.0), Insets { left: 44.0, right: 44.0, bottom: 21.0, top: 0.0 }),
+            (Vec2::new(667.0, 375.0), Insets::default()),
+            (Vec2::new(932.0, 430.0), Insets { left: 59.0, right: 59.0, bottom: 21.0, top: 0.0 }),
+            (Vec2::new(1180.0, 820.0), Insets::default()),
+            (Vec2::new(568.0, 320.0), Insets::default()),
+        ] {
+            let mut l = TouchLayout::new(size, safe);
+            l.corner = Some(l.corner_rect());
+            let step = 3.0;
+            let mut y = -20.0;
+            while y < size.y + 20.0 {
+                let mut x = -20.0;
+                while x < size.x + 20.0 {
+                    let p = Vec2::new(x, y);
+                    if l.button_at(p).is_some() {
+                        let on_cell = TouchButton::ALL.into_iter().any(|b| {
+                            let d = (p - l.cell_centre(b.cell())).abs();
+                            d.x <= l.cell() / 2.0 && d.y <= l.cell() / 2.0
+                        });
+                        if !on_cell {
+                            assert!(!l.on_pause(p) && !l.on_corner(p) && !l.in_stick_zone(p), "{size:?} {p:?}");
+                            assert!(x >= 0.0 && y >= 0.0 && x <= size.x && y <= size.y, "{size:?} {p:?}");
+                        }
+                    }
+                    x += step;
+                }
+                y += step;
+            }
+            // The corner button and the pause button win in the caller.
+            let mut s = TouchState::default();
+            assert_eq!(touch_form(&[at(1, l.corner_rect().center())], &l, &mut s), TouchOut::default());
+            assert!(touch_form(&[at(2, l.pause_origin() + Vec2::splat(PAUSE / 2.0))], &l, &mut s).pause);
+        }
     }
 
     #[test]
@@ -1279,8 +1381,11 @@ mod tests {
         // The same finger slides onto Grab.
         let o = touch_form(&[at(7, grab)], &l, &mut s);
         assert!(o.held[2] && !o.held[1]);
-        // Up into the empty corner where the chord chip was: nothing.
-        let o = touch_form(&[at(7, l.cell_centre((2, 0)))], &l, &mut s);
+        // Up into the corner cell where the chord chip was: the nearer
+        // neighbour (Grab, nudged down) takes it; far off, nothing.
+        let o = touch_form(&[at(7, l.cell_centre((2, 0)) + Vec2::new(0.0, 8.0))], &l, &mut s);
+        assert!(o.held[2] && !o.held[1]);
+        let o = touch_form(&[at(7, Vec2::new(500.0, 100.0))], &l, &mut s);
         assert!(o.held.iter().all(|h| !h));
         // A finger that lands on a button is never the stick, even if it
         // slides into the stick zone.
