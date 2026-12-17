@@ -73,6 +73,30 @@ mod tests {
         assert!(!f[..check].contains("return module"), "the module is handed on after the check only");
     }
 
+    /// Touch: the canvas takes every touch (no scroll, zoom, pull-to-refresh
+    /// or long-press menu), the safe area is read, fullscreen is offered
+    /// only where the API is, and the no-WebGPU message names a fix per
+    /// device.
+    #[test]
+    fn the_page_is_ready_for_touch() {
+        assert!(INDEX_HTML.contains("viewport-fit=cover"));
+        let canvas = &INDEX_HTML[INDEX_HTML.find("#bevy {").unwrap()..];
+        let canvas = &canvas[..canvas.find('}').unwrap()];
+        assert!(canvas.contains("touch-action: none"), "{canvas}");
+        assert!(INDEX_HTML.contains("overscroll-behavior: none"));
+        assert!(INDEX_HTML.contains("-webkit-touch-callout: none"));
+        assert!(INDEX_HTML.contains("env(safe-area-inset-top)"));
+        assert!(INDEX_HTML.contains(r#"matchMedia("(pointer: coarse)")"#));
+        assert!(INDEX_HTML.contains("document.fullscreenEnabled || document.webkitFullscreenEnabled"));
+        assert!(INDEX_HTML.contains("e.fullscreen = fsEnabled ? !!fsElement() : null;"));
+        assert!(INDEX_HTML.contains("window.kspsToggleFullscreen"));
+        assert!(INDEX_HTML.contains("function deviceLine("));
+        for want in ["iOS or iPadOS 26", "open this page in Chrome", "Android 12"] {
+            assert!(INDEX_HTML.contains(want), "{want}");
+        }
+        assert!(INDEX_HTML.contains("msg === NO_WEBGPU ? deviceLine("));
+    }
+
     #[test]
     fn the_web_shows_no_debug_panel() {
         let f = web_flags();

@@ -176,6 +176,7 @@ mod web {
             DevFlags {
                 no_overlay: true,
                 hide_guide: true,
+                hide_touch: true,
                 camtrace: Some(camtrace_line),
                 ..DevFlags::default()
             },

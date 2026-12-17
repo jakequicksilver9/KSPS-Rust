@@ -17,10 +17,11 @@ use bevy::asset::AssetMetaCheck;
 use bevy::prelude::*;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use js_sys::{Array, Function, Object, Promise, Reflect};
-use ksps_game::beach_switch::{BeachSwitch, Preparation};
+use ksps_game::beach_switch::{BeachSwitch, ExtraRow, MenuRow, Preparation};
 use ksps_game::data::GameData;
 use ksps_game::engine_res::Engine;
 use ksps_game::ride::{self, TickRecord};
+use ksps_game::touch::{FullscreenRequest, Insets, TouchEnv, TouchMode};
 use ksps_game::warm_up::WarmUp;
 use ksps_game::{DeferredStart, GamePlugin, beach_stash};
 use wasm_bindgen::prelude::*;
@@ -127,6 +128,12 @@ pub async fn run(bc: bool) {
     // first engine tick (ksps_game::warm_up), on stand-ins while the files
     // download; the page hides its screen when that is over (`publish`).
     app.insert_resource(WarmUp::default());
+    // The screen as the page sees it (touch mode starts on a coarse
+    // pointer), kept current each frame; the game's fullscreen asks go back.
+    let mut env_v = 0.0;
+    app.insert_resource(read_env(&mut env_v).unwrap_or_default())
+        .insert_resource(EnvVersion(env_v))
+        .add_systems(First, sync_env);
     let gate = data.clone();
     app.insert_resource(DeferredStart {
         ready: Box::new(move || gate.beach_ready(BEACH)),
@@ -144,6 +151,45 @@ pub async fn run(bc: bool) {
     }
     mark("app-built");
     app.run();
+}
+
+/// The `v` of the page's `kspsEnv` last read.
+#[derive(Resource)]
+struct EnvVersion(f64);
+
+/// `window.kspsEnv` (index.html) as a [`TouchEnv`], when its `v` is not
+/// `*seen` (which it then becomes).
+fn read_env(seen: &mut f64) -> Option<TouchEnv> {
+    let e = Reflect::get(&js_sys::global(), &"kspsEnv".into()).ok().filter(|e| e.is_object())?;
+    let get = |k: &str| Reflect::get(&e, &k.into()).unwrap_or(JsValue::UNDEFINED);
+    let v = get("v").as_f64().unwrap_or(0.0);
+    if v == *seen {
+        return None;
+    }
+    *seen = v;
+    let safe: Vec<f32> = get("safe")
+        .dyn_into::<Array>()
+        .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect())
+        .unwrap_or_default();
+    let at = |i: usize| safe.get(i).copied().unwrap_or(0.0);
+    let fs = get("fullscreen");
+    Some(TouchEnv {
+        coarse: get("coarse").is_truthy(),
+        safe: Insets { top: at(0), right: at(1), bottom: at(2), left: at(3) },
+        fullscreen: if fs.is_null() || fs.is_undefined() { None } else { Some(fs.is_truthy()) },
+        phone_portrait: get("portrait").is_truthy(),
+    })
+}
+
+/// Each frame: the page's screen into [`TouchEnv`], and a fullscreen ask
+/// to the page.
+fn sync_env(mut seen: ResMut<EnvVersion>, mut env: ResMut<TouchEnv>, mut req: ResMut<FullscreenRequest>) {
+    if let Some(e) = read_env(&mut seen.0) {
+        env.set_if_neq(e);
+    }
+    if std::mem::take(&mut req.0) {
+        page("kspsToggleFullscreen", &[]);
+    }
 }
 
 /// The page's progress bar until the start's files are in (true) or one
@@ -180,6 +226,9 @@ fn publish(
     engine: Option<NonSend<Engine>>,
     sw: Option<NonSend<BeachSwitch>>,
     time: Res<Time<Virtual>>,
+    touch: Option<Res<TouchMode>>,
+    env: Option<Res<TouchEnv>>,
+    rows: Query<(Option<&MenuRow>, Option<&ExtraRow>, &ComputedNode, &UiGlobalTransform, &InheritedVisibility)>,
     mut exits: MessageReader<AppExit>,
 ) {
     if let Some(e) = exits.read().next() {
@@ -206,12 +255,39 @@ fn publish(
         set("tick", (t.tick as f64).into());
         set("state", t.state.into());
         set("pos", t.pos.iter().map(|&v| JsValue::from(v)).collect::<Array>().into());
+        set("buttons", t.buttons.into());
         set("stick", [t.stick_x, t.stick_y].iter().map(|&v| JsValue::from(v)).collect::<Array>().into());
     }
     if let Some(e) = engine {
         set("beach", e.beach.as_str().into());
     }
+    set("touchMode", touch.is_some_and(|t| t.on).into());
+    if let Some(env) = env {
+        set("fullscreen", env.fullscreen.map_or(JsValue::NULL, JsValue::from));
+        set("portrait", env.phone_portrait.into());
+    }
+    // Where each shown menu row is (CSS px: x, y, width, height), for the
+    // browser checks' taps: beach rows by index, then the extra rows by name.
+    if sw.as_ref().is_some_and(|s| s.open) {
+        let rects = Object::new();
+        for (row, extra, node, at, vis) in &rows {
+            let key = match (row, extra) {
+                (Some(r), _) => r.0.to_string(),
+                (_, Some(e)) => e.0.label().to_string(),
+                _ => continue,
+            };
+            if !vis.get() || node.size.x <= 0.0 {
+                continue;
+            }
+            let k = node.inverse_scale_factor;
+            let (c, s) = (at.translation * k, node.size * k);
+            let r: Array = [c.x - s.x / 2.0, c.y - s.y / 2.0, s.x, s.y].iter().map(|&v| JsValue::from(v)).collect();
+            let _ = Reflect::set(&rects, &key.into(), &r);
+        }
+        set("menuRects", rects.into());
+    }
     if let Some(sw) = sw {
+        set("menuFocus", sw.menu.focus.map_or(JsValue::NULL, |f| f.label().into()));
         set("menuOpen", sw.open.into());
         set("menuCursor", (sw.menu.cursor as u32).into());
         set("menuCurrent", sw.menu.current.map_or(JsValue::NULL, |c| (c as u32).into()));

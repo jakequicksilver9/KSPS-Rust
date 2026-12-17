@@ -2,15 +2,25 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Pro Surfer — web</title>
 <!-- The wasm is built by trunk (profile `web`, wasm-opt -Oz) but loaded by
      the script below, only once WebGPU is known to be there. -->
 <link data-trunk rel="rust" data-cargo-profile="web" data-bindgen-target="web"
       data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b2233; }
-  #bevy { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+  /* Touch: no scroll, pinch or double-tap zoom, pull-to-refresh, bounce,
+     text selection or long-press menu (the canvas takes every touch). */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b2233;
+               overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none;
+               -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #bevy { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none;
+          touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  /* Read for the safe-area insets (notch, home indicator). */
+  #safe { position: fixed; visibility: hidden; pointer-events: none;
+          padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #boot-sub { font-size: 15px; opacity: 0.8; }
+  #boot-sub:empty { display: none; }
   #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
           justify-content: center; gap: 14px; color: #e8f1f5; font: 18px/1.4 system-ui, sans-serif;
           background: #0b2233; text-align: center; padding: 0 24px; }
@@ -22,9 +32,64 @@
 </head>
 <body>
 <canvas id="bevy" tabindex="0" autofocus></canvas>
-<div id="boot"><div id="boot-text">Loading…</div><div id="bar"><div id="fill"></div></div></div>
+<div id="boot"><div id="boot-text">Loading…</div><div id="boot-sub"></div><div id="bar"><div id="fill"></div></div></div>
+<div id="safe"></div>
 <script type="module">
 const NO_WEBGPU = "This needs WebGPU: current Chrome, Edge, Safari or Firefox";
+// The no-WebGPU message's second line: what to do on this device.
+function deviceLine(ua, touchPoints) {
+  const apple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touchPoints > 1);
+  if (apple) return "On iPhone and iPad: update to iOS or iPadOS 26 or later.";
+  if (/Android/.test(ua)) {
+    if (/Firefox/.test(ua)) return "Firefox for Android has no WebGPU yet: open this page in Chrome.";
+    return "On Android: use current Chrome, on Android 12 or later.";
+  }
+  if (/Firefox/.test(ua)) return "Update Firefox to its latest version, or use Chrome or Edge.";
+  if (/Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Edg/.test(ua)) return "On a Mac: update to macOS 26 or later, or use Chrome.";
+  return "Update your browser, or use current Chrome or Edge.";
+}
+window.kspsDeviceLine = deviceLine;
+// What the game asks of the page about the screen (read by the wasm when
+// `v` changes): a coarse pointer (phones, tablets), the safe-area insets,
+// fullscreen (null where the Fullscreen API is not offered, as on iPhone),
+// and a phone held upright (coarse, portrait, under 600 CSS px wide).
+const coarse = matchMedia("(pointer: coarse)");
+const fsEnabled = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+window.kspsEnv = { v: 0 };
+function envUpdate() {
+  const cs = getComputedStyle(document.getElementById("safe"));
+  const px = (k) => parseFloat(cs[k]) || 0;
+  const e = window.kspsEnv;
+  e.coarse = coarse.matches;
+  e.safe = [px("paddingTop"), px("paddingRight"), px("paddingBottom"), px("paddingLeft")];
+  e.fullscreen = fsEnabled ? !!fsElement() : null;
+  e.portrait = coarse.matches && innerHeight > innerWidth && innerWidth < 600;
+  e.v++;
+}
+envUpdate();
+for (const ev of ["resize", "orientationchange", "fullscreenchange", "webkitfullscreenchange"])
+  (ev.endsWith("fullscreenchange") ? document : window).addEventListener(ev, envUpdate);
+coarse.addEventListener("change", envUpdate);
+// The game's corner button and its menu's "Exit fullscreen" (in the frame
+// after the click, inside the click's user activation). A phone going
+// fullscreen also locks landscape where the browser allows it (Android).
+window.kspsToggleFullscreen = () => {
+  if (!fsEnabled) return;
+  if (fsElement()) {
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    return;
+  }
+  const el = document.documentElement;
+  const r = (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+  Promise.resolve(r).then(() => {
+    if (coarse.matches && Math.min(screen.width, screen.height) < 600 && screen.orientation && screen.orientation.lock)
+      screen.orientation.lock("landscape").catch(() => {});
+  }).catch((e) => console.warn("fullscreen:", e));
+};
+// iOS keeps pull-to-refresh and edge bounce despite the CSS: the page
+// itself never scrolls, so no touch moves it.
+document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
 const canvas = document.getElementById("bevy");
 const boot = document.getElementById("boot");
 const text = document.getElementById("boot-text");
@@ -39,6 +104,8 @@ function say(msg) {
   boot.hidden = false;
   boot.classList.add("stopped");
   text.textContent = msg;
+  document.getElementById("boot-sub").textContent =
+    msg === NO_WEBGPU ? deviceLine(navigator.userAgent, navigator.maxTouchPoints || 0) : "";
 }
 const CANT_REACH = "Can't reach the game data right now.";
 const mb = (b) => (b / 1048576).toFixed(1);

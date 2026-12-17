@@ -7,6 +7,7 @@
     py tools/drift/web_check.py failures --dist DIR --out DIR
     py tools/drift/web_check.py wasmpin  --dist DIR --out DIR
     py tools/drift/web_check.py guide    --dist DIR --out DIR   (screenshots of the controls guide)
+    py tools/drift/web_check.py touch    --dist DIR --out DIR   (touch controls, emulated; screenshots)
     py tools/drift/web_check.py --budgets ...   (the same as `budgets`; --replay, --no-webgpu likewise)
     py tools/drift/web_check.py test-dist --out DIR [--wasm target/wasm32-unknown-unknown/web/ksps_web.wasm]
 
@@ -72,10 +73,22 @@ deployed site; no hosts file needed) and on 127.0.0.1 (local). Passes when
   - 127.0.0.2 with the good host's app/ file swapped for the evil one: refused
     the same way.
 
+touch: Playwright's touch emulation (isMobile, hasTouch; multi-touch through
+CDP Input.dispatchTouchEvent). Landscape 844x390: touch mode is on at the
+start (coarse pointer); a left thumb dragged right and a right thumb on Jump
+together reach the engine (stick x 1 and the Jump bit in the published tick
+record, and the rider moves); the pause button opens the menu with Resume
+first in 44 px rows; a tapped beach row switches beach; the Fullscreen corner
+button enters fullscreen and the menu then offers Exit fullscreen, which
+leaves it. Portrait 390x844: the ride waits under the turn-sideways panel and
+runs again once the viewport is turned. Desktop 1280x720 (no touch): touch
+mode off, the corner pill shown (fullscreen false), no Exit item while
+windowed, and the pill clicked enters fullscreen. Screenshots: <out>/t1-*.png.
+
 nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
 navigator.gpu whatever the feature flags say, so this is the "no adapter" path
-of the page's check); passes when the page shows the WebGPU message and fetched
-no wasm.
+of the page's check); passes when the page shows the WebGPU message with a
+device line under it and fetched no wasm.
 
 Needs: node, Playwright's node module (--playwright DIR or KSPS_PLAYWRIGHT: the
 directory holding node_modules/playwright) and its Chromium (--chrome, else the
@@ -447,12 +460,53 @@ def check_guide(a, srv, out):
     return ok, lines
 
 
+def check_touch(a, srv, out):
+    r = drive(a, "touch", srv.url(), out, a.drive_arg)
+    (out / "t1-touch.json").write_text(json.dumps(r, indent=1))
+    t = r.get("touch") or {}
+    L, P, D = t.get("landscape") or {}, t.get("portrait") or {}, t.get("desktop") or {}
+    before, during = L.get("before") or {}, L.get("during") or {}
+    moved = before.get("pos") != during.get("pos") and (during.get("tick") or 0) > (before.get("tick") or 0)
+    checks = [
+        ("landscape: touch mode on at the start", L.get("touchModeAtStart") is True),
+        ("landscape: steer + jump together reach the engine (stick right, Jump bit, rider moves)",
+         bool(L.get("sawStickRight") and L.get("sawJump") and moved)),
+        ("landscape: fingers up, nothing held", (L.get("after") or {}).get("stick") == [0, 0]
+         and not (L.get("after") or {}).get("buttons")),
+        ("landscape: the pause button opens the menu", L.get("pauseOpensMenu") is True),
+        ("landscape: Resume first, 44 px rows", bool(L.get("resumeFirst")) and (L.get("resumeHeight") or 0) >= 43.5),
+        ("landscape: a tapped beach row switches beach",
+         bool(L.get("tapRow")) and L.get("switchedTo") == (L.get("tapRow") or {}).get("id")),
+        ("landscape: the corner button shows (fullscreen false) and enters fullscreen",
+         L.get("fullscreenAtStart") is False and L.get("cornerEntersFullscreen") is True),
+        ("landscape: Exit fullscreen in the menu while fullscreen, and it leaves",
+         L.get("exitItemWhileFullscreen") is True and L.get("exitLeavesFullscreen") is True),
+        ("portrait: the ride waits under the panel", P.get("pausedUpright") is True and P.get("bootHidden") is True),
+        ("portrait: turned sideways, the ride runs again", P.get("resumesSideways") is True),
+        ("desktop: touch mode off, corner pill (fullscreen false)", D.get("touchMode") is False and D.get("fullscreen") is False),
+        ("desktop: no Exit item while windowed", D.get("noExitWhenWindowed") is True),
+        ("desktop: the pill enters fullscreen; Exit in the menu", D.get("pillEntersFullscreen") is True
+         and D.get("exitItemWhileFullscreen") is True),
+        ("no page errors", not (r.get("error") or L.get("errors") or P.get("errors") or D.get("errors"))),
+    ]
+    ok = all(c for _, c in checks)
+    lines = ["touch controls (emulated)"] + [f"  {name}: {'ok' if c else 'WRONG'}" for name, c in checks]
+    lines.append(f"  landscape before {before}, during {during}; tapped {L.get('tapRow')} -> {L.get('switchedTo')}")
+    lines.append(f"  menu rows (touch) {L.get('menuRows')}; desktop {D.get('menuRows')}")
+    if r.get("error") or L.get("errors") or P.get("errors") or D.get("errors"):
+        lines.append(f"  errors: {r.get('error')} {L.get('errors')} {P.get('errors')} {D.get('errors')}")
+    lines.append("TOUCH PASS" if ok else "TOUCH FAIL")
+    return ok, lines
+
+
 def check_nowebgpu(a, srv, out):
     r = drive(a, "nowebgpu", srv.url(), out)
     (out / "w3-nowebgpu.json").write_text(json.dumps(r, indent=1))
-    ok = r.get("message") == NO_WEBGPU and not r.get("wasmFetched") and not r.get("errors")
+    ok = (r.get("message") == NO_WEBGPU and bool(r.get("deviceLine")) and not r.get("wasmFetched")
+          and not r.get("errors"))
     lines = ["no WebGPU",
              f"  navigator.gpu: {r.get('navigatorGpu')}; message: {r.get('message')!r}; wasm fetched: {r.get('wasmFetched')}",
+             f"  device line: {r.get('deviceLine')!r}",
              "NOWEBGPU PASS" if ok else "NOWEBGPU FAIL"]
     return ok, lines
 
@@ -619,7 +673,7 @@ def provenance(a):
 def main():
     argv = [{"--replay": "replay", "--budgets": "budgets", "--no-webgpu": "nowebgpu"}.get(x, x) for x in sys.argv[1:]]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "wasmpin", "guide", "test-dist"])
+    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "wasmpin", "guide", "touch", "test-dist"])
     ap.add_argument("--dist", default=str(ROOT / "target" / "web-dist"))
     ap.add_argument("--pack", default=str(ROOT / "target" / "pack"))
     ap.add_argument("--out", required=True)
@@ -650,7 +704,7 @@ def main():
     srv = Servers(a)
     try:
         ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu,
-                     "failures": check_failures, "guide": check_guide}[a.cmd](a, srv, out)
+                     "failures": check_failures, "guide": check_guide, "touch": check_touch}[a.cmd](a, srv, out)
     finally:
         srv.stop()
     lines = provenance(a) + lines
