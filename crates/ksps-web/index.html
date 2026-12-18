@@ -29,9 +29,16 @@
           padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   #boot-sub { font-size: 15px; opacity: 0.8; }
   #boot-sub:empty { display: none; }
-  #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+  /* Sized to the window (and again from the script on every resize: a
+     Home Screen app on iPhone can keep the upright height for a while after
+     turning, which pushed the centred bar off the bottom), and kept clear
+     of the notch and the home indicator. */
+  #boot { position: fixed; top: 0; left: 0; width: 100%; height: 100vh; height: 100dvh; box-sizing: border-box;
+          display: flex; flex-direction: column; align-items: center;
           justify-content: center; gap: 14px; color: #e8f1f5; font: 18px/1.4 system-ui, sans-serif;
-          background: #0b2233; text-align: center; padding: 0 24px; }
+          background: #0b2233; text-align: center;
+          padding: env(safe-area-inset-top) max(24px, env(safe-area-inset-right))
+                   env(safe-area-inset-bottom) max(24px, env(safe-area-inset-left)); }
   #boot[hidden] { display: none; }
   #bar { width: min(420px, 80vw); height: 8px; border-radius: 4px; background: #23485c; overflow: hidden; }
   #fill { width: 0; height: 100%; background: #6fc3e8; transition: width 120ms linear; }
@@ -194,6 +201,13 @@ function iphoneSafari(ua) {
 document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
 const canvas = document.getElementById("bevy");
 const boot = document.getElementById("boot");
+// The loading screen takes the window's size as it is now (see #boot).
+function bootFit() { boot.style.height = innerHeight + "px"; }
+bootFit();
+for (const ev of ["resize", "orientationchange"]) window.addEventListener(ev, () => {
+  bootFit();
+  setTimeout(bootFit, 250); // iOS reports the turned size a little late
+});
 const text = document.getElementById("boot-text");
 const fill = document.getElementById("fill");
 let stopped = false;
