@@ -88,7 +88,7 @@ mod tests {
         assert!(INDEX_HTML.contains("env(safe-area-inset-top)"));
         assert!(INDEX_HTML.contains(r#"matchMedia("(pointer: coarse)")"#));
         assert!(INDEX_HTML.contains("document.fullscreenEnabled || document.webkitFullscreenEnabled"));
-        assert!(INDEX_HTML.contains("e.fullscreen = fsEnabled ? !!fsElement() : null;"));
+        assert!(INDEX_HTML.contains("e.fullscreen = fsEnabled && !installedFs.matches ? !!fsElement() : null;"));
         assert!(INDEX_HTML.contains("window.kspsToggleFullscreen"));
         assert!(INDEX_HTML.contains("function deviceLine("));
         for want in ["iOS or iPadOS 26", "open this page in Chrome", "Android 12"] {
@@ -113,6 +113,25 @@ mod tests {
             assert!(INDEX_HTML.contains(want), "{want}");
         }
         assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("apple-touch-icon.png").exists());
+    }
+
+    /// Installed from Chrome, the app opens fullscreen (the manifest), and
+    /// the page then offers no fullscreen to enter or leave.
+    #[test]
+    fn the_installed_app_opens_fullscreen() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.webmanifest")).unwrap()).unwrap();
+        assert_eq!(m["display"], "fullscreen");
+        assert_eq!(m["start_url"], "/");
+        for i in m["icons"].as_array().unwrap() {
+            let f = i["src"].as_str().unwrap().trim_start_matches('/');
+            assert!(dir.join(f).exists(), "{f}");
+            assert!(INDEX_HTML.contains(&format!(r#"<link data-trunk rel="copy-file" href="{f}">"#)), "{f}");
+        }
+        assert!(INDEX_HTML.contains(r#"<link rel="manifest" href="/manifest.webmanifest">"#));
+        assert!(INDEX_HTML.contains(r#"<link data-trunk rel="copy-file" href="manifest.webmanifest">"#));
+        assert!(INDEX_HTML.contains(r#"matchMedia("(display-mode: fullscreen)")"#));
     }
 
     #[test]

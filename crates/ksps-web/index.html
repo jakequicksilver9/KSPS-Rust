@@ -9,9 +9,14 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Pro Surfer">
+<meta name="apple-mobile-web-app-title" content="KSPS">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link data-trunk rel="copy-file" href="apple-touch-icon.png">
+<!-- Installed from Chrome (Android, desktop): opens fullscreen. -->
+<link rel="manifest" href="/manifest.webmanifest">
+<link data-trunk rel="copy-file" href="manifest.webmanifest">
+<link data-trunk rel="copy-file" href="icon-192.png">
+<link data-trunk rel="copy-file" href="icon-512.png">
 <!-- The wasm is built by trunk (profile `web`, wasm-opt -Oz) but loaded by
      the script below, only once WebGPU is known to be there. -->
 <link data-trunk rel="rust" data-cargo-profile="web" data-bindgen-target="web"
@@ -108,6 +113,10 @@ window.kspsDeviceLine = deviceLine;
 const coarse = matchMedia("(pointer: coarse)");
 const fsEnabled = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+// Launched from the Home Screen as an installed app (the manifest's
+// "display": "fullscreen"): fullscreen already, with nothing to enter or
+// leave, so no corner button and no "Exit fullscreen" (as with no API).
+const installedFs = matchMedia("(display-mode: fullscreen)");
 function canvas_el() { return document.getElementById("bevy"); }
 window.kspsEnv = { v: 0, release: 0 };
 function envUpdate() {
@@ -116,7 +125,7 @@ function envUpdate() {
   const e = window.kspsEnv;
   e.coarse = coarse.matches;
   e.safe = [px("paddingTop"), px("paddingRight"), px("paddingBottom"), px("paddingLeft")];
-  e.fullscreen = fsEnabled ? !!fsElement() : null;
+  e.fullscreen = fsEnabled && !installedFs.matches ? !!fsElement() : null;
   e.portrait = coarse.matches && innerHeight > innerWidth && Math.min(screen.width, screen.height) < 600;
   e.v++;
 }
@@ -124,6 +133,10 @@ envUpdate();
 for (const ev of ["resize", "orientationchange", "fullscreenchange", "webkitfullscreenchange"])
   (ev.endsWith("fullscreenchange") ? document : window).addEventListener(ev, envUpdate);
 coarse.addEventListener("change", envUpdate);
+installedFs.addEventListener("change", envUpdate);
+// An installed app on a phone turns to landscape as fullscreen does (below).
+if (installedFs.matches && coarse.matches && Math.min(screen.width, screen.height) < 600 && screen.orientation && screen.orientation.lock)
+  screen.orientation.lock("landscape").catch(() => {});
 const lostFingers = () => { window.kspsEnv.release++; envUpdate(); };
 window.addEventListener("blur", lostFingers);
 window.addEventListener("pagehide", lostFingers);
