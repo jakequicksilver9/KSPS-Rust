@@ -8,6 +8,7 @@
     py tools/drift/web_check.py wasmpin  --dist DIR --out DIR
     py tools/drift/web_check.py guide    --dist DIR --out DIR   (screenshots of the controls guide)
     py tools/drift/web_check.py touch    --dist DIR --out DIR   (touch controls, emulated; screenshots)
+    py tools/drift/web_check.py shaders  --dist DIR --out DIR   (every WGSL module, as Safari checks it)
     py tools/drift/web_check.py --budgets ...   (the same as `budgets`; --replay, --no-webgpu likewise)
     py tools/drift/web_check.py test-dist --out DIR [--wasm target/wasm32-unknown-unknown/web/ksps_web.wasm]
 
@@ -94,6 +95,15 @@ touch): touch mode off, the corner pill shown, no Exit item while windowed,
 the pill clicked enters fullscreen and hides, and Exit, clicked, leaves.
 Screenshots: <out>/touch-*.png.
 
+shaders: the replay's run (--input, --seed) with drive.mjs --pipelines=1
+keeps every WGSL module the page gives the browser (<out>/shaders/wgsl/);
+`cargo run -p ksps-web --example wgsl_lets` parses and validates each with
+naga and lists every `let` whose type is a texture, a sampler or a binding
+array of them (WebKit refuses such a let: "'texture_2d<f32>' cannot be used
+as the type of a 'let'"; Chrome and naga accept it, so only this sees it).
+Passes when the page ran with no error, at least SHADERS_MIN modules came,
+naga checked every one and none has such a let.
+
 nowebgpu: Chromium with the GPU off (--disable-gpu: Chromium 1254 keeps
 navigator.gpu whatever the feature flags say, so this is the "no adapter" path
 of the page's check); passes when the page shows the WebGPU message with a
@@ -130,6 +140,9 @@ SSIM_MIN = 0.98
 FRAMES = 8
 FIRST_RIDE_S = 10.0
 MBIT = 50
+# A ride's page makes some dozens of WGSL modules; fewer means the hook
+# missed them.
+SHADERS_MIN = 10
 NO_WEBGPU = "This needs WebGPU: current Chrome, Edge, Safari or Firefox"
 
 
@@ -562,6 +575,40 @@ DEVICE_LINES = {
 }
 
 
+def check_shaders(a, srv, out):
+    run = out / "shaders"
+    if run.exists():
+        shutil.rmtree(run)
+    run.mkdir(parents=True)
+    r = drive(a, "replay", srv.url(f"&replay={a.input}&seed={a.seed}&capture=1{a.query}"), run,
+              ["--pipelines=1", *a.drive_arg])
+    (out / "w3-shaders.json").write_text(json.dumps(r, indent=1))
+    wgsl = run / "wgsl"
+    n = len(list(wgsl.glob("*.wgsl"))) if wgsl.is_dir() else 0
+    ok = True
+    lines = [f"every WGSL module of a replay ({a.input}, seed {a.seed}) as Safari checks it",
+             f"  page: {r.get('ms')} ms, {n} modules"]
+    if r.get("error") or r.get("stopped") or r.get("errors"):
+        lines.append(f"  page trouble: {r.get('error') or r.get('stopped') or r.get('errors')}")
+        ok = False
+    if n < SHADERS_MIN:
+        lines.append(f"  only {n} modules (at least {SHADERS_MIN} expected)")
+        ok = False
+    c = subprocess.run(["cargo", "run", "-q", "-p", "ksps-web", "--example", "wgsl_lets", "--", str(wgsl)],
+                       cwd=ROOT, capture_output=True, text=True, timeout=3600)
+    found = c.stdout.strip().splitlines()
+    (out / "shaders-lets.txt").write_text(c.stdout + c.stderr, encoding="utf-8")
+    lines += ["  " + x for x in found[:40]]
+    if len(found) > 40:
+        lines.append(f"  ... {len(found) - 40} more lines in {out / 'shaders-lets.txt'}")
+    if c.returncode != 0:
+        if not found:
+            lines.append("  the checker failed: " + c.stderr.strip()[-2000:])
+        ok = False
+    lines.append("SHADERS PASS" if ok else "SHADERS FAIL")
+    return ok, lines
+
+
 def check_nowebgpu(a, srv, out):
     r = drive(a, "nowebgpu", srv.url(), out)
     (out / "w3-nowebgpu.json").write_text(json.dumps(r, indent=1))
@@ -738,7 +785,8 @@ def provenance(a):
 def main():
     argv = [{"--replay": "replay", "--budgets": "budgets", "--no-webgpu": "nowebgpu"}.get(x, x) for x in sys.argv[1:]]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "wasmpin", "guide", "touch", "test-dist"])
+    ap.add_argument("cmd", choices=["replay", "budgets", "nowebgpu", "failures", "wasmpin", "guide", "touch", "shaders",
+                                    "test-dist"])
     ap.add_argument("--dist", default=str(ROOT / "target" / "web-dist"))
     ap.add_argument("--pack", default=str(ROOT / "target" / "pack"))
     ap.add_argument("--out", required=True)
@@ -769,7 +817,8 @@ def main():
     srv = Servers(a)
     try:
         ok, lines = {"replay": check_replay, "budgets": check_budgets, "nowebgpu": check_nowebgpu,
-                     "failures": check_failures, "guide": check_guide, "touch": check_touch}[a.cmd](a, srv, out)
+                     "failures": check_failures, "guide": check_guide, "touch": check_touch,
+                     "shaders": check_shaders}[a.cmd](a, srv, out)
     finally:
         srv.stop()
     lines = provenance(a) + lines

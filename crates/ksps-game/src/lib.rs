@@ -24,6 +24,7 @@ pub mod prefetch;
 pub mod prepare;
 pub mod ride;
 pub mod rider;
+pub mod shader_lets;
 pub mod spray;
 pub mod textures;
 pub mod touch;
@@ -142,6 +143,8 @@ impl Plugin for GamePlugin {
             .add_plugins(BeachSwitchPlugin)
             .add_plugins(underwater::UnderwaterPlugin)
             .add_plugins(warm_up::WarmUpPlugin)
+            // Bevy's shaders as Safari takes them (no texture or sampler `let`).
+            .add_plugins(shader_lets::ShaderLetsPlugin)
             .add_systems(Startup, beach_switch::first_load)
             .add_systems(
                 Update,

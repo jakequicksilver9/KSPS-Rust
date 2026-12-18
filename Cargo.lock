@@ -3524,6 +3524,7 @@ dependencies = [
  "bevy",
  "js-sys",
  "ksps-formats",
+ "wesl",
 ]
 
 [[package]]
@@ -3557,11 +3558,13 @@ dependencies = [
  "ksps-formats",
  "ksps-game",
  "ksps-pack",
+ "naga",
  "serde_json",
  "sha2",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wesl",
 ]
 
 [[package]]

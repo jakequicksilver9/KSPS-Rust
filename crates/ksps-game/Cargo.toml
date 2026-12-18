@@ -16,3 +16,7 @@ ksps-formats = { path = "../ksps-formats" }
 # (`ride::random_seed`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.106"
+
+# shader_lets' tests compile WESL as Bevy does (the version Bevy uses).
+[dev-dependencies]
+wesl = "0.6.0"

@@ -38,3 +38,7 @@ web-sys = { version = "0.3.106", features = ["Window", "Location", "Response", "
 # build the pack when target/pack has none.
 brotli = "8"
 ksps-pack = { path = "../../tools/pack" }
+# examples/wgsl_lets.rs checks the WGSL the page made as Safari would (naga,
+# the version wgpu uses); tests/bevy_shader_lets.rs parses rewritten WESL.
+naga = { version = "30.0.1", features = ["wgsl-in"] }
+wesl = "0.6.0"

@@ -23,6 +23,7 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 
 // tools/drift/web_check.py's runs (it starts the servers and passes the URL):
 //   --mode=replay   --url=<page?replay=..&capture=1>  telemetry, camera trace and frames into <outdir>
+//                   (--pipelines=1: and every WGSL module, hookPipelines)
 //   --mode=budget   --url=<page>  first ride frame on a clean cache under --mbit throttling, then frame times
 //   --mode=nowebgpu --url=<page>  WebGPU off: the page's message, and no wasm fetched
 //   --mode=message  --url=<page>  a start that cannot be had: the page's message
@@ -38,7 +39,46 @@ const page_url = 'http://127.0.0.1:8080/?pack=http://127.0.0.1:8787' + (measure 
 // wasm.SerializeModule when the compiled code is written to it).
 const TRACE_CATS = ['devtools.timeline', 'toplevel', 'gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'webgpu', 'v8.wasm'];
 const arg = (k, d) => { const a = process.argv.find(x => x.startsWith('--' + k + '=')); return a ? a.slice(k.length + 3) : d; };
+// --pipelines=1 (a replay or a budget run): every shader module and pipeline
+// the page asks WebGPU for (label, when, the WGSL's hash and the
+// descriptor's states), as <outdir>/pipelines.json, and each distinct WGSL as
+// <outdir>/wgsl/<hash>.wgsl (diagnosis: which variants a frame needs, and why
+// they differ; web_check.py shaders checks every one).
+async function hookPipelines(pg) {
+  await pg.addInitScript(() => {
+    const log = window.__pipes = { modules: [], pipelines: [], src: {} };
+    const h = (s) => { let x = 0x811c9dc5; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; } return x.toString(16).padStart(8, '0'); };
+    const ids = new WeakMap();
+    const D = GPUDevice.prototype;
+    const sm = D.createShaderModule;
+    D.createShaderModule = function (d) {
+      const m = sm.call(this, d); const k = h(d.code);
+      ids.set(m, k); log.src[k] = d.code;
+      log.modules.push({ t: Math.round(performance.now()), label: d.label || null, hash: k, len: d.code.length });
+      return m;
+    };
+    const desc = (d, kind) => {
+      const st = (x) => x && { module: ids.get(x.module) || null, entryPoint: x.entryPoint || null,
+        constants: x.constants || null, buffers: x.buffers, targets: x.targets };
+      return { t: Math.round(performance.now()), kind, label: d.label || null, vertex: st(d.vertex), fragment: st(d.fragment),
+        compute: st(d.compute), primitive: d.primitive || null, depthStencil: d.depthStencil || null, multisample: d.multisample || null };
+    };
+    for (const [n, kind] of [['createRenderPipeline', 'render'], ['createComputePipeline', 'compute'],
+      ['createRenderPipelineAsync', 'render-async'], ['createComputePipelineAsync', 'compute-async']]) {
+      const f = D[n];
+      if (f) D[n] = function (d) { try { log.pipelines.push(desc(d, kind)); } catch (e) { log.pipelines.push({ kind, error: String(e) }); } return f.call(this, d); };
+    }
+  });
+}
+async function savePipelines(pg, fs, extra) {
+  const p = await pg.evaluate(() => window.__pipes);
+  fs.mkdirSync(out + '/wgsl', { recursive: true });
+  for (const [k, code] of Object.entries(p.src)) fs.writeFileSync(out + '/wgsl/' + k + '.wgsl', code);
+  delete p.src;
+  fs.writeFileSync(out + '/pipelines.json', JSON.stringify({ ...p, ...extra }, null, 1));
+}
 const mode = arg('mode', '');
+const pipes = !!arg('pipelines', '');
 if (mode) {
   const fs = await import('fs');
   const url = arg('url');
@@ -88,6 +128,7 @@ if (mode) {
   }
   try {
     if (mode === 'replay') {
+      if (pipes) await hookPipelines(pg);
       await pg.addInitScript(() => {
         const r = window.__rep = { tel: [], cam: [], shots: {}, done: null };
         window.kspsTelemetry = (t) => r.tel.push(t);
@@ -119,6 +160,7 @@ if (mode) {
           Buffer.from(s.png.split(',')[1], 'base64'));
       }
       res.canvas = await pg.evaluate(() => { const c = document.getElementById('bevy'); return [c.width, c.height]; });
+      if (pipes) await savePipelines(pg, fs, {});
     } else if (mode === 'budget') {
       const mbit = +arg('mbit', '50');
       const latency = +arg('latency', '20');
@@ -134,36 +176,7 @@ if (mode) {
           downloadThroughput: mbit * 1e6 / 8, uploadThroughput: mbit * 1e6 / 8 });
       }
       res.throttle = { mbit, latencyMs: cdp ? latency : 0, cacheDisabled: !!cdp && nocache, freshProfile: !profile, profile: profile || null };
-      // --pipelines=1: every shader module and pipeline the page asks
-      // WebGPU for (label, when, the WGSL's hash and the descriptor's
-      // states), as <outdir>/pipelines.json, and each distinct WGSL as
-      // <outdir>/wgsl/<hash>.wgsl (diagnosis: which variants a frame
-      // needs, and why they differ).
-      const pipes = arg('pipelines', '') ? out + '/pipelines.json' : '';
-      if (pipes) await pg.addInitScript(() => {
-        const log = window.__pipes = { modules: [], pipelines: [], src: {} };
-        const h = (s) => { let x = 0x811c9dc5; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; } return x.toString(16).padStart(8, '0'); };
-        const ids = new WeakMap();
-        const D = GPUDevice.prototype;
-        const sm = D.createShaderModule;
-        D.createShaderModule = function (d) {
-          const m = sm.call(this, d); const k = h(d.code);
-          ids.set(m, k); log.src[k] = d.code;
-          log.modules.push({ t: Math.round(performance.now()), label: d.label || null, hash: k, len: d.code.length });
-          return m;
-        };
-        const desc = (d, kind) => {
-          const st = (x) => x && { module: ids.get(x.module) || null, entryPoint: x.entryPoint || null,
-            constants: x.constants || null, buffers: x.buffers, targets: x.targets };
-          return { t: Math.round(performance.now()), kind, label: d.label || null, vertex: st(d.vertex), fragment: st(d.fragment),
-            compute: st(d.compute), primitive: d.primitive || null, depthStencil: d.depthStencil || null, multisample: d.multisample || null };
-        };
-        for (const [n, kind] of [['createRenderPipeline', 'render'], ['createComputePipeline', 'compute'],
-          ['createRenderPipelineAsync', 'render-async'], ['createComputePipelineAsync', 'compute-async']]) {
-          const f = D[n];
-          if (f) D[n] = function (d) { try { log.pipelines.push(desc(d, kind)); } catch (e) { log.pipelines.push({ kind, error: String(e) }); } return f.call(this, d); };
-        }
-      });
+      if (pipes) await hookPipelines(pg);
       // Where the time goes (ms from navigation start): the page's first
       // progress text from the wasm, the boot screen hidden (the app built).
       await pg.addInitScript(() => {
@@ -291,15 +304,8 @@ if (mode) {
         res.after = await pg.evaluate((t) => performance.getEntriesByType('resource').filter(e => e.startTime > t)
           .map(e => ({ n: e.name.split('/').pop().slice(0, 24), start: Math.round(e.startTime), end: Math.round(e.responseEnd), dec: e.decodedBodySize })), res.marks.firstTick);
         res.page = await pg.evaluate(() => ({ visibility: document.visibilityState, focus: document.hasFocus() }));
-        if (pipes) {
-          const p = await pg.evaluate(() => window.__pipes);
-          fs.mkdirSync(out + '/wgsl', { recursive: true });
-          for (const [k, code] of Object.entries(p.src)) fs.writeFileSync(out + '/wgsl/' + k + '.wgsl', code);
-          delete p.src;
-          p.firstTick = res.fromFirstTick && res.fromFirstTick.firstTickMs;
-          p.firstResponsive = res.firstResponsiveMs ?? null;
-          fs.writeFileSync(pipes, JSON.stringify(p, null, 1));
-        }
+        if (pipes) await savePipelines(pg, fs, { firstTick: res.fromFirstTick && res.fromFirstTick.firstTickMs,
+          firstResponsive: res.firstResponsiveMs ?? null });
         res.ticksOn = s2 && s2.tick - ride.tick;
         res.canvas = await pg.evaluate(() => { const c = document.getElementById('bevy'); return [c.width, c.height]; });
         await pg.screenshot({ path: out + '/budget-1080p.png' });
