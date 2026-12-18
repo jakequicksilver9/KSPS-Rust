@@ -97,6 +97,24 @@ mod tests {
         assert!(INDEX_HTML.contains("msg === NO_WEBGPU ? deviceLine("));
     }
 
+    /// iPhone Safari (no Fullscreen API): the Home Screen opens the page
+    /// without browser bars, and a first-visit alert says so.
+    #[test]
+    fn iphone_safari_is_pointed_at_the_home_screen() {
+        for want in [
+            r#"<meta name="apple-mobile-web-app-capable" content="yes">"#,
+            r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png">"#,
+            r#"<link data-trunk rel="copy-file" href="apple-touch-icon.png">"#,
+            "Safari on iPhone doesn’t allow fullscreen.",
+            r#"id="ios-fs-dismiss">Dismiss<"#,
+            r#"id="ios-fs-add" class="preferred">Add to Home Screen<"#,
+            "if (seen || fsEnabled || navigator.standalone || !iphoneSafari(navigator.userAgent)) return;",
+        ] {
+            assert!(INDEX_HTML.contains(want), "{want}");
+        }
+        assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("apple-touch-icon.png").exists());
+    }
+
     #[test]
     fn the_web_shows_no_debug_panel() {
         let f = web_flags();

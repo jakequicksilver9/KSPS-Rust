@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Pro Surfer — web</title>
+<!-- Opened from the Home Screen (iPhone has no Fullscreen API for pages):
+     no browser bars, the status bar over the game. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Pro Surfer">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link data-trunk rel="copy-file" href="apple-touch-icon.png">
 <!-- The wasm is built by trunk (profile `web`, wasm-opt -Oz) but loaded by
      the script below, only once WebGPU is known to be there. -->
 <link data-trunk rel="rust" data-cargo-profile="web" data-bindgen-target="web"
@@ -28,12 +36,46 @@
   #bar { width: min(420px, 80vw); height: 8px; border-radius: 4px; background: #23485c; overflow: hidden; }
   #fill { width: 0; height: 100%; background: #6fc3e8; transition: width 120ms linear; }
   #boot.stopped #bar { display: none; }
+  /* iPhone Safari's fullscreen notice: an iOS system alert. */
+  #ios-fs { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+            background: rgba(0, 0, 0, 0.2); font-family: -apple-system, system-ui, sans-serif;
+            animation: ios-fs-dim 200ms ease-out; }
+  #ios-fs[hidden] { display: none; }
+  #ios-fs .alert { width: 270px; border-radius: 14px; overflow: hidden; text-align: center;
+                   background: rgba(242, 242, 242, 0.94); color: #000;
+                   -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+                   animation: ios-fs-pop 200ms ease-out; }
+  #ios-fs .body { padding: 19px 16px 20px; }
+  #ios-fs h2 { margin: 0 0 4px; font-size: 17px; line-height: 22px; font-weight: 600; letter-spacing: -0.4px; }
+  #ios-fs p { margin: 0; font-size: 13px; line-height: 18px; letter-spacing: -0.08px; }
+  /* Stacked, as iOS does when two buttons do not fit side by side. */
+  #ios-fs .buttons { display: flex; flex-direction: column; }
+  #ios-fs button { height: 44px; margin: 0; padding: 0 8px; border: 0; border-top: 0.5px solid rgba(60, 60, 67, 0.29); background: none;
+                   color: #007aff; font: 17px/22px -apple-system, system-ui, sans-serif; letter-spacing: -0.4px;
+                   -webkit-tap-highlight-color: transparent; }
+  #ios-fs button.preferred { font-weight: 600; }
+  #ios-fs button:active { background: rgba(0, 0, 0, 0.08); }
+  @media (prefers-color-scheme: dark) {
+    #ios-fs { background: rgba(0, 0, 0, 0.4); }
+    #ios-fs .alert { background: rgba(37, 37, 37, 0.94); color: #fff; }
+    #ios-fs button { border-color: rgba(84, 84, 88, 0.6); }
+    #ios-fs button { color: #0a84ff; }
+    #ios-fs button:active { background: rgba(255, 255, 255, 0.08); }
+  }
+  @keyframes ios-fs-dim { from { opacity: 0; } }
+  @keyframes ios-fs-pop { from { opacity: 0; transform: scale(1.15); } }
 </style>
 </head>
 <body>
 <canvas id="bevy" tabindex="0" autofocus></canvas>
 <div id="boot"><div id="boot-text">Loading…</div><div id="boot-sub"></div><div id="bar"><div id="fill"></div></div></div>
 <div id="safe"></div>
+<div id="ios-fs" hidden role="alertdialog" aria-modal="true" aria-labelledby="ios-fs-title" aria-describedby="ios-fs-text">
+  <div class="alert">
+    <div class="body"><h2 id="ios-fs-title">Fullscreen Not Available</h2><p id="ios-fs-text">Safari on iPhone doesn’t allow fullscreen. Please add this game to your Home Screen, or use Google Chrome.</p></div>
+    <div class="buttons"><button id="ios-fs-add" class="preferred">Add to Home Screen</button><button id="ios-fs-dismiss">Dismiss</button></div>
+  </div>
+</div>
 <script type="module">
 const NO_WEBGPU = "This needs WebGPU: current Chrome, Edge, Safari or Firefox";
 // The no-WebGPU message's second line: what to do on this device.
@@ -115,6 +157,38 @@ window.kspsToggleFullscreen = () => {
       screen.orientation.lock("landscape").catch(() => {});
   }).catch((e) => console.warn("fullscreen:", e));
 };
+// Safari on iPhone has no Fullscreen API for pages (Chrome there has):
+// on the first visit, an iOS-style alert says so and points at the Home
+// Screen (opened from there the page has no browser bars) or Chrome. A
+// page cannot open Safari's Add to Home Screen itself, so that button
+// shows the steps. Answered once per device.
+function iphoneSafari(ua) {
+  return /iPhone|iPod/.test(ua) && /Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|GSA\/|DuckDuckGo/.test(ua);
+}
+(() => {
+  const KEY = "ksps.iosFullscreenNotice";
+  let seen = false;
+  try { seen = localStorage.getItem(KEY) === "1"; } catch (_) {}
+  if (seen || fsEnabled || navigator.standalone || !iphoneSafari(navigator.userAgent)) return;
+  const box = document.getElementById("ios-fs");
+  const close = () => {
+    box.hidden = true;
+    try { localStorage.setItem(KEY, "1"); } catch (_) {}
+    canvas_el().focus();
+  };
+  document.getElementById("ios-fs-dismiss").addEventListener("click", close);
+  document.getElementById("ios-fs-add").addEventListener("click", () => {
+    document.getElementById("ios-fs-title").textContent = "Add to Home Screen";
+    document.getElementById("ios-fs-text").textContent =
+      "Tap the Share button (in the ⋯ menu if you don’t see it), then Add to Home Screen. Open the game from its new icon to play fullscreen.";
+    const ok = document.createElement("button");
+    ok.className = "preferred";
+    ok.textContent = "OK";
+    ok.addEventListener("click", close);
+    box.querySelector(".buttons").replaceChildren(ok);
+  });
+  box.hidden = false;
+})();
 // iOS keeps pull-to-refresh and edge bounce despite the CSS: the page
 // itself never scrolls, so no touch moves it.
 document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
