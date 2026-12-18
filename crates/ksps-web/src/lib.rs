@@ -12,7 +12,7 @@ pub mod replay;
 pub mod web_data;
 
 /// The page's and the window's title.
-pub const TITLE: &str = "Pro Surfer — web";
+pub const TITLE: &str = "KSPS";
 /// The first beach (its `.BEACH` id).
 pub const BEACH: &str = "SEBASTIAN";
 /// The surfer.
