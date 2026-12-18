@@ -393,8 +393,11 @@ async function touchRun(br, url, fs) {
     const grid = { x: W - 16 - 208, y: H - 40 - 208 };
     const cell = (c, row) => ({ x: grid.x + c * 72 + 32, y: grid.y + row * 72 + 32 });
     // The diamond: triangle (Floater) top, circle (Grab) right, cross (Jump)
-    // bottom; the top right corner cell is empty (no chord chip).
-    return { jump: cell(1, 2), floater: cell(1, 0), grab: cell(2, 1), emptyCorner: cell(2, 0),
+    // bottom; the hollow centre cell is equally near all four and presses
+    // nothing. belowJump is 40 px under the cross's centre: off the drawn
+    // button (radius 32) and its old cell (36), inside the reach.
+    const j = cell(1, 2);
+    return { jump: j, floater: cell(1, 0), grab: cell(2, 1), hollow: cell(1, 1), belowJump: { x: j.x, y: j.y + 40 },
       pauseAt: { x: W - 12 - 22, y: 12 + 22 }, cornerAt: { x: W - 12 - 22, y: H - 12 - 22 } };
   };
   async function open(opts, init) {
@@ -478,7 +481,7 @@ async function touchRun(br, url, fs) {
   // Controls view, a beach row, fullscreen and back.
   if (phases.includes('landscape')) {
     const W = 844, H = 390;
-    const { jump, floater, grab, emptyCorner, pauseAt, cornerAt } = phone(W, H);
+    const { jump, floater, grab, hollow, belowJump, pauseAt, cornerAt } = phone(W, H);
     const { ctx, pg, logs, st, until } = await open({ ...mobile, viewport: { width: W, height: H } });
     const cdp = await ctx.newCDPSession(pg);
     await pg.goto(url);
@@ -519,14 +522,20 @@ async function touchRun(br, url, fs) {
       await touch(cdp, 'touchEnd', []);
       await until(s => (s.buttons & 15) === 0, 2000);
       await pg.waitForTimeout(300);
-      // The corner where the chord chip was presses nothing (over ticks).
+      // The hollow centre presses nothing (over ticks).
       const e0 = await st();
-      await touch(cdp, 'touchStart', [{ ...emptyCorner, id: 6 }]);
+      await touch(cdp, 'touchStart', [{ ...hollow, id: 6 }]);
       let pressed = 0;
       for (let i = 0; i < 6; i++) { await pg.waitForTimeout(100); pressed |= (await st()).buttons & 15; }
       const e1 = await st();
-      L.emptyCornerPressesNothing = e1.tick > e0.tick && pressed === 0;
+      L.hollowPressesNothing = e1.tick > e0.tick && pressed === 0;
       await touch(cdp, 'touchEnd', []);
+      await pg.waitForTimeout(300);
+      // A press just off the cross still jumps (the reach past the drawn button).
+      await touch(cdp, 'touchStart', [{ ...belowJump, id: 7 }]);
+      L.nearMissJumps = !!(await until(s => (s.buttons & 2) !== 0, 2000));
+      await touch(cdp, 'touchEnd', []);
+      await until(s => (s.buttons & 15) === 0, 2000);
       await pg.waitForTimeout(300);
       // The pause button.
       await tap(cdp, pg, pauseAt);
