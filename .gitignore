@@ -66,3 +66,8 @@ desktop.ini
 
 # Agent lanes: worktrees Claude Code creates for isolated subagents
 .claude/worktrees/
+
+# Local machine state: wrangler cache (Cloudflare account), backups, crash dumps
+.wrangler/
+*.bak
+*.stackdump
